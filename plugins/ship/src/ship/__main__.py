@@ -27,6 +27,7 @@ from .gitwiring import (
     git_town_sync,
     local_only_commits,
     main_checkout_root,
+    merge_base,
     parent_branch,
     remote_ref,
     run_head_sha,
@@ -34,6 +35,7 @@ from .gitwiring import (
     set_parent_branch,
     start_commit_and_push,
     uncommitted_changes,
+    unshallow,
     worktree_for_branch,
 )
 from .state import (
@@ -299,7 +301,11 @@ def _review_run(branch: str) -> ReviewRun:
     base_ref = remote_ref(base, cwd=worktree)
     if base_ref is None:
         raise Refusal(f"origin has no branch '{base}', PR #{pr}'s base.")
-    diff_range = f"{full_sha(base_ref, cwd=worktree)}...{head}"
+    base_sha = full_sha(base_ref, cwd=worktree)
+    unshallow(cwd=worktree)
+    if merge_base(base_sha, head, cwd=worktree) is None:
+        raise Refusal(f"PR #{pr}'s head has no commit in common with '{base}', its base, so its diff has no start.")
+    diff_range = f"{base_sha}...{head}"
     target = reviewer.code_review_target(
         pr_url=github.pr_url(pr), diff_served=github.pr_diff_served(pr), diff_range=diff_range
     )

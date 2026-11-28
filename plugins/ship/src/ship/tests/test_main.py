@@ -942,6 +942,31 @@ def test_reviewer_refuses_a_worktree_with_uncommitted_changes(pr_worktree, chang
         cli.main(["reviewer", "--branch", "add-oauth"])
 
 
+def _printed_range(out: str) -> str:
+    return re.search(r"^PR #9's diff: `git diff (\S+)`$", out, re.MULTILINE).group(1)
+
+
+def test_a_shallow_clones_range_diffs(pr_worktree, capsys, tmp_path, monkeypatch):
+    # A depth-1 clone has the PR's head but not its ancestry, so the base has no merge base with it.
+    shallow = tmp_path / "shallow"
+    origin = f"file://{tmp_path / 'origin.git'}"
+    run(["git", "clone", "--quiet", "--depth=1", "--branch", "add-oauth", origin, str(shallow)])
+    monkeypatch.chdir(shallow)
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    diff_range = _printed_range(capsys.readouterr().out)
+    assert _git(shallow, "diff", "--name-only", diff_range).split() == ["add-oauth.txt", "stack-parent.txt"]
+
+
+def test_reviewer_refuses_a_base_with_no_commit_in_common(pr_worktree):
+    _git(pr_worktree.seed, "checkout", "--quiet", "--orphan", "unrelated")
+    _git(pr_worktree.seed, "rm", "-r", "--quiet", "--cached", ".")
+    _commit(pr_worktree.seed, "unrelated")
+    _git(pr_worktree.seed, "push", "--quiet", "origin", "unrelated")
+    pr_worktree.pr.base = "unrelated"
+    with pytest.raises(SystemExit, match="PR #9's head has no commit in common with 'unrelated'"):
+        cli.main(["reviewer", "--branch", "add-oauth"])
+
+
 def test_reviewer_refuses_a_worktree_behind_the_prs_head(pr_worktree):
     _git(pr_worktree.seed, "checkout", "--quiet", "add-oauth")
     pr_worktree.pr.head = _commit(pr_worktree.seed, "pushed-elsewhere")

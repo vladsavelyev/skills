@@ -81,6 +81,17 @@ def uncommitted_changes(cwd: str | None = None) -> str:
     return out.rstrip("\n")
 
 
+def merge_base(a: str, b: str, cwd: str | None = None) -> str | None:
+    """The best common ancestor of two commits, or None when the checkout has none of theirs."""
+    return try_run(["git", "merge-base", a, b], cwd=cwd)
+
+
+def unshallow(cwd: str | None = None) -> None:
+    """Fetch the history a shallow clone lacks; nothing to do in a full one."""
+    if run(["git", "rev-parse", "--is-shallow-repository"], cwd=cwd) == "true":
+        run(["git", "fetch", "--quiet", "--unshallow", "origin"], cwd=cwd)
+
+
 def is_ancestor(commit: str, of: str, cwd: str | None = None) -> bool:
     return try_run(["git", "merge-base", "--is-ancestor", commit, of], cwd=cwd) is not None
 
