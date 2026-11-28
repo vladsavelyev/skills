@@ -1,12 +1,5 @@
 """A reviewer's own checkout: the fresh worktree T3 gives a review child (`isolation: "worktree"`), on a branch T3
 made for it.
-
-Two questions decide what happens to it, kept apart. Ownership is positive: `feature reviewer` draws a nonce for the
-round, `feature review-checkout --round <nonce>` marks the checkout with it, in a file of the checkout's own git dir,
-and `feature review-cleanup` removes only a checkout marked with its round's nonce, or one still unmarked on the
-branch T3's record of the round's child names. Safety is `tidy.check`, the one test of whether anything in a checkout
-exists only there, which both commands pass before they move or remove anything; a branch goes only when origin has
-its tip.
 """
 
 import json
