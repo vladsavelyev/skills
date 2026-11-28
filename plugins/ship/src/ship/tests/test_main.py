@@ -869,7 +869,7 @@ def pr_worktree(tmp_path, monkeypatch):
     monkeypatch.setattr(github, "pr_base_branch", lambda number: pr.base)
     monkeypatch.setattr(github, "pr_diff_served", lambda number: pr.diff_served)
     monkeypatch.setattr(github, "pr_url", lambda number: URL)
-    return SimpleNamespace(seed=seed, clone=clone, shas=shas, pr=pr, loaded=loaded)
+    return SimpleNamespace(seed=seed, clone=clone, shas=shas, pr=pr, state=state, loaded=loaded)
 
 
 def test_reviewer_prints_both_reviewers_and_the_prs_command_in_its_worktree(pr_worktree, capsys):
@@ -896,23 +896,6 @@ def test_a_pr_whose_diff_github_wont_serve_is_reviewed_as_its_commit_range(pr_wo
     cli.main(["reviewer", "--branch", "add-oauth"])
     command = f"/code-review high {pr_worktree.shas[base]}...{pr_worktree.shas['add-oauth']} --max-findings all"
     assert f"runs `{command}` in {pr_worktree.clone}\n" in capsys.readouterr().out
-
-
-def test_the_range_starts_at_the_bases_tip_on_origin_not_a_stale_remote_ref(pr_worktree, capsys):
-    # Fetching with the clone's own refspec leaves origin/main where it was when the refspec
-    # doesn't cover it (a single-branch clone): the range would pull in main's newer commits.
-    _git(pr_worktree.clone, "config", "remote.origin.fetch", "+refs/heads/add-oauth:refs/remotes/origin/add-oauth")
-    _git(pr_worktree.seed, "checkout", "--quiet", "main")
-    tip = _commit(pr_worktree.seed, "main-moved-on")
-    _git(pr_worktree.seed, "push", "--quiet", "origin", "main")
-    _git(pr_worktree.clone, "fetch", "--quiet", "origin")
-    assert _git(pr_worktree.clone, "rev-parse", "origin/main") == pr_worktree.shas["main"]
-    pr_worktree.pr.diff_served = False
-    cli.main(["reviewer", "--branch", "add-oauth"])
-    assert (
-        f"runs `/code-review high {tip}...{pr_worktree.shas['add-oauth']} --max-findings all`"
-        in capsys.readouterr().out
-    )
 
 
 def _hide_untracked(clone):
@@ -961,6 +944,40 @@ def test_reviewer_refuses_a_base_with_no_commit_in_common(pr_worktree):
     _git(pr_worktree.seed, "push", "--quiet", "origin", "unrelated")
     pr_worktree.pr.base = "unrelated"
     with pytest.raises(SystemExit, match="PR #9's head has no commit in common with 'unrelated'"):
+        cli.main(["reviewer", "--branch", "add-oauth"])
+
+
+def test_the_range_starts_at_the_bases_tip_on_origin_not_a_stale_remote_ref(pr_worktree, capsys):
+    clone, seed = pr_worktree.clone, pr_worktree.seed
+    _git(clone, "config", "remote.origin.fetch", "+refs/heads/add-oauth:refs/remotes/origin/add-oauth")
+    _git(seed, "checkout", "--quiet", "main")
+    _commit(seed, "main-moved-on")
+    _git(seed, "checkout", "--quiet", "add-oauth")
+    _git(seed, "merge", "--quiet", "--no-edit", "main")
+    _git(seed, "push", "--quiet", "origin", "main", "add-oauth")
+    pr_worktree.pr.head = _git(seed, "rev-parse", "HEAD")
+    _git(clone, "pull", "--quiet", "--ff-only", "origin", "add-oauth")
+    assert _git(clone, "rev-parse", "origin/main") == pr_worktree.shas["main"]
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    diff_range = _printed_range(capsys.readouterr().out)
+    assert _git(clone, "diff", "--name-only", diff_range).split() == ["add-oauth.txt", "stack-parent.txt"]
+
+
+def test_reviewer_refuses_a_branch_with_no_pr(pr_worktree):
+    pr_worktree.state["pr"] = None
+    with pytest.raises(SystemExit, match="No PR linked to 'add-oauth'"):
+        cli.main(["reviewer", "--branch", "add-oauth"])
+
+
+def test_reviewer_refuses_a_pr_no_worktree_has_checked_out(pr_worktree):
+    _git(pr_worktree.clone, "checkout", "--quiet", "-b", "elsewhere")
+    with pytest.raises(SystemExit, match="No worktree has 'add-oauth' checked out"):
+        cli.main(["reviewer", "--branch", "add-oauth"])
+
+
+def test_reviewer_refuses_a_base_origin_lacks(pr_worktree):
+    pr_worktree.pr.base = "gone"
+    with pytest.raises(SystemExit, match="origin has no branch 'gone', PR #9's base"):
         cli.main(["reviewer", "--branch", "add-oauth"])
 
 
