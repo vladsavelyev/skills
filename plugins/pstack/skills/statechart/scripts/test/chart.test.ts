@@ -345,8 +345,8 @@ test("each corpus bug path is the shortest way to its rule", () => {
     "FillBig",
     "BigToSmall",
   ]);
-  assert.deepEqual(paths.LoudWhenStopped, ["YouTurnItUp"]);
-  assert.equal(paths.SignedInWhileLocked.length, 5);
+  assert.deepEqual(paths.NeverLoudWhenStopped, ["YouTurnItUp"]);
+  assert.equal(paths.NeverSignedInWhileLocked.length, 5);
   assert.equal(paths.TCConsistent.length, 5);
   assert.equal(paths.TCConsistent.at(-1), "RMRcvCommitMsg");
   assert.deepEqual(paths.NotOne, ["Next"]);

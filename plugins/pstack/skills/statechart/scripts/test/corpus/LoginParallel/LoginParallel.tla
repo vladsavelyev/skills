@@ -49,16 +49,14 @@ YouSignOut ==
     /\ \/ (session = "Signed in" /\ session' = "Signed out")
     /\ UNCHANGED <<wrongTries>>
 
-\* 15 minutes pass
-S15MinutesPass ==
+FifteenMinutesPass ==
     /\ \/ (wrongTries = "Locked out" /\ wrongTries' = "No wrong tries")
     /\ UNCHANGED <<session>>
 
-Next == YouSubmitAPassword \/ ThePasswordIsRight \/ ThePasswordIsWrong \/ YouSignOut \/ S15MinutesPass
+Next == YouSubmitAPassword \/ ThePasswordIsRight \/ ThePasswordIsWrong \/ YouSignOut \/ FifteenMinutesPass
 
 Spec == Init /\ [][Next]_vars
 
-\* A locked-out account never signs in until the lockout ends.
-SignedInWhileLocked == ~(session = "Signed in" /\ wrongTries = "Locked out")
+NeverSignedInWhileLocked == ~(session = "Signed in" /\ wrongTries = "Locked out")
 
 ====

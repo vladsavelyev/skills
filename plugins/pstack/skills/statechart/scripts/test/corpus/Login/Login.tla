@@ -43,8 +43,7 @@ YouTapForgotPassword ==
        \/ (main = "Trying to sign in.Checking last try" /\ main' = "Reset email sent")
        \/ (main = "Locked out" /\ main' = "Reset email sent")
 
-\* 15 minutes pass
-S15MinutesPass ==
+FifteenMinutesPass ==
     /\ \/ (main = "Locked out" /\ main' = "Signed out")
 
 \* you set a new password
@@ -55,7 +54,7 @@ YouSetANewPassword ==
 YouSignOut ==
     /\ \/ (main = "Signed in" /\ main' = "Signed out")
 
-Next == ThePasswordIsRight \/ ThePasswordIsWrong \/ YouSubmitAPassword \/ YouTapForgotPassword \/ S15MinutesPass \/ YouSetANewPassword \/ YouSignOut
+Next == ThePasswordIsRight \/ ThePasswordIsWrong \/ YouSubmitAPassword \/ YouTapForgotPassword \/ FifteenMinutesPass \/ YouSetANewPassword \/ YouSignOut
 
 Spec == Init /\ [][Next]_vars
 

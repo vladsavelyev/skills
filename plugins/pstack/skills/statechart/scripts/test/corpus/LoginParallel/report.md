@@ -4,7 +4,7 @@ TLC reached 12 states and 29 steps. The chart draws 7 states and 10 arrows.
 The step ThePasswordIsWrong changes Session and Tries at the same time.
 The step ThePasswordIsRight changes Session and Tries at the same time.
 
-## SignedInWhileLocked breaks
+## NeverSignedInWhileLocked breaks
 The shortest path has 5 steps:
 0. Session Signed out, Tries No wrong tries
 1. ThePasswordIsWrong: Session Signed out, Tries 1 wrong try

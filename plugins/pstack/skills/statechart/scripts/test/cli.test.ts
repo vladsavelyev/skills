@@ -813,7 +813,7 @@ test("a view that hides a step of a bug path stops the command with exit 2", () 
   );
   const r = run(dir, { view });
   assert.equal(r.status, 2);
-  assert.match(r.stderr, /LoudWhenStopped/);
+  assert.match(r.stderr, /NeverLoudWhenStopped/);
   assert.deepEqual(r.files, []);
 });
 

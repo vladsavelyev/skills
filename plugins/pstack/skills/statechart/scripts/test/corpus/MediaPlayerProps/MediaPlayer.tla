@@ -97,7 +97,6 @@ Spec == Init /\ [][Next]_vars
 \* The player stops at last.
 EventuallyStops == <>(playback = "Stopped")
 
-\* When nothing plays, the volume is never above the safe level.
-LoudWhenStopped == ~(playback = "Stopped" /\ volume = "Loud")
+NeverLoudWhenStopped == ~(playback = "Stopped" /\ volume = "Loud")
 
 ====

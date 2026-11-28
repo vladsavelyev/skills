@@ -28,7 +28,7 @@ color="white";
 -3088981858554872420 [label="main = \"Locked out\""];
 -1319198507712391249 -> -4221182032741592594 [label="YouTapForgotPassword",color="black",fontcolor="black"];
 -3088981858554872420 -> -4221182032741592594 [label="YouTapForgotPassword",color="black",fontcolor="black"];
--3088981858554872420 -> 6134424968883234724 [label="S15MinutesPass",color="black",fontcolor="black"];
+-3088981858554872420 -> 6134424968883234724 [label="FifteenMinutesPass",color="black",fontcolor="black"];
 {rank = same; 6134424968883234724;}
 {rank = same; 1793712430360637780;}
 {rank = same; -4221182032741592594;-1117450842235050042;-6255590060745246808;}

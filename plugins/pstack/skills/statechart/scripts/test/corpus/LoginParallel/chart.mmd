@@ -1,8 +1,8 @@
 stateDiagram-v2
   direction LR
   state "Legend" as legend {
-    lg0: Breaks SignedInWhileLocked in some cases
-    lg1: Path to the SignedInWhileLocked bug
+    lg0: Breaks NeverSignedInWhileLocked in some cases
+    lg1: Path to the NeverSignedInWhileLocked bug
   }
   class lg0 mayBreak
   class lg1 bugPath
@@ -29,7 +29,7 @@ stateDiagram-v2
       s4 --> s5: ThePasswordIsWrong
       s5 --> s3: ThePasswordIsRight
       s5 --> s6: ThePasswordIsWrong
-      s6 --> s3: S15MinutesPass
+      s6 --> s3: FifteenMinutesPass
     }
   }
   classDef mayBreak fill:#fff3e6,stroke:#e8730c,stroke-width:2.5px,color:#b85a06

@@ -94,7 +94,6 @@ Next == YouPressPlay \/ EnoughDataArrives \/ TheNetworkSlows \/ YouPressPause \/
 
 Spec == Init /\ [][Next]_vars
 
-\* When nothing plays, the volume is never above the safe level.
-LoudWhenStopped == ~(playback = "Stopped" /\ volume = "Loud")
+NeverLoudWhenStopped == ~(playback = "Stopped" /\ volume = "Loud")
 
 ====
