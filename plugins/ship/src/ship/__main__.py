@@ -298,6 +298,11 @@ def _pin_round(branch: str) -> PinnedRound:
         raise Refusal(f"PR #{pr} is {view['state'].lower()}, so GitHub no longer moves its head: no round reviews it.")
     if view["isCrossRepository"]:
         raise Refusal(f"PR #{pr}'s head is in a fork, not on origin's '{branch}', which is all a round reviews from.")
+    if view["headRefName"] != branch:
+        raise Refusal(
+            f"PR #{pr}'s head is origin's '{view['headRefName']}', not '{branch}', so pushing '{branch}' never moves "
+            "it: link the branch's own PR (`feature pr <number>`)."
+        )
     if (local := full_sha("HEAD", cwd=worktree)) != head:
         if remote_tip(branch) == local:
             raise NotYet(

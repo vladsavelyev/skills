@@ -737,7 +737,8 @@ merge base was whatever commit its cut-off shared (#291), and the round recorded
 `HEAD`, so a commit made while the reviewers ran passed as reviewed (#290, #289). So `feature
 reviewer` measures the snapshot once and the round carries it end to end. One `gh pr view` gives
 the head, the base branch, the state and whether the head is in a fork, of one moment of the PR; it
-refuses a closed PR and a fork's, whose head origin's branch never reaches. It requires the PR's
+refuses a closed PR, a fork's, and one whose head branch isn't the feature's (`feature pr` links any
+number), whose head origin's branch never reaches. It requires the PR's
 worktree at that head, since the gate judges the local branch's tip: a head GitHub hadn't yet moved
 past a push, or a commit not pushed, would spend the round on a head the gate already calls stale.
 That check reads only the worktree and `git ls-remote`, so its refusals leave the clone as it was.

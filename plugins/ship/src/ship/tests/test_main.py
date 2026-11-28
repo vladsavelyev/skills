@@ -861,7 +861,7 @@ def pr_repo(tmp_path, monkeypatch):
 
     state = new_state(branch="add-oauth", base="main", updated="2026-08-21T00:00:00Z")
     state["pr"] = 9
-    pr = SimpleNamespace(head=shas["add-oauth"], base="main", state="OPEN", fork=False)
+    pr = SimpleNamespace(head=shas["add-oauth"], head_branch="add-oauth", base="main", state="OPEN", fork=False)
     loaded: list[str] = []
 
     def load_state(branch, raw=False):
@@ -875,6 +875,7 @@ def pr_repo(tmp_path, monkeypatch):
         github,
         "pr_view",
         lambda target, repo: {
+            "headRefName": pr.head_branch,
             "headRefOid": pr.head,
             "baseRefName": pr.base,
             "state": pr.state,
@@ -1140,6 +1141,17 @@ def test_reviewer_refuses_a_pr_from_a_fork_rather_than_wait_for_its_head_to_move
         cli.main(["reviewer", "--branch", "add-oauth"])
     assert str(refused.value) == (
         "PR #9's head is in a fork, not on origin's 'add-oauth', which is all a round reviews from."
+    )
+
+
+def test_reviewer_refuses_a_pr_whose_head_branch_is_another_rather_than_wait_for_its_head_to_move(pr_repo):
+    _push_past_the_pr(pr_repo)
+    pr_repo.pr.head_branch = "other-branch"
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["reviewer", "--branch", "add-oauth"])
+    assert str(refused.value) == (
+        "PR #9's head is origin's 'other-branch', not 'add-oauth', so pushing 'add-oauth' never moves it: "
+        "link the branch's own PR (`feature pr <number>`)."
     )
 
 
