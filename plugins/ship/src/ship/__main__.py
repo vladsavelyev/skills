@@ -14,9 +14,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum, auto
 from pathlib import Path
+from time import monotonic, sleep
 
 from . import assess, feature, gate, github, hold, problems, reviewer, tidy
-from .errors import NOT_YET, NotYet, Refusal
+from .errors import Refusal
 from .shell import run, try_run
 from .gitwiring import (
     CommitRange,
@@ -292,27 +293,8 @@ def _pin_round(branch: str) -> PinnedRound:
             f"{worktree} has changes to tracked files, which the reviewers would read as PR #{pr}'s code: "
             f"{', '.join(changed)}. Commit and push them, or move them out of the worktree."
         )
-    view = github.pr_view(str(pr), repo=None)
+    view = _pr_view_at_worktree_head(pr, branch, worktree)
     head, base = view["headRefOid"], view["baseRefName"]
-    if view["state"] != "OPEN":
-        raise Refusal(f"PR #{pr} is {view['state'].lower()}, so GitHub no longer moves its head: no round reviews it.")
-    if view["isCrossRepository"]:
-        raise Refusal(f"PR #{pr}'s head is in a fork, not on origin's '{branch}', which is all a round reviews from.")
-    if view["headRefName"] != branch:
-        raise Refusal(
-            f"PR #{pr}'s head is origin's '{view['headRefName']}', not '{branch}', so pushing '{branch}' never moves "
-            "it: link the branch's own PR (`feature pr <number>`)."
-        )
-    if (local := full_sha("HEAD", cwd=worktree)) != head:
-        if remote_tip(branch) == local:
-            raise NotYet(
-                f"origin's '{branch}' is at {local[:7]}, but GitHub still gives PR #{pr}'s head as {head[:7]}: "
-                "it hasn't caught up with the push yet, so run this again."
-            )
-        raise Refusal(
-            f"{worktree} is at {local[:7]}, but PR #{pr}'s head is {head[:7]}: push or pull it, "
-            "so the reviewers read the commit `feature gate` judges."
-        )
     if remote_tip(base) is None:
         raise Refusal(f"origin has no branch '{base}', PR #{pr}'s base.")
     # A shallow clone's merge base is whatever commit its cut-off happens to share, not the PR's.
@@ -325,6 +307,57 @@ def _pin_round(branch: str) -> PinnedRound:
         base_branch=base,
         diff_range=CommitRange(base=base_sha, head=head),
     )
+
+
+# GitHub moves a PR's head within seconds of a push: how long `feature reviewer` waits for it, and how often it asks.
+PR_HEAD_WAIT_SECONDS = 300
+PR_HEAD_POLL_SECONDS = 5
+
+
+def _pr_view_at_worktree_head(pr: int, branch: str, worktree: str) -> dict:
+    """PR #`pr`'s `gh pr view` once its head is the worktree's `HEAD`, which the gate judges. Refuses at once a PR no
+    round reviews and a worktree that isn't at origin's branch. ship's fix round pushes just before the next review,
+    so while origin's branch is at the worktree's `HEAD` and only GitHub lags, it asks again every
+    PR_HEAD_POLL_SECONDS for up to PR_HEAD_WAIT_SECONDS: the policy is the command's, not each agent's to time."""
+    local = full_sha("HEAD", cwd=worktree)
+    deadline = monotonic() + PR_HEAD_WAIT_SECONDS
+    waiting = False
+    while True:
+        view = github.pr_view(str(pr), repo=None)
+        if view["state"] != "OPEN":
+            raise Refusal(
+                f"PR #{pr} is {view['state'].lower()}, so GitHub no longer moves its head: no round reviews it."
+            )
+        if view["isCrossRepository"]:
+            raise Refusal(
+                f"PR #{pr}'s head is in a fork, not on origin's '{branch}', which is all a round reviews from."
+            )
+        if view["headRefName"] != branch:
+            raise Refusal(
+                f"PR #{pr}'s head is origin's '{view['headRefName']}', not '{branch}', so pushing '{branch}' never "
+                "moves it: link the branch's own PR (`feature pr <number>`)."
+            )
+        if (head := view["headRefOid"]) == local:
+            return view
+        if remote_tip(branch) != local:
+            raise Refusal(
+                f"{worktree} is at {local[:7]}, but PR #{pr}'s head is {head[:7]}: push or pull it, "
+                "so the reviewers read the commit `feature gate` judges."
+            )
+        if monotonic() >= deadline:
+            raise Refusal(
+                f"origin's '{branch}' is at {local[:7]}, but GitHub still gives PR #{pr}'s head as {head[:7]} "
+                f"after {PR_HEAD_WAIT_SECONDS // 60} minutes of waiting for it to catch up with the push."
+            )
+        if not waiting:
+            print(
+                f"origin's '{branch}' is at {local[:7]}, but GitHub still gives PR #{pr}'s head as {head[:7]}: "
+                f"asking again every {PR_HEAD_POLL_SECONDS}s for up to {PR_HEAD_WAIT_SECONDS // 60} minutes…",
+                file=sys.stderr,
+                flush=True,
+            )
+            waiting = True
+        sleep(PR_HEAD_POLL_SECONDS)
 
 
 def _round_finds(issue: int, subs: list[dict], numbers: list[int]) -> tuple[dict[str, list[int]], int, int]:
@@ -1492,9 +1525,6 @@ def main(argv: list[str] | None = None) -> None:
     try:
         github.use_owner_account()
         args.func(args)
-    except NotYet as refusal:
-        print(refusal, file=sys.stderr)
-        sys.exit(NOT_YET)
     except Refusal as refusal:
         sys.exit(str(refusal))
 

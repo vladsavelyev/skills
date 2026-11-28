@@ -74,10 +74,11 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 3. **Have both reviewers find, blind, side by side.** Every round runs two. `feature reviewer
    --branch <branch>` pins what they review: the PR's head and base as one `gh pr view` saw them,
    the base fetched. It refuses, changing nothing, unless the PR's worktree is at that head with no
-   changes to tracked files, and prints a T3 provider instance and a model family for each
-   reviewer, the worktree both read, the head, which step 7 records, and the range `<base
-   sha>...<head sha>` both review, the diff GitHub shows of the PR, stacked or not, whatever its
-   size:
+   changes to tracked files. When GitHub hasn't yet moved the PR's head to a push, it waits for it,
+   for up to five minutes, so run it with a ten-minute timeout. It prints a T3 provider instance
+   and a model family for each reviewer, the worktree both read, the head, which step 7 records,
+   and the range `<base sha>...<head sha>` both review, the diff GitHub shows of the PR, stacked or
+   not, whatever its size:
    - **the reviewer**, with the brief below: the one your arguments name ("review with Gemini"),
      else the default. A name replaces only this reviewer: the `/code-review` reviewer runs
      every round, so naming Claude makes both reviewers Claude;
@@ -113,13 +114,11 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    `textOffset: <the nextTextOffset returned>`, until no `nextTextOffset` comes back. A page holds
    20,000 characters at most, and a big PR's findings run past it. You run as a subagent, so
    ending your turn ends the round without a review. Never cancel a running reviewer to review
-   yourself instead. When `feature reviewer` exits 75, GitHub hasn't caught up with a push yet:
-   run it again, a few seconds later, until it pins the round or refuses otherwise, for up to five
-   minutes. The round fails, and you stop, when `feature reviewer` still exits 75 after those five
-   minutes or refuses the PR with any other exit code, no model of a family is listed, none of its
-   options is a reasoning effort that lists `high`, more than one of them could be its reasoning
-   effort, either reviewer comes back failed (an auth or gateway error, a crash, or
-   the `/code-review` reviewer's "review failed"), or either waits on a question or an approval:
+   yourself instead. The round fails, and you stop, when `feature reviewer` refuses the PR, no
+   model of a family is listed, none of its options is a reasoning effort that lists `high`, more
+   than one of them could be its reasoning effort, either reviewer comes back failed (an auth or
+   gateway error, a crash, or the `/code-review` reviewer's "review failed"), or either waits on a
+   question or an approval:
    nobody here answers it. Then stop the other if it's still running (`task_cancel` the task,
    `t3_thread_interrupt` the thread with `stop: true`), record no review, put the failing
    reviewer's error or question verbatim in the report, and don't substitute another reviewer or

@@ -12,7 +12,6 @@ import pytest
 
 from ship import __main__ as cli
 from ship import feature, github, hold, problems
-from ship.errors import NOT_YET
 from ship.shell import CommandFailed, run
 from ship.state import SCHEMA, StaleSchema, new_state, parse_block, record_review, render_block
 
@@ -843,7 +842,22 @@ def _push_pr_head(seed) -> str:
 
 
 @pytest.fixture
-def pr_repo(tmp_path, monkeypatch):
+def clock(monkeypatch):
+    """`feature reviewer`'s clock, moved only by its own sleeps, each of which runs `on_sleep` first."""
+    clock = SimpleNamespace(now=0.0, sleeps=[], on_sleep=lambda: None)
+
+    def sleep(seconds):
+        clock.on_sleep()
+        clock.sleeps.append(seconds)
+        clock.now += seconds
+
+    monkeypatch.setattr(cli, "monotonic", lambda: clock.now)
+    monkeypatch.setattr(cli, "sleep", sleep)
+    return clock
+
+
+@pytest.fixture
+def pr_repo(tmp_path, monkeypatch, clock):
     origin, seed, clone = tmp_path / "origin.git", tmp_path / "seed", tmp_path / "clone"
     run(["git", "init", "--quiet", "--bare", "-b", "main", str(origin)])
     run(["git", "init", "--quiet", "-b", "main", str(seed)])
@@ -882,7 +896,7 @@ def pr_repo(tmp_path, monkeypatch):
             "isCrossRepository": pr.fork,
         },
     )
-    return SimpleNamespace(seed=seed, clone=clone, shas=shas, pr=pr, state=state, loaded=loaded)
+    return SimpleNamespace(seed=seed, clone=clone, shas=shas, pr=pr, state=state, loaded=loaded, clock=clock)
 
 
 def _printed_range(out: str) -> str:
@@ -1008,13 +1022,6 @@ def test_reviewer_refuses_a_base_origin_lacks(pr_repo):
         cli.main(["reviewer", "--branch", "add-oauth"])
 
 
-def _not_yet(capsys, message: str) -> None:
-    capsys.readouterr()
-    with pytest.raises(SystemExit) as refused:
-        cli.main(["reviewer", "--branch", "add-oauth"])
-    assert (refused.value.code, capsys.readouterr()) == (NOT_YET, ("", f"{message}\n"))
-
-
 def test_reviewer_refuses_a_worktree_with_commits_its_pr_lacks(pr_repo):
     tip = _commit(pr_repo.clone, "unpushed")
     with pytest.raises(SystemExit) as refused:
@@ -1131,13 +1138,63 @@ def test_reviewer_refuses_a_branch_no_worktree_has_checked_out(pr_repo):
     )
 
 
-def test_reviewer_refuses_a_pr_github_has_not_moved_to_the_pushed_head_yet(pr_repo, capsys):
-    pushed = _push_past_the_pr(pr_repo)
-    _not_yet(
-        capsys,
+def _lagging(pr_repo, pushed: str) -> str:
+    return (
         f"origin's 'add-oauth' is at {pushed[:7]}, but GitHub still gives PR #9's head as "
-        f"{pr_repo.shas['add-oauth'][:7]}: it hasn't caught up with the push yet, so run this again.",
+        f"{pr_repo.shas['add-oauth'][:7]}"
     )
+
+
+def test_reviewer_waits_for_github_to_move_the_prs_head_to_the_pushed_one(pr_repo, capsys):
+    pushed = _push_past_the_pr(pr_repo)
+
+    def github_catches_up_on_the_third_ask():
+        if len(pr_repo.clock.sleeps) == 2:
+            pr_repo.pr.head = pushed
+
+    pr_repo.clock.on_sleep = github_catches_up_on_the_third_ask
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    out, err = capsys.readouterr()
+    assert f"PR #9's head: {pushed}, the round's to record\n" in out
+    assert err == f"{_lagging(pr_repo, pushed)}: asking again every 5s for up to 5 minutes…\n"
+    assert pr_repo.clock.sleeps == [5, 5, 5]
+
+
+def test_reviewer_refuses_a_pr_github_has_not_moved_to_the_pushed_head_in_five_minutes(pr_repo):
+    pushed = _push_past_the_pr(pr_repo)
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["reviewer", "--branch", "add-oauth"])
+    assert str(refused.value) == (
+        f"{_lagging(pr_repo, pushed)} after 5 minutes of waiting for it to catch up with the push."
+    )
+    assert pr_repo.clock.sleeps == [5] * 60
+
+
+def test_reviewer_stops_waiting_for_a_pr_merged_meanwhile(pr_repo):
+    _push_past_the_pr(pr_repo)
+    pr_repo.clock.on_sleep = lambda: setattr(pr_repo.pr, "state", "MERGED")
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["reviewer", "--branch", "add-oauth"])
+    assert str(refused.value) == "PR #9 is merged, so GitHub no longer moves its head: no round reviews it."
+    assert pr_repo.clock.sleeps == [5]
+
+
+def test_reviewer_stops_waiting_once_origins_branch_moves_past_the_worktree(pr_repo):
+    pushed = _push_past_the_pr(pr_repo)
+
+    def someone_pushes_again():
+        _git(pr_repo.seed, "checkout", "--quiet", "add-oauth")
+        _commit(pr_repo.seed, "pushed-again")
+        _git(pr_repo.seed, "push", "--quiet", "origin", "add-oauth")
+
+    pr_repo.clock.on_sleep = someone_pushes_again
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["reviewer", "--branch", "add-oauth"])
+    assert str(refused.value) == (
+        f"{pr_repo.clone} is at {pushed[:7]}, but PR #9's head is {pr_repo.shas['add-oauth'][:7]}: "
+        "push or pull it, so the reviewers read the commit `feature gate` judges."
+    )
+    assert pr_repo.clock.sleeps == [5]
 
 
 def _push_past_the_pr(pr_repo) -> str:

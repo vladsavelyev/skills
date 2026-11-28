@@ -743,9 +743,11 @@ worktree at that head, since the gate judges the local branch's tip: a head GitH
 past a push, or a commit not pushed, would spend the round on a head the gate already calls stale.
 That check reads only the worktree and `git ls-remote`, so its refusals leave the clone as it was.
 GitHub lagging a push clears by itself within seconds, and ship's fix round pushes just before the
-next review, so that refusal (origin's branch at the worktree's tip, GitHub still giving the old
-head) exits 75, which the review skill reruns for up to five minutes, and only the others fail the
-round. Then it fetches the base's tip and the PR's branch into their remote refs, a shallow clone
+next review, so while origin's branch is at the worktree's tip and GitHub still gives the old head,
+`feature reviewer` asks `gh pr view` again every five seconds, for up to five minutes, before it
+refuses; a refusal on any other ground comes at once. The wait is the command's: a review round
+runs as a subagent, which has no clock to time a rerun loop by, and each would time it its own way
+(#330). Then it fetches the base's tip and the PR's branch into their remote refs, a shallow clone
 deepened to their whole history, and requires a merge base. The refspecs are explicit: a
 single-branch clone's configured one wouldn't cover them, and names a branch origin may have
 deleted since, which fails a plain `git fetch --unshallow origin`. Both reviewers review the
