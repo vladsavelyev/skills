@@ -69,9 +69,16 @@ def commits_since(since: str, head: str, cwd: str | None = None) -> list[tuple[s
 
 
 def uncommitted_changes(cwd: str | None = None) -> str:
-    """`git status --porcelain` of a checkout: its staged, unstaged and untracked changes, one
-    per line, or nothing when it is clean."""
-    return run(["git", "status", "--porcelain"], cwd=cwd)
+    """A checkout's staged, unstaged and untracked changes, one per line as `git status --short`
+    lists them, or nothing when it is clean. Every untracked file and submodule change is asked for
+    explicitly, whatever `status.showUntrackedFiles` or `diff.ignoreSubmodules` the repo sets, and
+    the output kept raw: its first column is the staged state, blank for an unstaged edit."""
+    out = run(
+        ["git", "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"],
+        cwd=cwd,
+        strip=False,
+    )
+    return out.rstrip("\n")
 
 
 def is_ancestor(commit: str, of: str, cwd: str | None = None) -> bool:

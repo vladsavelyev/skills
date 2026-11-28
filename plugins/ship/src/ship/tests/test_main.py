@@ -918,19 +918,26 @@ def test_the_range_starts_at_the_bases_tip_on_origin_not_a_stale_remote_ref(pr_w
     )
 
 
+def _hide_untracked(clone):
+    _git(clone, "config", "status.showUntrackedFiles", "no")
+    (clone / "stray.txt").write_text("stray")
+
+
 @pytest.mark.parametrize(
     ("change", "listed"),
     [
-        (lambda clone: (clone / "main.txt").write_text("edited"), "M main.txt"),
+        (lambda clone: (clone / "main.txt").write_text("edited"), " M main.txt"),
         (lambda clone: (clone / "stray.txt").write_text("stray"), "?? stray.txt"),
+        (_hide_untracked, "?? stray.txt"),
     ],
-    ids=["edited", "untracked"],
+    ids=["edited", "untracked", "untracked-hidden-by-config"],
 )
 def test_reviewer_refuses_a_worktree_with_uncommitted_changes(pr_worktree, change, listed):
     # /code-review adds its checkout's uncommitted changes to whatever target it reviews.
     change(pr_worktree.clone)
     with pytest.raises(
-        SystemExit, match=f"uncommitted changes, which /code-review would review as part of PR #9:\n{re.escape(listed)}"
+        SystemExit,
+        match=f"uncommitted changes, which /code-review would review as part of PR #9:\n{re.escape(listed)}\n",
     ):
         cli.main(["reviewer", "--branch", "add-oauth"])
 
