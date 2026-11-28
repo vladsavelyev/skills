@@ -54,8 +54,6 @@ def code_review_command(target: str) -> str:
     return f"/code-review {CODE_REVIEW_LEVEL} {target} --max-findings all"
 
 
-# Each reviewer runs in a fresh checkout of its own, which `checkout_step` moves to the round's
-# pinned head: nothing done in the PR's own worktree during the round reaches what it reviews.
 ISOLATION = "worktree"
 
 

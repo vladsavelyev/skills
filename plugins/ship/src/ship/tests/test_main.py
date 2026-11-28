@@ -1069,7 +1069,6 @@ def _issue_linked_worktree(clone, checkout) -> None:
 
 @pytest.fixture
 def pinned(pr_repo):
-    """The round's `feature reviewer` has fetched the PR's head into the repo every checkout shares."""
     _git(pr_repo.clone, "fetch", "--quiet", "origin", "refs/pull/9/head")
     return pr_repo
 
@@ -1211,7 +1210,6 @@ def test_review_checkout_refuses_a_hidden_edit_before_it_moves(pinned, tmp_path,
 
 @pytest.fixture
 def reviewed(pinned, tmp_path, monkeypatch):
-    """A reviewer's checkout once its review is done, and the round back in the PR's checkout."""
     checkout = tmp_path / "reviewer-checkout"
     _t3_checkout(pinned.clone, checkout)
     monkeypatch.chdir(checkout)
