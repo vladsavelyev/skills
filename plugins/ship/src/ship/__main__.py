@@ -300,8 +300,10 @@ def _pin_round(branch: str) -> PinnedRound:
     fetch_pr_head(pr)
     if not has_object(head):
         raise NotYet(f"origin's refs/pull/{pr}/head doesn't hold PR #{pr}'s head {head[:7]}: run this again.")
+    # Fetched even when the tip is the head: the reviewers' checkouts start at the head, and `review_checkout` takes
+    # one only when a ref of origin's has its tip, which a single-branch clone otherwise never fetches.
+    pushed = remote_ref(branch)
     if (tip := full_sha(f"refs/heads/{branch}")) != head:
-        pushed = remote_ref(branch)
         if pushed is not None and full_sha(pushed) == tip:
             raise NotYet(
                 f"origin's '{branch}' is at {tip[:7]}, but GitHub still gives PR #{pr}'s head as {head[:7]}: "

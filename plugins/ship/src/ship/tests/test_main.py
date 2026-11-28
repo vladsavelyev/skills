@@ -1111,6 +1111,24 @@ def test_review_checkout_marks_a_fresh_checkout_as_the_rounds_and_detaches_it_at
     }
 
 
+def test_review_checkout_takes_a_checkout_t3_made_at_the_prs_head_in_a_single_branch_clone(
+    pr_repo, tmp_path, monkeypatch, capsys
+):
+    clone, head = pr_repo.clone, pr_repo.shas["add-oauth"]
+    _git(clone, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+    for branch in ("add-oauth", "stack-parent"):
+        _git(clone, "update-ref", "-d", f"refs/remotes/origin/{branch}")
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    checkout = tmp_path / "reviewer-checkout"
+    _git(clone, "worktree", "add", "--quiet", "-b", "t3/review", str(checkout), "add-oauth")
+    monkeypatch.chdir(checkout)
+    capsys.readouterr()
+    _review_checkout(head)
+    assert capsys.readouterr().out == (
+        f"{checkout} is at {head}, detached, holding nothing its commit doesn't, and marked as round {ROUND}'s.\n"
+    )
+
+
 def _break_smudging_add_oauth(clone) -> None:
     """A required smudge filter that fails, as an LFS filter that isn't installed does: `git checkout` of a commit
     with add-oauth.txt exits 128 and leaves HEAD where it was."""
