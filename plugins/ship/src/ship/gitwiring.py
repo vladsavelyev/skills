@@ -5,6 +5,7 @@ All per-branch wiring lives in git config so a fresh session reconstructs it exa
   branch.<branch>.feature-issue     -> feature issue number (owned by us)
 """
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from .shell import run, try_run
@@ -79,6 +80,18 @@ def uncommitted_changes(cwd: str | None = None) -> str:
         strip=False,
     )
     return out.rstrip("\n")
+
+
+@dataclass(frozen=True)
+class CommitRange:
+    """The three-dot range `<base>...<head>`: what `head` changed since its merge base with
+    `base`, the diff GitHub shows of a PR."""
+
+    base: str
+    head: str
+
+    def __str__(self) -> str:
+        return f"{self.base}...{self.head}"
 
 
 def merge_base(a: str, b: str, cwd: str | None = None) -> str | None:

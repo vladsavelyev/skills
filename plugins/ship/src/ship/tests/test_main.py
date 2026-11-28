@@ -841,9 +841,6 @@ def _commit(repo, name: str) -> str:
 
 @pytest.fixture
 def pr_worktree(tmp_path, monkeypatch):
-    """PR #9's worktree: a clone of `origin` with `add-oauth` checked out at the PR's head. `origin`
-    has `main`, `stack-parent` on it, and `add-oauth` on that; `seed` is where they were pushed from.
-    GitHub is stubbed: PR #9 is `add-oauth`, based on `main`, with a diff GitHub serves."""
     origin, seed, clone = tmp_path / "origin.git", tmp_path / "seed", tmp_path / "clone"
     run(["git", "init", "--quiet", "--bare", "-b", "main", str(origin)])
     run(["git", "init", "--quiet", "-b", "main", str(seed)])

@@ -12,6 +12,7 @@ its values, never by a provider's name for it.
 from dataclasses import dataclass
 
 from .errors import Refusal
+from .gitwiring import CommitRange
 
 
 @dataclass(frozen=True)
@@ -53,9 +54,9 @@ def code_review_command(target: str) -> str:
     return f"/code-review {CODE_REVIEW_LEVEL} {target} --max-findings all"
 
 
-def code_review_target(*, pr_url: str, diff_served: bool, diff_range: str) -> str:
+def code_review_target(*, pr_url: str, diff_served: bool, diff_range: CommitRange) -> str:
     """What the `/code-review` reviewer reviews: the PR by URL, so it reads GitHub's diff of the
     PR and stops when it can't, rather than fall back to the checkout's own diff against the
-    default branch. A PR whose diff GitHub won't serve gets `diff_range`, `<base sha>...<head
-    sha>`, the same three-dot diff GitHub shows, read from the repo's own commits."""
-    return pr_url if diff_served else diff_range
+    default branch. A PR whose diff GitHub won't serve gets `diff_range`, the same diff read from
+    the repo's own commits."""
+    return pr_url if diff_served else str(diff_range)
