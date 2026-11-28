@@ -427,6 +427,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
         summary=args.summary,
     )
     run_num = entry["run"]
+    entry["models"] = {"reviewer": args.reviewer_model, "code_review": args.code_review_model}
     entry["found"] = found
     entry["regressed"] = regressed
     entry["repeats"] = problems.repeat_links(found, earlier=earlier, body=github.get_issue_body)
@@ -1286,6 +1287,14 @@ def _record_sync(change: feature.Draft, after: str) -> None:
 # ── arg parsing ───────────────────────────────────────────────────────────────
 
 
+def _model_name(value: str) -> str:
+    """A reviewer's model as the round's line names it: one line, not blank, so it stays in the block."""
+    name = value.strip()
+    if len(name.splitlines()) != 1:
+        raise argparse.ArgumentTypeError(f"a model name is one non-blank line, not {value!r}")
+    return name
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="feature", description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -1370,6 +1379,18 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--blast-radius", required=True, help="A few words: who or what a bug in the PR would reach")
     r.add_argument("--complexity", required=True, choices=assess.LEVELS, help="The reviewer's grade of its complexity")
     r.add_argument("--why", required=True, help="One or two sentences: what drives that risk and complexity")
+    r.add_argument(
+        "--reviewer-model",
+        required=True,
+        type=_model_name,
+        help="The model the reviewer ran, as T3 lists it (its label, else its id); the round's line names it",
+    )
+    r.add_argument(
+        "--code-review-model",
+        required=True,
+        type=_model_name,
+        help="The model the /code-review reviewer ran, as T3 lists it (its label, else its id); the round's line names it",
+    )
     r.add_argument("--branch")
     r.set_defaults(func=cmd_review_record)
 

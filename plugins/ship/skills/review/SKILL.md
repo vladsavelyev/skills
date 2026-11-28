@@ -35,7 +35,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 | Link the PR | `feature pr <number>` |
 | Rewrite the PR description | `feature describe [--title "<t>"] [--attach <file>]… --body-file - <<'EOF' … EOF` |
 | Pin the round: both reviewers, the worktree they read, the head to record, the range they review | `feature reviewer --branch <branch>` |
-| Record a review | `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>"` |
+| Record a review | `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer-model "<model>" --code-review-model "<model>"` |
 | Problems | `feature problem list [--open]`, `add [--repeats <fixed #>]`, `block <#> --reason "…"` |
 | Merge check | `feature gate`: exit 0 OPEN, 10 REVIEW_AGAIN, 20 NEEDS_DECISION, 30 MERGED, 40 REDESIGN; 1/2 mean the command failed |
 | Old repo/issue after a CLI upgrade | `feature migrate` |
@@ -292,7 +292,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    the findings show the change was harder to get right than the reviewer graded. Raise risk only
    when a finding shows a bug costs more than it graded: it reaches further (widen the blast
    radius) or is harder to undo (the door turns one-way). Many findings in a low-risk change still
-   mean low risk. The CLI writes the grade into the PR body for the human.
+   mean low risk. The CLI writes the grade into the PR body for the human. Pass the model each
+   reviewer ran as `--reviewer-model` and `--code-review-model`, as `orchestrator_capabilities`
+   listed it in step 3: its `label`, else its `id`. The round's line in the PR body names both.
 
 ## Rules
 

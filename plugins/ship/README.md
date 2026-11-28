@@ -120,7 +120,8 @@ feature problem add --title "…" --sev high    # file each genuinely-new proble
 feature review record --sha <head> --found 46 47 48 49 50 \
     --summary "Token refresh race + unchecked PKCE verifier; 3 nits filed as low" \
     --risk high --door one-way --blast-radius "every signed-in user" \
-    --complexity med --why "Token handling; refresh has ordering"
+    --complexity med --why "Token handling; refresh has ordering" \
+    --reviewer-model "<model>" --code-review-model "<model>"
 feature problem list --open                    # every one holds the merge, low included
 # ... fix each, or close the ones that aren't relevant:
 feature problem resolve 46 --commit abc1234
@@ -129,7 +130,8 @@ feature problem wontfix 48 --reason "verifier is validated upstream in middlewar
 feature review record --sha <head> --found 51 \
     --summary "Re-reviewed oauth.py; #46 fixed; one naming nit filed" \
     --risk high --door one-way --blast-radius "every signed-in user" \
-    --complexity med --why "Token handling; refresh has ordering"
+    --complexity med --why "Token handling; refresh has ordering" \
+    --reviewer-model "<model>" --code-review-model "<model>"
 feature gate                                   # exit 0 = safe to merge, 20 = ask a human
 ```
 
@@ -145,7 +147,7 @@ feature gate                                   # exit 0 = safe to merge, 20 = as
 | `feature reviewer [--branch <b>]` | Pin a round of the branch's PR: its head and base branch from one `gh pr view`, the PR's worktree required at that head, the one `feature gate` judges, then the base's tip and the PR's branch fetched (a shallow clone deepened to their whole history, since its cut history hides the true merge base), and a merge base required. Refuses, changing nothing, a closed PR, a fork's PR, a PR whose head is another branch than the feature's, and a PR's worktree that has a change to a tracked file or isn't at that head; when GitHub hasn't moved the PR to the pushed head yet, asks again every five seconds for up to five minutes first. Prints the T3 provider and model family of both reviewers (the default, when the user names none, and the `/code-review` reviewer, with its command), the worktree both read, the head the round records (`feature review record --sha`), the base, and the range `<base sha>...<head sha>` both review: GitHub's three-dot diff of the PR, stacked or not, whatever its size. |
 | `feature prompt <text>` | Record the latest prompt. |
 | `feature pr <number>` | Link a PR to the feature. |
-| `feature review record --sha <s> --found [<problem#> ...] [--regressions <problem#> ...] --summary <t> --risk <r> --door <one-way\|two-way> --blast-radius <t> --complexity <c> --why <t>` | Record a review run with the reviewer's grade (moves the gate, writes the grade and one line per round into the PR body, each shown once the problems it found are closed) and print the resulting verdict. |
+| `feature review record --sha <s> --found [<problem#> ...] [--regressions <problem#> ...] --summary <t> --risk <r> --door <one-way\|two-way> --blast-radius <t> --complexity <c> --why <t> --reviewer-model <m> --code-review-model <m>` | Record a review run with the reviewer's grade and the model each reviewer ran, as T3 lists it (moves the gate, writes the grade and one line per round into the PR body, naming both models, each shown once the problems it found are closed) and print the resulting verdict. |
 | `feature problem add --title <t> --sev <high\|med\|low> [--repeats <number>]` | Add a problem sub-issue (it blocks the gate until closed, at any severity). `--repeats` names a fixed problem a root-cause fix of which would have prevented this one: a round that finds it recommends a redesign. |
 | `feature problem resolve <number> [--commit <sha> …]` | Close a problem sub-issue as fixed, recording its fix commits: one that fixed only low problems needs no review. Closing a round's last open problem shows its line in the PR body. |
 | `feature problem wontfix <number> --reason <why>` | Not relevant (false positive, by design, out of scope): label it `wontfix` (creating the label if the repo lacks it) and close it as not planned, with the reason. Like `resolve`, it can show a round's line in the PR body. |

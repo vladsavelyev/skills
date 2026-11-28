@@ -91,8 +91,18 @@ def _found(entry: dict) -> str:
     return ", ".join(parts) + regressions
 
 
-def _round_line(entry: dict) -> str:
+def _round_title(entry: dict) -> str:
     title = f"**Review round {entry['run']}**"
+    if "models" not in entry:
+        # Rounds recorded before `--reviewer-model` existed name no models. Kept ON PURPOSE: those
+        # rounds are already written into feature issues of PRs in flight.
+        return title
+    models = entry["models"]
+    return f"{title} ({models['reviewer']}, {models['code_review']} /code-review)"
+
+
+def _round_line(entry: dict) -> str:
+    title = _round_title(entry)
     if entry.get("placeholder"):
         return f"{title}. Not recorded."
     return f"{title}. Findings: {_found(entry)}."
