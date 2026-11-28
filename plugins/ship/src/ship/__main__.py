@@ -299,9 +299,10 @@ def _review_run(branch: str) -> ReviewRun:
     base_ref = remote_ref(base, cwd=worktree)
     if base_ref is None:
         raise Refusal(f"origin has no branch '{base}', PR #{pr}'s base.")
-    files, _ = github.pr_diff_stats(pr)
     diff_range = f"{full_sha(base_ref, cwd=worktree)}...{head}"
-    target = reviewer.code_review_target(pr_url=github.pr_url(pr), files=files, diff_range=diff_range)
+    target = reviewer.code_review_target(
+        pr_url=github.pr_url(pr), diff_served=github.pr_diff_served(pr), diff_range=diff_range
+    )
     return ReviewRun(pr=pr, worktree=worktree, diff_range=diff_range, target=target)
 
 

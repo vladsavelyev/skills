@@ -10,7 +10,7 @@ import re
 
 from . import prbody
 from .errors import Refusal
-from .shell import run
+from .shell import CommandFailed, run
 
 LABELS = [
     ("feature", "0e8a16", "Feature tracking issue"),
@@ -333,6 +333,22 @@ def pr_base_branch(number: int) -> str:
 def pr_url(number: int) -> str:
     owner, name = _owner_repo()
     return f"https://github.com/{owner}/{name}/pull/{number}"
+
+
+# How GitHub's diff endpoint refuses a PR's diff it won't serve: HTTP 406 over 300 files or over
+# 20,000 lines of diff, context lines included, so no count of the PR's own predicts it exactly.
+DIFF_TOO_LARGE = "HTTP 406: Sorry, the diff exceeded the maximum number of"
+
+
+def pr_diff_served(number: int) -> bool:
+    """Whether GitHub serves the PR's diff (`gh pr diff`), asked of GitHub itself."""
+    try:
+        run(["gh", "pr", "diff", str(number)])
+    except CommandFailed as e:
+        if DIFF_TOO_LARGE in e.stderr:
+            return False
+        raise
+    return True
 
 
 def pr_diff_stats(number: int) -> tuple[int, int]:

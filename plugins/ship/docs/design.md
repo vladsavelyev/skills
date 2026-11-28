@@ -633,7 +633,7 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
          (the reviewer gets the recorded request as intent, never tracked state)
       t3_thread_launch(<the /code-review reviewer>, <options>, in <worktree>,
                        "/code-review high <PR URL> --max-findings all, read only, findings as text")
-      (over 300 files: <base sha>...<head sha> in place of <PR URL>)
+      (a diff GitHub won't serve: <base sha>...<head sha> in place of <PR URL>)
       ─▶ raw defects from /code-review's own finders
    4. NOW load tracked state, merge the two reviewers' findings (the same defect from both is one),
       and for each finding decide (real code + problems):
@@ -707,11 +707,13 @@ Code's `/code-review` (`reviewer.CODE_REVIEW`), in its own Claude thread beside 
 merges what both found before it verifies and files anything. The two differ in more than the
 model. The reviewer works from ship's brief, which asks for spec gaps, design smells, comments and
 the grade. `/code-review` runs its own finders and is maintained with Claude Code, so ship doesn't
-hand-roll a second review prompt (motivation.md #2). It gets the PR by URL, because by number a diff it can't read (a PR over 300 files)
+hand-roll a second review prompt (motivation.md #2). It gets the PR by URL, because by number a diff it can't read (one GitHub won't serve)
 falls back to the checkout's own diff against the default branch, the wrong scope for a stacked
 PR; by URL it stops, and the round fails rather than review the wrong diff. GitHub refuses that
-diff for every PR over 300 files (HTTP 406), which left such a PR with no review round at all
-(#272, which vendored a 415-file skill). Such a PR gets the range of its commits instead,
+diff (HTTP 406) for every PR over 300 files or 20,000 lines of diff, which left such a PR with no
+review round at all (#272, which vendored a 415-file skill). The line count includes the diff's
+context, so no count of the PR's own predicts the refusal: `feature reviewer` asks GitHub for the
+diff (`gh pr diff`) and takes its 406 as the answer. Such a PR gets the range of its commits instead,
 `<base sha>...<head sha>`: the base branch's tip, fetched from origin into its remote ref, and the
 PR's head. That is the three-dot diff GitHub shows, stacked or not, and on #272 it lists the same
 415 files as GitHub's files listing. Its SHAs are the same in every checkout of the repo, so the

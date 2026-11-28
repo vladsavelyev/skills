@@ -117,8 +117,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 
    The reviewer's brief:
    ```
-   Review PR #<n> in <owner/repo>: `gh pr view <n>` and `gh pr diff <n>` (over 300 files that
-   fails; then use `<the git diff feature reviewer printed>` instead). The PR's branch is
+   Review PR #<n> in <owner/repo>: `gh pr view <n>` and `gh pr diff <n>` (GitHub won't serve
+   the diff of a PR over 300 files or 20,000 lines; then use `<the git diff feature reviewer printed>` instead). The PR's branch is
    checked out at <worktree abs path>; read code only there, never another checkout. Read-only:
    no edits, commits, pushes or GitHub comments.
 
@@ -210,8 +210,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    ```
    The `/code-review` reviewer's task, with the command `feature reviewer` printed. Its target is
    the PR's URL, so `/code-review` reads GitHub's diff of the PR and stops when it can't, rather
-   than review the checkout's own diff against the default branch; a PR over the 300 files whose
-   diff GitHub serves gets the range of its commits instead, the same diff.
+   than review the checkout's own diff against the default branch; a PR whose diff GitHub won't
+   serve gets the range of its commits instead, the same diff.
    ```
    Run `<that command>` exactly as written, with no other target: it reviews PR #<n> in
    <owner/repo>, and this checkout is the PR's branch at its head. Read-only: no edits,

@@ -843,7 +843,7 @@ def _commit(repo, name: str) -> str:
 def pr_worktree(tmp_path, monkeypatch):
     """PR #9's worktree: a clone of `origin` with `add-oauth` checked out at the PR's head. `origin`
     has `main`, `stack-parent` on it, and `add-oauth` on that; `seed` is where they were pushed from.
-    GitHub is stubbed: PR #9 is `add-oauth`, based on `main`, with 12 files."""
+    GitHub is stubbed: PR #9 is `add-oauth`, based on `main`, with a diff GitHub serves."""
     origin, seed, clone = tmp_path / "origin.git", tmp_path / "seed", tmp_path / "clone"
     run(["git", "init", "--quiet", "--bare", "-b", "main", str(origin)])
     run(["git", "init", "--quiet", "-b", "main", str(seed)])
@@ -859,7 +859,7 @@ def pr_worktree(tmp_path, monkeypatch):
 
     state = new_state(branch="add-oauth", base="main", updated="2026-08-21T00:00:00Z")
     state["pr"] = 9
-    pr = SimpleNamespace(head=shas["add-oauth"], base="main", files=12)
+    pr = SimpleNamespace(head=shas["add-oauth"], base="main", diff_served=True)
     loaded: list[str] = []
 
     def load_state(branch, raw=False):
@@ -870,7 +870,7 @@ def pr_worktree(tmp_path, monkeypatch):
     monkeypatch.setattr(github, "use_owner_account", lambda: None)
     monkeypatch.setattr(github, "pr_head_sha", lambda number: pr.head)
     monkeypatch.setattr(github, "pr_base_branch", lambda number: pr.base)
-    monkeypatch.setattr(github, "pr_diff_stats", lambda number: (pr.files, 10 * pr.files))
+    monkeypatch.setattr(github, "pr_diff_served", lambda number: pr.diff_served)
     monkeypatch.setattr(github, "pr_url", lambda number: URL)
     return SimpleNamespace(seed=seed, clone=clone, shas=shas, pr=pr, loaded=loaded)
 
@@ -892,10 +892,10 @@ def test_reviewer_takes_the_current_branchs_pr(pr_worktree, capsys):
 
 
 @pytest.mark.parametrize("base", ["main", "stack-parent"])
-def test_a_pr_over_the_limit_is_reviewed_as_its_commit_range(pr_worktree, capsys, base):
-    # GitHub refuses the diff of a PR over 300 files, so by URL /code-review couldn't read it.
+def test_a_pr_whose_diff_github_wont_serve_is_reviewed_as_its_commit_range(pr_worktree, capsys, base):
+    # By URL /code-review couldn't read the diff GitHub refuses.
     # `<base tip>...<head>` is the diff GitHub shows, stacked or not, from any checkout of the repo.
-    pr_worktree.pr.files, pr_worktree.pr.base = 301, base
+    pr_worktree.pr.diff_served, pr_worktree.pr.base = False, base
     cli.main(["reviewer", "--branch", "add-oauth"])
     command = f"/code-review high {pr_worktree.shas[base]}...{pr_worktree.shas['add-oauth']} --max-findings all"
     assert f"runs `{command}` in {pr_worktree.clone}\n" in capsys.readouterr().out
@@ -910,7 +910,7 @@ def test_the_range_starts_at_the_bases_tip_on_origin_not_a_stale_remote_ref(pr_w
     _git(pr_worktree.seed, "push", "--quiet", "origin", "main")
     _git(pr_worktree.clone, "fetch", "--quiet", "origin")
     assert _git(pr_worktree.clone, "rev-parse", "origin/main") == pr_worktree.shas["main"]
-    pr_worktree.pr.files = 301
+    pr_worktree.pr.diff_served = False
     cli.main(["reviewer", "--branch", "add-oauth"])
     assert (
         f"runs `/code-review high {tip}...{pr_worktree.shas['add-oauth']} --max-findings all`"

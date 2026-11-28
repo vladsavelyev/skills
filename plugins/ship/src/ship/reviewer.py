@@ -27,8 +27,6 @@ CODE_REVIEW = Reviewer(provider="claudeAgent", family="opus")
 EFFORT = "high"
 # `/code-review`'s own level, on a scale of its own (low…max) that sets how many finders it runs.
 CODE_REVIEW_LEVEL = "high"
-# GitHub's diff endpoint refuses (HTTP 406) any PR that changes more files than this.
-DIFF_FILE_LIMIT = 300
 # The values that mark a model's option as its reasoning effort. Every Codex and Claude model T3
 # listed on 2026-11-27 has an effort option with all of them, and none had another option with the
 # whole scale: a `low`/`medium`/`high` option alone could be something else.
@@ -55,10 +53,9 @@ def code_review_command(target: str) -> str:
     return f"/code-review {CODE_REVIEW_LEVEL} {target} --max-findings all"
 
 
-def code_review_target(*, pr_url: str, files: int, diff_range: str) -> str:
+def code_review_target(*, pr_url: str, diff_served: bool, diff_range: str) -> str:
     """What the `/code-review` reviewer reviews: the PR by URL, so it reads GitHub's diff of the
     PR and stops when it can't, rather than fall back to the checkout's own diff against the
-    default branch. GitHub refuses that diff for a PR over `DIFF_FILE_LIMIT` files; such a PR gets
-    `diff_range`, `<base sha>...<head sha>`, the same three-dot diff GitHub shows, read from the
-    repo's own commits."""
-    return pr_url if files <= DIFF_FILE_LIMIT else diff_range
+    default branch. A PR whose diff GitHub won't serve gets `diff_range`, `<base sha>...<head
+    sha>`, the same three-dot diff GitHub shows, read from the repo's own commits."""
+    return pr_url if diff_served else diff_range
