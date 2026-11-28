@@ -328,8 +328,13 @@ def cmd_review_checkout(args: argparse.Namespace) -> None:
         raise Refusal(f"{checkout} is the repo's main checkout. {_OWN_CHECKOUT}")
     if (branch := checked_out_branch()) is not None and (why := _kept(branch)) is not None:
         raise Refusal(f"{checkout} has '{branch}' checked out, and {why}. {_OWN_CHECKOUT}")
-    if listed := changes(untracked=False):
+    if listed := changes():
         raise Refusal(f"{checkout} has changes to tracked files, which the review would read too:\n{listed}")
+    if hidden := tidy.hidden(checkout):
+        raise Refusal(
+            f"{checkout} has files `git status` doesn't compare with their commit (assume-unchanged or skip-worktree), "
+            "which the review would read as they are on disk:\n" + "\n".join(hidden)
+        )
     run(["git", "checkout", "--quiet", "--detach", args.head])
     print(f"{checkout} is at {args.head}, detached, with no changes to tracked files.")
 
@@ -347,8 +352,9 @@ def cmd_review_cleanup(args: argparse.Namespace) -> None:
             raise Refusal(f"'{args.branch}' is checked out in {holder}, so it stays.")
         if (why := _kept(args.branch)) is not None:
             raise Refusal(f"'{args.branch}' stays: {why}.")
-    if listed := changes(untracked=True, cwd=checkout):
-        raise Refusal(f"{checkout} has changes or untracked files, so it stays:\n{listed}")
+    found = tidy.check(checkout, main_checkout_root(), full_sha("HEAD", cwd=checkout), accepted=set())
+    if not found.clear:
+        raise Refusal(f"Keeping {checkout}, which holds what the round's head doesn't:\n{found}")
     run(["git", "worktree", "remove", checkout])
     removed = [checkout]
     if args.branch is not None:
@@ -1347,8 +1353,8 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser(
         "review-checkout",
         help="Detach this checkout, a reviewer's own, at the round's head; refuses first, before moving "
-        "anything, the main checkout, a branch with an upstream or that ship tracks, and changes to "
-        "tracked files",
+        "anything, the main checkout, a branch with an upstream or that ship tracks, changes to "
+        "tracked files, and files hidden from `git status`",
     )
     c.add_argument("--head", required=True, help="The PR head's full sha, as `feature reviewer` printed it")
     c.set_defaults(func=cmd_review_checkout)
@@ -1356,7 +1362,7 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser(
         "review-cleanup",
         help="Remove a reviewer's checkout once its review is done, with the throwaway branch T3 made it "
-        "on; refuses one that isn't detached, has changes or untracked files, or is kept",
+        "on; refuses one that isn't detached, holds anything `feature tidy` would keep it for, or is kept",
     )
     c.add_argument("--worktree", required=True, help="The checkout's path, as `t3_thread_read` gives it")
     c.add_argument("--branch", help="The branch T3 made the checkout on, as `t3_thread_read` gives it")

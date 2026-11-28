@@ -95,7 +95,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    model: <model>, options: <its printed options>}`. Keep both task ids. Each child gets a fresh
    checkout of its own, and its first step, `feature review-checkout`, detaches it at the pinned
    head; it refuses first a checkout someone keeps (the PR's own worktree among them) or one with
-   changes to tracked files. So a commit or an edit in the PR's worktree mid-round reaches neither
+   changes to tracked files or a file hidden from `git status`. So a commit or an edit in the PR's worktree mid-round reaches neither
    review. In both tasks, write that step with `feature` as its absolute path (`command -v
    feature`): a child of another provider may not have it on its PATH.
    Both tasks carry nothing about tracked problems or earlier rounds: the reviewers must find
@@ -115,7 +115,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    T3 keeps a child's checkout when the child finishes. Once both reviewers have finished or been
    cancelled, remove the two this round made, and only those: `t3_thread_read` each child thread
    for its `worktreePath` and `branch`, then `feature review-cleanup --worktree <worktreePath>
-   [--branch <branch>]`. It refuses a checkout with changes or untracked files, or one someone
+   [--branch <branch>]`. It refuses a checkout that holds anything removing it would lose, or one someone
    keeps; then leave it, and name it in the report.
 
    The reviewer's brief:

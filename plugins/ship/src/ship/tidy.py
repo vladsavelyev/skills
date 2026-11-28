@@ -232,6 +232,15 @@ def scan(checkout: str) -> tuple[list[str], list[str], list[str]]:
     return stuck, nested, worktrees
 
 
+def hidden(checkout: str) -> list[str]:
+    """Tracked files `git status` doesn't compare with their commit: marked assume-unchanged or skip-worktree."""
+    return [
+        line[2:]
+        for line in run(["git", "-C", checkout, "ls-files", "-v"]).splitlines()
+        if line[:1].islower() or line[:1] == "S"
+    ]
+
+
 def check(checkout: str, main: str, head: str, accepted: set[str]) -> Check:
     """What `checkout` holds that removing it would lose, or that would stop the removal halfway."""
     found = Check()
@@ -243,11 +252,7 @@ def check(checkout: str, main: str, head: str, accepted: set[str]) -> Check:
         found.head_mismatch = (
             f"HEAD is {local[:9]}, not the PR's head {head[:9]}: commits the PR doesn't have would be lost"
         )
-    found.hidden = [
-        line[2:]
-        for line in run(["git", "-C", checkout, "ls-files", "-v"]).splitlines()
-        if line[:1].islower() or line[:1] == "S"
-    ]
+    found.hidden = hidden(checkout)
     found.unexpected = unexpected_ignored(checkout, main, accepted)
     found.undeletable, nested, worktrees = scan(checkout)
     # The feature's repository names its worktrees under this one even where the scan can't read them.

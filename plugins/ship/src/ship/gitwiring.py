@@ -80,12 +80,10 @@ def upstream(branch: str, cwd: str | None = None) -> str | None:
     return out or None
 
 
-def changes(*, untracked: bool, cwd: str | None = None) -> str:
-    """A checkout's changes to tracked files, and with `untracked` its untracked files too, as `git
-    status --porcelain` lists them (its first column, the staged state, is blank for an unstaged
-    edit), or nothing when there are none."""
-    listed = "all" if untracked else "no"
-    out = run(["git", "status", "--porcelain", f"--untracked-files={listed}"], cwd=cwd, strip=False)
+def changes(cwd: str | None = None) -> str:
+    """A checkout's changes to tracked files as `git status --porcelain` lists them (its first column,
+    the staged state, is blank for an unstaged edit), or nothing when there are none."""
+    out = run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=cwd, strip=False)
     return out.rstrip("\n")
 
 

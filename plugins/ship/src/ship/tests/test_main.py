@@ -1114,6 +1114,19 @@ def test_review_checkout_refuses_changes_to_tracked_files_before_it_moves(
     )
 
 
+def test_review_checkout_refuses_a_hidden_edit_before_it_moves(pinned, tmp_path, monkeypatch):
+    checkout = tmp_path / "reviewer-checkout"
+    _t3_checkout(pinned.clone, checkout)
+    _hide_an_edit(checkout)
+    monkeypatch.chdir(checkout)
+    _refuses_without_moving(
+        checkout,
+        pinned.shas["add-oauth"],
+        f"{checkout} has files `git status` doesn't compare with their commit (assume-unchanged or "
+        "skip-worktree), which the review would read as they are on disk:\nmain.txt",
+    )
+
+
 @pytest.fixture
 def reviewed(pinned, tmp_path, monkeypatch):
     """A reviewer's checkout once its review is done, and the round back in the PR's checkout."""
@@ -1140,11 +1153,40 @@ def _refuses_to_clean(checkout, branch: str | None, message: str) -> None:
     assert checkout.exists()
 
 
-@pytest.mark.parametrize("name", ["untracked.txt", "main.txt"], ids=["untracked", "edited"])
-def test_review_cleanup_keeps_a_checkout_with_changes(reviewed, pinned, name):
-    (reviewed / name).write_text("left by the reviewer")
-    status = {"untracked.txt": "?? untracked.txt", "main.txt": " M main.txt"}[name]
-    _refuses_to_clean(reviewed, "t3/review", f"{reviewed} has changes or untracked files, so it stays:\n{status}")
+def _hide_an_edit(checkout) -> None:
+    (checkout / "main.txt").write_text("edited, then hidden")
+    _git(checkout, "update-index", "--assume-unchanged", "main.txt")
+
+
+def _leave_ignored_data(checkout) -> None:
+    (checkout / "results").mkdir()
+    (checkout / "results" / "replay.log").write_text("a replay's only output")
+
+
+@pytest.mark.parametrize(
+    ("leave", "held"),
+    [
+        (
+            lambda c: (c / "untracked.txt").write_text("left"),
+            "modified or untracked (commit and push them, or delete them):\n  untracked.txt",
+        ),
+        (
+            lambda c: (c / "main.txt").write_text("left"),
+            "modified or untracked (commit and push them, or delete them):\n  main.txt",
+        ),
+        (_hide_an_edit, "hidden from `git status` by assume-unchanged or skip-worktree:\n  main.txt"),
+        (
+            _leave_ignored_data,
+            "ignored, but neither in the main checkout nor a rebuildable cache: pass --accept <path> for each the user "
+            "OKs deleting:\n  results/",
+        ),
+    ],
+    ids=["untracked", "edited", "hidden-edit", "ignored-data"],
+)
+def test_review_cleanup_keeps_a_checkout_that_holds_anything(reviewed, pinned, leave, held):
+    (pinned.clone / ".git" / "info" / "exclude").write_text("results/\n")
+    leave(reviewed)
+    _refuses_to_clean(reviewed, "t3/review", f"Keeping {reviewed}, which holds what the round's head doesn't:\n{held}")
     assert _git(pinned.clone, "branch", "--list", "t3/review") != ""
 
 

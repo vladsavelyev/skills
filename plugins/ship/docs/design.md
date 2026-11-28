@@ -746,12 +746,14 @@ worktree of the repo that shares its objects, so the commits `feature reviewer` 
 and its first step is `feature review-checkout --head <sha>`, which detaches it at the pinned head.
 Before it moves anything, that refuses a checkout someone keeps (the main checkout, a branch with
 an upstream, a branch ship tracks through its git-town parent or feature issue, as the PR's own
-worktree is, which isolation "shared" would hand the child) and any change to tracked files.
+worktree is, which isolation "shared" would hand the child), any change to tracked files, and a file
+hidden from `git status` by assume-unchanged or skip-worktree, whose bytes on disk aren't the pinned commit's.
 T3's fresh checkout is on a `t3/<slug>` branch with no upstream, at the parent's commit. T3 keeps a
 child's checkout and branch after the child finishes (four check children's were all still there,
 the oldest 45 minutes on), so the round removes the two it made once both reviewers have finished: `feature
 review-cleanup` takes each child's path and branch from `t3_thread_read`, and removes only a
-detached checkout with no changes or untracked files, on a branch nobody keeps.
+detached checkout that `tidy.check`, the one test of what a checkout holds, finds clear: `git worktree
+remove` alone would delete ignored data and hidden edits. The branch must be one nobody keeps.
 
 **Why every round runs at high.** Rounds used to be sized from `low` to `max` (`assess.py`): risk set
 the base effort, and a large or complex diff bought one or two steps more, first from the diff's
