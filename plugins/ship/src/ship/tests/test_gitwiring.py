@@ -28,3 +28,16 @@ def test_local_only_commits_empty_when_in_sync(monkeypatch):
 def test_local_only_commits_lists_unpushed_even_without_upstream(monkeypatch):
     monkeypatch.setattr(gitwiring, "run", _fake_git(local_exists=True, ahead="abc1234\ndef5678"))
     assert gitwiring.local_only_commits("main", "origin/main") == ["abc1234", "def5678"]
+
+
+_TEAM_TIP = "1" * 40 + "\trefs/heads/team/add-oauth"
+
+
+def test_remote_tip_is_none_when_origin_has_only_a_branch_whose_name_ends_in_it(monkeypatch):
+    monkeypatch.setattr(gitwiring, "run", lambda cmd, cwd=None: _TEAM_TIP)
+    assert gitwiring.remote_tip("add-oauth") is None
+
+
+def test_remote_tip_is_origins_exact_branch(monkeypatch):
+    monkeypatch.setattr(gitwiring, "run", lambda cmd, cwd=None: f"{_TEAM_TIP}\n{'2' * 40}\trefs/heads/add-oauth")
+    assert gitwiring.remote_tip("add-oauth") == "2" * 40

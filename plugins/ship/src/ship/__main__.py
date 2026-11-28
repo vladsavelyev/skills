@@ -22,17 +22,16 @@ from .gitwiring import (
     CommitRange,
     commits_since,
     create_branch_and_worktree,
-    fetch_pr_head,
     current_branch,
     feature_issue,
     full_sha,
     git_town_sync,
-    has_object,
     local_only_commits,
     main_checkout_root,
     merge_base,
     parent_branch,
     remote_ref,
+    remote_tip,
     run_head_sha,
     set_feature_issue,
     set_parent_branch,
@@ -299,17 +298,8 @@ def _pin_round(branch: str) -> PinnedRound:
         raise Refusal(f"PR #{pr} is {view['state'].lower()}, so GitHub no longer moves its head: no round reviews it.")
     if view["isCrossRepository"]:
         raise Refusal(f"PR #{pr}'s head is in a fork, not on origin's '{branch}', which is all a round reviews from.")
-    # A shallow clone's merge base is whatever commit its cut-off happens to share, not the PR's.
-    unshallow()
-    base_ref = remote_ref(base)
-    if base_ref is None:
-        raise Refusal(f"origin has no branch '{base}', PR #{pr}'s base.")
-    fetch_pr_head(pr)
-    if not has_object(head):
-        raise NotYet(f"origin's refs/pull/{pr}/head doesn't hold PR #{pr}'s head {head[:7]}: run this again.")
     if (local := full_sha("HEAD", cwd=worktree)) != head:
-        pushed = remote_ref(branch)
-        if pushed is not None and full_sha(pushed) == local:
+        if remote_tip(branch) == local:
             raise NotYet(
                 f"origin's '{branch}' is at {local[:7]}, but GitHub still gives PR #{pr}'s head as {head[:7]}: "
                 "it hasn't caught up with the push yet, so run this again."
@@ -318,6 +308,11 @@ def _pin_round(branch: str) -> PinnedRound:
             f"{worktree} is at {local[:7]}, but PR #{pr}'s head is {head[:7]}: push or pull it, "
             "so the reviewers read the commit `feature gate` judges."
         )
+    # A shallow clone's merge base is whatever commit its cut-off happens to share, not the PR's.
+    unshallow()
+    base_ref = remote_ref(base)
+    if base_ref is None:
+        raise Refusal(f"origin has no branch '{base}', PR #{pr}'s base.")
     base_sha = full_sha(base_ref)
     if merge_base(base_sha, head) is None:
         raise Refusal(f"PR #{pr}'s head has no commit in common with '{base}', its base, so its diff has no start.")
@@ -1304,10 +1299,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     c = sub.add_parser(
         "reviewer",
-        help="Pin a round of the branch's PR (which it needs): fetch its head and base as one `gh pr view` "
-        "saw them, refuse unless the PR's worktree is at that head with no tracked changes, and print the T3 "
-        "provider and model family of the default reviewer and of Claude's /code-review, the worktree both read, "
-        "the head to record, the base, and the range `<base sha>...<head sha>` both review. Exits 75 when GitHub "
+        help="Pin a round of the branch's PR (which it needs): take its head and base as one `gh pr view` "
+        "saw them, refuse unless the PR's worktree is at that head with no tracked changes, fetch the base, and "
+        "print the T3 provider and model family of the default reviewer and of Claude's /code-review, the worktree "
+        "both read, the head to record, the base, and the range `<base sha>...<head sha>` both review. Exits 75 when GitHub "
         "hasn't caught up with a push yet: run it again",
     )
     c.add_argument("--branch", help="The branch whose PR is reviewed (default: current)")

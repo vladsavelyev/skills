@@ -838,7 +838,7 @@ def _commit(repo, name: str) -> str:
 
 
 def _push_pr_head(seed) -> str:
-    _git(seed, "push", "--quiet", "--force", "origin", "add-oauth", "add-oauth:refs/pull/9/head")
+    _git(seed, "push", "--quiet", "--force", "origin", "add-oauth")
     return _git(seed, "rev-parse", "add-oauth")
 
 
@@ -1007,11 +1007,6 @@ def _not_yet(capsys, message: str) -> None:
     assert (refused.value.code, capsys.readouterr()) == (NOT_YET, ("", f"{message}\n"))
 
 
-def test_reviewer_refuses_a_head_the_prs_ref_on_origin_lacks_yet(pr_repo, capsys):
-    pr_repo.pr.head = "f" * 40
-    _not_yet(capsys, "origin's refs/pull/9/head doesn't hold PR #9's head fffffff: run this again.")
-
-
 def test_reviewer_refuses_a_worktree_with_commits_its_pr_lacks(pr_repo):
     tip = _commit(pr_repo.clone, "unpushed")
     with pytest.raises(SystemExit) as refused:
@@ -1025,7 +1020,6 @@ def test_reviewer_refuses_a_worktree_with_commits_its_pr_lacks(pr_repo):
 def test_reviewer_refuses_a_worktree_behind_its_pr(pr_repo):
     behind = pr_repo.shas["add-oauth"]
     pr_repo.pr.head = _push_past_the_pr(pr_repo)
-    _git(pr_repo.seed, "push", "--quiet", "--force", "origin", "add-oauth:refs/pull/9/head")
     _git(pr_repo.clone, "reset", "--quiet", "--keep", behind)
     with pytest.raises(SystemExit) as refused:
         cli.main(["reviewer", "--branch", "add-oauth"])
@@ -1033,6 +1027,32 @@ def test_reviewer_refuses_a_worktree_behind_its_pr(pr_repo):
         f"{pr_repo.clone} is at {behind[:7]}, but PR #9's head is {pr_repo.pr.head[:7]}: "
         "push or pull it, so the reviewers read the commit `feature gate` judges."
     )
+
+
+def _clone_state(clone) -> tuple[str, str]:
+    return _git(clone, "rev-parse", "--is-shallow-repository"), _git(clone, "for-each-ref")
+
+
+def test_reviewer_refuses_a_shallow_worktree_with_commits_its_pr_lacks_and_leaves_the_clone_as_it_was(
+    pr_repo, tmp_path, monkeypatch
+):
+    shallow = tmp_path / "shallow"
+    origin = f"file://{tmp_path / 'origin.git'}"
+    run(["git", "clone", "--quiet", "--depth=1", "--branch", "add-oauth", origin, str(shallow)])
+    _git(pr_repo.seed, "checkout", "--quiet", "main")
+    _commit(pr_repo.seed, "main-moved-on")
+    _git(pr_repo.seed, "push", "--quiet", "origin", "main")
+    monkeypatch.chdir(shallow)
+    tip = _commit(shallow, "unpushed")
+    before = _clone_state(shallow)
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["reviewer", "--branch", "add-oauth"])
+    assert str(refused.value) == (
+        f"{shallow} is at {tip[:7]}, but PR #9's head is {pr_repo.shas['add-oauth'][:7]}: push or pull it, "
+        "so the reviewers read the commit `feature gate` judges."
+    )
+    assert _clone_state(shallow) == before
+    assert before[0] == "true"
 
 
 def _stage(worktree) -> None:

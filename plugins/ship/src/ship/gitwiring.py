@@ -203,13 +203,22 @@ def local_only_commits(base: str, remote: str, cwd: str | None = None) -> list[s
     return out.splitlines() if out else []
 
 
+def remote_tip(branch: str, cwd: str | None = None) -> str | None:
+    """The full sha origin's `branch` is at, asked of origin without fetching anything, or None if
+    origin has no such branch. `ls-remote` matches a pattern's tail, so `foo/<branch>` comes back
+    too: only the exact ref counts."""
+    ref = f"refs/heads/{branch}"
+    out = run(["git", "ls-remote", "origin", ref], cwd=cwd)
+    return next((sha for sha, name in (line.split("\t") for line in out.splitlines()) if name == ref), None)
+
+
 def remote_ref(branch: str, cwd: str | None = None) -> str | None:
     """Fetch `branch` from origin and return `origin/<branch>`, or None if origin doesn't have it.
     Branching off the fetched ref means a stale local base can't put an old starting point under
     the new branch, and the main checkout isn't touched. The refspec names the destination
     explicitly: a plain `git fetch origin <branch>` only updates `origin/<branch>` when the
     configured fetch refspec covers it, which a single-branch clone's doesn't."""
-    if not run(["git", "ls-remote", "--heads", "origin", branch], cwd=cwd):
+    if remote_tip(branch, cwd=cwd) is None:
         return None
     run(["git", "fetch", "--quiet", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"], cwd=cwd)
     return f"origin/{branch}"

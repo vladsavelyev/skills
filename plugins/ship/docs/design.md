@@ -623,9 +623,9 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
       PR's base isn't the tracked parent
    2. `feature describe` ─▶ title + description from the motivation and commit messages
    3. two reviewers, started together; `feature reviewer --branch` pins the round's snapshot: the
-      PR's head and base branch from one `gh pr view`, the base's tip and the head fetched (a shallow
-      clone deepened first), refuses, changing nothing, unless the PR's worktree is at the head with
-      no tracked changes, and prints the provider + model family of each, that worktree, the head to
+      PR's head and base branch from one `gh pr view`, refuses, changing nothing, unless the PR's
+      worktree is at the head with no tracked changes, then the base's tip fetched (a shallow clone
+      deepened first), and prints the provider + model family of each, that worktree, the head to
       record and the range `<base sha>...<head sha>` both review
       (the reviewer: the one the user named, else the default; the `/code-review` reviewer: Claude)
       orchestrator_capabilities ─▶ each one's newest model and that model's options
@@ -737,15 +737,16 @@ merge base was whatever commit its cut-off shared (#291), and the round recorded
 `HEAD`, so a commit made while the reviewers ran passed as reviewed (#290, #289). So `feature
 reviewer` measures the snapshot once and the round carries it end to end. One `gh pr view` gives
 the head, the base branch, the state and whether the head is in a fork, of one moment of the PR; it
-refuses a closed PR and a fork's, whose head origin's branch never reaches, deepens a shallow clone
-before anything else, fetches the base's tip into its remote ref (an explicit refspec, which a
-single-branch clone's config wouldn't cover) and the head from `refs/pull/<n>/head`, and requires a
-merge base. It requires as well the PR's worktree at that head, since the gate judges the local
-branch's tip: a head GitHub hadn't yet moved past a push, or a commit not pushed, would spend the
-round on a head the gate already calls stale. GitHub lagging a push clears by itself within
-seconds, and ship's fix round pushes just before the next review, so those refusals (the PR's head
-not yet in `refs/pull/<n>/head`, or GitHub still giving the old head) exit 75, which the review
-skill reruns for up to five minutes, and only the others fail the round. Both reviewers review the
+refuses a closed PR and a fork's, whose head origin's branch never reaches. It requires the PR's
+worktree at that head, since the gate judges the local branch's tip: a head GitHub hadn't yet moved
+past a push, or a commit not pushed, would spend the round on a head the gate already calls stale.
+That check reads only the worktree and `git ls-remote`, so its refusals leave the clone as it was.
+GitHub lagging a push clears by itself within seconds, and ship's fix round pushes just before the
+next review, so that refusal (origin's branch at the worktree's tip, GitHub still giving the old
+head) exits 75, which the review skill reruns for up to five minutes, and only the others fail the
+round. Then it deepens a shallow clone, fetches the base's tip into its remote ref (an explicit
+refspec, which a single-branch clone's config wouldn't cover), and requires a merge base. The head
+needs no fetch: the worktree has it checked out. Both reviewers review the
 range `<base sha>...<head sha>`: with the base branch's tip, it is the three-dot diff GitHub shows,
 stacked PRs included, and on #272 it lists the same 415 files as GitHub's files listing. GitHub's
 diff endpoint is never asked, so there is nothing about it to predict. The round records the

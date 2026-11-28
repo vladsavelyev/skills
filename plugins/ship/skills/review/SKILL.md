@@ -73,7 +73,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    reviewer and step 5 read this description to know the PR's intent, so it comes first.
 3. **Have both reviewers find, blind, side by side.** Every round runs two. `feature reviewer
    --branch <branch>` pins what they review: the PR's head and base as one `gh pr view` saw them,
-   both fetched. It refuses, changing nothing, unless the PR's worktree is at that head with no
+   the base fetched. It refuses, changing nothing, unless the PR's worktree is at that head with no
    changes to tracked files, and prints a T3 provider instance and a model family for each
    reviewer, the worktree both read, the head, which step 7 records, and the range `<base
    sha>...<head sha>` both review, the diff GitHub shows of the PR, stacked or not, whatever its
