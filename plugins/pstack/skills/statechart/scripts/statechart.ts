@@ -120,7 +120,7 @@ try {
     janitor = spawn(
       process.execPath,
       [...runtime, path.join(import.meta.dirname, "janitor.ts"), String(worker.pid), stage, tmp],
-      { detached: true, stdio: ["pipe", "ignore", "ignore"] },
+      { detached: true, stdio: ["pipe", "ignore", "inherit"] },
     );
     const toJanitor = janitor.stdin;
     toJanitor?.on("error", () => {});
