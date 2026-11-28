@@ -2,7 +2,7 @@
 
 Every round runs two reviewers side by side: the reviewer, of another model family than the
 author's, with ship's own brief (the user can name another for a run); and Claude running Claude
-Code's `/code-review`, which brings its own finders.
+Code's `/code-review`, which brings its own finders. Both review the same pinned range of commits.
 """
 
 from dataclasses import dataclass
@@ -21,9 +21,7 @@ CODE_REVIEW = Reviewer(provider="claudeAgent", family="opus")
 CODE_REVIEW_LEVEL = "high"
 
 
-def code_review_command(pr_url: str) -> str:
-    """The command the `/code-review` reviewer runs on a PR, given by URL: by number, a diff it
-    can't read falls back to the checkout's diff against the default branch. `--max-findings all`,
-    or it reports only up to its level's limit, or up to whatever the user last typed in their own
-    sessions."""
-    return f"/code-review {CODE_REVIEW_LEVEL} {pr_url} --max-findings all"
+def code_review_command(target: str) -> str:
+    """`--max-findings all`, or `/code-review` reports only up to its level's limit, or up to
+    whatever the user last typed in their own sessions."""
+    return f"/code-review {CODE_REVIEW_LEVEL} {target} --max-findings all"

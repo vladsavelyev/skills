@@ -90,7 +90,7 @@ chmod +x ~/.local/bin/feature
   git config --add feature.sensitive-path 'migrations/*'
   ```
 
-Every round runs **two reviewers** side by side, each delegated through T3 Code (`delegate_task`)
+Every round runs **two reviewers** side by side through T3 Code, in the PR's own worktree,
 at high reasoning effort: a T3 provider instance and a model family, of which a round takes the
 newest model the provider lists. **The reviewer** works from ship's own brief (defects, spec gaps,
 design smells, comments, and the grade); its default is of another model family than the author's
@@ -99,7 +99,8 @@ Gemini". **The `/code-review` reviewer** is Claude running Claude Code's `/code-
 with every finding it has (`reviewer.CODE_REVIEW`), which brings its own finders; it runs every
 round, so naming Claude as the reviewer makes both reviewers Claude. `feature reviewer` prints both. Models name
 their effort option differently (`reasoningEffort`, `effort`, `variant`), so the round sets `high` on
-the option the chosen model's T3 listing gives for it. Both get the **PR by number** and nothing about earlier rounds, so each re-run finds
+the option the chosen model's T3 listing gives for it. Both get the **pinned range** and nothing
+about earlier rounds, so each re-run finds
 blind; the `review` skill's forked subagent then merges the two reviewers' findings, dedups them
 against tracked problems, files the new ones, and records the run
 via this CLI. A linked PR is required — the PR diff defines the review scope (correct even for
@@ -112,9 +113,11 @@ review subcommand.
 feature start add-oauth --body "Users want Google login."   # branch + worktree + draft PR
 # ... work, commit, push; then, to ship:
 feature adopt                                  # labels, tracking issue; links the open PR
-# both reviewers review PR #123 at high effort, the skill merges and dedups vs tracked problems, then:
+feature reviewer                               # pins the round: both reviewers, the head to record, the range
+# both reviewers review that range at high effort in the PR's worktree; the skill merges and dedups vs tracked
+# problems, then:
 feature problem add --title "…" --sev high    # file each genuinely-new problem
-feature review record --sha $(git rev-parse HEAD) --found 46 47 48 49 50 \
+feature review record --sha <head> --found 46 47 48 49 50 \
     --summary "Token refresh race + unchecked PKCE verifier; 3 nits filed as low" \
     --risk high --door one-way --blast-radius "every signed-in user" \
     --complexity med --why "Token handling; refresh has ordering"
@@ -122,8 +125,8 @@ feature problem list --open                    # every one holds the merge, low 
 # ... fix each, or close the ones that aren't relevant:
 feature problem resolve 46 --commit abc1234
 feature problem wontfix 48 --reason "verifier is validated upstream in middleware.py:40"
-# #46 is high, so its fix gets a review (a low problem's fix wouldn't); record it:
-feature review record --sha $(git rev-parse HEAD) --found 51 \
+# #46 is high, so its fix gets a review (a low problem's fix wouldn't), at the head `feature reviewer` prints:
+feature review record --sha <head> --found 51 \
     --summary "Re-reviewed oauth.py; #46 fixed; one naming nit filed" \
     --risk high --door one-way --blast-radius "every signed-in user" \
     --complexity med --why "Token handling; refresh has ordering"
@@ -139,7 +142,7 @@ feature gate                                   # exit 0 = safe to merge, 20 = as
 | `feature start <name> --body <motivation> [--base <b>] [--title <t>]` | Branch (off the fetched remote base) + worktree + empty first commit, pushed, + draft PR. No tracking issue. |
 | `feature adopt [--branch <b>] [--base <b>]` | Wire an existing branch into tracking: tracking issue, linked PR. |
 | `feature describe --body-file <f\|-> [--title <t>] [--attach <file>]…` | Replace the PR's description (and title). Pass it with or without ship's block (e.g. the fetched body, edited); the PR keeps exactly one. Each `--attach` uploads a screencast or screenshot, and `![](./<file>)` in the body becomes it. |
-| `feature reviewer` | The T3 provider and model family of both reviewers of a round: the default reviewer (when the user names none) and the `/code-review` reviewer, with the command it runs. |
+| `feature reviewer [--branch <b>]` | Pin a round of the branch's PR: its head and base branch from one `gh pr view`, the PR's worktree required at that head, the one `feature gate` judges, then the base's tip and the PR's branch fetched (a shallow clone deepened to their whole history, since its cut history hides the true merge base), and a merge base required. Refuses, changing nothing, a closed PR, a fork's PR, a PR whose head is another branch than the feature's, and a PR's worktree that has a change to a tracked file or isn't at that head; when GitHub hasn't moved the PR to the pushed head yet, asks again every five seconds for up to five minutes first. Prints the T3 provider and model family of both reviewers (the default, when the user names none, and the `/code-review` reviewer, with its command), the worktree both read, the head the round records (`feature review record --sha`), the base, and the range `<base sha>...<head sha>` both review: GitHub's three-dot diff of the PR, stacked or not, whatever its size. |
 | `feature prompt <text>` | Record the latest prompt. |
 | `feature pr <number>` | Link a PR to the feature. |
 | `feature review record --sha <s> --found [<problem#> ...] [--regressions <problem#> ...] --summary <t> --risk <r> --door <one-way\|two-way> --blast-radius <t> --complexity <c> --why <t>` | Record a review run with the reviewer's grade (moves the gate, writes the grade and one line per round into the PR body, each shown once the problems it found are closed) and print the resulting verdict. |

@@ -622,15 +622,22 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
       takes the PR's base as the parent), `feature pr` if tracked but unlinked; stop if the
       PR's base isn't the tracked parent
    2. `feature describe` ─▶ title + description from the motivation and commit messages
-   3. two reviewers, started together; `feature reviewer` ─▶ provider + model family of each
+   3. two reviewers, started together; `feature reviewer --branch` pins the round's snapshot: the
+      PR's head and base branch from one `gh pr view`, refuses, changing nothing, unless the PR's
+      worktree is at the head with no tracked changes, then the base's tip fetched (a shallow clone
+      deepened first), and prints the provider + model family of each, that worktree, the head to
+      record and the range `<base sha>...<head sha>` both review
       (the reviewer: the one the user named, else the default; the `/code-review` reviewer: Claude)
       orchestrator_capabilities ─▶ each one's newest model and that model's options
       ─▶ that model's effort option (whatever the listing names it) set to high
-      delegate_task(<reviewer>, <options>, "<the brief> for PR #<n>, read only under <worktree>")
+      delegate_task(<reviewer>, <options>,
+                    "<the brief> for PR #<n> on `git diff <base sha>...<head sha>`, read only in <the worktree>")
       ─▶ raw defects, spec gaps, design smells, flaws comments cover + the reviewer's grade of risk and complexity
          (the reviewer gets the recorded request as intent, never tracked state)
-      delegate_task(<the /code-review reviewer>, <options>, "/code-review high <PR URL> --max-findings all, read only, findings as text")
-      ─▶ raw defects from /code-review's own finders
+      t3_thread_launch(<the /code-review reviewer>, <options>, existing_worktree <the PR's worktree>,
+                       "/code-review high <base sha>...<head sha> --max-findings all, read only, findings as text")
+      ─▶ raw defects from /code-review's own finders, its final message read to the end; the thread is
+         archived on every exit from the step, a failed round included
    4. NOW load tracked state, merge the two reviewers' findings (the same defect from both is one),
       and for each finding decide (real code + problems):
        ├─ traced or ran?     no ─▶ drop (only cited: a false positive until shown)
@@ -644,7 +651,7 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
               ├─ matches a WONTFIX one      ─▶ skip, unless the repro answers its reason
               └─ distinct                   ─▶ `feature problem add --sev high|med|low`
                                                     (spec, design and comment findings: always low)
-   5. `feature review record --found <problems filed & regressed>
+   5. `feature review record --sha <the head feature reviewer printed> --found <problems filed & regressed>
                              --regressions <high/med reopened #s> --risk --door --blast-radius --complexity --why`   (refuses if no PR linked;
                              it writes state last, so a failed call records nothing and a retry records once)
    6. report ─▶ the ship run: the verdict and every open problem, which it fixes before the next round
@@ -652,8 +659,9 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
       Skill(ship:close))
 ```
 
-**Why scope the review through the PR.** The finder is handed the **PR number**, not a diff
-range. A PR's diff is `git diff <pr-base>...HEAD` (three-dot, from the merge-base). Verified
+**Why scope the review through the PR.** The finder's range starts at the **PR's base**, as
+GitHub reports it, not at a base the checkout guesses. A PR's diff is `git diff <pr-base>...HEAD`
+(three-dot, from the merge-base). Verified
 empirically on a stacked scenario: with branch A off `main` and B off A, `git diff main...B`
 includes A's commits (wrong scope for reviewing B), while `git diff A...B` is B's own work alone.
 So the review is correct **iff B's PR is opened against its parent A**, not `main` — the PR base
@@ -709,16 +717,75 @@ Code's `/code-review` (`reviewer.CODE_REVIEW`), in its own Claude thread beside 
 merges what both found before it verifies and files anything. The two differ in more than the
 model. The reviewer works from ship's brief, which asks for spec gaps, design smells, comments and
 the grade. `/code-review` runs its own finders and is maintained with Claude Code, so ship doesn't
-hand-roll a second review prompt (motivation.md #2). It gets the PR by URL, because by number a diff it can't read (a PR over 300 files)
-falls back to the checkout's own diff against the default branch, the wrong scope for a stacked
-PR; by URL it stops, and the round fails rather than review the wrong diff. It runs with
-`--max-findings all`: without
+hand-roll a second review prompt (motivation.md #2). `/code-review` runs with `--max-findings all`: without
 it, `/code-review` reports only up to its level's limit, or up to the limit the user last typed in
 their own sessions, so a round would drop findings past it. A Claude child returns the findings as text: run
 on PR #264, it ran read-only and listed its three findings, each with file, failure scenario and fix.
 A round needs both: if either reviewer fails, the round records no review, because a round recorded
 on half its finders would read as the full sweep. Each round costs about twice as much as with one
 reviewer, which was the trade chosen.
+
+**Why both reviewers review one pinned snapshot, in the PR's worktree.** A round used to
+predict or carry parts of what it reviewed: which head, whether GitHub serves the PR's diff (it
+refuses one over 300 files or 20,000 rendered lines with HTTP 406, and no count of the PR's own
+predicts that: zdelrosario/py_grama#233 is refused at 16,690 changed lines while maho3/ltu-ili#210
+is served at 17,258), and the ancestry the diff starts from. Each part guessed or read at another
+moment opened a gap: `/code-review` by URL on a PR GitHub wouldn't serve stopped (#272, which
+vendored a 415-file skill, got no round at all, and a guess from its counts missed #281's
+16,690-line one), a shallow clone's
+merge base was whatever commit its cut-off shared (#291), and the round recorded the worktree's
+`HEAD`, so a commit made while the reviewers ran passed as reviewed (#290, #289). So `feature
+reviewer` measures the snapshot once and the round carries it end to end. One `gh pr view` gives
+the head, the base branch, the state and whether the head is in a fork, of one moment of the PR; it
+refuses a closed PR, a fork's, and one whose head branch isn't the feature's (`feature pr` links any
+number), whose head origin's branch never reaches. It requires the PR's
+worktree at that head, since the gate judges the local branch's tip: a head GitHub hadn't yet moved
+past a push, or a commit not pushed, would spend the round on a head the gate already calls stale.
+That check reads only the worktree and `git ls-remote`, so its refusals leave the clone as it was.
+GitHub lagging a push clears by itself within seconds, and ship's fix round pushes just before the
+next review, so while origin's branch is at the worktree's tip and GitHub still gives the old head,
+`feature reviewer` asks `gh pr view` again every five seconds, for up to five minutes, before it
+refuses; a refusal on any other ground comes at once. The wait is the command's: a review round
+runs as a subagent, which has no clock to time a rerun loop by, and each would time it its own way
+(#330). Then it fetches the base's tip and the PR's branch into their remote refs, a shallow clone
+deepened to their whole history, and requires a merge base. The refspecs are explicit: a
+single-branch clone's configured one wouldn't cover them, and names a branch origin may have
+deleted since, which fails a plain `git fetch --unshallow origin`. Both reviewers review the
+range `<base sha>...<head sha>`: with the base branch's tip, it is the three-dot diff GitHub shows,
+stacked PRs included, and on #272 it lists the same 415 files as GitHub's files listing. GitHub's
+diff endpoint is never asked, so there is nothing about it to predict. The round records the
+printed head, never `git rev-parse HEAD`: a commit after it shows at the gate as unreviewed.
+
+Both reviewers read the code around the diff from the PR's worktree, which ship already keeps.
+`/code-review` also adds its checkout's uncommitted changes to its target (run on a range from a
+checkout with an uncommitted edit, it reported a finding in the edited file), so `feature reviewer`
+refuses, changing nothing, unless the worktree's `HEAD` is the pinned head and `git status
+--porcelain --untracked-files=no` is empty. Untracked files aren't refused: a worktree in use always
+has some (a `.venv`, caches), and `git diff <range>` holds none of them. The reviewer is a
+`delegate_task` whose brief names the worktree to read in. The `/code-review` reviewer can't be:
+its first phase reads the checkout it starts in, and a `delegate_task` child starts in the
+project's checkout, with no say in where. So it runs in a top-level T3 thread, a `t3_thread_launch`
+bound to the PR's worktree with `workspaceStrategy: {type: "existing_worktree"}`; started that way,
+a thread's `pwd` is the worktree, at the head, with no tracked changes. A top-level thread stays in
+the user's sidebar after it finishes, so the round archives it on every exit from the step, a
+failed round included, once it has read the thread's final message to its end (`t3_thread_read`
+returns 20,000 characters a page, and a big PR's findings run past one).
+
+**Why no throwaway checkouts.** Rounds 3 to 6 gave each reviewer a checkout of its own, so an edit
+to the PR's worktree mid-round couldn't reach a review: first T3's `isolation: "worktree"` checkout,
+which the child detached at the head and marked as the round's (`feature review-checkout`) and the
+round removed with its branch (`feature review-cleanup`), only while it held nothing but its commit;
+then checkouts `feature reviewer` made itself and `review-cleanup` force-removed whole. Every round
+of review found another git or T3 state, race or file that create, mark and clean got wrong (#292,
+#295 to #297, #303, #304, #309 to #316): an unpushed branch taken for T3's, a reviewer's ignored
+results deleted, a failed move leaving a mark that blocked both retry and cleanup, a test run's
+caches keeping every checkout, a check and the removal it guarded racing. A deletion bug loses
+what a revert can't restore. So a round makes and deletes no checkout, and the guards that replaced
+the lifecycle only refuse: a closed PR, a fork's PR, a worktree not at the pinned head, a tracked
+change. A refusal leaves everything as it was, so a state the guards misjudge costs a round, never
+data. The cost is that the worktree is shared: an edit made in it while the reviewers run reaches
+their reading. The review skill leaves the worktree alone until both finish, ship's fix round runs
+only after the review round, and a commit made mid-round is outside the recorded head.
 
 **Why every round runs at high.** Rounds used to be sized from `low` to `max` (`assess.py`): risk set
 the base effort, and a large or complex diff bought one or two steps more, first from the diff's
@@ -749,8 +816,8 @@ review never finished. Verified empirically: no jetsam (OOM) events fired, and s
 calls succeed; only the long review child was killed, and only when spawned as a grandchild of a
 managed session. A subagent is a sub-task *inside the already-alive session process* — there is
 no second `claude` to reap — so it keeps the reaping fix while restoring reviewer independence.
-The reviewers are not grandchildren of the session either: T3 Code runs each `delegate_task` child,
-the `/code-review` one included, as a thread of its own, outside the session's process tree.
+The reviewers are not grandchildren of the session either: T3 Code runs each reviewer, the
+`/code-review` one included, as a thread of its own, outside the session's process tree.
 
 **Dedup is semantic, not string-based.** An even earlier design fingerprinted `sha1(file +
 title)`, but two reviews word the same bug differently every time, so a title fingerprint almost

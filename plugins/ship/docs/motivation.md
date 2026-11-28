@@ -111,9 +111,10 @@ Two things we considered and did *not* do. We didn't make deferral close the pro
 duplicate follow-up issue — deferred problems stay open, keep their real severity, and get named in
 the merge comment, because debt you can't see isn't tracked and two issues for one bug drift.
 And we didn't add per-round scope narrowing (review only the fix commits on rounds 2+) even though
-it would roughly halve the tokens: it trades away the property that makes stacked reviews correct by
-construction — the finder gets a PR *number*, and the PR's base defines the diff. That one is still
-open, deliberately.
+it would roughly halve the tokens: then, it traded away the property that made stacked reviews
+correct by construction — the finder got a PR *number*, and the PR's base defined the diff (#22
+replaced that with a pinned range). That one is still open, deliberately (see Deliberately
+deferred).
 
 **6. One skill for everything → `start` and `ship`.** The original skill created the tracking
 issue with the branch, so every feature carried review machinery from its first minute, long before
@@ -342,12 +343,31 @@ their findings before it verifies and files them. Each round costs about twice a
 for a second set of finders. A round needs both reviewers, since a round recorded on one would read
 as the full sweep.
 
+**22. The finder handed a PR number → both reviewers on one pinned range, in the PR's worktree.**
+Each reviewer was given the PR (`/code-review` its URL) and read the diff, the head and the base
+from GitHub itself. On a big PR that broke: GitHub refuses the diff of a PR over 300 files or
+20,000 rendered lines, so `/code-review` stopped on #272 (415 files) and the round got no review,
+and a guess from the PR's counts at whether GitHub would serve it missed #281. The round also recorded the worktree's `HEAD`, so a commit made while the reviewers
+ran passed as reviewed (#289, #290). Now `feature reviewer` pins the round from one `gh pr view`:
+the head, and the base branch's tip, fetched. Both reviewers review `<base sha>...<head sha>`,
+the three-dot diff GitHub shows, whatever its size, and the round records that head. Stacked
+scope stays right by construction: the range's base is the tip of the PR's own base branch, as in
+GitHub's diff.
+
+On the way, each reviewer got a throwaway checkout of the pinned head, made, marked and deleted by
+the round. We backed that out within the PR: rounds 3 to 6 each found another git or T3 state,
+race or leftover file the lifecycle got wrong (#292, #295 to #297, #303, #304, #309 to #316), and
+a bug in a deletion loses work no revert brings back. Both reviewers now read the PR's own
+worktree, which ship already keeps, and `feature reviewer` refuses, changing nothing, unless it
+is at the pinned head with no change to a tracked file.
+
 ## Deliberately deferred
 
 - Mirroring problems to PR review threads (native resolved-thread UX).
 - Versioning state in git (an orphan `feature-state` branch) as a diffable backup — Issues +
   their API history cover the current need.
-- Scoping middle review rounds to the fix commits (`<last_review.sha>..HEAD`) instead of the whole
-  PR, with a full-scope final round. Roughly halves the tokens of a 3-round feature, but it breaks
-  the "hand the finder a PR number" invariant that makes stacked-branch scope correct by
-  construction. Worth revisiting if review cost becomes the binding constraint.
+- Scoping middle review rounds to the fix commits instead of the whole PR, with a full-scope final
+  round. Roughly halves the tokens of a 3-round feature. It is the pinned range (#22) with
+  another base, `<last_review.sha>`, but that range also holds whatever a merge of the PR's base
+  brought in since, which the round would have to tell apart from the fixes. Worth revisiting if
+  review cost becomes the binding constraint.

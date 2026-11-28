@@ -12,8 +12,8 @@ import pytest
 
 from ship import __main__ as cli
 from ship import feature, github, hold, problems
-from ship.shell import CommandFailed
-from ship.state import SCHEMA, StaleSchema, new_state, parse_block, render_block
+from ship.shell import CommandFailed, run
+from ship.state import SCHEMA, StaleSchema, new_state, parse_block, record_review, render_block
 
 
 @pytest.fixture(autouse=True)
@@ -825,12 +825,428 @@ def test_a_bought_round_answers_the_recurrence_it_saw_not_the_next_one(monkeypat
     assert parse_block(stored["body"])["review_budget_run"] is None
 
 
-def test_reviewer_prints_both_reviewers_of_a_round(capsys):
-    cli.main(["reviewer"])
+def _git(cwd, *args: str) -> str:
+    return run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args], cwd=str(cwd))
+
+
+def _commit(repo, name: str) -> str:
+    (repo / f"{name}.txt").write_text(name)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "--quiet", "-m", name)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _push_pr_head(seed) -> str:
+    _git(seed, "push", "--quiet", "--force", "origin", "add-oauth")
+    return _git(seed, "rev-parse", "add-oauth")
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """`feature reviewer`'s clock, moved only by its own sleeps, each of which runs `on_sleep` first."""
+    clock = SimpleNamespace(now=0.0, sleeps=[], on_sleep=lambda: None)
+
+    def sleep(seconds):
+        clock.on_sleep()
+        clock.sleeps.append(seconds)
+        clock.now += seconds
+
+    monkeypatch.setattr(cli, "monotonic", lambda: clock.now)
+    monkeypatch.setattr(cli, "sleep", sleep)
+    return clock
+
+
+@pytest.fixture
+def pr_repo(tmp_path, monkeypatch, clock):
+    origin, seed, clone = tmp_path / "origin.git", tmp_path / "seed", tmp_path / "clone"
+    run(["git", "init", "--quiet", "--bare", "-b", "main", str(origin)])
+    run(["git", "init", "--quiet", "-b", "main", str(seed)])
+    _git(seed, "remote", "add", "origin", str(origin))
+    shas = {"main": _commit(seed, "main")}
+    _git(seed, "checkout", "--quiet", "-b", "stack-parent")
+    shas["stack-parent"] = _commit(seed, "stack-parent")
+    _git(seed, "checkout", "--quiet", "-b", "add-oauth")
+    shas["add-oauth"] = _commit(seed, "add-oauth")
+    _git(seed, "push", "--quiet", "origin", "main", "stack-parent")
+    _push_pr_head(seed)
+    run(["git", "clone", "--quiet", "--branch", "main", str(origin), str(clone)])
+    _git(clone, "checkout", "--quiet", "--no-track", "-b", "add-oauth", "origin/add-oauth")
+    monkeypatch.chdir(clone)
+
+    state = new_state(branch="add-oauth", base="main", updated="2026-08-21T00:00:00Z")
+    state["pr"] = 9
+    pr = SimpleNamespace(head=shas["add-oauth"], head_branch="add-oauth", base="main", state="OPEN", fork=False)
+    loaded: list[str] = []
+
+    def load_state(branch, raw=False):
+        loaded.append(branch)
+        return 7, state, render_block(state)
+
+    monkeypatch.setattr(feature, "load_state", load_state)
+    monkeypatch.setattr(cli, "current_branch", lambda: "add-oauth")
+    monkeypatch.setattr(github, "use_owner_account", lambda: None)
+    monkeypatch.setattr(
+        github,
+        "pr_view",
+        lambda target, repo: {
+            "headRefName": pr.head_branch,
+            "headRefOid": pr.head,
+            "baseRefName": pr.base,
+            "state": pr.state,
+            "isCrossRepository": pr.fork,
+        },
+    )
+    return SimpleNamespace(seed=seed, clone=clone, shas=shas, pr=pr, state=state, loaded=loaded, clock=clock)
+
+
+def _printed_range(out: str) -> str:
+    return re.search(r"^PR #9's diff: `git diff (\S+)`$", out, re.MULTILINE).group(1)
+
+
+def test_reviewer_pins_the_prs_head_and_base_for_both_reviewers_in_its_worktree(pr_repo, capsys):
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    head, base = pr_repo.shas["add-oauth"], pr_repo.shas["main"]
     assert capsys.readouterr().out == (
         "Default reviewer: provider codex, model family sol\n"
-        "/code-review reviewer: provider claudeAgent, model family opus, runs `/code-review high <PR URL> --max-findings all`\n"
+        "/code-review reviewer: provider claudeAgent, model family opus, "
+        f"runs `/code-review high {base}...{head} --max-findings all`\n"
+        f"Both read code only in PR #9's worktree {pr_repo.clone}\n"
+        f"PR #9's head: {head}, the round's to record\n"
+        f"PR #9's base: main at {base}\n"
+        f"PR #9's diff: `git diff {base}...{head}`\n"
     )
+
+
+def test_a_commit_made_mid_round_is_left_for_the_next_round(pr_repo, capsys, monkeypatch):
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    printed = re.search(r"^PR #9's head: (\S+), the round's to record$", capsys.readouterr().out, re.MULTILINE)
+    (pr_repo.clone / "mid_round.py").write_text("x = 1\n")
+    _git(pr_repo.clone, "add", ".")
+    _git(pr_repo.clone, "commit", "--quiet", "-m", "mid-round")
+    monkeypatch.setattr(github, "pr_base_branch", lambda number: "main")
+    pr_repo.state["review_budget"] = 3
+    record_review(pr_repo.state, sha=printed.group(1), new_blocking=0, new_low=0, regressions=0, summary="s")
+    assert feature.decide("add-oauth", pr_repo.state, [], merged=False).verdict == "REVIEW_AGAIN"
+
+
+def test_reviewer_takes_the_current_branchs_pr(pr_repo, capsys):
+    cli.main(["reviewer"])
+    assert pr_repo.loaded == ["add-oauth"]
+    assert f"PR #9's head: {pr_repo.shas['add-oauth']}, the round's to record\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("base", ["main", "stack-parent"])
+def test_the_range_from_the_bases_tip_is_the_prs_own_diff_stacked_or_not(pr_repo, capsys, base):
+    pr_repo.pr.base = base
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    out = capsys.readouterr().out
+    diff_range = f"{pr_repo.shas[base]}...{pr_repo.shas['add-oauth']}"
+    assert f"runs `/code-review high {diff_range} --max-findings all`\n" in out
+    assert _printed_range(out) == diff_range
+    expected = {"main": ["add-oauth.txt", "stack-parent.txt"], "stack-parent": ["add-oauth.txt"]}[base]
+    assert _git(pr_repo.clone, "diff", "--name-only", diff_range).split() == expected
+
+
+def test_a_shallow_clones_range_diffs(pr_repo, capsys, tmp_path, monkeypatch):
+    shallow = tmp_path / "shallow"
+    origin = f"file://{tmp_path / 'origin.git'}"
+    run(["git", "clone", "--quiet", "--depth=1", "--branch", "add-oauth", origin, str(shallow)])
+    monkeypatch.chdir(shallow)
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    diff_range = _printed_range(capsys.readouterr().out)
+    assert _git(shallow, "diff", "--name-only", diff_range).split() == ["add-oauth.txt", "stack-parent.txt"]
+
+
+def test_a_shallow_clone_that_has_an_older_common_ancestor_still_gets_the_prs_own_range(
+    pr_repo, capsys, tmp_path, monkeypatch
+):
+    seed = pr_repo.seed
+    _git(seed, "checkout", "--quiet", "main")
+    recent = _commit(seed, "recent-base")
+    _git(seed, "push", "--quiet", "origin", "main")
+    _git(seed, "checkout", "--quiet", "-b", "hotfix", pr_repo.shas["main"])
+    _commit(seed, "hotfix")
+    _git(seed, "checkout", "--quiet", "-B", "add-oauth", recent)
+    for n in range(1, 5):
+        _commit(seed, f"own{n}")
+    _git(seed, "merge", "--quiet", "--no-ff", "--no-edit", "hotfix")
+    pr_repo.pr.head = _push_pr_head(seed)
+    shallow = tmp_path / "shallow"
+    origin = f"file://{tmp_path / 'origin.git'}"
+    run(["git", "clone", "--quiet", "--depth=3", "--branch", "add-oauth", origin, str(shallow)])
+    monkeypatch.chdir(shallow)
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    diff_range = _printed_range(capsys.readouterr().out)
+    assert _git(shallow, "diff", "--name-only", diff_range).split() == [
+        "hotfix.txt",
+        "own1.txt",
+        "own2.txt",
+        "own3.txt",
+        "own4.txt",
+    ]
+
+
+def test_the_range_starts_at_the_bases_tip_on_origin_not_a_stale_remote_ref(pr_repo, capsys):
+    clone, seed = pr_repo.clone, pr_repo.seed
+    _git(clone, "config", "remote.origin.fetch", "+refs/heads/add-oauth:refs/remotes/origin/add-oauth")
+    _git(seed, "checkout", "--quiet", "main")
+    _commit(seed, "main-moved-on")
+    _git(seed, "checkout", "--quiet", "add-oauth")
+    _git(seed, "merge", "--quiet", "--no-edit", "main")
+    _git(seed, "push", "--quiet", "origin", "main")
+    pr_repo.pr.head = _push_pr_head(seed)
+    _git(clone, "fetch", "--quiet", "origin")
+    _git(clone, "merge", "--quiet", "--ff-only", "origin/add-oauth")
+    assert _git(clone, "rev-parse", "origin/main") == pr_repo.shas["main"]
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    diff_range = _printed_range(capsys.readouterr().out)
+    assert _git(clone, "diff", "--name-only", diff_range).split() == ["add-oauth.txt", "stack-parent.txt"]
+
+
+@pytest.mark.parametrize("kind", ["branch", "tag"])
+def test_the_range_starts_at_the_fetched_base_not_a_local_ref_named_like_it(pr_repo, capsys, kind):
+    _git(pr_repo.clone, kind, "origin/main", pr_repo.shas["stack-parent"])
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    assert _printed_range(capsys.readouterr().out) == f"{pr_repo.shas['main']}...{pr_repo.shas['add-oauth']}"
+
+
+def test_reviewer_refuses_a_branch_with_no_pr(pr_repo):
+    pr_repo.state["pr"] = None
+    with pytest.raises(SystemExit, match=r"^No PR linked to 'add-oauth'. Run `feature pr <number>` first.$"):
+        cli.main(["reviewer", "--branch", "add-oauth"])
+
+
+def test_reviewer_refuses_a_base_origin_lacks(pr_repo):
+    pr_repo.pr.base = "gone"
+    with pytest.raises(SystemExit, match=r"^origin has no branch 'gone', PR #9's base.$"):
+        cli.main(["reviewer", "--branch", "add-oauth"])
+
+
+def test_reviewer_refuses_a_worktree_with_commits_its_pr_lacks(pr_repo):
+    tip = _commit(pr_repo.clone, "unpushed")
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["reviewer", "--branch", "add-oauth"])
+    assert str(refused.value) == (
+        f"{pr_repo.clone} is at {tip[:7]}, but PR #9's head is {pr_repo.shas['add-oauth'][:7]}: push or pull it, "
+        "so the reviewers read the commit `feature gate` judges."
+    )
+
+
+def test_reviewer_refuses_a_worktree_behind_its_pr(pr_repo):
+    behind = pr_repo.shas["add-oauth"]
+    pr_repo.pr.head = _push_past_the_pr(pr_repo)
+    _git(pr_repo.clone, "reset", "--quiet", "--keep", behind)
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["reviewer", "--branch", "add-oauth"])
+    assert str(refused.value) == (
+        f"{pr_repo.clone} is at {behind[:7]}, but PR #9's head is {pr_repo.pr.head[:7]}: "
+        "push or pull it, so the reviewers read the commit `feature gate` judges."
+    )
+
+
+def _clone_state(clone) -> tuple[str, str]:
+    return _git(clone, "rev-parse", "--is-shallow-repository"), _git(clone, "for-each-ref")
+
+
+def test_reviewer_refuses_a_shallow_worktree_with_commits_its_pr_lacks_and_leaves_the_clone_as_it_was(
+    pr_repo, tmp_path, monkeypatch
+):
+    shallow = tmp_path / "shallow"
+    origin = f"file://{tmp_path / 'origin.git'}"
+    run(["git", "clone", "--quiet", "--depth=1", "--branch", "add-oauth", origin, str(shallow)])
+    _git(pr_repo.seed, "checkout", "--quiet", "main")
+    _commit(pr_repo.seed, "main-moved-on")
+    _git(pr_repo.seed, "push", "--quiet", "origin", "main")
+    monkeypatch.chdir(shallow)
+    tip = _commit(shallow, "unpushed")
+    before = _clone_state(shallow)
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["reviewer", "--branch", "add-oauth"])
+    assert str(refused.value) == (
+        f"{shallow} is at {tip[:7]}, but PR #9's head is {pr_repo.shas['add-oauth'][:7]}: push or pull it, "
+        "so the reviewers read the commit `feature gate` judges."
+    )
+    assert _clone_state(shallow) == before
+    assert before[0] == "true"
+
+
+def test_a_shallow_clone_of_a_branch_origin_has_since_deleted_gets_the_prs_own_range(
+    pr_repo, capsys, tmp_path, monkeypatch
+):
+    _git(pr_repo.seed, "push", "--quiet", "origin", "main:old-feat")
+    shallow = tmp_path / "shallow"
+    origin = f"file://{tmp_path / 'origin.git'}"
+    run(["git", "clone", "--quiet", "--depth=1", "--branch", "old-feat", origin, str(shallow)])
+    _git(pr_repo.seed, "push", "--quiet", "origin", "--delete", "old-feat")
+    _git(shallow, "fetch", "--quiet", "--depth=1", "origin", "+refs/heads/add-oauth:refs/remotes/origin/add-oauth")
+    _git(shallow, "checkout", "--quiet", "--no-track", "-b", "add-oauth", "origin/add-oauth")
+    monkeypatch.chdir(shallow)
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    diff_range = _printed_range(capsys.readouterr().out)
+    assert diff_range == f"{pr_repo.shas['main']}...{pr_repo.shas['add-oauth']}"
+    assert _git(shallow, "diff", "--name-only", diff_range).split() == ["add-oauth.txt", "stack-parent.txt"]
+
+
+def _stage(worktree) -> None:
+    (worktree / "add-oauth.txt").write_text("staged")
+    _git(worktree, "add", "add-oauth.txt")
+
+
+def _edit(worktree) -> None:
+    (worktree / "main.txt").write_text("edited")
+
+
+def _delete(worktree) -> None:
+    (worktree / "main.txt").unlink()
+
+
+TRACKED_CHANGES = {
+    "staged": (_stage, "add-oauth.txt"),
+    "edited": (_edit, "main.txt"),
+    "deleted": (_delete, "main.txt"),
+}
+
+
+@pytest.mark.parametrize("change", TRACKED_CHANGES.values(), ids=TRACKED_CHANGES.keys())
+def test_reviewer_refuses_a_worktree_with_a_tracked_change_and_leaves_it_as_it_was(pr_repo, change):
+    make, listed = change
+    make(pr_repo.clone)
+    before = _git(pr_repo.clone, "status", "--porcelain")
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["reviewer", "--branch", "add-oauth"])
+    assert str(refused.value) == (
+        f"{pr_repo.clone} has changes to tracked files, which the reviewers would read as PR #9's code: "
+        f"{listed}. Commit and push them, or move them out of the worktree."
+    )
+    assert _git(pr_repo.clone, "status", "--porcelain") == before
+    assert _git(pr_repo.clone, "rev-parse", "HEAD") == pr_repo.shas["add-oauth"]
+
+
+def test_reviewer_takes_a_worktree_whose_only_changes_are_untracked(pr_repo, capsys):
+    (pr_repo.clone / "notes.txt").write_text("notes")
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    assert f"PR #9's head: {pr_repo.shas['add-oauth']}, the round's to record\n" in capsys.readouterr().out
+    assert (pr_repo.clone / "notes.txt").read_text() == "notes"
+
+
+def test_reviewer_refuses_a_branch_no_worktree_has_checked_out(pr_repo):
+    _git(pr_repo.clone, "checkout", "--quiet", "--detach")
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["reviewer", "--branch", "add-oauth"])
+    assert (
+        str(refused.value) == "No worktree has 'add-oauth' checked out, so PR #9's reviewers have no checkout to read."
+    )
+
+
+def _lagging(pr_repo, pushed: str) -> str:
+    return (
+        f"origin's 'add-oauth' is at {pushed[:7]}, but GitHub still gives PR #9's head as "
+        f"{pr_repo.shas['add-oauth'][:7]}"
+    )
+
+
+def test_reviewer_waits_for_github_to_move_the_prs_head_to_the_pushed_one(pr_repo, capsys):
+    pushed = _push_past_the_pr(pr_repo)
+
+    def github_catches_up_on_the_third_ask():
+        if len(pr_repo.clock.sleeps) == 2:
+            pr_repo.pr.head = pushed
+
+    pr_repo.clock.on_sleep = github_catches_up_on_the_third_ask
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    out, err = capsys.readouterr()
+    assert f"PR #9's head: {pushed}, the round's to record\n" in out
+    assert err == f"{_lagging(pr_repo, pushed)}: asking again every 5s for up to 5 minutes…\n"
+    assert pr_repo.clock.sleeps == [5, 5, 5]
+
+
+def test_reviewer_refuses_a_pr_github_has_not_moved_to_the_pushed_head_in_five_minutes(pr_repo):
+    pushed = _push_past_the_pr(pr_repo)
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["reviewer", "--branch", "add-oauth"])
+    assert str(refused.value) == (
+        f"{_lagging(pr_repo, pushed)} after 5 minutes of waiting for it to catch up with the push."
+    )
+    assert pr_repo.clock.sleeps == [5] * 60
+
+
+def test_reviewer_stops_waiting_for_a_pr_merged_meanwhile(pr_repo):
+    _push_past_the_pr(pr_repo)
+    pr_repo.clock.on_sleep = lambda: setattr(pr_repo.pr, "state", "MERGED")
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["reviewer", "--branch", "add-oauth"])
+    assert str(refused.value) == "PR #9 is merged, so GitHub no longer moves its head: no round reviews it."
+    assert pr_repo.clock.sleeps == [5]
+
+
+def test_reviewer_stops_waiting_once_origins_branch_moves_past_the_worktree(pr_repo):
+    pushed = _push_past_the_pr(pr_repo)
+
+    def someone_pushes_again():
+        _git(pr_repo.seed, "checkout", "--quiet", "add-oauth")
+        _commit(pr_repo.seed, "pushed-again")
+        _git(pr_repo.seed, "push", "--quiet", "origin", "add-oauth")
+
+    pr_repo.clock.on_sleep = someone_pushes_again
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["reviewer", "--branch", "add-oauth"])
+    assert str(refused.value) == (
+        f"{pr_repo.clone} is at {pushed[:7]}, but PR #9's head is {pr_repo.shas['add-oauth'][:7]}: "
+        "push or pull it, so the reviewers read the commit `feature gate` judges."
+    )
+    assert pr_repo.clock.sleeps == [5]
+
+
+def _push_past_the_pr(pr_repo) -> str:
+    _git(pr_repo.seed, "checkout", "--quiet", "add-oauth")
+    pushed = _commit(pr_repo.seed, "pushed")
+    _git(pr_repo.seed, "push", "--quiet", "origin", "add-oauth")
+    _git(pr_repo.clone, "fetch", "--quiet", "origin")
+    _git(pr_repo.clone, "merge", "--quiet", "--ff-only", "origin/add-oauth")
+    return pushed
+
+
+@pytest.mark.parametrize("state", ["CLOSED", "MERGED"])
+def test_reviewer_refuses_a_pr_that_is_not_open_rather_than_wait_for_its_head_to_move(pr_repo, state):
+    _push_past_the_pr(pr_repo)
+    pr_repo.pr.state = state
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["reviewer", "--branch", "add-oauth"])
+    assert str(refused.value) == f"PR #9 is {state.lower()}, so GitHub no longer moves its head: no round reviews it."
+
+
+def test_reviewer_refuses_a_pr_from_a_fork_rather_than_wait_for_its_head_to_move(pr_repo):
+    _push_past_the_pr(pr_repo)
+    pr_repo.pr.fork = True
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["reviewer", "--branch", "add-oauth"])
+    assert str(refused.value) == (
+        "PR #9's head is in a fork, not on origin's 'add-oauth', which is all a round reviews from."
+    )
+
+
+def test_reviewer_refuses_a_pr_whose_head_branch_is_another_rather_than_wait_for_its_head_to_move(pr_repo):
+    _push_past_the_pr(pr_repo)
+    pr_repo.pr.head_branch = "other-branch"
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["reviewer", "--branch", "add-oauth"])
+    assert str(refused.value) == (
+        "PR #9's head is origin's 'other-branch', not 'add-oauth', so pushing 'add-oauth' never moves it: "
+        "link the branch's own PR (`feature pr <number>`)."
+    )
+
+
+def test_reviewer_refuses_a_base_with_no_commit_in_common(pr_repo):
+    _git(pr_repo.seed, "checkout", "--quiet", "--orphan", "unrelated")
+    _git(pr_repo.seed, "rm", "-r", "--quiet", "--cached", ".")
+    _commit(pr_repo.seed, "unrelated")
+    _git(pr_repo.seed, "push", "--quiet", "origin", "unrelated")
+    pr_repo.pr.base = "unrelated"
+    with pytest.raises(
+        SystemExit,
+        match=r"^PR #9's head has no commit in common with 'unrelated', its base, so its diff has no start.$",
+    ):
+        cli.main(["reviewer", "--branch", "add-oauth"])
 
 
 # navari-stack #23 in small: round 1's #30 is fixed; round 2 filed #36 (med) and #38 (low).
