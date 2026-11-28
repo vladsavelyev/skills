@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from enum import Enum, auto
 from pathlib import Path
 
-from . import assess, feature, gate, github, hold, problems, reviewer, tidy
+from . import assess, feature, gate, github, hold, problems, review_checkout, reviewer, tidy
 from .errors import Refusal
 from .shell import run, try_run
 from .gitwiring import (
@@ -41,7 +41,6 @@ from .gitwiring import (
     set_parent_branch,
     start_commit_and_push,
     unshallow,
-    upstream,
     worktree_for_branch,
     worktree_paths,
 )
@@ -313,20 +312,19 @@ def _snapshot(branch: str) -> Snapshot:
 _OWN_CHECKOUT = 'Run this in a reviewer\'s own checkout, a delegate_task with isolation "worktree".'
 
 
-def _kept(branch: str) -> str | None:
-    """Why a branch is someone's to keep, or None for a throwaway, such as T3's fresh `t3/<slug>`."""
-    if (tracked := upstream(branch)) is not None:
-        return f"it tracks {tracked}"
-    if parent_branch(branch) is not None or feature_issue(branch) is not None:
-        return "ship tracks it as a feature branch"
-    return None
-
-
 def cmd_review_checkout(args: argparse.Namespace) -> None:
     checkout = repo_root()
     if checkout == main_checkout_root():
         raise Refusal(f"{checkout} is the repo's main checkout. {_OWN_CHECKOUT}")
-    if (branch := checked_out_branch()) is not None and (why := _kept(branch)) is not None:
+    if (mark := review_checkout.marked(checkout)) is not None:
+        if (at := full_sha("HEAD")) != mark.head:
+            raise Refusal(
+                f"{checkout} is at {at[:9]}, not {mark.head[:9]}, where `feature review-checkout` left it. {_OWN_CHECKOUT}"
+            )
+        branch = mark.branch
+    elif (branch := checked_out_branch()) is None:
+        raise Refusal(f"{checkout} is detached, and no `feature review-checkout` detached it. {_OWN_CHECKOUT}")
+    elif (why := review_checkout.kept(branch)) is not None:
         raise Refusal(f"{checkout} has '{branch}' checked out, and {why}. {_OWN_CHECKOUT}")
     if listed := changes():
         raise Refusal(f"{checkout} has changes to tracked files, which the review would read too:\n{listed}")
@@ -336,6 +334,7 @@ def cmd_review_checkout(args: argparse.Namespace) -> None:
             "which the review would read as they are on disk:\n" + "\n".join(hidden)
         )
     run(["git", "checkout", "--quiet", "--detach", args.head])
+    review_checkout.mark(checkout, full_sha("HEAD"), branch)
     print(f"{checkout} is at {args.head}, detached, with no changes to tracked files.")
 
 
@@ -343,24 +342,27 @@ def cmd_review_cleanup(args: argparse.Namespace) -> None:
     checkout = str(Path(args.worktree).resolve())
     if checkout not in worktree_paths():
         raise Refusal(f"{checkout} isn't a worktree of this repo.")
-    if checkout == main_checkout_root():
+    main = main_checkout_root()
+    if checkout == main:
         raise Refusal(f"{checkout} is the repo's main checkout, so it stays.")
-    if (branch := checked_out_branch(cwd=checkout)) is not None:
-        raise Refusal(f"{checkout} has '{branch}' checked out, so `feature review-checkout` never ran there.")
-    if args.branch is not None:
-        if (holder := worktree_for_branch(args.branch)) is not None:
-            raise Refusal(f"'{args.branch}' is checked out in {holder}, so it stays.")
-        if (why := _kept(args.branch)) is not None:
-            raise Refusal(f"'{args.branch}' stays: {why}.")
-    found = tidy.check(checkout, main_checkout_root(), full_sha("HEAD", cwd=checkout), accepted=set())
+    if (mark := review_checkout.marked(checkout)) is not None:
+        head, branch = mark.head, mark.branch
+        if (holder := worktree_for_branch(branch)) is not None:
+            raise Refusal(f"'{branch}' is checked out in {holder}, so it stays, and so does {checkout}.")
+    elif (branch := checked_out_branch(cwd=checkout)) is not None:
+        head = full_sha("HEAD", cwd=checkout)
+    else:
+        raise Refusal(
+            f"{checkout} is detached, and no `feature review-checkout` detached it, so it isn't a reviewer's."
+        )
+    if (why := review_checkout.kept(branch)) is not None:
+        raise Refusal(f"'{branch}' stays, and so does {checkout}: {why}.")
+    found = tidy.check(checkout, main, head, accepted=set())
     if not found.clear:
         raise Refusal(f"Keeping {checkout}, which holds what the round's head doesn't:\n{found}")
     run(["git", "worktree", "remove", checkout])
-    removed = [checkout]
-    if args.branch is not None:
-        run(["git", "branch", "--quiet", "-D", args.branch])
-        removed.append(f"branch '{args.branch}'")
-    print(f"Removed {' and '.join(removed)}.")
+    run(["git", "branch", "--quiet", "-D", branch])
+    print(f"Removed {checkout} and branch '{branch}'.")
 
 
 def cmd_effort(args: argparse.Namespace) -> None:
@@ -1352,8 +1354,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     c = sub.add_parser(
         "review-checkout",
-        help="Detach this checkout, a reviewer's own, at the round's head; refuses first, before moving "
-        "anything, the main checkout, a branch with an upstream or that ship tracks, changes to "
+        help="Detach this checkout, a reviewer's own, at the round's head, and mark it as the round's; "
+        "refuses first, before moving anything, the main checkout, a detached checkout it didn't detach, "
+        "a branch with an upstream, that ship tracks or with commits no other ref has, changes to "
         "tracked files, and files hidden from `git status`",
     )
     c.add_argument("--head", required=True, help="The PR head's full sha, as `feature reviewer` printed it")
@@ -1361,11 +1364,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     c = sub.add_parser(
         "review-cleanup",
-        help="Remove a reviewer's checkout once its review is done, with the throwaway branch T3 made it "
-        "on; refuses one that isn't detached, holds anything `feature tidy` would keep it for, or is kept",
+        help="Remove a reviewer's checkout once its round is done, with the branch T3 made it on: one "
+        "`feature review-checkout` marked, or one still on that branch; refuses either while removing it "
+        "or the branch would lose anything",
     )
     c.add_argument("--worktree", required=True, help="The checkout's path, as `t3_thread_read` gives it")
-    c.add_argument("--branch", help="The branch T3 made the checkout on, as `t3_thread_read` gives it")
     c.set_defaults(func=cmd_review_cleanup)
 
     c = sub.add_parser(

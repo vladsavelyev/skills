@@ -35,7 +35,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 | Link the PR | `feature pr <number>` |
 | Rewrite the PR description | `feature describe [--title "<t>"] [--attach <file>]… --body-file - <<'EOF' … EOF` |
 | Pin the round: both reviewers, the head to record, the range they review | `feature reviewer --branch <branch>` |
-| Remove a reviewer's checkout after the round | `feature review-cleanup --worktree <path> [--branch <b>]` |
+| Remove a reviewer's checkout after the round | `feature review-cleanup --worktree <path>` |
 | Options for a reviewer's effort | `feature effort --model-options '<json>'` |
 | Record a review | `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>"` |
 | Problems | `feature problem list [--open]`, `add [--repeats <fixed #>]`, `block <#> --reason "…"` |
@@ -94,9 +94,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    takes; a timeout doesn't cancel the child), and `target: {providerInstanceId: "<provider>",
    model: <model>, options: <its printed options>}`. Keep both task ids. Each child gets a fresh
    checkout of its own, and its first step, `feature review-checkout`, detaches it at the pinned
-   head; it refuses first a checkout someone keeps (the PR's own worktree among them) or one with
-   changes to tracked files or a file hidden from `git status`. So a commit or an edit in the PR's worktree mid-round reaches neither
-   review. In both tasks, write that step with `feature` as its absolute path (`command -v
+   head and marks it as the round's; it refuses first a checkout that isn't a throwaway (the PR's
+   own worktree among them) or one with changes to tracked files or a file hidden from `git
+   status`. So a commit or an edit in the PR's worktree mid-round reaches neither review. In both tasks, write that step with `feature` as its absolute path (`command -v
    feature`): a child of another provider may not have it on its PATH.
    Both tasks carry nothing about tracked problems or earlier rounds: the reviewers must find
    without them. Fill the user's request in the brief from the `Last prompt` line of `feature
@@ -114,9 +114,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 
    T3 keeps a child's checkout when the child finishes. Once both reviewers have finished or been
    cancelled, remove the two this round made, and only those: `t3_thread_read` each child thread
-   for its `worktreePath` and `branch`, then `feature review-cleanup --worktree <worktreePath>
-   [--branch <branch>]`. It refuses a checkout that holds anything removing it would lose, or one someone
-   keeps; then leave it, and name it in the report.
+   for its `worktreePath`, then `feature review-cleanup --worktree <worktreePath>`, which removes
+   T3's branch with it. It refuses a checkout that holds anything removing it would lose, or that
+   isn't a reviewer's; then leave it, and name it in the report.
 
    The reviewer's brief:
    ```

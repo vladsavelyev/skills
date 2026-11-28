@@ -744,16 +744,26 @@ it and a fix lands in it during the round, so a review there reads whatever is o
 pinned commit. So each reviewer is a `delegate_task` with `isolation: "worktree"`, a fresh git
 worktree of the repo that shares its objects, so the commits `feature reviewer` fetched are there,
 and its first step is `feature review-checkout --head <sha>`, which detaches it at the pinned head.
-Before it moves anything, that refuses a checkout someone keeps (the main checkout, a branch with
-an upstream, a branch ship tracks through its git-town parent or feature issue, as the PR's own
-worktree is, which isolation "shared" would hand the child), any change to tracked files, and a file
-hidden from `git status` by assume-unchanged or skip-worktree, whose bytes on disk aren't the pinned commit's.
-T3's fresh checkout is on a `t3/<slug>` branch with no upstream, at the parent's commit. T3 keeps a
-child's checkout and branch after the child finishes (four check children's were all still there,
-the oldest 45 minutes on), so the round removes the two it made once both reviewers have finished: `feature
-review-cleanup` takes each child's path and branch from `t3_thread_read`, and removes only a
-detached checkout that `tidy.check`, the one test of what a checkout holds, finds clear: `git worktree
-remove` alone would delete ignored data and hidden edits. The branch must be one nobody keeps.
+T3's fresh checkout is on a `t3/<slug>` branch with no upstream, at the parent's commit, so every
+commit on it is on another ref too. Before it moves anything, `review-checkout` refuses a checkout
+that isn't such a throwaway: the main checkout, a detached one (a feature worktree mid-rebase is
+detached and clean), a branch with an upstream, one ship tracks through its git-town parent or
+feature issue (the PR's own worktree, which isolation "shared" would hand the child, is both), and
+one with a commit no other ref has. It refuses as well any change to tracked files, and a file
+hidden from `git status` by assume-unchanged or skip-worktree, whose bytes on disk aren't the
+pinned commit's. Then it marks the checkout, in a file of the checkout's own git dir, with the head
+and the branch it left.
+
+T3 keeps a child's checkout and branch after the child finishes (four check children's were all
+still there, the oldest 45 minutes on), so the round removes the two it made once both reviewers
+have finished or failed: `feature review-cleanup` takes each child's path from `t3_thread_read`.
+It goes by the mark, never by what a checkout looks like (#292 and #296: a test of missing
+metadata took an unpushed branch for a throwaway and deleted its only commit). A marked checkout
+goes with the branch its mark names; an unmarked one only while it is still on its branch, which
+is a round that failed before `review-checkout` ran; a detached checkout without a mark stays. Either
+way the branch must still be a throwaway, and `tidy.check`, the one test of what a checkout holds,
+must find the checkout clear against the marked head: `git worktree remove` alone would delete
+ignored data and hidden edits.
 
 **Why every round runs at high.** Rounds used to be sized from `low` to `max` (`assess.py`): risk set
 the base effort, and a large or complex diff bought one or two steps more, first from the diff's
