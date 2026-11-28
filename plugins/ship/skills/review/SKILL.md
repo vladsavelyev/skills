@@ -35,7 +35,6 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 | Link the PR | `feature pr <number>` |
 | Rewrite the PR description | `feature describe [--title "<t>"] [--attach <file>]… --body-file - <<'EOF' … EOF` |
 | Pin the round: both reviewers, the worktree they read, the head to record, the range they review | `feature reviewer --branch <branch>` |
-| Options for a reviewer's effort | `feature effort --model-options '<json>'` |
 | Record a review | `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>"` |
 | Problems | `feature problem list [--open]`, `add [--repeats <fixed #>]`, `block <#> --reason "…"` |
 | Merge check | `feature gate`: exit 0 OPEN, 10 REVIEW_AGAIN, 20 NEEDS_DECISION, 30 MERGED, 40 REDESIGN; 1/2 mean the command failed |
@@ -88,16 +87,19 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    Load the T3 tools with ToolSearch and call `orchestrator_capabilities` once, for both: take
    for each the provider that offers its family and the newest model of that family listed. Only
    a family missing from that list gets a second call, with `search: "<the name or family>"`.
-   `feature effort --model-options '<that model's options array, as listed>'` prints the options
-   that run it at high reasoning effort, the effort of every round: never set another, whatever
-   the PR. Start both in one message:
+   Every round runs each reviewer at `high` reasoning effort, whatever the PR: among that model's
+   options, as listed, set the one that is its reasoning effort to `high` (Codex calls it
+   `reasoningEffort`, Claude `effort`, Gemini `variant`; take the name the listing gives, never one
+   from memory). Pass that option alone: an option you don't pass isn't reset to the model's
+   default, a child of this thread's provider inherits it from this thread. Start both in one
+   message:
    - the reviewer, a `delegate_task` with `mode: "wait"`, `role: "review"`, `timeoutMs: 45000`
      (the most the tool takes; a timeout doesn't cancel the child), and `target:
-     {providerInstanceId: "<provider>", model: <model>, options: <its printed options>}`;
+     {providerInstanceId: "<provider>", model: <model>, options: {"<that option's id>": "high"}}`;
    - the `/code-review` reviewer, a `t3_thread_launch` with `title: "Review PR #<n>
      (/code-review)"`, `workspaceStrategy: {type: "existing_worktree", worktreePath: "<the
      worktree feature reviewer printed>"}`, `modelSelection: {instanceId: "<provider>", model:
-     <model>, options: <its printed options>}` and the task as `message` (add the project's
+     <model>, options: {"<that option's id>": "high"}}` and the task as `message` (add the project's
      `projectId` from `t3_project_list` only if the call asks for one). `/code-review` reads the
      checkout it runs in, and a `delegate_task` child has no say in where it runs.
 
@@ -114,8 +116,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    yourself instead. When `feature reviewer` exits 75, GitHub hasn't caught up with a push yet:
    run it again, a few seconds later, until it pins the round or refuses otherwise, for up to five
    minutes. The round fails, and you stop, when `feature reviewer` still exits 75 after those five
-   minutes or refuses the PR with any other exit code, no model of a family is listed, `feature
-   effort` refuses it, either reviewer comes back failed (an auth or gateway error, a crash, or
+   minutes or refuses the PR with any other exit code, no model of a family is listed, none of its
+   options is a reasoning effort that lists `high`, more than one of them could be its reasoning
+   effort, either reviewer comes back failed (an auth or gateway error, a crash, or
    the `/code-review` reviewer's "review failed"), or either waits on a question or an approval:
    nobody here answers it. Then stop the other if it's still running (`task_cancel` the task,
    `t3_thread_interrupt` the thread with `stop: true`), record no review, put the failing

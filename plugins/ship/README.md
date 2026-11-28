@@ -98,8 +98,9 @@ design smells, comments, and the grade); its default is of another model family 
 Gemini". **The `/code-review` reviewer** is Claude running Claude Code's `/code-review high`
 with every finding it has (`reviewer.CODE_REVIEW`), which brings its own finders; it runs every
 round, so naming Claude as the reviewer makes both reviewers Claude. `feature reviewer` prints both. Models name
-their effort option differently, so `feature effort` reads it from the chosen model's options as
-T3 lists them. Both get the **pinned range** and nothing about earlier rounds, so each re-run finds
+their effort option differently (`reasoningEffort`, `effort`, `variant`), so the round sets `high` on
+the option the chosen model's T3 listing gives for it. Both get the **pinned range** and nothing
+about earlier rounds, so each re-run finds
 blind; the `review` skill's forked subagent then merges the two reviewers' findings, dedups them
 against tracked problems, files the new ones, and records the run
 via this CLI. A linked PR is required — the PR diff defines the review scope (correct even for
@@ -142,7 +143,6 @@ feature gate                                   # exit 0 = safe to merge, 20 = as
 | `feature adopt [--branch <b>] [--base <b>]` | Wire an existing branch into tracking: tracking issue, linked PR. |
 | `feature describe --body-file <f\|-> [--title <t>] [--attach <file>]…` | Replace the PR's description (and title). Pass it with or without ship's block (e.g. the fetched body, edited); the PR keeps exactly one. Each `--attach` uploads a screencast or screenshot, and `![](./<file>)` in the body becomes it. |
 | `feature reviewer [--branch <b>]` | Pin a round of the branch's PR: its head and base branch from one `gh pr view`, the base's tip and the head fetched (a shallow clone deepened first, whose cut history hides the true merge base), and a merge base required. Refuses, changing nothing, a closed PR, a fork's PR, and a PR's worktree that has a change to a tracked file or isn't at that head, the one `feature gate` judges; exits 75 when GitHub hasn't moved the PR to the pushed head yet. Prints the T3 provider and model family of both reviewers (the default, when the user names none, and the `/code-review` reviewer, with its command), the worktree both read, the head the round records (`feature review record --sha`), the base, and the range `<base sha>...<head sha>` both review: GitHub's three-dot diff of the PR, stacked or not, whatever its size. |
-| `feature effort --model-options <json>` | The T3 model options that run a model at high reasoning effort, from its `options` as `orchestrator_capabilities` lists them: the option whose values run `low`…`max`. Refuses a model that has none. |
 | `feature prompt <text>` | Record the latest prompt. |
 | `feature pr <number>` | Link a PR to the feature. |
 | `feature review record --sha <s> --found [<problem#> ...] [--regressions <problem#> ...] --summary <t> --risk <r> --door <one-way\|two-way> --blast-radius <t> --complexity <c> --why <t>` | Record a review run with the reviewer's grade (moves the gate, writes the grade and one line per round into the PR body, each shown once the problems it found are closed) and print the resulting verdict. |
