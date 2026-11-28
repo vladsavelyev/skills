@@ -316,8 +316,7 @@ def _pin_round(branch: str) -> PinnedRound:
     if remote_tip(base) is None:
         raise Refusal(f"origin has no branch '{base}', PR #{pr}'s base.")
     # A shallow clone's merge base is whatever commit its cut-off happens to share, not the PR's.
-    fetch_with_history(base, branch)
-    base_sha = full_sha(f"origin/{base}")
+    base_sha = fetch_with_history(base, branch)[base]
     if merge_base(base_sha, head) is None:
         raise Refusal(f"PR #{pr}'s head has no commit in common with '{base}', its base, so its diff has no start.")
     return PinnedRound(

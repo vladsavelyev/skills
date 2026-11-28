@@ -86,13 +86,17 @@ def merge_base(a: str, b: str, cwd: str | None = None) -> str | None:
     return try_run(["git", "merge-base", a, b], cwd=cwd)
 
 
-def fetch_with_history(*branches: str, cwd: str | None = None) -> None:
+def fetch_with_history(*branches: str, cwd: str | None = None) -> dict[str, str]:
     """Fetch each of `branches` from origin into `origin/<branch>`, deepening a shallow clone to their
-    whole history. The refspecs are explicit: the configured one may not cover a branch (a
-    single-branch clone's), or may name one origin has since deleted, which fails the fetch."""
+    whole history, and return the full sha each was fetched at. The refspecs are explicit: the
+    configured one may not cover a branch (a single-branch clone's), or may name one origin has since
+    deleted, which fails the fetch. The shas are read from the refs written, by their full names: git
+    resolves the short `origin/<branch>` to a local branch or tag of that name first."""
     shallow = run(["git", "rev-parse", "--is-shallow-repository"], cwd=cwd) == "true"
-    refspecs = [f"+refs/heads/{branch}:refs/remotes/origin/{branch}" for branch in branches]
+    refs = {branch: f"refs/remotes/origin/{branch}" for branch in branches}
+    refspecs = [f"+refs/heads/{branch}:{ref}" for branch, ref in refs.items()]
     run(["git", "fetch", "--quiet", *(["--unshallow"] if shallow else []), "origin", *refspecs], cwd=cwd)
+    return {branch: full_sha(ref, cwd=cwd) for branch, ref in refs.items()}
 
 
 def is_ancestor(commit: str, of: str, cwd: str | None = None) -> bool:

@@ -989,6 +989,13 @@ def test_the_range_starts_at_the_bases_tip_on_origin_not_a_stale_remote_ref(pr_r
     assert _git(clone, "diff", "--name-only", diff_range).split() == ["add-oauth.txt", "stack-parent.txt"]
 
 
+@pytest.mark.parametrize("kind", ["branch", "tag"])
+def test_the_range_starts_at_the_fetched_base_not_a_local_ref_named_like_it(pr_repo, capsys, kind):
+    _git(pr_repo.clone, kind, "origin/main", pr_repo.shas["stack-parent"])
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    assert _printed_range(capsys.readouterr().out) == f"{pr_repo.shas['main']}...{pr_repo.shas['add-oauth']}"
+
+
 def test_reviewer_refuses_a_branch_with_no_pr(pr_repo):
     pr_repo.state["pr"] = None
     with pytest.raises(SystemExit, match=r"^No PR linked to 'add-oauth'. Run `feature pr <number>` first.$"):
