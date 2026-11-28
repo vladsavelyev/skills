@@ -2,7 +2,7 @@
 
 Every round runs two reviewers side by side: the reviewer, of another model family than the
 author's, with ship's own brief (the user can name another for a run); and Claude running Claude
-Code's `/code-review`, which brings its own finders.
+Code's `/code-review`, which brings its own finders. Both review the same pinned range of commits.
 
 T3 lists each model's options (`orchestrator_capabilities`), and models name their effort
 differently: one calls it `reasoningEffort` and another `effort`. So the effort option is found by
@@ -12,7 +12,6 @@ its values, never by a provider's name for it.
 from dataclasses import dataclass
 
 from .errors import Refusal
-from .gitwiring import CommitRange
 
 
 @dataclass(frozen=True)
@@ -53,23 +52,10 @@ def code_review_command(target: str) -> str:
     return f"/code-review {CODE_REVIEW_LEVEL} {target} --max-findings all"
 
 
-@dataclass(frozen=True)
-class CodeReviewRun:
-    isolation: str
-    steps: tuple[str, ...]
+# Each reviewer runs in a fresh checkout of its own, which `checkout_step` moves to the round's
+# pinned head: nothing done in the PR's own worktree during the round reaches what it reviews.
+ISOLATION = "worktree"
 
 
-def code_review_run(*, pr_url: str, diff_served: bool, diff_range: CommitRange) -> CodeReviewRun:
-    """How the `/code-review` reviewer reviews a PR, and the `delegate_task` isolation it runs in.
-
-    By URL it reads GitHub's diff of the PR and stops when it can't, rather than fall back to the
-    checkout's own diff against the default branch, so the shared checkout does. A PR whose diff
-    GitHub won't serve gets `diff_range`, the same diff from the repo's commits; then it reads the
-    code from its checkout and adds the checkout's uncommitted changes to what it reviews, so it
-    runs in a fresh checkout of its own, detached at the PR's head."""
-    if diff_served:
-        return CodeReviewRun(isolation="shared", steps=(code_review_command(pr_url),))
-    return CodeReviewRun(
-        isolation="worktree",
-        steps=(f"feature review-checkout --head {diff_range.head}", code_review_command(str(diff_range))),
-    )
+def checkout_step(head: str) -> str:
+    return f"feature review-checkout --head {head}"

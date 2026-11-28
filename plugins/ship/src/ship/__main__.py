@@ -20,8 +20,8 @@ from .errors import Refusal
 from .shell import run, try_run
 from .gitwiring import (
     CommitRange,
+    changes,
     checked_out_branch,
-    commits_no_remote_has,
     commits_since,
     create_branch_and_worktree,
     fetch_pr_head,
@@ -40,10 +40,10 @@ from .gitwiring import (
     set_feature_issue,
     set_parent_branch,
     start_commit_and_push,
-    tracked_changes,
     unshallow,
     upstream,
     worktree_for_branch,
+    worktree_paths,
 )
 from .state import (
     SCHEMA,
@@ -263,32 +263,41 @@ def cmd_describe(args: argparse.Namespace) -> None:
 
 
 def cmd_reviewer(args: argparse.Namespace) -> None:
-    review = _review_run(args.branch or current_branch())
-    print(f"Default reviewer: provider {reviewer.DEFAULT.provider}, model family {reviewer.DEFAULT.family}")
-    code = reviewer.CODE_REVIEW
-    steps = ", then ".join(f"`{step}`" for step in review.code_review.steps)
+    snap = _snapshot(args.branch or current_branch())
+    default, code = reviewer.DEFAULT, reviewer.CODE_REVIEW
+    print(f"Default reviewer: provider {default.provider}, model family {default.family}")
     print(
         f"/code-review reviewer: provider {code.provider}, model family {code.family}, "
-        f'isolation "{review.code_review.isolation}", runs {steps}'
+        f"runs `{reviewer.code_review_command(str(snap.diff_range))}`"
     )
-    print(f"PR #{review.pr}'s head: {review.diff_range.head}, the round's to record")
-    print(f"PR #{review.pr}'s diff: `git diff {review.diff_range}`")
+    print(
+        f'Both run as a delegate_task with isolation "{reviewer.ISOLATION}", and first run '
+        f"`{reviewer.checkout_step(snap.diff_range.head)}` in that checkout"
+    )
+    print(f"PR #{snap.pr}'s head: {snap.diff_range.head}, the round's to record")
+    print(f"PR #{snap.pr}'s base: {snap.base_branch} at {snap.diff_range.base}")
+    print(f"PR #{snap.pr}'s diff: `git diff {snap.diff_range}`")
 
 
 @dataclass(frozen=True)
-class ReviewRun:
+class Snapshot:
+    """A PR as one `gh pr view` saw it, with both ends of its diff fetched: what the round reviews
+    and records, whatever the PR or its worktree does meanwhile."""
+
     pr: int
+    base_branch: str
     diff_range: CommitRange
-    code_review: reviewer.CodeReviewRun
 
 
-def _review_run(branch: str) -> ReviewRun:
+def _snapshot(branch: str) -> Snapshot:
     _, state, _ = feature.load_state(branch)
     pr = state["pr"]
     if pr is None:
         raise Refusal(f"No PR linked to '{branch}'. Run `feature pr <number>` first.")
     view = github.pr_view(str(pr), repo=None)
     head, base = view["headRefOid"], view["baseRefName"]
+    # A shallow clone's merge base is whatever commit its cut-off happens to share, not the PR's.
+    unshallow()
     base_ref = remote_ref(base)
     if base_ref is None:
         raise Refusal(f"origin has no branch '{base}', PR #{pr}'s base.")
@@ -296,30 +305,56 @@ def _review_run(branch: str) -> ReviewRun:
     if not has_object(head):
         raise Refusal(f"origin's refs/pull/{pr}/head doesn't hold PR #{pr}'s head {head[:7]}: run this again.")
     base_sha = full_sha(base_ref)
-    unshallow()
     if merge_base(base_sha, head) is None:
         raise Refusal(f"PR #{pr}'s head has no commit in common with '{base}', its base, so its diff has no start.")
-    diff_range = CommitRange(base=base_sha, head=head)
-    code_review = reviewer.code_review_run(
-        pr_url=view["url"], diff_served=github.pr_diff_served(pr), diff_range=diff_range
-    )
-    return ReviewRun(pr=pr, diff_range=diff_range, code_review=code_review)
+    return Snapshot(pr=pr, base_branch=base, diff_range=CommitRange(base=base_sha, head=head))
+
+
+_OWN_CHECKOUT = 'Run this in a reviewer\'s own checkout, a delegate_task with isolation "worktree".'
+
+
+def _kept(branch: str) -> str | None:
+    """Why a branch is someone's to keep, or None for a throwaway, such as T3's fresh `t3/<slug>`."""
+    if (tracked := upstream(branch)) is not None:
+        return f"it tracks {tracked}"
+    if parent_branch(branch) is not None or feature_issue(branch) is not None:
+        return "ship tracks it as a feature branch"
+    return None
 
 
 def cmd_review_checkout(args: argparse.Namespace) -> None:
     checkout = repo_root()
-    own_checkout = 'Run this in the /code-review reviewer\'s own checkout, a delegate_task with isolation "worktree".'
     if checkout == main_checkout_root():
-        raise Refusal(f"{checkout} is the repo's main checkout. {own_checkout}")
-    if (branch := checked_out_branch()) is not None:
-        if (tracked := upstream(branch)) is not None:
-            raise Refusal(f"{checkout} has '{branch}' checked out, which is pushed to {tracked}. {own_checkout}")
-        if commits_no_remote_has(branch):
-            raise Refusal(f"{checkout} has '{branch}' checked out, which has commits no remote has. {own_checkout}")
-    if changes := tracked_changes():
-        raise Refusal(f"{checkout} has changes to tracked files, which /code-review would review too:\n{changes}")
+        raise Refusal(f"{checkout} is the repo's main checkout. {_OWN_CHECKOUT}")
+    if (branch := checked_out_branch()) is not None and (why := _kept(branch)) is not None:
+        raise Refusal(f"{checkout} has '{branch}' checked out, and {why}. {_OWN_CHECKOUT}")
+    if listed := changes(untracked=False):
+        raise Refusal(f"{checkout} has changes to tracked files, which the review would read too:\n{listed}")
     run(["git", "checkout", "--quiet", "--detach", args.head])
     print(f"{checkout} is at {args.head}, detached, with no changes to tracked files.")
+
+
+def cmd_review_cleanup(args: argparse.Namespace) -> None:
+    checkout = str(Path(args.worktree).resolve())
+    if checkout not in worktree_paths():
+        raise Refusal(f"{checkout} isn't a worktree of this repo.")
+    if checkout == main_checkout_root():
+        raise Refusal(f"{checkout} is the repo's main checkout, so it stays.")
+    if (branch := checked_out_branch(cwd=checkout)) is not None:
+        raise Refusal(f"{checkout} has '{branch}' checked out, so `feature review-checkout` never ran there.")
+    if args.branch is not None:
+        if (holder := worktree_for_branch(args.branch)) is not None:
+            raise Refusal(f"'{args.branch}' is checked out in {holder}, so it stays.")
+        if (why := _kept(args.branch)) is not None:
+            raise Refusal(f"'{args.branch}' stays: {why}.")
+    if listed := changes(untracked=True, cwd=checkout):
+        raise Refusal(f"{checkout} has changes or untracked files, so it stays:\n{listed}")
+    run(["git", "worktree", "remove", checkout])
+    removed = [checkout]
+    if args.branch is not None:
+        run(["git", "branch", "--quiet", "-D", args.branch])
+        removed.append(f"branch '{args.branch}'")
+    print(f"Removed {' and '.join(removed)}.")
 
 
 def cmd_effort(args: argparse.Namespace) -> None:
@@ -1301,20 +1336,31 @@ def build_parser() -> argparse.ArgumentParser:
 
     c = sub.add_parser(
         "reviewer",
-        help="The reviewers of a round of the branch's PR (which it needs): the T3 provider and model family "
-        "of the default and of Claude's /code-review, the isolation and steps /code-review runs, the PR's "
-        "head to record, and its diff as a fetched `<base sha>...<head sha>`",
+        help="Pin a round of the branch's PR (which it needs): fetch its head and base as one `gh pr view` "
+        "saw them, and print the T3 provider and model family of the default reviewer and of Claude's "
+        "/code-review, the checkout step both run first, the head to record, the base, and the range "
+        "`<base sha>...<head sha>` both review",
     )
     c.add_argument("--branch", help="The branch whose PR is reviewed (default: current)")
     c.set_defaults(func=cmd_reviewer)
 
     c = sub.add_parser(
         "review-checkout",
-        help="Detach this checkout at a PR's head for /code-review, refusing first the main checkout, a "
-        "checkout on a pushed or unpushed-work branch, and changes to tracked files",
+        help="Detach this checkout, a reviewer's own, at the round's head; refuses first, before moving "
+        "anything, the main checkout, a branch with an upstream or that ship tracks, and changes to "
+        "tracked files",
     )
     c.add_argument("--head", required=True, help="The PR head's full sha, as `feature reviewer` printed it")
     c.set_defaults(func=cmd_review_checkout)
+
+    c = sub.add_parser(
+        "review-cleanup",
+        help="Remove a reviewer's checkout once its review is done, with the throwaway branch T3 made it "
+        "on; refuses one that isn't detached, has changes or untracked files, or is kept",
+    )
+    c.add_argument("--worktree", required=True, help="The checkout's path, as `t3_thread_read` gives it")
+    c.add_argument("--branch", help="The branch T3 made the checkout on, as `t3_thread_read` gives it")
+    c.set_defaults(func=cmd_review_cleanup)
 
     c = sub.add_parser(
         "effort",

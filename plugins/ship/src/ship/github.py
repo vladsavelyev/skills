@@ -10,7 +10,7 @@ import re
 
 from . import prbody
 from .errors import Refusal
-from .shell import CommandFailed, run
+from .shell import run
 
 LABELS = [
     ("feature", "0e8a16", "Feature tracking issue"),
@@ -331,11 +331,6 @@ def pr_base_branch(number: int) -> str:
     return out
 
 
-def pr_url(number: int) -> str:
-    owner, name = _owner_repo()
-    return f"https://github.com/{owner}/{name}/pull/{number}"
-
-
 def pr_diff_stats(number: int) -> tuple[int, int]:
     """(changed_files, changed_lines) for a PR — the size half of review-budget sizing."""
     out = run(
@@ -352,23 +347,6 @@ def pr_diff_stats(number: int) -> tuple[int, int]:
     )
     files, lines = out.split("\t")
     return int(files), int(lines)
-
-
-# How GitHub's diff endpoint refuses a PR's diff it won't serve (cli/cli#10712): over 300 files, or
-# over 20,000 lines of the diff it would render, which no count of the PR's own predicts
-# (zdelrosario/py_grama#233 is refused at 16,690 changed lines, maho3/ltu-ili#210 served at 17,258).
-DIFF_TOO_LARGE = "HTTP 406: Sorry, the diff exceeded the maximum number of"
-
-
-def pr_diff_served(number: int) -> bool:
-    """Whether GitHub serves the PR's diff, asked of its diff endpoint (`gh pr diff`)."""
-    try:
-        run(["gh", "pr", "diff", str(number)])
-    except CommandFailed as e:
-        if DIFF_TOO_LARGE in e.stderr:
-            return False
-        raise
-    return True
 
 
 def pr_changed_paths(number: int, *, expected: int) -> list[str]:

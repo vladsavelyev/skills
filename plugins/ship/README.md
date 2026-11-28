@@ -112,8 +112,9 @@ review subcommand.
 feature start add-oauth --body "Users want Google login."   # branch + worktree + draft PR
 # ... work, commit, push; then, to ship:
 feature adopt                                  # labels, tracking issue; links the open PR
-feature reviewer                               # both reviewers, and "PR #123's head: <head>, the round's to record"
-# both reviewers review PR #123 at high effort, the skill merges and dedups vs tracked problems, then:
+feature reviewer                               # pins the round: both reviewers, the head to record, the range
+# both reviewers review that range, each in a checkout of its own after `feature review-checkout --head <head>`
+# at high effort; `feature review-cleanup` removes their checkouts; the skill merges and dedups vs tracked problems, then:
 feature problem add --title "…" --sev high    # file each genuinely-new problem
 feature review record --sha <head> --found 46 47 48 49 50 \
     --summary "Token refresh race + unchecked PKCE verifier; 3 nits filed as low" \
@@ -140,8 +141,9 @@ feature gate                                   # exit 0 = safe to merge, 20 = as
 | `feature start <name> --body <motivation> [--base <b>] [--title <t>]` | Branch (off the fetched remote base) + worktree + empty first commit, pushed, + draft PR. No tracking issue. |
 | `feature adopt [--branch <b>] [--base <b>]` | Wire an existing branch into tracking: tracking issue, linked PR. |
 | `feature describe --body-file <f\|-> [--title <t>] [--attach <file>]…` | Replace the PR's description (and title). Pass it with or without ship's block (e.g. the fetched body, edited); the PR keeps exactly one. Each `--attach` uploads a screencast or screenshot, and `![](./<file>)` in the body becomes it. |
-| `feature reviewer [--branch <b>]` | The T3 provider and model family of both reviewers of a round of the branch's PR: the default reviewer (when the user names none) and the `/code-review` reviewer, with the steps it runs and its `delegate_task` isolation; the PR's head, which the round reviews and records (`feature review record --sha`); and the PR's diff as `git diff <base sha>...<head sha>`, both fetched. `/code-review` takes the PR by URL in the shared checkout, or, when GitHub's diff endpoint refuses the PR's diff as too large (asked, not predicted), the range in a fresh checkout of its own, which `feature review-checkout` first detaches at the PR's head. Deepens a shallow clone first, whose cut history can hide the true merge base, and refuses a PR whose head has no commit in common with its base. |
-| `feature review-checkout --head <sha>` | Detach this checkout at the PR's head for the `/code-review` reviewer. Refuses, before moving it, the repo's main checkout, a checkout on a branch that is pushed or has commits no remote has (the PR's own worktree among them), and changes to tracked files (which `/code-review` would review too). |
+| `feature reviewer [--branch <b>]` | Pin a round of the branch's PR: its head and base branch from one `gh pr view`, the base's tip and the head fetched (a shallow clone deepened first, whose cut history hides the true merge base), and a merge base required. Prints the T3 provider and model family of both reviewers (the default, when the user names none, and the `/code-review` reviewer, with its command), the step both run first in a `delegate_task` checkout of their own (`isolation: "worktree"`), the head the round records (`feature review record --sha`), the base, and the range `<base sha>...<head sha>` both review: GitHub's three-dot diff of the PR, stacked or not, whatever its size. |
+| `feature review-checkout --head <sha>` | A reviewer's first step: detach its own checkout at the round's head. Refuses, before moving anything, the main checkout, a branch with an upstream or that ship tracks (git-town parent or feature issue), as the PR's own worktree is, and changes to tracked files. |
+| `feature review-cleanup --worktree <path> [--branch <b>]` | Remove a reviewer's checkout after the round, and the throwaway branch T3 made it on (T3 keeps both). Refuses a path that isn't a worktree, the main checkout, a checkout that isn't detached, any change or untracked file, and a branch that is checked out elsewhere, has an upstream or that ship tracks. |
 | `feature effort --model-options <json>` | The `delegate_task` options that run a model at high reasoning effort, from its `options` as `orchestrator_capabilities` lists them: the option whose values run `low`…`max`. Refuses a model that has none. |
 | `feature prompt <text>` | Record the latest prompt. |
 | `feature pr <number>` | Link a PR to the feature. |

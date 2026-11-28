@@ -6,7 +6,6 @@ import pytest
 
 from ship import github
 from ship.errors import Refusal
-from ship.shell import CommandFailed
 
 
 def test_open_pr_for_branch_returns_number_when_present(monkeypatch):
@@ -146,46 +145,6 @@ def test_pr_changed_paths_refuses_a_truncated_listing(monkeypatch):
     monkeypatch.setattr(github, "run", fake_run)
     with pytest.raises(RuntimeError, match="3 changed files but the files listing returned 2"):
         github.pr_changed_paths(7, expected=3)
-
-
-def _gh_pr_diff_fails(monkeypatch, stderr: str) -> None:
-    def fake_run(cmd, **kwargs):
-        assert cmd == ["gh", "pr", "diff", "7"]
-        raise CommandFailed(1, cmd, "", stderr)
-
-    monkeypatch.setattr(github, "run", fake_run)
-    # The PR's own counts don't predict GitHub's refusal, so they mustn't be what decides it.
-    monkeypatch.setattr(github, "pr_diff_stats", lambda number: (168, 16_690))
-
-
-@pytest.mark.parametrize(
-    "refusal",
-    [
-        # `gh pr diff 272` on vladsavelyev/skills, 415 files, 2026-11-28.
-        "could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of "
-        "files (300). Consider using 'List pull requests files' API or locally cloning the repository "
-        "instead. (https://api.github.com/repos/vladsavelyev/skills/pulls/272)\nPullRequest.diff too_large",
-        # `gh pr diff 233` on zdelrosario/py_grama, 168 files and 16,690 changed lines, 2026-11-28.
-        "could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of "
-        "lines (20000) (https://api.github.com/repos/zdelrosario/py_grama/pulls/233)\nPullRequest.diff too_large",
-    ],
-    ids=["files", "lines"],
-)
-def test_pr_diff_served_is_false_when_github_refuses_it_as_too_large(monkeypatch, refusal):
-    _gh_pr_diff_fails(monkeypatch, refusal)
-    assert github.pr_diff_served(7) is False
-
-
-def test_pr_diff_served_crashes_on_any_other_failure(monkeypatch):
-    _gh_pr_diff_fails(monkeypatch, "HTTP 502: Bad Gateway")
-    with pytest.raises(CommandFailed, match="Bad Gateway"):
-        github.pr_diff_served(7)
-
-
-def test_pr_diff_served_when_gh_prints_it(monkeypatch):
-    monkeypatch.setattr(github, "run", lambda cmd, **kwargs: "diff --git a/a.py b/a.py")
-    monkeypatch.setattr(github, "pr_diff_stats", lambda number: (301, 20_001))
-    assert github.pr_diff_served(7) is True
 
 
 def test_remote_owner_parses_https_and_ssh():

@@ -80,15 +80,12 @@ def upstream(branch: str, cwd: str | None = None) -> str | None:
     return out or None
 
 
-def commits_no_remote_has(rev: str, cwd: str | None = None) -> list[str]:
-    out = run(["git", "rev-list", rev, "--not", "--remotes"], cwd=cwd)
-    return out.splitlines() if out else []
-
-
-def tracked_changes(cwd: str | None = None) -> str:
-    """A checkout's changes to tracked files, as `git status --porcelain` lists them (its first
-    column, the staged state, is blank for an unstaged edit), or nothing when there are none."""
-    out = run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=cwd, strip=False)
+def changes(*, untracked: bool, cwd: str | None = None) -> str:
+    """A checkout's changes to tracked files, and with `untracked` its untracked files too, as `git
+    status --porcelain` lists them (its first column, the staged state, is blank for an unstaged
+    edit), or nothing when there are none."""
+    listed = "all" if untracked else "no"
+    out = run(["git", "status", "--porcelain", f"--untracked-files={listed}"], cwd=cwd, strip=False)
     return out.rstrip("\n")
 
 
@@ -146,6 +143,11 @@ def worktree_for_branch(branch: str, cwd: str | None = None) -> str | None:
         elif line == f"branch refs/heads/{branch}":
             return path
     return None
+
+
+def worktree_paths(cwd: str | None = None) -> list[str]:
+    out = run(["git", "worktree", "list", "--porcelain"], cwd=cwd)
+    return [line[len("worktree ") :] for line in out.splitlines() if line.startswith("worktree ")]
 
 
 def diff_against(base: str, cwd: str | None = None) -> str:
