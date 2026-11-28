@@ -325,42 +325,45 @@ def _pin_round(branch: str) -> PinnedRound:
 _OWN_CHECKOUT = 'Run this in a reviewer\'s own checkout, a delegate_task with isolation "worktree".'
 
 
-def _holds(checkout: str, head: str) -> tidy.Check:
-    return tidy.check(checkout, main_checkout_root(), head, accepted=set())
+def _listed(holdings: list[str]) -> str:
+    return "\n".join(f"  {held}" for held in holdings)
 
 
 def cmd_review_checkout(args: argparse.Namespace) -> None:
     checkout = repo_root()
     if checkout == main_checkout_root():
         raise Refusal(f"{checkout} is the repo's main checkout. {_OWN_CHECKOUT}")
-    at = review_checkout.position(checkout)
-    if (owned := review_checkout.marked(checkout)) is not None:
-        if owned.round != args.round:
-            raise Refusal(f"{checkout} is round {owned.round}'s reviewer's checkout, not round {args.round}'s.")
-        if at != owned.left_at:
-            raise Refusal(
-                f"{checkout} is at {at}, not {owned.left_at}, where `feature review-checkout` left it. {_OWN_CHECKOUT}"
-            )
-    elif at.branch is None:
-        raise Refusal(f"{checkout} is detached, and no `feature review-checkout` detached it. {_OWN_CHECKOUT}")
-    elif (why := review_checkout.unfresh(at.branch)) is not None:
-        raise Refusal(f"{checkout} has '{at.branch}' checked out, and {why}. {_OWN_CHECKOUT}")
-    else:
-        owned = review_checkout.Mark(round=args.round, branch=at.branch, tip=at.commit, head=None)
-    if not (held := _holds(checkout, at.commit)).clear:
-        raise Refusal(f"{checkout} holds what its commit doesn't, which the review would read too:\n{held}")
     head = full_sha(args.head)
-    # Owned before it moves, placed only once it has: a `git checkout` that fails leaves it where the mark says.
-    review_checkout.mark(checkout, owned)
+    at = review_checkout.position(checkout)
+    if (found := review_checkout.marked(checkout)) is None:
+        if at.branch is None:
+            raise Refusal(f"{checkout} is detached, and no `feature review-checkout` detached it. {_OWN_CHECKOUT}")
+        if (why := review_checkout.unfresh(at.branch)) is not None:
+            raise Refusal(f"{checkout} has '{at.branch}' checked out, and {why}. {_OWN_CHECKOUT}")
+        owned = review_checkout.Mark(round=args.round, branch=at.branch, tip=at.commit, head=None)
+    elif found.round != args.round:
+        raise Refusal(f"{checkout} is round {found.round}'s reviewer's checkout, not round {args.round}'s.")
+    elif at != found.left_at:
+        raise Refusal(
+            f"{checkout} is at {at}, not {found.left_at}, where `feature review-checkout` left it. {_OWN_CHECKOUT}"
+        )
+    elif found.head not in (None, head):
+        raise Refusal(f"{checkout} is placed at round {args.round}'s head {found.head[:9]}, not at {head[:9]}.")
+    else:
+        owned = replace(found, head=None)
+    if held := review_checkout.holdings(checkout):
+        raise Refusal(f"{checkout} holds what its commit doesn't, which the review would read too:\n{_listed(held)}")
+    if found is None:
+        review_checkout.mark(checkout, owned)
     run(["git", "checkout", "--quiet", "--detach", head])
     if (moved := review_checkout.position(checkout)) != review_checkout.Position(None, head):
         raise Refusal(f"`git checkout` left {checkout} at {moved}, not at {head[:9]}, detached.")
-    review_checkout.mark(checkout, replace(owned, head=head))
-    if not (held := _holds(checkout, head)).clear:
+    if held := review_checkout.holdings(checkout):
         raise Refusal(
             f"{checkout} is at {head}, detached, but `git checkout` left it holding what its commit doesn't, "
-            f"which the review would read too:\n{held}"
+            f"which the review would read too:\n{_listed(held)}"
         )
+    review_checkout.mark(checkout, replace(owned, head=head))
     print(f"{checkout} is at {head}, detached, holding nothing its commit doesn't, and marked as round {args.round}'s.")
 
 
@@ -371,35 +374,32 @@ def cmd_review_cleanup(args: argparse.Namespace) -> None:
     if checkout == main_checkout_root():
         raise Refusal(f"{checkout} is the repo's main checkout, so it stays.")
     at = review_checkout.position(checkout)
-    if (found := review_checkout.marked(checkout)) is not None:
-        if found.round != args.round:
+    if (found := review_checkout.marked(checkout)) is None:
+        if at.branch != branch:
             raise Refusal(
-                f"Keeping {checkout}: it is round {found.round}'s reviewer's checkout, not round {args.round}'s."
+                f"Keeping {checkout}: no `feature review-checkout` marked it, "
+                f"and it has {repr(at.branch) if at.branch else 'no branch'} checked out, not '{branch}'."
             )
-        if found.branch != branch:
-            raise Refusal(f"Keeping {checkout}: `feature review-checkout` left '{found.branch}' there, not '{branch}'.")
-        if (tip := full_sha(f"refs/heads/{branch}")) != found.tip:
-            raise Refusal(
-                f"Keeping {checkout} and '{branch}': the branch is at {tip[:9]}, "
-                f"not {found.tip[:9]}, where `feature review-checkout` left it."
-            )
-        if at != found.left_at:
-            raise Refusal(
-                f"Keeping {checkout}: it is at {at}, not {found.left_at}, where `feature review-checkout` left it."
-            )
-        if (holder := worktree_for_branch(branch)) not in (None, checkout):
-            raise Refusal(f"Keeping {checkout} and '{branch}': the branch is checked out in {holder}.")
-    elif at.branch != branch:
+    elif found.round != args.round:
+        raise Refusal(f"Keeping {checkout}: it is round {found.round}'s reviewer's checkout, not round {args.round}'s.")
+    elif found.branch != branch:
+        raise Refusal(f"Keeping {checkout}: `feature review-checkout` left '{found.branch}' there, not '{branch}'.")
+    elif at != found.left_at:
         raise Refusal(
-            f"Keeping {checkout}: no `feature review-checkout` marked it, "
-            f"and it has {repr(at.branch) if at.branch else 'no branch'} checked out, not '{branch}'."
+            f"Keeping {checkout}: it is at {at}, not {found.left_at}, where `feature review-checkout` left it."
         )
-    else:
-        tip = at.commit
+    tip = full_sha(f"refs/heads/{branch}")
+    if found is not None and tip != found.tip:
+        raise Refusal(
+            f"Keeping {checkout} and '{branch}': the branch is at {tip[:9]}, "
+            f"not {found.tip[:9]}, where `feature review-checkout` left it."
+        )
+    if (holder := worktree_for_branch(branch)) not in (None, checkout):
+        raise Refusal(f"Keeping {checkout} and '{branch}': the branch is checked out in {holder}.")
+    if held := review_checkout.holdings(checkout):
+        raise Refusal(f"Keeping {checkout}, which holds what its commit doesn't:\n{_listed(held)}")
     if (why := review_checkout.unfresh(branch)) is not None:
         raise Refusal(f"Keeping {checkout} and '{branch}': {why}.")
-    if not (held := _holds(checkout, at.commit)).clear:
-        raise Refusal(f"Keeping {checkout}, which holds what the round's head doesn't:\n{held}")
     run(["git", "worktree", "remove", checkout])
     review_checkout.delete_branch(branch, tip)
     print(f"Removed {checkout} and branch '{branch}'.")
@@ -1049,7 +1049,7 @@ def cmd_tidy(args: argparse.Namespace) -> None:
             sys.exit(f"Keeping {checkout}, which holds what the PR doesn't:\n{found}")
         # Git's own refusal of a modified or untracked file stays the last guard, for an edit made since the check.
         # Only a submodule, which git refuses outright however clean, takes --force: the check had the user accept it.
-        force = ["--force"] if tidy.holds_submodule(checkout) else []
+        force = ["--force"] if tidy.checked_out_submodules(checkout) else []
         run(["git", "worktree", "remove", *force, checkout], cwd=main)
         print(f"Removed the checkout {checkout}")
     if try_run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=main) is None:
@@ -1394,10 +1394,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     c = sub.add_parser(
         "review-checkout",
-        help="Mark this checkout, a reviewer's own, as the round's, and detach it at the round's head; "
-        "refuses first, before moving anything, the main checkout, one another round marked, a detached "
-        "checkout it didn't detach, a branch with an upstream, that ship tracks or whose tip no branch of "
-        "origin's has, and a checkout holding anything `feature tidy`'s check finds",
+        help="Own this checkout, a reviewer's fresh one, for the round, detach it at the round's head, and "
+        "mark it placed once it is there holding nothing but that commit; refuses, before moving anything, the "
+        "main checkout, one another round marked, a detached checkout it didn't detach, a branch with an "
+        "upstream, that ship tracks or whose tip no branch of origin's has, and a checkout holding any path "
+        "beyond its commit (modified, untracked or ignored, hidden by an index flag, a submodule)",
     )
     c.add_argument("--head", required=True, help="The PR head's full sha, as `feature reviewer` printed it")
     c.add_argument("--round", required=True, help="The round's nonce, as `feature reviewer` printed it")
@@ -1405,9 +1406,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     c = sub.add_parser(
         "review-cleanup",
-        help="Remove a reviewer's checkout once its round is done, with the branch T3 made it on: one "
-        "`feature review-checkout` marked with this round's nonce, at the marked head and branch tip, or an "
-        "unmarked one still on that branch; refuses either while anything in it or the branch exists only there",
+        help="Remove a reviewer's checkout once its round is done, with the branch T3 made it on, in a state a "
+        "child can stop in: unmarked and still on that branch, owned by this round and still on the marked "
+        "branch at its tip, or placed by this round and still at the marked head; refuses another round's, and "
+        "any while it holds a path beyond its commit or the branch has a commit origin lacks",
     )
     c.add_argument("--worktree", required=True, help="The checkout's path, as `t3_thread_read` gives it")
     c.add_argument("--branch", required=True, help="The checkout's branch, as `t3_thread_read` gives it")

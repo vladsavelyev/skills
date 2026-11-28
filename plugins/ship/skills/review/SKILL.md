@@ -96,8 +96,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    model: <model>, options: <its printed options>}`. Keep both task ids. Each child gets a fresh
    checkout of its own, and its first step, `feature review-checkout`, detaches it at the pinned
    head and marks it with the round's nonce; it refuses first a checkout that isn't one T3 just
-   made (the PR's own worktree among them), one another round marked, and one holding anything
-   its commit doesn't (an edit, an untracked file, ignored data, a hidden edit). So a commit or an
+   made (the PR's own worktree among them), one another round marked, and one holding any path
+   beyond its commit (an edit, an untracked or ignored file, a cache, a hidden edit, a nested
+   repository), before and again after it moves. So a commit or an
    edit in the PR's worktree mid-round reaches neither review. `feature reviewer` prints that step
    with `feature` by its absolute path, which a child of another provider may lack on its PATH:
    each task carries it as printed.
@@ -121,11 +122,12 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    cancelled, remove the two this round made, and only those: `t3_thread_read` the child thread
    each `delegate_task` returned (its `childThreadId`) for its `worktreePath` and `branch`, then
    `feature review-cleanup --worktree <worktreePath> --branch <branch> --round <the round's
-   nonce>`, which removes T3's branch with it. It removes only a checkout marked with this round's
-   nonce and still where its checkout step left it (one whose `git checkout` failed is still on that
-   branch), or one still unmarked on that branch (a child that failed before its checkout step), and
-   only while nothing in it or the branch exists only there. When it refuses, leave the checkout
-   and put the refusal in the report's `Checkouts:` line: never remove one by hand.
+   nonce>`, which removes T3's branch with it. It removes only a checkout in a state a child stops
+   in: unmarked on that branch (a child that failed before its checkout step), owned by this round
+   on the marked branch (its `git checkout` failed), or placed by this round at the marked head; and
+   only while it holds nothing but its commit and the branch has no commit origin lacks. When it
+   refuses, leave the checkout and put the refusal verbatim in the report's `Checkouts:` line, so the
+   user learns what was kept: never remove one by hand.
 
    The reviewer's brief:
    ```

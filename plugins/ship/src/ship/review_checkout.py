@@ -8,8 +8,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from .errors import Refusal
-from .gitwiring import checked_out_branch, feature_issue, full_sha, parent_branch, upstream
+from .gitwiring import checked_out_branch, feature_issue, full_sha, parent_branch, status_entries, upstream
 from .shell import run
+from .tidy import checked_out_submodules, hidden
 
 
 def new_round() -> str:
@@ -33,8 +34,9 @@ def position(checkout: str) -> Position:
 
 @dataclass(frozen=True)
 class Mark:
-    """A checkout `feature review-checkout` owns for a round: the branch T3 left there at its tip, and the head it
-    detached the checkout at, None until a `git checkout` has moved it there."""
+    """A state `feature review-checkout` reached in a checkout for a round, written only once reached: owned (`head`
+    None), still on the branch T3 left there at its tip; placed, verified detached at `head` and holding nothing else.
+    """
 
     round: str
     branch: str
@@ -82,3 +84,15 @@ def delete_branch(branch: str, tip: str, cwd: str | None = None) -> None:
     if not on_origin(tip, cwd=cwd):
         raise Refusal(f"Keeping branch '{branch}': its tip {tip[:9]} is on no branch of origin's.")
     run(["git", "update-ref", "-d", f"refs/heads/{branch}", tip], cwd=cwd)
+
+
+def holdings(checkout: str) -> list[str]:
+    """Everything `checkout` holds beyond its commit, empty when it holds nothing else: every modified, untracked or
+    ignored path, ignored caches included, each file hidden from `git status` by assume-unchanged or skip-worktree,
+    and each checked-out submodule. No path counts as safe for being somewhere else too: a reviewer's checkout is
+    a fresh one, so whatever is in it was made there. A repository that isn't a submodule shows as untracked or
+    ignored."""
+    entries = [f"{kind}: {path}" for kind, path in status_entries(checkout, "--ignored", "--untracked-files=all")]
+    entries += [f"hidden by assume-unchanged or skip-worktree: {path}" for path in hidden(checkout)]
+    entries += [f"repository inside it: {path}" for path in checked_out_submodules(checkout)]
+    return entries

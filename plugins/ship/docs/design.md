@@ -763,34 +763,40 @@ before its first step left a checkout nothing would remove. So the two commands 
 questions apart.
 
 Ownership is positive. `feature reviewer` draws a nonce for the round, and both children's checkout
-step carries it. `review-checkout` takes only a checkout T3 just made (its branch tracks nothing,
-carries no git-town or ship config, and has its tip on a branch of origin's, so it has no commits of
-its own), and writes a mark in that checkout's own git dir, which `git worktree remove` deletes with
-it: the nonce, the branch it found and that branch's tip. Only then does it detach, and the mark
-names the pinned head only once `git checkout` has put the checkout there: a checkout that fails
-(a required smudge filter that isn't installed exits 128) leaves it on its branch, where the mark
-still says it is, so the step can run again and the cleanup can take it. After the move it checks
-the checkout again, since a `post-checkout` hook can write to it.
+step carries it. `review-checkout` is a small state machine, and its mark (in the checkout's own git
+dir, which `git worktree remove` deletes with it) only ever records a state the checkout has reached.
+It first takes only a checkout T3 just made (its branch tracks nothing, carries no git-town or ship
+config, and has its tip on a branch of origin's, so it has no commits of its own) that holds nothing
+but its commit. It marks it `owned`: the nonce, the branch and that branch's tip. It runs `git
+checkout --detach <head>`, then checks HEAD is detached at exactly that head and the checkout still
+holds nothing but its commit, since a `post-checkout` hook can write to it. Only then does it mark it
+`placed` at the head. A move that fails (a required smudge filter that isn't installed exits 128)
+or doesn't verify leaves `owned`, and a retry of the same round from `owned` is allowed. An earlier
+version wrote the head into the mark before the move, so a failed checkout left a mark describing a
+state never reached, which the retry and the cleanup then refused (#303).
 `review-cleanup` takes the path and branch from T3's record of the round's own child
 (`t3_thread_read` on the `childThreadId` its `delegate_task` returned), never from what a checkout
-looks like, and removes a checkout marked with this round's nonce, still where the mark says it is
-(detached at the pinned head, or on the marked branch), whose branch is the marked one at the
-marked tip; or, for a child that failed before its first step, an unmarked checkout still on that
-branch. A checkout another round marked is refused, so a reviewer
-of a round still running is never removed under it. An absent signal can't prove ownership, since
-any checkout someone forgot to configure shows it; a nonce only this round knows can.
+looks like. It accepts exactly the states a child can stop in: unmarked and still on that branch (a
+child that failed before its first step), `owned` by this round and still on the marked branch at
+its tip, or `placed` by this round and still detached at the marked head. A checkout another round
+marked is refused, so a reviewer of a round still running is never removed under it. An absent
+signal can't prove ownership, since any checkout someone forgot to configure shows it; a nonce only
+this round knows can.
 
-Safety is "nothing in it exists only there", and it is one policy: `tidy.check`, which `feature
-tidy` already ran before it removes a closed-out feature's checkout. It refuses a modified or
-untracked file, ignored data that neither the main checkout nor a rebuildable cache explains, a file
-hidden from `status` by assume-unchanged or skip-worktree (`git ls-files -v`), a repository inside
-the checkout, and a file nobody here can delete. `review-checkout` runs it before it moves anything,
-since a reviewer would read what it finds as if it were the PR's, and `review-cleanup` before it
-removes anything. A second, weaker copy of the policy is how #297 happened, so there is none. A
-branch goes only when it has no commits origin lacks: the rule of `git branch -d`, judged against
-origin rather than whichever branch the cleaning checkout has, with `update-ref -d` at the tip the
-check saw, so a commit made in between keeps it. The checkout goes with `git worktree remove`, never
-`--force`. A refusal names the path, and the round reports the checkouts it kept.
+Safety is one strict rule: the checkout holds nothing but its commit. `git status --ignored
+--untracked-files=all` lists nothing (no modified, untracked or ignored path, caches included, and no
+repository, which shows as untracked or ignored), no file is hidden from it by assume-unchanged or
+skip-worktree (`git ls-files -v`), and no submodule is checked out. A reviewer's checkout is fresh, so
+whatever is in it was made there. `review-checkout` runs it before and after the move, since a
+reviewer would read what it finds as if it were the PR's, and `review-cleanup` before it removes
+anything. These commands used `tidy.check` before, which counts an ignored path as safe when the main
+checkout has one of the same name: right for a closed-out feature's `.env` and logs, wrong here, where
+it deleted a reviewer's own `results/` because the main checkout had a `results/` too (#304). There is
+no reasoning of that kind on this path. A branch goes only when it has no commits origin lacks, checked
+right before anything is removed: the rule of `git branch -d`, judged against origin rather than
+whichever branch the cleaning checkout has, with `update-ref -d` at the tip the check saw, so a commit
+made in between keeps it. The checkout goes with `git worktree remove`, never `--force`. A refusal
+leaves everything in place and names the path, and the round reports the checkouts it kept.
 
 **Why every round runs at high.** Rounds used to be sized from `low` to `max` (`assess.py`): risk set
 the base effort, and a large or complex diff bought one or two steps more, first from the diff's
