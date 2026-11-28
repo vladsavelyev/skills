@@ -1348,7 +1348,7 @@ def test_review_checkout_refuses_a_checkout_another_round_marked(pinned, tmp_pat
     _refuses_without_moving(
         checkout,
         pinned.shas["stack-parent"],
-        f"{checkout} is round {OTHER_ROUND}'s reviewer's checkout, not round {ROUND}'s.",
+        f"{checkout} is round {OTHER_ROUND}'s reviewer's checkout, not round {ROUND}'s. {OWN_CHECKOUT}",
     )
 
 
@@ -1572,8 +1572,7 @@ def test_review_cleanup_keeps_a_detached_checkout_review_checkout_never_marked(p
     _detached_checkout(pinned.clone, checkout)
     _refuses_to_clean(
         checkout,
-        f"Keeping {checkout}: no `feature review-checkout` marked it, and it has no branch checked out, "
-        "not 't3/review'.",
+        f"Keeping {checkout}: it is detached, and no `feature review-checkout` detached it.",
     )
 
 

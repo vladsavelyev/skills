@@ -4,11 +4,21 @@ made for it.
 
 import json
 import secrets
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from .errors import Refusal
-from .gitwiring import checked_out_branch, feature_issue, full_sha, parent_branch, status_entries, upstream
+from .gitwiring import (
+    checked_out_branch,
+    feature_issue,
+    full_sha,
+    main_checkout_root,
+    parent_branch,
+    status_entries,
+    upstream,
+    worktree_for_branch,
+    worktree_paths,
+)
 from .shell import run
 from .tidy import checked_out_submodules, hidden
 
@@ -96,3 +106,85 @@ def holdings(checkout: str) -> list[str]:
     entries += [f"hidden by assume-unchanged or skip-worktree: {path}" for path in hidden(checkout)]
     entries += [f"repository inside it: {path}" for path in checked_out_submodules(checkout)]
     return entries
+
+
+OWN_CHECKOUT = 'Run this in a reviewer\'s own checkout, a delegate_task with isolation "worktree".'
+
+
+def _listed(held: list[str]) -> str:
+    return "\n".join(f"  {entry}" for entry in held)
+
+
+def stranger(found: Mark | None, at: Position, round: str) -> str | None:
+    """What makes a checkout at `at`, which `found` marks (None when no round did), not round `round`'s to take, worded
+    as what the checkout is; None when it is the round's, or no round's yet and on a branch."""
+    if found is None:
+        return "is detached, and no `feature review-checkout` detached it" if at.branch is None else None
+    if found.round != round:
+        return f"is round {found.round}'s reviewer's checkout, not round {round}'s"
+    if at != found.left_at:
+        return f"is at {at}, not {found.left_at}, where `feature review-checkout` left it"
+    return None
+
+
+def place(checkout: str, round: str, head: str) -> None:
+    """Take `checkout` for round `round` and detach it at `head`, holding nothing but that commit, or refuse, before
+    it moves anything when it can."""
+    if checkout == main_checkout_root():
+        raise Refusal(f"{checkout} is the repo's main checkout. {OWN_CHECKOUT}")
+    found, at = marked(checkout), position(checkout)
+    if (what := stranger(found, at, round)) is not None:
+        raise Refusal(f"{checkout} {what}. {OWN_CHECKOUT}")
+    if found is None:
+        if (why := unfresh(at.branch)) is not None:
+            raise Refusal(f"{checkout} has '{at.branch}' checked out, and {why}. {OWN_CHECKOUT}")
+        owned = Mark(round=round, branch=at.branch, tip=at.commit, head=None)
+    elif found.head not in (None, head):
+        raise Refusal(f"{checkout} is placed at round {round}'s head {found.head[:9]}, not at {head[:9]}.")
+    else:
+        owned = replace(found, head=None)
+    if held := holdings(checkout):
+        raise Refusal(f"{checkout} holds what its commit doesn't, which the review would read too:\n{_listed(held)}")
+    if found is None:
+        mark(checkout, owned)
+    run(["git", "checkout", "--quiet", "--detach", head])
+    if (moved := position(checkout)) != Position(None, head):
+        raise Refusal(f"`git checkout` left {checkout} at {moved}, not at {head[:9]}, detached.")
+    if held := holdings(checkout):
+        raise Refusal(
+            f"{checkout} is at {head}, detached, but `git checkout` left it holding what its commit doesn't, "
+            f"which the review would read too:\n{_listed(held)}"
+        )
+    mark(checkout, replace(owned, head=head))
+
+
+def remove(checkout: str, branch: str, round: str) -> None:
+    """Remove `checkout` and `branch`, the branch T3 made it on, for round `round`, or refuse, leaving both."""
+    if checkout not in worktree_paths():
+        raise Refusal(f"{checkout} isn't a worktree of this repo.")
+    if checkout == main_checkout_root():
+        raise Refusal(f"{checkout} is the repo's main checkout, so it stays.")
+    found, at = marked(checkout), position(checkout)
+    if (what := stranger(found, at, round)) is not None:
+        raise Refusal(f"Keeping {checkout}: it {what}.")
+    if found is None and at.branch != branch:
+        raise Refusal(
+            f"Keeping {checkout}: no `feature review-checkout` marked it, "
+            f"and it has '{at.branch}' checked out, not '{branch}'."
+        )
+    if found is not None and found.branch != branch:
+        raise Refusal(f"Keeping {checkout}: `feature review-checkout` left '{found.branch}' there, not '{branch}'.")
+    tip = full_sha(f"refs/heads/{branch}")
+    if found is not None and tip != found.tip:
+        raise Refusal(
+            f"Keeping {checkout} and '{branch}': the branch is at {tip[:9]}, "
+            f"not {found.tip[:9]}, where `feature review-checkout` left it."
+        )
+    if (holder := worktree_for_branch(branch)) not in (None, checkout):
+        raise Refusal(f"Keeping {checkout} and '{branch}': the branch is checked out in {holder}.")
+    if held := holdings(checkout):
+        raise Refusal(f"Keeping {checkout}, which holds what its commit doesn't:\n{_listed(held)}")
+    if (why := unfresh(branch)) is not None:
+        raise Refusal(f"Keeping {checkout} and '{branch}': {why}.")
+    run(["git", "worktree", "remove", checkout])
+    delete_branch(branch, tip)
