@@ -103,8 +103,11 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    earlier rounds: they must find without them. Fill the user's request in the brief from the
    `Last prompt` line of `feature status`. A review runs longer than a wait: call `t3_thread_wait`
    on each thread, and again each time it returns unfinished, until both runs finish, even where a
-   result says to end your turn; then `t3_thread_read` the `/code-review` thread's final message,
-   and `t3_thread_organize` it `archive`. You run as a subagent, so ending your turn ends the round
+   result says to end your turn; then read the `/code-review` thread's final message to its end:
+   `t3_thread_read` it with `maxCharsPerItem: 20000`, and while the message comes back cut off,
+   read it again with its `itemId` and `textOffset: <the nextTextOffset returned>`, until no
+   `nextTextOffset` comes back. A page holds 20,000 characters at most, and a big PR's findings run
+   past it. You run as a subagent, so ending your turn ends the round
    without a review. Never cancel a running reviewer to review yourself instead. The round fails,
    and you stop, when `feature reviewer` refuses the PR (its worktree has uncommitted changes or
    isn't at the PR's head), no model of a family is listed, `feature effort` refuses it, either
@@ -113,7 +116,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    stop the other if it's still running (`task_cancel` the task, `t3_thread_interrupt` the thread
    with `stop: true`), record no review, put the failing reviewer's error or question verbatim in
    the report, and don't substitute another reviewer or record the round on one reviewer's
-   findings.
+   findings. Once the `/code-review` thread is launched, `t3_thread_organize` it `archive` on
+   every way out of this step, a failed round included, after reading or stopping it: it is a
+   top-level thread, and left alone it stays in the user's sidebar.
 
    The reviewer's brief:
    ```
