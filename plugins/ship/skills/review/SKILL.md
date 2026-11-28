@@ -96,8 +96,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    checkout of its own, and its first step, `feature review-checkout`, detaches it at the pinned
    head and marks it as the round's; it refuses first a checkout that isn't a throwaway (the PR's
    own worktree among them) or one with changes to tracked files or a file hidden from `git
-   status`. So a commit or an edit in the PR's worktree mid-round reaches neither review. In both tasks, write that step with `feature` as its absolute path (`command -v
-   feature`): a child of another provider may not have it on its PATH.
+   status`. So a commit or an edit in the PR's worktree mid-round reaches neither review. `feature
+   reviewer` prints that step with `feature` by its absolute path, which a child of another
+   provider may lack on its PATH: each task carries it as printed.
    Both tasks carry nothing about tracked problems or earlier rounds: the reviewers must find
    without them. Fill the user's request in the brief from the `Last prompt` line of `feature
    status`. A review runs longer than the wait: when one comes back unfinished, call

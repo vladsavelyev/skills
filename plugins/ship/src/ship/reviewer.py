@@ -9,7 +9,9 @@ differently: one calls it `reasoningEffort` and another `effort`. So the effort 
 its values, never by a provider's name for it.
 """
 
+import shlex
 from dataclasses import dataclass
+from pathlib import Path
 
 from .errors import Refusal
 
@@ -57,5 +59,9 @@ def code_review_command(target: str) -> str:
 ISOLATION = "worktree"
 
 
+# The plugin's own `bin/feature`, by its absolute path: a child of another provider may not have it on its PATH.
+_LAUNCHER = Path(__file__).resolve().parents[2] / "bin" / "feature"
+
+
 def checkout_step(head: str) -> str:
-    return f"feature review-checkout --head {head}"
+    return f"{shlex.quote(str(_LAUNCHER))} review-checkout --head {head}"

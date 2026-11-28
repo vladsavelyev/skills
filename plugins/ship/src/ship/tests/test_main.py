@@ -2,10 +2,12 @@
 
 import fcntl
 import json
+import os
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -881,12 +883,14 @@ def _printed_range(out: str) -> str:
 def test_reviewer_pins_the_prs_head_and_base_for_both_reviewers(pr_repo, capsys):
     cli.main(["reviewer", "--branch", "add-oauth"])
     head, base = pr_repo.shas["add-oauth"], pr_repo.shas["main"]
+    launcher = Path(cli.__file__).parents[2] / "bin" / "feature"
+    assert os.access(launcher, os.X_OK)
     assert capsys.readouterr().out == (
         "Default reviewer: provider codex, model family sol\n"
         "/code-review reviewer: provider claudeAgent, model family opus, "
         f"runs `/code-review high {base}...{head} --max-findings all`\n"
         'Both run as a delegate_task with isolation "worktree", and first run '
-        f"`feature review-checkout --head {head}` in that checkout\n"
+        f"`{launcher} review-checkout --head {head}` in that checkout\n"
         f"PR #9's head: {head}, the round's to record\n"
         f"PR #9's base: main at {base}\n"
         f"PR #9's diff: `git diff {base}...{head}`\n"
