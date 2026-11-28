@@ -625,7 +625,7 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
    3. two reviewers, started together; `feature reviewer` ─▶ provider + model family of each
       (the reviewer: the one the user named, else the default; the `/code-review` reviewer: Claude)
       orchestrator_capabilities ─▶ each one's newest model and that model's options
-      `feature effort --model-options <json>` ─▶ the option that sets its effort to high
+      ─▶ that model's effort option (whatever the listing names it) set to high
       delegate_task(<reviewer>, <options>, "<the brief> for PR #<n>, read only under <worktree>")
       ─▶ raw defects, spec gaps, design smells, flaws comments cover + the reviewer's grade of risk and complexity
          (the reviewer gets the recorded request as intent, never tracked state)
@@ -694,9 +694,15 @@ rigor. The default reviewer is also a different model family from the agent that
 so it doesn't share the author's blind spots. The default is a constant (`reviewer.DEFAULT`);
 the user overrides it for one run by naming a reviewer when they ask to ship, and the ship skill
 passes that name to every round of the run. T3 lists each model's options, and models differ in
-what they call their effort, so `feature effort` finds the effort option by its values
-(`low`…`max`) rather than by a provider's name for it. A table of each provider's spelling broke
-twice in review: a provider-wide entry gave one model a value it didn't list.
+what they call their effort (`reasoningEffort`, `effort`, `variant`) and how far it runs, so the
+round sets `high` on the option the model's own listing gives for its effort. A table of each
+provider's spelling broke twice in review: a provider-wide entry gave one model a value it didn't
+list. `feature effort` (#210) then found the option by its values, `low`…`max`, until a reviewer the
+user named, Gemini Neon, whose `variant` runs `low`…`high`, never started a round (#318): with one
+effort for every round there is nothing to compute, so the command went. The round still refuses
+rather than guesses: it fails when none of the model's options is an effort that lists `high`, or
+when more than one could be, and it passes that option alone, since a child inherits the options
+it isn't passed from the thread that starts it when both are of one provider.
 
 **Why two reviewers.** One reviewer finds what one model finds. So every round also runs Claude
 Code's `/code-review` (`reviewer.CODE_REVIEW`), in its own Claude thread beside the reviewer, and the fork
@@ -720,7 +726,7 @@ stats and paths, then from the reviewer's grade. A PR the reviewer graded high r
 complexity and large ran every round after the first at `max`, and so did the next round it
 announced (a navari PR in November 2026 ran rounds 2 and 3 there, with a fourth due). The user ruled that no review runs above
 `high`, and one effort for every round needs no sizing, so the sizing went: every round runs at
-`reviewer.EFFORT`, and the round's line in the PR body no longer names an effort. Rounds recorded
+`high`, and the round's line in the PR body no longer names an effort. Rounds recorded
 before then keep their `depth` in the feature issue, and the block ignores it. The reviewer still
 grades risk and complexity, for the human reading the PR body.
 
