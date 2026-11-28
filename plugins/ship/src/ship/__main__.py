@@ -27,6 +27,7 @@ from .gitwiring import (
     git_town_sync,
     local_only_commits,
     main_checkout_root,
+    origin_head,
     parent_branch,
     remote_ref,
     run_head_sha,
@@ -252,13 +253,41 @@ def cmd_describe(args: argparse.Namespace) -> None:
     print(f"Updated the description of PR #{pr}")
 
 
-def cmd_reviewer(_args: argparse.Namespace) -> None:
+def cmd_reviewer(args: argparse.Namespace) -> None:
     print(f"Default reviewer: provider {reviewer.DEFAULT.provider}, model family {reviewer.DEFAULT.family}")
     code = reviewer.CODE_REVIEW
+    target = _code_review_target(args.branch) if args.branch else "<PR URL>"
     print(
         f"/code-review reviewer: provider {code.provider}, model family {code.family}, "
-        f"runs `{reviewer.code_review_command('<PR URL>')}`"
+        f"runs `{reviewer.code_review_command(target)}`"
     )
+    if not target:
+        print(
+            f"No target: the PR is over the {reviewer.DIFF_FILE_LIMIT} files whose diff GitHub serves, so "
+            f"/code-review reviews its checkout's `git diff origin/HEAD...HEAD`. Run it in the PR's worktree, "
+            f"after `git fetch origin`."
+        )
+
+
+def _code_review_target(branch: str) -> str:
+    """The `/code-review` reviewer's target for the branch's PR (see `reviewer.code_review_target`).
+    The empty target leans on the checkout's `origin/HEAD`, so it must name the default branch."""
+    _, state, _ = feature.load_state(branch)
+    pr = state["pr"]
+    if pr is None:
+        raise Refusal(f"No PR linked to '{branch}'. Run `feature pr <number>` first.")
+    files, _ = github.pr_diff_stats(pr)
+    default = github.default_branch()
+    target = reviewer.code_review_target(
+        pr_url=github.pr_url(pr), files=files, base=github.pr_base_branch(pr), default_branch=default
+    )
+    if not target and (head := origin_head()) != default:
+        raise Refusal(
+            f"PR #{pr} is over {reviewer.DIFF_FILE_LIMIT} files, so /code-review reviews "
+            f"`git diff origin/HEAD...HEAD`, but origin/HEAD names {head or 'nothing'}, not '{default}'. "
+            f"Run `git remote set-head origin {default}`."
+        )
+    return target
 
 
 def cmd_effort(args: argparse.Namespace) -> None:
@@ -1241,6 +1270,7 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser(
         "reviewer", help="T3 provider and model family of each reviewer: the default, and Claude's /code-review"
     )
+    c.add_argument("--branch", help="Give the /code-review command for this branch's PR, not its template")
     c.set_defaults(func=cmd_reviewer)
 
     c = sub.add_parser(

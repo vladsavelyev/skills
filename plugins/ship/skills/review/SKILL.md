@@ -34,7 +34,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 | Record the user's request | `feature prompt "<request>"` |
 | Link the PR | `feature pr <number>` |
 | Rewrite the PR description | `feature describe [--title "<t>"] [--attach <file>]… --body-file - <<'EOF' … EOF` |
-| The two reviewers | `feature reviewer` |
+| The two reviewers, and the `/code-review` command for this PR | `feature reviewer --branch <branch>` |
 | Options for a reviewer's effort | `feature effort --model-options '<json>'` |
 | Record a review | `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>"` |
 | Problems | `feature problem list [--open]`, `add [--repeats <fixed #>]`, `block <#> --reason "…"` |
@@ -73,12 +73,13 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    block (editing the fetched body is fine) and writes exactly one, above that signature. The
    reviewer and step 5 read this description to know the PR's intent, so it comes first.
 3. **Have both reviewers find, blind, side by side.** Every round runs two, and `feature
-   reviewer` prints a T3 provider instance and a model family for each:
+   reviewer --branch <branch>` prints a T3 provider instance and a model family for each, and the
+   command the `/code-review` reviewer runs on this PR:
    - **the reviewer**, with the brief below: the one your arguments name ("review with Gemini"),
      else the default. A name replaces only this reviewer: the `/code-review` reviewer runs
      every round, so naming Claude makes both reviewers Claude;
-   - **the `/code-review` reviewer**, running Claude Code's `/code-review` as `feature reviewer`
-     prints it, with the task after the brief.
+   - **the `/code-review` reviewer**, running Claude Code's `/code-review` with the command
+     `feature reviewer` printed, with the task after the brief.
 
    Load the T3 tools with ToolSearch and call `orchestrator_capabilities` once, for both: take
    for each the provider that offers its family and the newest model of that family listed. Only
@@ -95,10 +96,11 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    `t3_thread_wait` on its child thread, and again each time that returns unfinished, until both
    runs finish, even where a result says to end your turn. You run as a subagent, so ending your
    turn ends the round without a review. Never cancel a running reviewer to review yourself
-   instead. The round fails, and you stop, when no model of a family is listed, `feature effort`
-   refuses it, either task comes back failed (an auth or gateway error, a crash, or the
-   `/code-review` reviewer's "review failed"), or either waits on a question or an approval:
-   nobody here answers it. Then `task_cancel` the other if it's still running, record no review,
+   instead. The round fails, and you stop, when `feature reviewer` refuses the PR (a stacked PR
+   over 300 files has no `/code-review` target that scopes it), no model of a family is listed,
+   `feature effort` refuses it, either task comes back failed (an auth or gateway error, a crash,
+   or the `/code-review` reviewer's "review failed"), or either waits on a question or an
+   approval: nobody here answers it. Then `task_cancel` the other if it's still running, record no review,
    put the failing reviewer's error or question verbatim in the report, and don't substitute
    another reviewer or record the round on one reviewer's findings.
 
@@ -196,12 +198,17 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    - complexity, how hard the change is to get right. high: subtle state, ordering, caching, new
      invariants, many interacting parts. med: real logic in a few places. low: mechanical or local.
    ```
-   The `/code-review` reviewer's task, with the command `feature reviewer` printed, given PR
-   #<n>'s URL (`https://github.com/<owner/repo>/pull/<n>`). By URL, `/code-review` stops when it
-   can't read the PR's diff, rather than review the checkout's own diff against the default branch.
+   The `/code-review` reviewer's task, with the command `feature reviewer` printed. It names the
+   PR by URL, and by URL `/code-review` stops when it can't read the PR's diff, rather than review
+   the checkout's own diff against the default branch. A PR over the 300 files whose diff GitHub
+   serves gets no target instead: then `/code-review` reviews the checkout's `git diff
+   origin/HEAD...HEAD`. Only then, keep the bracketed sentence in the task, without its brackets;
+   otherwise drop it.
    ```
    Run `<that command>` on PR #<n> in <owner/repo>. The PR's branch is checked out at
-   <worktree abs path>; read code only there, never another checkout. Read-only: no edits,
+   <worktree abs path>; read code only there, never another checkout. [Run it from that
+   worktree, after `git fetch origin`: with no target it reviews `git diff origin/HEAD...HEAD`,
+   which is this PR's diff.] Read-only: no edits,
    commits, pushes or GitHub comments, and don't pass --comment or --fix. When it finishes,
    write every finding it reported in your final message as plain text, one per finding: title,
    severity, file:line, failure scenario, evidence and fix. If it reported none, say so.

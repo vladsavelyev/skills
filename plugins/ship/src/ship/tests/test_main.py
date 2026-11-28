@@ -833,6 +833,58 @@ def test_reviewer_prints_both_reviewers_of_a_round(capsys):
     )
 
 
+URL = "https://github.com/o/r/pull/9"
+
+
+@pytest.mark.parametrize(
+    ("files", "base", "target"),
+    [
+        (300, "stack-parent", URL),  # GitHub serves the diff: by URL, so /code-review scopes it by the PR's base
+        (301, "main", ""),  # over the limit on the default branch: origin/HEAD...HEAD is the PR's diff
+    ],
+)
+def test_code_review_target_is_the_url_until_github_refuses_the_diff(files, base, target):
+    assert cli.reviewer.code_review_target(pr_url=URL, files=files, base=base, default_branch="main") == target
+
+
+def test_code_review_target_refuses_a_stacked_pr_over_the_limit():
+    # With no target, /code-review diffs against the default branch, which would pull the parent in.
+    with pytest.raises(cli.Refusal, match="stacked on 'stack-parent'"):
+        cli.reviewer.code_review_target(pr_url=URL, files=415, base="stack-parent", default_branch="main")
+
+
+def _stub_reviewed_pr(monkeypatch, *, files: int, origin_head: str | None) -> None:
+    state = new_state(branch="add-oauth", base="main", updated="2026-08-21T00:00:00Z")
+    state["pr"] = 9
+    monkeypatch.setattr(feature, "load_state", lambda branch, raw=False: (7, state, render_block(state)))
+    monkeypatch.setattr(github, "use_owner_account", lambda: None)
+    monkeypatch.setattr(github, "pr_diff_stats", lambda number: (files, 10 * files))
+    monkeypatch.setattr(github, "pr_base_branch", lambda number: "main")
+    monkeypatch.setattr(github, "default_branch", lambda: "main")
+    monkeypatch.setattr(github, "pr_url", lambda number: URL)
+    monkeypatch.setattr(cli, "origin_head", lambda: origin_head)
+
+
+def test_reviewer_for_a_branch_gives_its_prs_command(monkeypatch, capsys):
+    _stub_reviewed_pr(monkeypatch, files=12, origin_head="main")
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    assert f"runs `/code-review high {URL} --max-findings all`\n" in capsys.readouterr().out
+
+
+def test_reviewer_for_a_pr_over_the_limit_runs_without_a_target(monkeypatch, capsys):
+    _stub_reviewed_pr(monkeypatch, files=415, origin_head="main")
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    out = capsys.readouterr().out
+    assert "runs `/code-review high --max-findings all`\n" in out
+    assert "`git diff origin/HEAD...HEAD`" in out and "after `git fetch origin`" in out
+
+
+def test_reviewer_refuses_no_target_when_origin_head_is_not_the_default(monkeypatch):
+    _stub_reviewed_pr(monkeypatch, files=415, origin_head=None)
+    with pytest.raises(SystemExit, match="git remote set-head origin main"):
+        cli.main(["reviewer", "--branch", "add-oauth"])
+
+
 # Each model's `options` as `orchestrator_capabilities` listed them on 2026-11-26.
 SOL = [
     {"id": "reasoningEffort", "values": ["low", "medium", "high", "xhigh", "max", "ultra"], "default": "low"},

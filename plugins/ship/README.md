@@ -139,7 +139,7 @@ feature gate                                   # exit 0 = safe to merge, 20 = as
 | `feature start <name> --body <motivation> [--base <b>] [--title <t>]` | Branch (off the fetched remote base) + worktree + empty first commit, pushed, + draft PR. No tracking issue. |
 | `feature adopt [--branch <b>] [--base <b>]` | Wire an existing branch into tracking: tracking issue, linked PR. |
 | `feature describe --body-file <f\|-> [--title <t>] [--attach <file>]…` | Replace the PR's description (and title). Pass it with or without ship's block (e.g. the fetched body, edited); the PR keeps exactly one. Each `--attach` uploads a screencast or screenshot, and `![](./<file>)` in the body becomes it. |
-| `feature reviewer` | The T3 provider and model family of both reviewers of a round: the default reviewer (when the user names none) and the `/code-review` reviewer, with the command it runs. |
+| `feature reviewer [--branch <b>]` | The T3 provider and model family of both reviewers of a round: the default reviewer (when the user names none) and the `/code-review` reviewer, with the command it runs: for `--branch`, the command for that branch's PR, which has no target when the PR is over the 300 files whose diff GitHub serves and is based on the default branch. |
 | `feature effort --model-options <json>` | The `delegate_task` options that run a model at high reasoning effort, from its `options` as `orchestrator_capabilities` lists them: the option whose values run `low`…`max`. Refuses a model that has none. |
 | `feature prompt <text>` | Record the latest prompt. |
 | `feature pr <number>` | Link a PR to the feature. |

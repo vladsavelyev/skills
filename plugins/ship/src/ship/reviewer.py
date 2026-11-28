@@ -27,6 +27,8 @@ CODE_REVIEW = Reviewer(provider="claudeAgent", family="opus")
 EFFORT = "high"
 # `/code-review`'s own level, on a scale of its own (low…max) that sets how many finders it runs.
 CODE_REVIEW_LEVEL = "high"
+# GitHub's diff endpoint refuses (HTTP 406) any PR that changes more files than this.
+DIFF_FILE_LIMIT = 300
 # The values that mark a model's option as its reasoning effort. Every Codex and Claude model T3
 # listed on 2026-11-27 has an effort option with all of them, and none had another option with the
 # whole scale: a `low`/`medium`/`high` option alone could be something else.
@@ -46,9 +48,29 @@ def effort_options(model_options: list[dict]) -> dict[str, str]:
     return {effort["id"]: EFFORT}
 
 
-def code_review_command(pr_url: str) -> str:
-    """The command the `/code-review` reviewer runs on a PR, given by URL: by number, a diff it
-    can't read falls back to the checkout's diff against the default branch. `--max-findings all`,
-    or it reports only up to its level's limit, or up to whatever the user last typed in their own
-    sessions."""
-    return f"/code-review {CODE_REVIEW_LEVEL} {pr_url} --max-findings all"
+def code_review_command(target: str) -> str:
+    """The command the `/code-review` reviewer runs, on a target `code_review_target` chose.
+    `--max-findings all`, or it reports only up to its level's limit, or up to whatever the user
+    last typed in their own sessions."""
+    return f"/code-review {CODE_REVIEW_LEVEL} {target + ' ' if target else ''}--max-findings all"
+
+
+def code_review_target(*, pr_url: str, files: int, base: str, default_branch: str) -> str:
+    """What the `/code-review` reviewer reviews: the PR, given by URL, while GitHub serves its
+    diff. By number, a diff it can't read falls back to the checkout's diff against the default
+    branch; by URL it stops, so it never reviews the wrong scope.
+
+    GitHub refuses the diff of a PR over `DIFF_FILE_LIMIT` files. With no target, `/code-review`
+    reviews its checkout's `git diff origin/HEAD...HEAD`, the branch against the default branch:
+    for a PR based on the default branch that is the PR's own diff, so the target is empty. A
+    stacked PR that large has no target that scopes it, so this refuses, and the round fails."""
+    if files <= DIFF_FILE_LIMIT:
+        return pr_url
+    if base == default_branch:
+        return ""
+    raise Refusal(
+        f"{pr_url} changes {files} files, over the {DIFF_FILE_LIMIT} whose diff GitHub serves, and it "
+        f"is stacked on '{base}', not the default branch '{default_branch}'. With no target, "
+        f"/code-review would review the branch against '{default_branch}', which includes '{base}'. "
+        f"Split the PR below {DIFF_FILE_LIMIT} files, or land '{base}' first."
+    )

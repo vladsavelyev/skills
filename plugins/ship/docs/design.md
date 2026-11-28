@@ -622,7 +622,8 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
       takes the PR's base as the parent), `feature pr` if tracked but unlinked; stop if the
       PR's base isn't the tracked parent
    2. `feature describe` ─▶ title + description from the motivation and commit messages
-   3. two reviewers, started together; `feature reviewer` ─▶ provider + model family of each
+   3. two reviewers, started together; `feature reviewer --branch` ─▶ provider + model family of each,
+      and the /code-review command for this PR
       (the reviewer: the one the user named, else the default; the `/code-review` reviewer: Claude)
       orchestrator_capabilities ─▶ each one's newest model and that model's options
       `feature effort --model-options <json>` ─▶ the option that sets its effort to high
@@ -630,6 +631,7 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
       ─▶ raw defects, spec gaps, design smells, flaws comments cover + the reviewer's grade of risk and complexity
          (the reviewer gets the recorded request as intent, never tracked state)
       delegate_task(<the /code-review reviewer>, <options>, "/code-review high <PR URL> --max-findings all, read only, findings as text")
+      (over 300 files and based on the default branch: no <PR URL>, run in the worktree)
       ─▶ raw defects from /code-review's own finders
    4. NOW load tracked state, merge the two reviewers' findings (the same defect from both is one),
       and for each finding decide (real code + problems):
@@ -705,7 +707,13 @@ model. The reviewer works from ship's brief, which asks for spec gaps, design sm
 the grade. `/code-review` runs its own finders and is maintained with Claude Code, so ship doesn't
 hand-roll a second review prompt (motivation.md #2). It gets the PR by URL, because by number a diff it can't read (a PR over 300 files)
 falls back to the checkout's own diff against the default branch, the wrong scope for a stacked
-PR; by URL it stops, and the round fails rather than review the wrong diff. It runs with
+PR; by URL it stops, and the round fails rather than review the wrong diff. GitHub refuses that
+diff for every PR over 300 files (HTTP 406), which left such a PR with no review round at all
+(#272, which vendored a 415-file skill). With no target, `/code-review` reviews its checkout's `git
+diff origin/HEAD...HEAD`, the branch against the default branch. For a PR based on the default
+branch that is the PR's own diff, so `feature reviewer --branch` gives such a PR no target, and
+checks that the checkout's `origin/HEAD` names the default branch. A stacked PR that large has no
+target that scopes it, so it refuses, and the round fails as before. It runs with
 `--max-findings all`: without
 it, `/code-review` reports only up to its level's limit, or up to the limit the user last typed in
 their own sessions, so a round would drop findings past it. A Claude child returns the findings as text: run
