@@ -210,11 +210,14 @@ def scan(checkout: str) -> tuple[list[str], list[str], list[str]]:
 
 
 def hidden(checkout: str) -> list[str]:
-    """Tracked files `git status` doesn't compare with their commit: marked assume-unchanged or skip-worktree."""
+    """Tracked files `git status` doesn't compare with their commit: marked assume-unchanged, or skip-worktree and on
+    disk. Sparse checkout marks every file outside its patterns skip-worktree and leaves it off the disk, so it holds
+    no edit."""
+    entries = run(["git", "-C", checkout, "ls-files", "-v", "-z"]).split("\0")
     return [
-        line[2:]
-        for line in run(["git", "-C", checkout, "ls-files", "-v"]).splitlines()
-        if line[:1].islower() or line[:1] == "S"
+        entry[2:]
+        for entry in entries
+        if entry[:1].islower() or (entry[:1] == "S" and os.path.lexists(Path(checkout) / entry[2:]))
     ]
 
 

@@ -1425,6 +1425,20 @@ def test_a_checked_out_submodule_git_status_reports_nothing_of_is_a_holding(tmp_
     assert review_checkout.holdings(str(top)) == ["repository inside it: sub"]
 
 
+def test_a_file_sparse_checkout_leaves_out_of_a_checkout_is_no_holding(tmp_path):
+    repo, checkout = tmp_path / "repo", tmp_path / "checkout"
+    _git(tmp_path, "init", "--quiet", str(repo))
+    for path in ("a/f", "b/g"):
+        (repo / path).parent.mkdir()
+        (repo / path).write_text(path)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "--quiet", "-m", "two folders")
+    _git(repo, "sparse-checkout", "set", "a")
+    _git(repo, "worktree", "add", "--quiet", "--detach", str(checkout), "HEAD")
+    assert _git(checkout, "ls-files", "-v").splitlines() == ["H a/f", "S b/g"]
+    assert review_checkout.holdings(str(checkout)) == []
+
+
 @pytest.fixture
 def reviewed(pinned, tmp_path, monkeypatch):
     checkout = tmp_path / "reviewer-checkout"
