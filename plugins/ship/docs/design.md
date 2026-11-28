@@ -748,8 +748,8 @@ Before it moves anything, that refuses a checkout someone keeps (the main checko
 an upstream, a branch ship tracks through its git-town parent or feature issue, as the PR's own
 worktree is, which isolation "shared" would hand the child) and any change to tracked files.
 T3's fresh checkout is on a `t3/<slug>` branch with no upstream, at the parent's commit. T3 keeps a
-child's checkout and branch after the child finishes (three check children's were still there an
-hour later), so the round removes the two it made once both reviewers have finished: `feature
+child's checkout and branch after the child finishes (four check children's were all still there,
+the oldest 45 minutes on), so the round removes the two it made once both reviewers have finished: `feature
 review-cleanup` takes each child's path and branch from `t3_thread_read`, and removes only a
 detached checkout with no changes or untracked files, on a branch nobody keeps.
 
