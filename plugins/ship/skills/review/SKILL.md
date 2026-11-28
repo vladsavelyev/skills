@@ -203,7 +203,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    can't, rather than review the checkout's own diff against the default branch. Any other PR is
    reviewed as the range of its commits, which `/code-review` reads from its checkout: the child
    gets a fresh one (`isolation: "worktree"`), and `feature review-checkout` detaches it at the
-   PR's head and refuses it if it has changes to tracked files.
+   PR's head, refusing first a checkout someone works in (the PR's own worktree, which isolation
+   "shared" would give it) or one with changes to tracked files.
    ```
    Run these steps, each exactly as written, in your checkout: <the steps, in order>. They review
    PR #<n> in <owner/repo>. If a step fails, stop and report the review failed, quoting its

@@ -20,6 +20,8 @@ from .errors import Refusal
 from .shell import run, try_run
 from .gitwiring import (
     CommitRange,
+    checked_out_branch,
+    commits_no_remote_has,
     commits_since,
     create_branch_and_worktree,
     fetch_pr_head,
@@ -33,12 +35,14 @@ from .gitwiring import (
     merge_base,
     parent_branch,
     remote_ref,
+    repo_root,
     run_head_sha,
     set_feature_issue,
     set_parent_branch,
     start_commit_and_push,
     tracked_changes,
     unshallow,
+    upstream,
     worktree_for_branch,
 )
 from .state import (
@@ -304,15 +308,18 @@ def _review_run(branch: str) -> ReviewRun:
 
 
 def cmd_review_checkout(args: argparse.Namespace) -> None:
-    checkout = run(["git", "rev-parse", "--show-toplevel"])
+    checkout = repo_root()
+    own_checkout = 'Run this in the /code-review reviewer\'s own checkout, a delegate_task with isolation "worktree".'
     if checkout == main_checkout_root():
-        raise Refusal(
-            f"{checkout} is the repo's main checkout. Run this in the /code-review reviewer's own "
-            f'checkout, a delegate_task with isolation "worktree".'
-        )
-    run(["git", "checkout", "--quiet", "--detach", args.head])
+        raise Refusal(f"{checkout} is the repo's main checkout. {own_checkout}")
+    if (branch := checked_out_branch()) is not None:
+        if (tracked := upstream(branch)) is not None:
+            raise Refusal(f"{checkout} has '{branch}' checked out, which is pushed to {tracked}. {own_checkout}")
+        if commits_no_remote_has(branch):
+            raise Refusal(f"{checkout} has '{branch}' checked out, which has commits no remote has. {own_checkout}")
     if changes := tracked_changes():
         raise Refusal(f"{checkout} has changes to tracked files, which /code-review would review too:\n{changes}")
+    run(["git", "checkout", "--quiet", "--detach", args.head])
     print(f"{checkout} is at {args.head}, detached, with no changes to tracked files.")
 
 
@@ -1301,7 +1308,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     c = sub.add_parser(
         "review-checkout",
-        help="Detach this checkout at a PR's head for /code-review, refusing tracked changes or the main checkout",
+        help="Detach this checkout at a PR's head for /code-review, refusing first the main checkout, a "
+        "checkout on a pushed or unpushed-work branch, and changes to tracked files",
     )
     c.add_argument("--head", required=True, help="The PR head's full sha, as `feature reviewer` printed it")
     c.set_defaults(func=cmd_review_checkout)

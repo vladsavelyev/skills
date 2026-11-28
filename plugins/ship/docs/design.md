@@ -732,8 +732,12 @@ thread to read in pages and archive, untracked files a repo's config hides, a he
 mid-round). So the pinned range gets a checkout of its own: a `delegate_task` with `isolation:
 "worktree"`, a fresh git worktree of the repo nobody else uses, which shares the repo's objects,
 so the commits `feature reviewer` fetched are there. Its first step, `feature review-checkout`,
-detaches it at the pinned head and refuses it on any change to tracked files (`/code-review` adds
-`git diff HEAD`, which leaves untracked files out). A PR reviewed by URL reads GitHub's diff, so it
+detaches it at the pinned head, and before it moves anything refuses a checkout someone works in
+and one with any change to tracked files (`/code-review` adds `git diff HEAD`, which leaves
+untracked files out). Someone works in a checkout whose branch is pushed (tracks a remote branch)
+or has commits no remote has: the PR's own worktree, which a task left on isolation "shared" would
+get, and whose next fix would land on a detached head. T3's fresh worktree is on a branch of its
+own at the base's tip, which tracks nothing. A PR reviewed by URL reads GitHub's diff, so it
 keeps the shared checkout. `/code-review` runs with `--max-findings all`: without
 it, `/code-review` reports only up to its level's limit, or up to the limit the user last typed in
 their own sessions, so a round would drop findings past it. A Claude child returns the findings as text: run

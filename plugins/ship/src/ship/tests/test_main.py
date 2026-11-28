@@ -1020,15 +1020,58 @@ def test_review_checkout_detaches_its_checkout_at_the_head(pr_repo, reviewer_che
     assert _git(reviewer_checkout, "branch", "--show-current") == ""
 
 
-def test_review_checkout_refuses_changes_to_tracked_files(pr_repo, reviewer_checkout, monkeypatch):
-    (reviewer_checkout / "main.txt").write_text("edited")
+@pytest.mark.parametrize(
+    ("path", "staged", "listed"),
+    [("main.txt", False, " M main.txt"), ("add-oauth.txt", True, "A  add-oauth.txt")],
+    ids=["same-at-head", "differs-at-head"],
+)
+def test_review_checkout_refuses_changes_to_tracked_files_before_it_moves(
+    pr_repo, reviewer_checkout, monkeypatch, path, staged, listed
+):
+    (reviewer_checkout / path).write_text("edited")
+    if staged:
+        _git(reviewer_checkout, "add", path)
     monkeypatch.chdir(reviewer_checkout)
     with pytest.raises(
         SystemExit,
         match=rf"^{re.escape(str(reviewer_checkout))} has changes to tracked files, which /code-review would "
-        r"review too:\n M main.txt$",
+        rf"review too:\n{re.escape(listed)}$",
     ):
         cli.main(["review-checkout", "--head", pr_repo.shas["add-oauth"]])
+    assert _git(reviewer_checkout, "branch", "--show-current") == "t3/review"
+
+
+def _pushed_branch_worktree(clone, checkout) -> None:
+    """The PR's own worktree, which a delegate_task with isolation "shared" runs in."""
+    _git(clone, "fetch", "--quiet", "origin", "add-oauth:refs/remotes/origin/add-oauth")
+    _git(clone, "worktree", "add", "--quiet", "-b", "add-oauth", "--track", str(checkout), "origin/add-oauth")
+
+
+def _unpushed_branch_worktree(clone, checkout) -> None:
+    _git(clone, "worktree", "add", "--quiet", "-b", "wip", str(checkout))
+    _commit(checkout, "wip")
+
+
+@pytest.mark.parametrize(
+    ("make", "why"),
+    [
+        (_pushed_branch_worktree, "is pushed to origin/add-oauth"),
+        (_unpushed_branch_worktree, "has commits no remote has"),
+    ],
+    ids=["pushed", "unpushed"],
+)
+def test_review_checkout_refuses_a_checkout_someone_works_on(pr_repo, tmp_path, monkeypatch, make, why):
+    checkout = tmp_path / "work"
+    make(pr_repo.clone, checkout)
+    branch = _git(checkout, "branch", "--show-current")
+    monkeypatch.chdir(checkout)
+    with pytest.raises(
+        SystemExit,
+        match=rf"^{re.escape(str(checkout))} has '{branch}' checked out, which {why}. Run this in the /code-review "
+        r"reviewer's own checkout, a delegate_task with isolation \"worktree\".$",
+    ):
+        cli.main(["review-checkout", "--head", pr_repo.shas["add-oauth"]])
+    assert _git(checkout, "branch", "--show-current") == branch
 
 
 def test_review_checkout_refuses_the_main_checkout(pr_repo):

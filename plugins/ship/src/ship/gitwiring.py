@@ -69,6 +69,22 @@ def commits_since(since: str, head: str, cwd: str | None = None) -> list[tuple[s
     return [(sha, parents) for sha, *parents in (line.split() for line in out.splitlines())]
 
 
+def checked_out_branch(cwd: str | None = None) -> str | None:
+    """The branch the checkout has checked out, or None when its HEAD is detached."""
+    return run(["git", "branch", "--show-current"], cwd=cwd) or None
+
+
+def upstream(branch: str, cwd: str | None = None) -> str | None:
+    """The remote branch `branch` tracks (`origin/<b>`), or None when it tracks none."""
+    out = run(["git", "for-each-ref", "--format=%(upstream:short)", f"refs/heads/{branch}"], cwd=cwd)
+    return out or None
+
+
+def commits_no_remote_has(rev: str, cwd: str | None = None) -> list[str]:
+    out = run(["git", "rev-list", rev, "--not", "--remotes"], cwd=cwd)
+    return out.splitlines() if out else []
+
+
 def tracked_changes(cwd: str | None = None) -> str:
     """A checkout's changes to tracked files, as `git status --porcelain` lists them (its first
     column, the staged state, is blank for an unstaged edit), or nothing when there are none."""
