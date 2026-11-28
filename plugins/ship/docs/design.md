@@ -764,12 +764,17 @@ Ownership is positive. `feature reviewer` draws a nonce for the round, and both 
 step carries it. `review-checkout` takes only a checkout T3 just made (its branch tracks nothing,
 carries no git-town or ship config, and has its tip on a branch of origin's, so it has no commits of
 its own), and writes a mark in that checkout's own git dir, which `git worktree remove` deletes with
-it: the nonce, the pinned head, the branch it left and that branch's tip. Only then does it detach.
+it: the nonce, the branch it found and that branch's tip. Only then does it detach, and the mark
+names the pinned head only once `git checkout` has put the checkout there: a checkout that fails
+(a required smudge filter that isn't installed exits 128) leaves it on its branch, where the mark
+still says it is, so the step can run again and the cleanup can take it. After the move it checks
+the checkout again, since a `post-checkout` hook can write to it.
 `review-cleanup` takes the path and branch from T3's record of the round's own child
 (`t3_thread_read` on the `childThreadId` its `delegate_task` returned), never from what a checkout
-looks like, and removes a checkout marked with this round's nonce, still at the marked head, whose
-branch is the marked one at the marked tip; or, for a child that failed before its first step, an
-unmarked checkout still on that branch. A checkout another round marked is refused, so a reviewer
+looks like, and removes a checkout marked with this round's nonce, still where the mark says it is
+(detached at the pinned head, or on the marked branch), whose branch is the marked one at the
+marked tip; or, for a child that failed before its first step, an unmarked checkout still on that
+branch. A checkout another round marked is refused, so a reviewer
 of a round still running is never removed under it. An absent signal can't prove ownership, since
 any checkout someone forgot to configure shows it; a nonce only this round knows can.
 

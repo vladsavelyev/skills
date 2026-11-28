@@ -120,7 +120,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    each `delegate_task` returned (its `childThreadId`) for its `worktreePath` and `branch`, then
    `feature review-cleanup --worktree <worktreePath> --branch <branch> --round <the round's
    nonce>`, which removes T3's branch with it. It removes only a checkout marked with this round's
-   nonce, or one still unmarked on that branch (a child that failed before its checkout step), and
+   nonce and still where its checkout step left it (one whose `git checkout` failed is still on that
+   branch), or one still unmarked on that branch (a child that failed before its checkout step), and
    only while nothing in it or the branch exists only there. When it refuses, leave the checkout
    and put the refusal in the report's `Checkouts:` line: never remove one by hand.
 

@@ -1108,6 +1108,82 @@ def test_review_checkout_marks_a_fresh_checkout_as_the_rounds_and_detaches_it_at
     }
 
 
+def _break_smudging_add_oauth(clone) -> None:
+    """A required smudge filter that fails, as an LFS filter that isn't installed does: `git checkout` of a commit
+    with add-oauth.txt exits 128 and leaves HEAD where it was."""
+    (clone / ".git" / "info" / "attributes").write_text("add-oauth.txt filter=broken\n")
+    _git(clone, "config", "filter.broken.smudge", "false")
+    _git(clone, "config", "filter.broken.required", "true")
+
+
+def _fix_smudging(clone) -> None:
+    _git(clone, "config", "--unset", "filter.broken.smudge")
+    _git(clone, "config", "--unset", "filter.broken.required")
+    (clone / ".git" / "info" / "attributes").unlink()
+
+
+@pytest.fixture
+def failed_checkout(pinned, tmp_path, monkeypatch):
+    checkout = tmp_path / "reviewer-checkout"
+    _t3_checkout(pinned.clone, checkout)
+    _break_smudging_add_oauth(pinned.clone)
+    monkeypatch.chdir(checkout)
+    with pytest.raises(CommandFailed, match="smudge filter broken failed"):
+        _review_checkout(pinned.shas["add-oauth"])
+    assert (_git(checkout, "branch", "--show-current"), _git(checkout, "rev-parse", "HEAD")) == (
+        "t3/review",
+        pinned.shas["main"],
+    )
+    _fix_smudging(pinned.clone)
+    return checkout
+
+
+def test_review_checkout_whose_git_checkout_failed_owns_the_checkout_but_has_not_placed_it(failed_checkout, pinned):
+    assert json.loads(_mark_file(failed_checkout).read_text()) == {
+        "round": ROUND,
+        "branch": "t3/review",
+        "tip": pinned.shas["main"],
+        "head": None,
+    }
+
+
+def test_review_checkout_run_again_after_its_git_checkout_failed_moves_it(failed_checkout, pinned, capsys):
+    head = pinned.shas["add-oauth"]
+    _review_checkout(head)
+    assert capsys.readouterr().out == (
+        f"{failed_checkout} is at {head}, detached, holding nothing its commit doesn't, "
+        f"and marked as round {ROUND}'s.\n"
+    )
+    assert _git(failed_checkout, "rev-parse", "HEAD") == head
+
+
+def test_review_cleanup_removes_a_checkout_whose_git_checkout_failed(failed_checkout, pinned, monkeypatch, capsys):
+    monkeypatch.chdir(pinned.clone)
+    _cleans(failed_checkout, pinned.clone, capsys)
+
+
+def _rewrite_main_txt_on_checkout(clone) -> None:
+    hook = clone / ".git" / "hooks" / "post-checkout"
+    hook.write_text("#!/bin/sh\necho rewritten > main.txt\n")
+    hook.chmod(0o755)
+
+
+def test_review_checkout_refuses_what_git_checkout_left_in_the_checkout(pinned, tmp_path, monkeypatch):
+    checkout = tmp_path / "reviewer-checkout"
+    _t3_checkout(pinned.clone, checkout)
+    _rewrite_main_txt_on_checkout(pinned.clone)
+    monkeypatch.chdir(checkout)
+    head = pinned.shas["add-oauth"]
+    with pytest.raises(SystemExit) as refused:
+        _review_checkout(head)
+    assert str(refused.value) == (
+        f"{checkout} is at {head}, detached, but `git checkout` left it holding what its commit doesn't, "
+        f"which the review would read too:\n{CHANGED}main.txt"
+    )
+    monkeypatch.chdir(pinned.clone)
+    _refuses_to_clean(checkout, f"Keeping {checkout}, which holds what the round's head doesn't:\n{CHANGED}main.txt")
+
+
 def test_review_checkout_run_again_by_its_round_moves_it_again(pinned, tmp_path, monkeypatch, capsys):
     checkout = tmp_path / "reviewer-checkout"
     _t3_checkout(pinned.clone, checkout)
@@ -1184,16 +1260,25 @@ def test_review_checkout_refuses_a_checkout_another_round_marked(pinned, tmp_pat
     )
 
 
-def test_review_checkout_refuses_its_checkout_once_moved_from_where_it_left_it(pinned, tmp_path, monkeypatch):
+MOVES = {
+    "detached-elsewhere": (["--detach", "main"], lambda shas: f"{shas['main'][:9]}, detached"),
+    "back-on-its-branch": (["t3/review"], lambda shas: f"'t3/review' at {shas['main'][:9]}"),
+}
+
+
+@pytest.mark.parametrize(("move", "moved"), MOVES.values(), ids=MOVES.keys())
+def test_review_checkout_refuses_its_checkout_once_moved_from_where_it_left_it(
+    pinned, tmp_path, monkeypatch, move, moved
+):
     checkout = tmp_path / "reviewer-checkout"
     _t3_checkout(pinned.clone, checkout)
     monkeypatch.chdir(checkout)
     _review_checkout(pinned.shas["add-oauth"])
-    _git(checkout, "checkout", "--quiet", "--detach", pinned.shas["main"])
+    _git(checkout, "checkout", "--quiet", *move)
     _refuses_without_moving(
         checkout,
         pinned.shas["add-oauth"],
-        f"{checkout} is at {pinned.shas['main'][:9]}, not {pinned.shas['add-oauth'][:9]}, "
+        f"{checkout} is at {moved(pinned.shas)}, not {pinned.shas['add-oauth'][:9]}, detached, "
         f"where `feature review-checkout` left it. {OWN_CHECKOUT}",
     )
 
@@ -1370,12 +1455,13 @@ def test_review_cleanup_keeps_an_unmarked_checkout_that_holds_anything(pinned, t
     _refuses_to_clean(checkout, f"Keeping {checkout}, which holds what the round's head doesn't:\n{held}")
 
 
-def test_review_cleanup_keeps_a_checkout_moved_from_where_review_checkout_left_it(reviewed, pinned):
-    _git(reviewed, "checkout", "--quiet", "--detach", pinned.shas["main"])
+@pytest.mark.parametrize(("move", "moved"), MOVES.values(), ids=MOVES.keys())
+def test_review_cleanup_keeps_a_checkout_moved_from_where_review_checkout_left_it(reviewed, pinned, move, moved):
+    _git(reviewed, "checkout", "--quiet", *move)
     _refuses_to_clean(
         reviewed,
-        f"Keeping {reviewed}, which holds what the round's head doesn't:\nHEAD is {pinned.shas['main'][:9]}, "
-        f"not the PR's head {pinned.shas['add-oauth'][:9]}: commits the PR doesn't have would be lost",
+        f"Keeping {reviewed}: it is at {moved(pinned.shas)}, not {pinned.shas['add-oauth'][:9]}, detached, "
+        "where `feature review-checkout` left it.",
     )
 
 

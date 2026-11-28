@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from .errors import Refusal
-from .gitwiring import feature_issue, parent_branch, upstream
+from .gitwiring import checked_out_branch, feature_issue, full_sha, parent_branch, upstream
 from .shell import run
 
 
@@ -17,11 +17,33 @@ def new_round() -> str:
 
 
 @dataclass(frozen=True)
+class Position:
+    """Where a checkout is: the branch it has checked out (None when detached) and its HEAD."""
+
+    branch: str | None
+    commit: str
+
+    def __str__(self) -> str:
+        return f"'{self.branch}' at {self.commit[:9]}" if self.branch else f"{self.commit[:9]}, detached"
+
+
+def position(checkout: str) -> Position:
+    return Position(checked_out_branch(cwd=checkout), full_sha("HEAD", cwd=checkout))
+
+
+@dataclass(frozen=True)
 class Mark:
+    """A checkout `feature review-checkout` owns for a round: the branch T3 left there at its tip, and the head it
+    detached the checkout at, None until a `git checkout` has moved it there."""
+
     round: str
-    head: str
     branch: str
     tip: str
+    head: str | None
+
+    @property
+    def left_at(self) -> Position:
+        return Position(self.branch, self.tip) if self.head is None else Position(None, self.head)
 
 
 def _mark_file(checkout: str) -> Path:
