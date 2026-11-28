@@ -293,10 +293,9 @@ def _review_run(branch: str) -> ReviewRun:
     if not has_object(head):
         raise Refusal(f"origin's refs/pull/{pr}/head doesn't hold PR #{pr}'s head {head[:7]}: run this again.")
     base_sha = full_sha(base_ref)
+    unshallow()
     if merge_base(base_sha, head) is None:
-        unshallow()
-        if merge_base(base_sha, head) is None:
-            raise Refusal(f"PR #{pr}'s head has no commit in common with '{base}', its base, so its diff has no start.")
+        raise Refusal(f"PR #{pr}'s head has no commit in common with '{base}', its base, so its diff has no start.")
     diff_range = CommitRange(base=base_sha, head=head)
     code_review = reviewer.code_review_run(
         pr_url=github.pr_url(pr), diff_served=github.pr_diff_served(pr), diff_range=diff_range

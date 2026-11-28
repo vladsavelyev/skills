@@ -924,6 +924,35 @@ def test_a_shallow_clones_range_diffs(pr_repo, capsys, tmp_path, monkeypatch):
     assert _git(shallow, "diff", "--name-only", diff_range).split() == ["add-oauth.txt", "stack-parent.txt"]
 
 
+def test_a_shallow_clone_that_has_an_older_common_ancestor_still_gets_the_prs_own_range(
+    pr_repo, capsys, tmp_path, monkeypatch
+):
+    seed = pr_repo.seed
+    _git(seed, "checkout", "--quiet", "main")
+    recent = _commit(seed, "recent-base")
+    _git(seed, "push", "--quiet", "origin", "main")
+    _git(seed, "checkout", "--quiet", "-b", "hotfix", pr_repo.shas["main"])
+    _commit(seed, "hotfix")
+    _git(seed, "checkout", "--quiet", "-B", "add-oauth", recent)
+    for n in range(1, 5):
+        _commit(seed, f"own{n}")
+    _git(seed, "merge", "--quiet", "--no-ff", "--no-edit", "hotfix")
+    pr_repo.pr.head = _push_pr_head(seed)
+    shallow = tmp_path / "shallow"
+    origin = f"file://{tmp_path / 'origin.git'}"
+    run(["git", "clone", "--quiet", "--depth=3", "--branch", "add-oauth", origin, str(shallow)])
+    monkeypatch.chdir(shallow)
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    diff_range = _printed_range(capsys.readouterr().out)
+    assert _git(shallow, "diff", "--name-only", diff_range).split() == [
+        "hotfix.txt",
+        "own1.txt",
+        "own2.txt",
+        "own3.txt",
+        "own4.txt",
+    ]
+
+
 def test_the_range_starts_at_the_bases_tip_on_origin_not_a_stale_remote_ref(pr_repo, capsys):
     clone, seed = pr_repo.clone, pr_repo.seed
     _git(clone, "config", "remote.origin.fetch", "+refs/heads/add-oauth:refs/remotes/origin/add-oauth")
