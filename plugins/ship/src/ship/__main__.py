@@ -261,6 +261,10 @@ def cmd_reviewer(_args: argparse.Namespace) -> None:
     )
 
 
+def cmd_effort(args: argparse.Namespace) -> None:
+    print(json.dumps(reviewer.effort_options(json.loads(args.model_options))))
+
+
 def _round_finds(issue: int, subs: list[dict], numbers: list[int]) -> tuple[dict[str, list[int]], int, int]:
     """A round's `--found` problems by severity (only the severities it found), and how many of
     them are high/med (or unlabelled) and how many low. Every one of them blocks the gate; the
@@ -1238,6 +1242,17 @@ def build_parser() -> argparse.ArgumentParser:
         "reviewer", help="T3 provider and model family of each reviewer: the default, and Claude's /code-review"
     )
     c.set_defaults(func=cmd_reviewer)
+
+    c = sub.add_parser(
+        "effort",
+        help=f"The delegate_task options that run a reviewer's model at the review effort ({reviewer.EFFORT})",
+    )
+    c.add_argument(
+        "--model-options",
+        required=True,
+        help="The model's `options` array, as JSON, from T3's orchestrator_capabilities",
+    )
+    c.set_defaults(func=cmd_effort)
 
     c = sub.add_parser("review", help="Review subcommands")
     rsub = c.add_subparsers(dest="review_command", required=True)

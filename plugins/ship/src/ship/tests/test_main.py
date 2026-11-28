@@ -833,6 +833,55 @@ def test_reviewer_prints_both_reviewers_of_a_round(capsys):
     )
 
 
+# Each model's `options` as `orchestrator_capabilities` listed them on 2026-11-26 (Gemini Neon on
+# 2026-11-28).
+SOL = [
+    {"id": "reasoningEffort", "values": ["low", "medium", "high", "xhigh", "max", "ultra"], "default": "low"},
+    {"id": "serviceTier", "values": ["default", "priority"], "default": "default"},
+]
+FABLE = [
+    {"id": "effort", "values": ["low", "medium", "high", "xhigh", "max", "ultrathink"], "default": "medium"},
+    {"id": "ultracode", "values": [False, True]},
+    {"id": "fastMode", "values": [False, True]},
+]
+BEDROCK_FABLE = [{"id": "effort", "values": ["default", "low", "medium", "high", "xhigh", "max"], "default": "default"}]
+GEMINI_NEON = [
+    {"id": "variant", "values": ["low", "medium", "high"], "default": "high"},
+    {"id": "agent", "values": ["build", "plan"], "default": "build"},
+]
+
+
+@pytest.mark.parametrize(
+    ("options", "printed"),
+    [
+        (SOL, {"reasoningEffort": "high"}),
+        # Claude rejects `reasoningEffort` ("Unknown option reasoningEffort; supported options: effort, …").
+        (FABLE, {"effort": "high"}),
+        (BEDROCK_FABLE, {"effort": "high"}),
+        # Gemini's effort is `variant`, and it stops at `high`.
+        (GEMINI_NEON, {"variant": "high"}),
+    ],
+)
+def test_effort_runs_every_review_at_high_on_the_option_the_model_lists_for_it(capsys, options, printed):
+    cli.main(["effort", "--model-options", json.dumps(options)])
+    assert json.loads(capsys.readouterr().out) == printed
+
+
+def test_effort_refuses_a_model_without_an_effort_option():
+    no_effort = [{"id": "serviceTier", "values": ["default", "priority"]}]
+    with pytest.raises(SystemExit, match="no option"):
+        cli.main(["effort", "--model-options", json.dumps(no_effort)])
+
+
+def test_effort_refuses_a_model_with_two_options_that_could_be_its_effort():
+    two = [
+        {"id": "variant", "values": ["low", "medium", "high"]},
+        {"id": "verbosity", "values": ["low", "medium", "high"]},
+    ]
+    with pytest.raises(SystemExit, match="more than one"):
+        cli.main(["effort", "--model-options", json.dumps(two)])
+
+
 # navari-stack #23 in small: round 1's #30 is fixed; round 2 filed #36 (med) and #38 (low).
 _ROUND_2 = "**Review round 2**. Findings: 1 med (#36), 1 low (#38)."
 
