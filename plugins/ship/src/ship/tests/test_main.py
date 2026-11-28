@@ -1000,7 +1000,6 @@ def test_reviewer_refuses_a_base_origin_lacks(pr_repo):
 
 
 def _not_yet(capsys, message: str) -> None:
-    """`feature reviewer` refuses with NOT_YET, the exit code that tells its caller to run it again."""
     capsys.readouterr()
     with pytest.raises(SystemExit) as refused:
         cli.main(["reviewer", "--branch", "add-oauth"])
@@ -1361,7 +1360,6 @@ def _leave_ignored_data(checkout) -> None:
 
 
 def _leave_ignored_data_the_main_checkout_names_too(checkout) -> None:
-    """#304: the main checkout has a `results/replay.log` of its own, which says nothing of this one's."""
     main = Path(_git(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")).parent
     (main / "results").mkdir(exist_ok=True)
     (main / "results" / "replay.log").write_text("the main checkout's own replay")
