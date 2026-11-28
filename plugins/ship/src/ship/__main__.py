@@ -262,33 +262,30 @@ def cmd_describe(args: argparse.Namespace) -> None:
 
 
 def cmd_reviewer(args: argparse.Namespace) -> None:
-    snap = _snapshot(args.branch or current_branch())
+    pinned = _pin_round(args.branch or current_branch())
     default, code = reviewer.DEFAULT, reviewer.CODE_REVIEW
     print(f"Default reviewer: provider {default.provider}, model family {default.family}")
     print(
         f"/code-review reviewer: provider {code.provider}, model family {code.family}, "
-        f"runs `{reviewer.code_review_command(str(snap.diff_range))}`"
+        f"runs `{reviewer.code_review_command(str(pinned.diff_range))}`"
     )
     print(
         f'Both run as a delegate_task with isolation "{reviewer.ISOLATION}", and first run '
-        f"`{reviewer.checkout_step(snap.diff_range.head)}` in that checkout"
+        f"`{reviewer.checkout_step(pinned.diff_range.head)}` in that checkout"
     )
-    print(f"PR #{snap.pr}'s head: {snap.diff_range.head}, the round's to record")
-    print(f"PR #{snap.pr}'s base: {snap.base_branch} at {snap.diff_range.base}")
-    print(f"PR #{snap.pr}'s diff: `git diff {snap.diff_range}`")
+    print(f"PR #{pinned.pr}'s head: {pinned.diff_range.head}, the round's to record")
+    print(f"PR #{pinned.pr}'s base: {pinned.base_branch} at {pinned.diff_range.base}")
+    print(f"PR #{pinned.pr}'s diff: `git diff {pinned.diff_range}`")
 
 
 @dataclass(frozen=True)
-class Snapshot:
-    """A PR as one `gh pr view` saw it, with both ends of its diff fetched: what the round reviews
-    and records, whatever the PR or its worktree does meanwhile."""
-
+class PinnedRound:
     pr: int
     base_branch: str
     diff_range: CommitRange
 
 
-def _snapshot(branch: str) -> Snapshot:
+def _pin_round(branch: str) -> PinnedRound:
     _, state, _ = feature.load_state(branch)
     pr = state["pr"]
     if pr is None:
@@ -317,7 +314,7 @@ def _snapshot(branch: str) -> Snapshot:
     base_sha = full_sha(base_ref)
     if merge_base(base_sha, head) is None:
         raise Refusal(f"PR #{pr}'s head has no commit in common with '{base}', its base, so its diff has no start.")
-    return Snapshot(pr=pr, base_branch=base, diff_range=CommitRange(base=base_sha, head=head))
+    return PinnedRound(pr=pr, base_branch=base, diff_range=CommitRange(base=base_sha, head=head))
 
 
 _OWN_CHECKOUT = 'Run this in a reviewer\'s own checkout, a delegate_task with isolation "worktree".'

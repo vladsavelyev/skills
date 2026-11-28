@@ -1057,8 +1057,7 @@ def _pr_worktree(clone, checkout) -> None:
     _git(clone, "worktree", "add", "--quiet", str(checkout), "add-oauth")
 
 
-def _stacked_feature_worktree(clone, checkout) -> None:
-    """A feature branch before its first push: no upstream, but git-town has its parent."""
+def _git_town_branch_worktree(clone, checkout) -> None:
     _git(clone, "worktree", "add", "--quiet", str(checkout), "add-oauth")
     _git(clone, "config", "git-town-branch.add-oauth.parent", "main")
 
@@ -1119,7 +1118,7 @@ def _own_commits(checkout) -> str:
 
 KEPT_BRANCHES = {
     "pr-worktree": (_pr_worktree, "add-oauth", lambda checkout: "it tracks origin/add-oauth"),
-    "git-town-parent": (_stacked_feature_worktree, "add-oauth", lambda checkout: "ship tracks it as a feature branch"),
+    "git-town-parent": (_git_town_branch_worktree, "add-oauth", lambda checkout: "ship tracks it as a feature branch"),
     "feature-issue": (_issue_linked_worktree, "add-oauth", lambda checkout: "ship tracks it as a feature branch"),
     "unpushed-work": (_unpushed_work, "wip", _own_commits),
 }
