@@ -43,7 +43,7 @@ export const tokenEnd = (s: string, i: number) => {
 };
 
 export const unreadable = (text: string, pos: number) =>
-  new Error(`cannot read TLA+ value at "${text.slice(pos, pos + 20)}"`);
+  new Error(`cannot read TLA+ value at character ${pos + 1} of "${text}"`);
 
 const INT = /^-?\d+$/;
 const NAME = /^\w*[A-Za-z]\w*$/;

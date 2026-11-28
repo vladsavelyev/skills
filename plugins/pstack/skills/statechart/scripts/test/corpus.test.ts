@@ -438,6 +438,18 @@ for (const [what, tla, where] of [
     ],
     /^\*\*\* Errors: 12\n+line 4, col 7 to line 4, col 8 of module Broken\n+Unknown operator: `u0'\.$/m,
   ],
+  [
+    "thirty unknown names",
+    [
+      "---- MODULE Broken ----",
+      "VARIABLE x",
+      "Init == x = 0",
+      ...Array.from({ length: 30 }, (_, i) => `D${i} == u${i}`),
+      "Next == x' = x",
+      "====",
+    ],
+    /^line 33, col 8 to line 33, col 10 of module Broken\n+Unknown operator: `u29'\.$/m,
+  ],
 ] as const)
   test(
     `a spec with ${what} gets SANY's line and column, not a Java stack trace`,

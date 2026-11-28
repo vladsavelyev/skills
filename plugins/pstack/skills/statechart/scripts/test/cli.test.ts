@@ -696,6 +696,31 @@ test("a later verdict run that TLC cannot finish keeps the exit and leaves its r
   );
 });
 
+const lines = (n: number, word: string) => Array.from({ length: n }, (_, i) => `${word} ${i + 1}`);
+
+for (const [what, printed, shown] of [
+  ["with no error message", lines(50, "progress"), lines(50, "progress")],
+  [
+    "with an error message",
+    ["@!@!@STARTMSG 1000:1 @!@!@", ...lines(50, "cause"), "@!@!@ENDMSG 1000 @!@!@"],
+    ["Error: cause 1", ...lines(50, "cause").slice(1)],
+  ],
+] as const)
+  test(`a later verdict run that stops ${what} shows every line of it in the report`, () => {
+    const dir = copyCase("CounterJump", (d) => {
+      fs.writeFileSync(path.join(d, "verdict-2.out"), `${printed.join("\n")}\n`);
+      fs.writeFileSync(path.join(d, "verdict-2.exit"), "150\n");
+    });
+    const r = run(dir);
+    assert.equal(r.status, 1);
+    assert.ok(
+      r.report.includes(
+        `TLC stopped with exit 150 before it checked this rule:\n\`\`\`\n${shown.join("\n")}\n\`\`\``,
+      ),
+      r.report,
+    );
+  });
+
 test("a drawing run that TLC cannot finish stops the command with exit 2", () => {
   const dir = copyCase("Login", (d) => {
     fs.rmSync(path.join(d, "graph.dot"));

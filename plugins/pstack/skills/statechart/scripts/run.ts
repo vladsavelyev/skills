@@ -208,23 +208,9 @@ async function findTlc(cwd: string) {
 const exitClass = (status: number | null) =>
   status === 0 ? 0 : status === 11 || status === 12 || status === 13 ? 1 : 2;
 
-const tail = (r: FileResult) => {
-  if (r.error) return r.error.message;
-  const kept: string[] = [];
-  let size = 0;
-  for (const chunk of plainText(messagesOf(r.output))) {
-    kept.push(chunk);
-    size += chunk.length;
-    while (size - kept[0].length >= 1 << 28) size -= kept.shift()!.length;
-  }
-  return kept.join("").trim().split("\n").slice(-30).join("\n");
-};
+const textOf = (parts: Iterable<Part>) => [...plainText(parts)].join("").trim();
 
-const firstLines = (text: string) => {
-  const lines = text.trim().split("\n");
-  if (lines.length > 40) lines.splice(40, Infinity, `... ${lines.length - 40} more lines`);
-  return lines.join("\n");
-};
+const printed = (r: FileResult) => (r.error ? r.error.message : textOf(messagesOf(r.output)));
 
 const stopOf = (r: FileResult): Stop => {
   const errors: Part[] = [];
@@ -236,15 +222,14 @@ const stopOf = (r: FileResult): Stop => {
         (errors.length && m.level === LEVEL.STATE))
     )
       errors.push(m);
-  if (!errors.length) return { status: r.status, message: tail(r) };
-  return { status: r.status, message: firstLines([...plainText(errors)].join("")) };
+  return { status: r.status, message: errors.length ? textOf(errors) : printed(r) };
 };
 
 const sanyErrors = (r: FileResult) => {
   if (r.error) return undefined;
-  const text = [...plainText(messagesOf(r.output))].join("");
+  const text = textOf(messagesOf(r.output));
   const at = text.search(SANY_ERRORS);
-  return at === -1 ? undefined : firstLines(text.slice(at));
+  return at === -1 ? undefined : text.slice(at);
 };
 
 const names = (rules: Rule[], kind: Rule["kind"]) => {
@@ -323,7 +308,7 @@ export async function check(specFile: string, configFile: string): Promise<Check
             ),
           );
       throw new Error(
-        `SANY could not read ${specFile} (exit ${xml.status}):\n${errors ?? tail(xml)}`,
+        `SANY could not read ${specFile} (exit ${xml.status}):\n${errors ?? printed(xml)}`,
       );
     }
     const sany = readSany(fs.readFileSync(xml.stdout, "utf8"));
@@ -392,7 +377,7 @@ export async function check(specFile: string, configFile: string): Promise<Check
           else groups.splice(0, 1, rest, ...pending);
         } else
           throw new Error(
-            `TLC exited ${r.status} on ${specFile}, but its output names no rule that broke:\n${tail(r)}`,
+            `TLC exited ${r.status} on ${specFile}, but its output names no rule that broke:\n${printed(r)}`,
           );
       }
       for (const rule of all) if (!verdicts.has(ruleKey(rule))) decide(rule, "not checked");

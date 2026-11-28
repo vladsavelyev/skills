@@ -506,6 +506,24 @@ test("a wrapped mark with a model value named constructor places on its state", 
   assert.deepEqual(graph.states.get("s0")?.breaks, [inv]);
 });
 
+test("a mark that cannot be read, or that TLC's output cuts, is shown whole in the error", () => {
+  const long = `<<"chart", <<${"1, ".repeat(1000)}1>>, <<"Inv">>>>\n`;
+  assert.throws(() => [...readMarks(readMessages(long), "chart")], {
+    message: `TLC printed a mark that the command cannot read:\n${long}`,
+  });
+  const cut = `<<"chart", <<${"1, ".repeat(1000)}\n`;
+  assert.throws(() => [...readMarks(readMessages(cut), "chart")], {
+    message: `TLC's output ends inside a marked state, so the command cannot tell which rules it breaks:\n${cut}`,
+  });
+});
+
+test("a value that cannot be read is shown whole in the error", () => {
+  const text = `<<${"1, ".repeat(30)}1 2>>`;
+  assert.throws(() => parseValue(text), {
+    message: `cannot read TLA+ value at character ${text.indexOf(" 2") + 2} of "${text}"`,
+  });
+});
+
 test("a tagged line in the wrong shape is an error, not spec output", () => {
   for (const line of [
     '<<"chart", [x |-> 1, y |-> 2], {"Inv"}>>',
