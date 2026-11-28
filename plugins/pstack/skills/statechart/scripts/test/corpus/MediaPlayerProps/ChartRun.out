@@ -5,18 +5,18 @@ TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Please run the Java VM which executes TLC with a throughput optimized garbage collector by passing the "-XX:+UseParallelGC" property.
 @!@!@ENDMSG 2401 @!@!@
 @!@!@STARTMSG 2187:0 @!@!@
-Running breadth-first search Model-Checking with fp 0 and seed -5462855072845232975 with 1 worker on 8 cores with 6928MB heap and 64MB offheap memory [pid: 1884707] (Linux 6.17.0-1019-aws amd64, Eclipse Adoptium 25.0.5.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 0 and seed 6916405878139096686 with 1 worker on 8 cores with 6928MB heap and 64MB offheap memory [pid: 1911409] (Linux 6.17.0-1019-aws amd64, Eclipse Adoptium 25.0.5.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 @!@!@ENDMSG 2187 @!@!@
 @!@!@STARTMSG 2220:0 @!@!@
 Starting SANY...
 @!@!@ENDMSG 2220 @!@!@
-Parsing file /tmp/statechart-z3tSiP/statechart-c3LIB4/ChartRun.tla
+Parsing file /tmp/statechart-twPnTu/statechart-do7j4j/ChartRun.tla
 Parsing file /tmp/statechart-dev.TNEq/statechart/scripts/test/corpus/MediaPlayerProps/MediaPlayerProps.tla
 Parsing file /tmp/statechart-dev.TNEq/statechart/scripts/test/corpus/MediaPlayerProps/MediaPlayer.tla
-Parsing file /tmp/statechart-z3tSiP/statechart-c3LIB4/tmp-ChartRun/TLC.tla
-Parsing file /tmp/statechart-z3tSiP/statechart-c3LIB4/tmp-ChartRun/Naturals.tla
-Parsing file /tmp/statechart-z3tSiP/statechart-c3LIB4/tmp-ChartRun/Sequences.tla
-Parsing file /tmp/statechart-z3tSiP/statechart-c3LIB4/tmp-ChartRun/FiniteSets.tla
+Parsing file /tmp/statechart-twPnTu/statechart-do7j4j/tmp-ChartRun/TLC.tla
+Parsing file /tmp/statechart-twPnTu/statechart-do7j4j/tmp-ChartRun/Naturals.tla
+Parsing file /tmp/statechart-twPnTu/statechart-do7j4j/tmp-ChartRun/Sequences.tla
+Parsing file /tmp/statechart-twPnTu/statechart-do7j4j/tmp-ChartRun/FiniteSets.tla
 Semantic processing of module MediaPlayer
 Semantic processing of module MediaPlayerProps
 Semantic processing of module Naturals
@@ -28,13 +28,13 @@ Semantic processing of module ChartRun
 SANY finished.
 @!@!@ENDMSG 2219 @!@!@
 @!@!@STARTMSG 2185:0 @!@!@
-Starting... (2026-11-28 23:45:40)
+Starting... (2026-11-28 23:50:21)
 @!@!@ENDMSG 2185 @!@!@
 @!@!@STARTMSG 2189:0 @!@!@
 Computing initial states...
 @!@!@ENDMSG 2189 @!@!@
 @!@!@STARTMSG 2190:0 @!@!@
-Finished computing initial states: 1 distinct state generated at 2026-11-28 23:45:41.
+Finished computing initial states: 1 distinct state generated at 2026-11-28 23:50:22.
 @!@!@ENDMSG 2190 @!@!@
 @!@!@STARTMSG 2193:0 @!@!@
 Model checking completed. No error has been found.
@@ -43,7 +43,7 @@ Model checking completed. No error has been found.
   calculated (optimistic):  val = 3.8E-17
 @!@!@ENDMSG 2193 @!@!@
 @!@!@STARTMSG 2200:0 @!@!@
-Progress(5) at 2026-11-28 23:45:41: 71 states generated (3,325 s/min), 12 distinct states found (562 ds/min), 0 states left on queue.
+Progress(5) at 2026-11-28 23:50:22: 71 states generated (2,723 s/min), 12 distinct states found (460 ds/min), 0 states left on queue.
 @!@!@ENDMSG 2200 @!@!@
 @!@!@STARTMSG 2199:0 @!@!@
 71 states generated, 12 distinct states found, 0 states left on queue.
@@ -55,5 +55,5 @@ The depth of the complete state graph search is 5.
 The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 4 and the 95th percentile is 4).
 @!@!@ENDMSG 2268 @!@!@
 @!@!@STARTMSG 2186:0 @!@!@
-Finished in 1290ms at (2026-11-28 23:45:41)
+Finished in 1573ms at (2026-11-28 23:50:22)
 @!@!@ENDMSG 2186 @!@!@
