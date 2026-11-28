@@ -1122,6 +1122,53 @@ for (const [what, args, words] of [
   });
 }
 
+for (const name of ["Login.TLA", "Login"]) {
+  test(`a spec named ${name} stops the command with exit 2 before TLC runs`, () => {
+    const dir = copyCase("Login", (d) =>
+      fs.renameSync(path.join(d, "Login.tla"), path.join(d, name)),
+    );
+    const before = fs.readdirSync(dir).sort();
+    const spec = path.join(dir, name);
+    const r = spawnSync(process.execPath, [path.join(here, "../statechart.ts"), spec], {
+      encoding: "utf8",
+      env: { ...process.env, JAVA: path.join(here, "java.ts"), STATECHART_REPLAY: dir },
+    });
+    assert.equal(r.status, 2);
+    assert.ok(
+      r.stderr.startsWith(`${spec} is not a TLA+ module file. Give one SPEC.tla.\n`),
+      r.stderr,
+    );
+    assert.deepEqual(fs.readdirSync(dir).sort(), before);
+  });
+}
+
+test("the default config and output folder sit beside the spec and take its name", () => {
+  const dir = copyCase("Login");
+  const r = spawnSync(
+    process.execPath,
+    [
+      path.join(here, "../statechart.ts"),
+      path.join(dir, "Login.tla"),
+      "--view",
+      path.join(dir, "view.mjs"),
+    ],
+    {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        JAVA: path.join(here, "java.ts"),
+        TLA2TOOLS: "tla2tools.jar",
+        STATECHART_REPLAY: dir,
+      },
+    },
+  );
+  assert.equal(r.stderr, "");
+  assert.equal(
+    read(path.join(dir, "Login-chart", "report.md")),
+    read(path.join(corpus, "Login", "report.md")),
+  );
+});
+
 const contents = (p: string) => {
   const stat = fs.lstatSync(p);
   if (stat.isSymbolicLink()) return fs.readlinkSync(p);

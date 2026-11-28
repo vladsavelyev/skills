@@ -42,6 +42,8 @@ try {
   flags = args.values;
   [specFile] = args.positionals;
   if (args.positionals.length !== 1) throw new Error("Give one SPEC.tla.");
+  if (path.extname(specFile) !== ".tla")
+    throw new Error(`${specFile} is not a TLA+ module file. Give one SPEC.tla.`);
 } catch (error) {
   console.error(`${messageOf(error)}\n\n${USAGE}`);
   process.exit(2);
@@ -51,10 +53,11 @@ const codeOf = (error: unknown) =>
   error instanceof Error && "code" in error ? error.code : undefined;
 
 try {
-  const configFile = flags.config ?? specFile.replace(/\.tla$/, ".cfg");
+  const spec = path.parse(specFile);
+  const configFile = flags.config ?? path.join(spec.dir, `${spec.name}.cfg`);
   if (!fs.existsSync(configFile))
     throw new Error(`Cannot find the TLC config ${configFile}. Pass --config FILE.`);
-  const out = flags.out ?? specFile.replace(/\.tla$/, "-chart");
+  const out = flags.out ?? path.join(spec.dir, `${spec.name}-chart`);
   let entries: string[] = [];
   let dest: string;
   try {
