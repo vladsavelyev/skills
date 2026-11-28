@@ -37,7 +37,7 @@ from .gitwiring import (
     set_parent_branch,
     start_commit_and_push,
     status,
-    unshallow,
+    fetch_with_history,
     worktree_for_branch,
 )
 from .state import (
@@ -313,12 +313,11 @@ def _pin_round(branch: str) -> PinnedRound:
             f"{worktree} is at {local[:7]}, but PR #{pr}'s head is {head[:7]}: push or pull it, "
             "so the reviewers read the commit `feature gate` judges."
         )
-    # A shallow clone's merge base is whatever commit its cut-off happens to share, not the PR's.
-    unshallow()
-    base_ref = remote_ref(base)
-    if base_ref is None:
+    if remote_tip(base) is None:
         raise Refusal(f"origin has no branch '{base}', PR #{pr}'s base.")
-    base_sha = full_sha(base_ref)
+    # A shallow clone's merge base is whatever commit its cut-off happens to share, not the PR's.
+    fetch_with_history(base, branch)
+    base_sha = full_sha(f"origin/{base}")
     if merge_base(base_sha, head) is None:
         raise Refusal(f"PR #{pr}'s head has no commit in common with '{base}', its base, so its diff has no start.")
     return PinnedRound(

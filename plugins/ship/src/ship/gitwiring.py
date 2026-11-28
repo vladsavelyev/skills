@@ -86,10 +86,13 @@ def merge_base(a: str, b: str, cwd: str | None = None) -> str | None:
     return try_run(["git", "merge-base", a, b], cwd=cwd)
 
 
-def unshallow(cwd: str | None = None) -> None:
-    """Fetch the history a shallow clone lacks; nothing to do in a full one."""
-    if run(["git", "rev-parse", "--is-shallow-repository"], cwd=cwd) == "true":
-        run(["git", "fetch", "--quiet", "--unshallow", "origin"], cwd=cwd)
+def fetch_with_history(*branches: str, cwd: str | None = None) -> None:
+    """Fetch each of `branches` from origin into `origin/<branch>`, deepening a shallow clone to their
+    whole history. The refspecs are explicit: the configured one may not cover a branch (a
+    single-branch clone's), or may name one origin has since deleted, which fails the fetch."""
+    shallow = run(["git", "rev-parse", "--is-shallow-repository"], cwd=cwd) == "true"
+    refspecs = [f"+refs/heads/{branch}:refs/remotes/origin/{branch}" for branch in branches]
+    run(["git", "fetch", "--quiet", *(["--unshallow"] if shallow else []), "origin", *refspecs], cwd=cwd)
 
 
 def is_ancestor(commit: str, of: str, cwd: str | None = None) -> bool:

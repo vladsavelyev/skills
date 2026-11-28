@@ -745,9 +745,10 @@ That check reads only the worktree and `git ls-remote`, so its refusals leave th
 GitHub lagging a push clears by itself within seconds, and ship's fix round pushes just before the
 next review, so that refusal (origin's branch at the worktree's tip, GitHub still giving the old
 head) exits 75, which the review skill reruns for up to five minutes, and only the others fail the
-round. Then it deepens a shallow clone, fetches the base's tip into its remote ref (an explicit
-refspec, which a single-branch clone's config wouldn't cover), and requires a merge base. The head
-needs no fetch: the worktree has it checked out. Both reviewers review the
+round. Then it fetches the base's tip and the PR's branch into their remote refs, a shallow clone
+deepened to their whole history, and requires a merge base. The refspecs are explicit: a
+single-branch clone's configured one wouldn't cover them, and names a branch origin may have
+deleted since, which fails a plain `git fetch --unshallow origin`. Both reviewers review the
 range `<base sha>...<head sha>`: with the base branch's tip, it is the three-dot diff GitHub shows,
 stacked PRs included, and on #272 it lists the same 415 files as GitHub's files listing. GitHub's
 diff endpoint is never asked, so there is nothing about it to predict. The round records the

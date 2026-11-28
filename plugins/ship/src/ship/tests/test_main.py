@@ -1056,6 +1056,23 @@ def test_reviewer_refuses_a_shallow_worktree_with_commits_its_pr_lacks_and_leave
     assert before[0] == "true"
 
 
+def test_a_shallow_clone_of_a_branch_origin_has_since_deleted_gets_the_prs_own_range(
+    pr_repo, capsys, tmp_path, monkeypatch
+):
+    _git(pr_repo.seed, "push", "--quiet", "origin", "main:old-feat")
+    shallow = tmp_path / "shallow"
+    origin = f"file://{tmp_path / 'origin.git'}"
+    run(["git", "clone", "--quiet", "--depth=1", "--branch", "old-feat", origin, str(shallow)])
+    _git(pr_repo.seed, "push", "--quiet", "origin", "--delete", "old-feat")
+    _git(shallow, "fetch", "--quiet", "--depth=1", "origin", "+refs/heads/add-oauth:refs/remotes/origin/add-oauth")
+    _git(shallow, "checkout", "--quiet", "--no-track", "-b", "add-oauth", "origin/add-oauth")
+    monkeypatch.chdir(shallow)
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    diff_range = _printed_range(capsys.readouterr().out)
+    assert diff_range == f"{pr_repo.shas['main']}...{pr_repo.shas['add-oauth']}"
+    assert _git(shallow, "diff", "--name-only", diff_range).split() == ["add-oauth.txt", "stack-parent.txt"]
+
+
 def _stage(worktree) -> None:
     (worktree / "add-oauth.txt").write_text("staged")
     _git(worktree, "add", "add-oauth.txt")
