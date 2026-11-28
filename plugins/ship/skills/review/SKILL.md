@@ -35,7 +35,6 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 | Link the PR | `feature pr <number>` |
 | Rewrite the PR description | `feature describe [--title "<t>"] [--attach <file>]… --body-file - <<'EOF' … EOF` |
 | The two reviewers | `feature reviewer` |
-| Options for a reviewer's effort | `feature effort --model-options '<json>'` |
 | Record a review | `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>"` |
 | Problems | `feature problem list [--open]`, `add [--repeats <fixed #>]`, `block <#> --reason "…"` |
 | Merge check | `feature gate`: exit 0 OPEN, 10 REVIEW_AGAIN, 20 NEEDS_DECISION, 30 MERGED, 40 REDESIGN; 1/2 mean the command failed |
@@ -83,21 +82,22 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    Load the T3 tools with ToolSearch and call `orchestrator_capabilities` once, for both: take
    for each the provider that offers its family and the newest model of that family listed. Only
    a family missing from that list gets a second call, with `search: "<the name or family>"`.
-   `feature effort --model-options '<that model's options array, as listed>'` prints the
-   `delegate_task` options that run it at high reasoning effort, the effort of every round: never
-   set another, whatever the PR. Start both in one message, each a `delegate_task` with `mode:
-   "wait"`, `role: "review"`, `timeoutMs: 45000` (the most the tool takes; a timeout doesn't
-   cancel the child), and `target: {providerInstanceId: "<provider>", model: <model>, options:
-   <its printed options>}`. Keep both task ids.
+   Every round runs each reviewer at `high` reasoning effort, whatever the PR: among that model's
+   options, as listed, set the one that is its reasoning effort to `high` (Codex calls it
+   `reasoningEffort`, Claude `effort`, Gemini `variant`; take the name the listing gives, never one
+   from memory) and leave every other option at its default. Start both in one message, each a
+   `delegate_task` with `mode: "wait"`, `role: "review"`, `timeoutMs: 45000` (the most the tool
+   takes; a timeout doesn't cancel the child), and `target: {providerInstanceId: "<provider>", model: <model>, options:
+   <that effort option>}`. Keep both task ids.
    Both tasks carry nothing about tracked problems or earlier rounds: the reviewers must find
    without them. Fill the user's request in the brief from the `Last prompt` line of `feature
    status`. A review runs longer than the wait: when one comes back unfinished, call
    `t3_thread_wait` on its child thread, and again each time that returns unfinished, until both
    runs finish, even where a result says to end your turn. You run as a subagent, so ending your
    turn ends the round without a review. Never cancel a running reviewer to review yourself
-   instead. The round fails, and you stop, when no model of a family is listed, `feature effort`
-   refuses it, either task comes back failed (an auth or gateway error, a crash, or the
-   `/code-review` reviewer's "review failed"), or either waits on a question or an approval:
+   instead. The round fails, and you stop, when no model of a family is listed, or none of its
+   options is a reasoning effort that lists `high`, either task comes back failed (an auth or
+   gateway error, a crash, or the `/code-review` reviewer's "review failed"), or either waits on a question or an approval:
    nobody here answers it. Then `task_cancel` the other if it's still running, record no review,
    put the failing reviewer's error or question verbatim in the report, and don't substitute
    another reviewer or record the round on one reviewer's findings.

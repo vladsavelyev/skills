@@ -1,6 +1,6 @@
 """The reviewer's grade of a PR, and the ship block that shows it in the PR body — pure logic.
 
-Every round runs at the same reasoning effort (`reviewer.EFFORT`), whatever the PR's size or risk.
+Every round runs at `high` reasoning effort, whatever the PR's size or risk.
 The reviewer, which reads every line, grades the PR's risk and complexity as part of its review;
 the grade is recorded with the round and shown to the human beside the PR's size from its diff
 stats. Before anyone has read a change, `path_risk` judges it from the paths it touches, for the
