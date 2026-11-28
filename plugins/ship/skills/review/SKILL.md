@@ -34,8 +34,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 | Record the user's request | `feature prompt "<request>"` |
 | Link the PR | `feature pr <number>` |
 | Rewrite the PR description | `feature describe [--title "<t>"] [--attach <file>]… --body-file - <<'EOF' … EOF` |
-| Pin the round: both reviewers and their checkouts, the head to record, the range they review | `feature reviewer --branch <branch>` |
-| Remove the round's reviewer checkouts | `feature review-cleanup --round <round>` |
+| Pin the round: both reviewers, the worktree they read, the head to record, the range they review | `feature reviewer --branch <branch>` |
 | Options for a reviewer's effort | `feature effort --model-options '<json>'` |
 | Record a review | `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>"` |
 | Problems | `feature problem list [--open]`, `add [--repeats <fixed #>]`, `block <#> --reason "…"` |
@@ -75,11 +74,11 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    reviewer and step 5 read this description to know the PR's intent, so it comes first.
 3. **Have both reviewers find, blind, side by side.** Every round runs two. `feature reviewer
    --branch <branch>` pins what they review: the PR's head and base as one `gh pr view` saw them,
-   both fetched. It makes each reviewer a checkout of its own, a worktree detached at the head in
-   a directory only this round has, and prints a T3 provider instance, a model family and that
-   checkout for each reviewer, the round's nonce, which the cleanup below takes, the head, which
-   step 7 records, and the range `<base sha>...<head sha>` both review, the diff GitHub shows of
-   the PR, stacked or not, whatever its size:
+   both fetched. It refuses, changing nothing, unless the PR's worktree is at that head with no
+   changes to tracked files, and prints a T3 provider instance and a model family for each
+   reviewer, the worktree both read, the head, which step 7 records, and the range `<base
+   sha>...<head sha>` both review, the diff GitHub shows of the PR, stacked or not, whatever its
+   size:
    - **the reviewer**, with the brief below: the one your arguments name ("review with Gemini"),
      else the default. A name replaces only this reviewer: the `/code-review` reviewer runs
      every round, so naming Claude makes both reviewers Claude;
@@ -91,41 +90,48 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    a family missing from that list gets a second call, with `search: "<the name or family>"`.
    `feature effort --model-options '<that model's options array, as listed>'` prints the options
    that run it at high reasoning effort, the effort of every round: never set another, whatever
-   the PR. Start both in one message, each a `t3_thread_launch` with `title: "Review PR #<n>
-   (<family>)"`, `workspaceStrategy: {type: "existing_worktree", worktreePath: "<its checkout, as
-   printed>"}`, `modelSelection: {instanceId: "<provider>", model: <model>, options: <its printed
-   options>}` and its task as `message`. Keep both thread ids. Each reviewer starts in its own
-   checkout, which nothing else writes to, so a commit or an edit in the PR's worktree mid-round
-   reaches neither review.
-   Both tasks carry nothing about tracked problems or earlier rounds: the reviewers must find
-   without them. Fill the user's request in the brief from the `Last prompt` line of `feature
-   status`. A review runs for many minutes: call `t3_thread_wait` on each thread with `timeoutMs:
-   45000`, and again each time it returns unfinished, until both runs finish, even where a result
-   says to end your turn. You run as a subagent, so ending your turn ends the round without a
-   review. Never stop a running reviewer to review yourself instead. When `feature reviewer`
-   exits 75, GitHub hasn't caught up with a push yet: run it again, a few seconds later, until it
-   pins the round or refuses otherwise, for up to five minutes. The round fails, and you stop,
-   when `feature reviewer` still exits 75 after those five minutes or refuses the PR with any other
-   exit code, no model of a family is listed, `feature effort` refuses it, either run fails (an
-   auth or gateway error, a crash, or the `/code-review` reviewer's "review failed"), or either
-   waits on a question or an approval: nobody here answers it. Then `t3_thread_interrupt` the
-   other with `stop: true` if it's still running, clean up (below), record no review, put the
-   failing reviewer's error or question verbatim in the report, and don't substitute another
-   reviewer or record the round on one reviewer's findings.
+   the PR. Start both in one message:
+   - the reviewer, a `delegate_task` with `mode: "wait"`, `role: "review"`, `timeoutMs: 45000`
+     (the most the tool takes; a timeout doesn't cancel the child), and `target:
+     {providerInstanceId: "<provider>", model: <model>, options: <its printed options>}`;
+   - the `/code-review` reviewer, a `t3_thread_launch` with `title: "Review PR #<n>
+     (/code-review)"`, `workspaceStrategy: {type: "existing_worktree", worktreePath: "<the
+     worktree feature reviewer printed>"}`, `modelSelection: {instanceId: "<provider>", model:
+     <model>, options: <its printed options>}` and the task as `message` (add the project's
+     `projectId` from `t3_project_list` only if the call asks for one). `/code-review` reads the
+     checkout it runs in, and a `delegate_task` child has no say in where it runs.
 
-   Once `feature reviewer` has pinned the round, clean up on every path, the failed ones too, as
-   soon as no reviewer of the round is running: `t3_thread_organize` each thread with `action:
-   "archive"`, then `feature review-cleanup --round <the round's nonce>`. It removes the round's
-   directory and both checkouts in it, whatever they hold: everything in them is the round's
-   scratch.
+   Keep the task id and the thread id. Neither reviewer gets anything about tracked problems or
+   earlier rounds: they must find without them. Fill the user's request in the brief from the
+   `Last prompt` line of `feature status`. A review runs longer than a wait: call `t3_thread_wait`
+   on the task's child thread and on the `/code-review` thread, and again each time one returns
+   unfinished, until both runs finish, even where a result says to end your turn; then read the
+   `/code-review` thread's final message to its end: `t3_thread_read` it with `maxCharsPerItem:
+   20000`, and while the message comes back cut off, read it again with its `itemId` and
+   `textOffset: <the nextTextOffset returned>`, until no `nextTextOffset` comes back. A page holds
+   20,000 characters at most, and a big PR's findings run past it. You run as a subagent, so
+   ending your turn ends the round without a review. Never cancel a running reviewer to review
+   yourself instead. When `feature reviewer` exits 75, GitHub hasn't caught up with a push yet:
+   run it again, a few seconds later, until it pins the round or refuses otherwise, for up to five
+   minutes. The round fails, and you stop, when `feature reviewer` still exits 75 after those five
+   minutes or refuses the PR with any other exit code, no model of a family is listed, `feature
+   effort` refuses it, either reviewer comes back failed (an auth or gateway error, a crash, or
+   the `/code-review` reviewer's "review failed"), or either waits on a question or an approval:
+   nobody here answers it. Then stop the other if it's still running (`task_cancel` the task,
+   `t3_thread_interrupt` the thread with `stop: true`), record no review, put the failing
+   reviewer's error or question verbatim in the report, and don't substitute another reviewer or
+   record the round on one reviewer's findings. Once the `/code-review` thread is launched,
+   `t3_thread_organize` it with `action: "archive"` on every way out of this step, a failed round
+   included, after reading or stopping it: it is a top-level thread, and left alone it stays in
+   the user's sidebar. Leave the PR's worktree as it is until both have finished: the reviewers
+   read its code.
 
    The reviewer's brief:
    ```
-   Review PR #<n> in <owner/repo> at its head <the head feature reviewer printed>, which the
-   checkout you start in has checked out. `gh pr view <n>` for its description, and its diff as
-   `git diff <the range feature reviewer printed>`; read code only in this checkout, never
-   another. It is deleted when the round ends, so put all your evidence in your report.
-   Read-only: no edits, commits, pushes or GitHub comments.
+   Review PR #<n> in <owner/repo> at its head <the head feature reviewer printed>, which <the
+   worktree feature reviewer printed> has checked out. `gh pr view <n>` for its description, and
+   its diff as `git diff <the range feature reviewer printed>` in that worktree; read code only
+   there, never another checkout. Read-only: no edits, commits, pushes or GitHub comments.
 
    Find real defects this PR introduces: wrong results, crashes, data loss, security holes,
    broken edge cases on realistic paths, races, missing error handling, and breakage outside
@@ -216,15 +222,15 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    The `/code-review` reviewer's task. `/code-review` reviews the range, so it never asks GitHub
    for the PR's diff, which GitHub refuses past 300 files or 20,000 lines, and it reads the code
    from the checkout it runs in, adding that checkout's uncommitted changes to what it reviews:
-   hence a checkout of its own, detached at the head.
+   hence the PR's worktree, at the head with no tracked changes.
    ```
    Run `<the /code-review command feature reviewer printed>`, exactly as written, in the
-   checkout you start in. It reviews PR #<n> in <owner/repo>. If it fails, stop and report the
-   review failed, quoting its error. Read-only otherwise: no edits, commits, pushes or GitHub comments, and don't pass
-   --comment or --fix. When /code-review finishes, write every finding it reported in your final
-   message as plain text, one per finding: title, severity, file:line, failure scenario, evidence
-   and fix. If it reported none, say so. If it says nothing was reviewed, report the review
-   failed, quoting its sentence.
+   checkout you start in, PR #<n>'s worktree in <owner/repo>. If it fails, stop and report the
+   review failed, quoting its error. Read-only otherwise: no edits, commits, pushes or GitHub
+   comments, and don't pass --comment or --fix. When /code-review finishes, write every finding
+   it reported in your final message as plain text, one per finding: title, severity, file:line,
+   failure scenario, evidence and fix. If it reported none, say so. If it says nothing was
+   reviewed, report the review failed, quoting its sentence.
    ```
 4. **Now load state**: `feature problem list --open`, plus closed problems for regression checks.
 5. **Verify and dedup each finding** of both reviewers against the real code:
@@ -306,6 +312,5 @@ Review: <provider> <model> and <provider> <model> (/code-review); graded risk <�
 Gate: <the gate line from `feature review record` or `feature gate`, its reasons included, or not run>
 Open: #<n> [sev] <title> — <file:line>, fix: <root-cause fix>   (every open problem, low included, one per line; or none)
 Pre-existing: [sev] <title> — <file:line>, <failure scenario>, fix: <root-cause fix>   (bugs this PR didn't cause, one per line; or none)
-Checkouts: <removed, or `feature review-cleanup`'s error verbatim>
 Blocked: <only when the round couldn't run: no PR, the PR's base isn't the tracked parent, a reviewer unavailable or failed; what it needs>
 ```

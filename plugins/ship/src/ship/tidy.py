@@ -27,6 +27,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .gitwiring import status
 from .shell import CommandFailed, run, try_run
 
 # Folder names whose contents any checkout rebuilds: environments, dependency trees, bytecode, tool caches.
@@ -97,30 +98,6 @@ class Check:
         return "\n".join(lines)
 
 
-def _status(checkout: str, *flags: str) -> list[tuple[str, str]]:
-    """`git status` entries as (kind, path), kind one of changed, untracked, ignored.
-
-    Porcelain v2 with NUL separators: no path is quoted or split, and no record starts with a space for the stripped
-    output to eat (v1's " M" would lose it).
-    """
-    out = run(["git", "-C", checkout, "status", "--porcelain=v2", "-z", *flags])
-    entries, records = [], iter(out.split("\0"))
-    for record in records:
-        match record[:1]:
-            case "1":
-                entries.append(("changed", record.split(" ", 8)[8]))
-            case "2":
-                entries.append(("changed", record.split(" ", 9)[9]))
-                next(records)  # a rename's source path follows its target
-            case "u":
-                entries.append(("changed", record.split(" ", 10)[10]))
-            case "?":
-                entries.append(("untracked", record[2:]))
-            case "!":
-                entries.append(("ignored", record[2:]))
-    return entries
-
-
 def rebuildable(path: str) -> bool:
     """Whether an ignored path lies in a cache any checkout rebuilds."""
     parts = Path(path.rstrip("/")).parts
@@ -131,7 +108,7 @@ def unexpected_ignored(checkout: str, main: str, accepted: set[str]) -> list[str
     """Ignored paths that running the project doesn't explain: not in the main checkout, not a rebuildable cache, not
     one of the `accepted` paths (as `check` normalises them)."""
     # `normal`, not `all`: an ignored folder is one entry, so `logs/` is matched as a whole against the main checkout.
-    entries = _status(checkout, "--ignored", "--untracked-files=normal")
+    entries = status(checkout, "--ignored", "--untracked-files=normal")
     ignored = [path for kind, path in entries if kind == "ignored"]
     return [
         path
@@ -237,7 +214,7 @@ def check(checkout: str, main: str, head: str, accepted: set[str]) -> Check:
     found = Check()
     # Git prints an ignored folder as `results/`; take it with or without the slash, but only that path, not what's under.
     accepted = {path.rstrip("/") for path in accepted}
-    found.changed = [path for _, path in _status(checkout, "--untracked-files=all")]
+    found.changed = [path for _, path in status(checkout, "--untracked-files=all")]
     local = run(["git", "-C", checkout, "rev-parse", "HEAD"])
     if local != head:
         found.head_mismatch = (

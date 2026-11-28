@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from enum import Enum, auto
 from pathlib import Path
 
-from . import assess, feature, gate, github, hold, problems, review_checkouts, reviewer, tidy
+from . import assess, feature, gate, github, hold, problems, reviewer, tidy
 from .errors import NOT_YET, NotYet, Refusal
 from .shell import run, try_run
 from .gitwiring import (
@@ -37,6 +37,7 @@ from .gitwiring import (
     set_feature_issue,
     set_parent_branch,
     start_commit_and_push,
+    status,
     unshallow,
     worktree_for_branch,
 )
@@ -259,17 +260,13 @@ def cmd_describe(args: argparse.Namespace) -> None:
 
 def cmd_reviewer(args: argparse.Namespace) -> None:
     pinned = _pin_round(args.branch or current_branch())
-    checkouts = review_checkouts.create(pinned.diff_range.head)
     default, code = reviewer.DEFAULT, reviewer.CODE_REVIEW
-    print(
-        f"Default reviewer: provider {default.provider}, model family {default.family}, "
-        f"in its checkout {checkouts.paths['reviewer']}"
-    )
+    print(f"Default reviewer: provider {default.provider}, model family {default.family}")
     print(
         f"/code-review reviewer: provider {code.provider}, model family {code.family}, "
-        f"runs `{reviewer.code_review_command(str(pinned.diff_range))}` in its checkout {checkouts.paths['code-review']}"
+        f"runs `{reviewer.code_review_command(str(pinned.diff_range))}`"
     )
-    print(f"Round: {checkouts.round}, whose checkouts `feature review-cleanup --round {checkouts.round}` removes")
+    print(f"Both read code only in PR #{pinned.pr}'s worktree {pinned.worktree}")
     print(f"PR #{pinned.pr}'s head: {pinned.diff_range.head}, the round's to record")
     print(f"PR #{pinned.pr}'s base: {pinned.base_branch} at {pinned.diff_range.base}")
     print(f"PR #{pinned.pr}'s diff: `git diff {pinned.diff_range}`")
@@ -278,6 +275,7 @@ def cmd_reviewer(args: argparse.Namespace) -> None:
 @dataclass(frozen=True)
 class PinnedRound:
     pr: int
+    worktree: str
     base_branch: str
     diff_range: CommitRange
 
@@ -287,6 +285,14 @@ def _pin_round(branch: str) -> PinnedRound:
     pr = state["pr"]
     if pr is None:
         raise Refusal(f"No PR linked to '{branch}'. Run `feature pr <number>` first.")
+    worktree = worktree_for_branch(branch)
+    if worktree is None:
+        raise Refusal(f"No worktree has '{branch}' checked out, so PR #{pr}'s reviewers have no checkout to read.")
+    if changed := [path for _, path in status(worktree, "--untracked-files=no")]:
+        raise Refusal(
+            f"{worktree} has changes to tracked files, which the reviewers would read as PR #{pr}'s code: "
+            f"{', '.join(changed)}. Commit and push them, or move them out of the worktree."
+        )
     view = github.pr_view(str(pr), repo=None)
     head, base = view["headRefOid"], view["baseRefName"]
     # Both would leave the head where it is for good, so a NotYet below would never clear.
@@ -302,29 +308,26 @@ def _pin_round(branch: str) -> PinnedRound:
     fetch_pr_head(pr)
     if not has_object(head):
         raise NotYet(f"origin's refs/pull/{pr}/head doesn't hold PR #{pr}'s head {head[:7]}: run this again.")
-    if (tip := full_sha(f"refs/heads/{branch}")) != head:
+    if (local := full_sha("HEAD", cwd=worktree)) != head:
         pushed = remote_ref(branch)
-        if pushed is not None and full_sha(pushed) == tip:
+        if pushed is not None and full_sha(pushed) == local:
             raise NotYet(
-                f"origin's '{branch}' is at {tip[:7]}, but GitHub still gives PR #{pr}'s head as {head[:7]}: "
+                f"origin's '{branch}' is at {local[:7]}, but GitHub still gives PR #{pr}'s head as {head[:7]}: "
                 "it hasn't caught up with the push yet, so run this again."
             )
         raise Refusal(
-            f"'{branch}' is at {tip[:7]} here but at {head[:7]} in PR #{pr}: push or pull it, "
-            "so the round reviews the commit `feature gate` judges."
+            f"{worktree} is at {local[:7]}, but PR #{pr}'s head is {head[:7]}: push or pull it, "
+            "so the reviewers read the commit `feature gate` judges."
         )
     base_sha = full_sha(base_ref)
     if merge_base(base_sha, head) is None:
         raise Refusal(f"PR #{pr}'s head has no commit in common with '{base}', its base, so its diff has no start.")
     return PinnedRound(
         pr=pr,
+        worktree=worktree,
         base_branch=base,
         diff_range=CommitRange(base=base_sha, head=head),
     )
-
-
-def cmd_review_cleanup(args: argparse.Namespace) -> None:
-    print(f"Removed {review_checkouts.remove(args.round)} and the round's checkouts in it.")
 
 
 def cmd_effort(args: argparse.Namespace) -> None:
@@ -1307,20 +1310,13 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser(
         "reviewer",
         help="Pin a round of the branch's PR (which it needs): fetch its head and base as one `gh pr view` "
-        "saw them, and print the T3 provider and model family of the default reviewer and of Claude's "
-        "/code-review, the checkout it makes for each, detached at the head, the round's nonce, the head to "
-        "record, the base, and the range `<base sha>...<head sha>` both review. Exits 75 when GitHub hasn't caught up with a push yet: run it again",
+        "saw them, refuse unless the PR's worktree is at that head with no tracked changes, and print the T3 "
+        "provider and model family of the default reviewer and of Claude's /code-review, the worktree both read, "
+        "the head to record, the base, and the range `<base sha>...<head sha>` both review. Exits 75 when GitHub "
+        "hasn't caught up with a push yet: run it again",
     )
     c.add_argument("--branch", help="The branch whose PR is reviewed (default: current)")
     c.set_defaults(func=cmd_reviewer)
-
-    c = sub.add_parser(
-        "review-cleanup",
-        help="Remove the round's directory of reviewer checkouts, which `feature reviewer` made, and every "
-        "worktree in it, whatever they hold: all of it is the round's",
-    )
-    c.add_argument("--round", required=True, help="The round's nonce, as `feature reviewer` printed it")
-    c.set_defaults(func=cmd_review_cleanup)
 
     c = sub.add_parser(
         "effort",

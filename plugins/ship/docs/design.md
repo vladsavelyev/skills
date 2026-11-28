@@ -624,21 +624,20 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
    2. `feature describe` ─▶ title + description from the motivation and commit messages
    3. two reviewers, started together; `feature reviewer --branch` pins the round's snapshot: the
       PR's head and base branch from one `gh pr view`, the base's tip and the head fetched (a shallow
-      clone deepened first), makes each reviewer a worktree detached at the head in a directory of the
-      round's own, and prints the provider + model family and checkout of each, the round's nonce, the
-      head to record and the range `<base sha>...<head sha>` both review
+      clone deepened first), refuses, changing nothing, unless the PR's worktree is at the head with
+      no tracked changes, and prints the provider + model family of each, that worktree, the head to
+      record and the range `<base sha>...<head sha>` both review
       (the reviewer: the one the user named, else the default; the `/code-review` reviewer: Claude)
       orchestrator_capabilities ─▶ each one's newest model and that model's options
       `feature effort --model-options <json>` ─▶ the option that sets its effort to high
-      t3_thread_launch(<reviewer>, <options>, existing_worktree <its checkout>,
-                       "<the brief> for PR #<n> on `git diff <base sha>...<head sha>`, read only there")
+      delegate_task(<reviewer>, <options>,
+                    "<the brief> for PR #<n> on `git diff <base sha>...<head sha>`, read only in <the worktree>")
       ─▶ raw defects, spec gaps, design smells, flaws comments cover + the reviewer's grade of risk and complexity
          (the reviewer gets the recorded request as intent, never tracked state)
-      t3_thread_launch(<the /code-review reviewer>, <options>, existing_worktree <its checkout>,
+      t3_thread_launch(<the /code-review reviewer>, <options>, existing_worktree <the PR's worktree>,
                        "/code-review high <base sha>...<head sha> --max-findings all, read only, findings as text")
-      ─▶ raw defects from /code-review's own finders
-      once neither runs, on every path: archive both threads, then `feature review-cleanup --round <nonce>`
-      removes the round's directory and both checkouts in it
+      ─▶ raw defects from /code-review's own finders, its final message read to the end; the thread is
+         archived on every exit from the step, a failed round included
    4. NOW load tracked state, merge the two reviewers' findings (the same defect from both is one),
       and for each finding decide (real code + problems):
        ├─ traced or ran?     no ─▶ drop (only cited: a false positive until shown)
@@ -682,13 +681,16 @@ list, which it reads only afterward for its own dedup. Before them it reads `fea
 one line, the user's recorded request, which goes into the brief as intent; for the rest of that
 output, the rule that the tasks carry nothing about tracked problems or earlier rounds holds.
 
-**Why the fork is pinned to the feature worktree.** Feature worktrees live *under* the main
+**Why the finder is pinned to the feature worktree.** Feature worktrees live *under* the main
 checkout (`.claude/worktrees/<name>`), so the main checkout's path is a prefix of the worktree
-path and holds the same files on a *different* branch (the base). A fork that drifts to "the
-repo root" — a stray `cd`, a glob from the wrong cwd — ends up verifying findings against the
-pre-feature code. The fork therefore runs every command in the feature worktree. `feature status`
-surfaces the worktree path (`git worktree list` → the entry whose `branch` is this feature's).
-The reviewers read neither: each gets a checkout of its own at the round's head (below).
+path and holds the same files on a *different* branch (the base). A finder that drifts to "the
+repo root" — a stray `cd`, a glob from the wrong cwd — ends up reading the pre-feature code while
+the PR diff is from the feature branch, producing phantom findings and missing real ones. The
+fork therefore runs every command in the feature worktree, and hands the finder that absolute
+path with the instruction to read code only there: a `cd` in the fork's shell doesn't carry into
+the finder, which starts in the session's primary directory.
+`feature status` surfaces the worktree path (`git worktree list` → the entry whose `branch` is
+this feature's).
 
 **Why the finder is a fresh agent.** The gate's safety property is that the *final*
 review is a genuine independent sweep. If the finder ran in the caller's own context, the second
@@ -705,7 +707,7 @@ what they call their effort, so `feature effort` finds the effort option by its 
 twice in review: a provider-wide entry gave one model a value it didn't list.
 
 **Why two reviewers.** One reviewer finds what one model finds. So every round also runs Claude
-Code's `/code-review` (`reviewer.CODE_REVIEW`), in its own Claude child beside the reviewer, and the fork
+Code's `/code-review` (`reviewer.CODE_REVIEW`), in its own Claude thread beside the reviewer, and the fork
 merges what both found before it verifies and files anything. The two differ in more than the
 model. The reviewer works from ship's brief, which asks for spec gaps, design smells, comments and
 the grade. `/code-review` runs its own finders and is maintained with Claude Code, so ship doesn't
@@ -717,7 +719,7 @@ A round needs both: if either reviewer fails, the round records no review, becau
 on half its finders would read as the full sweep. Each round costs about twice as much as with one
 reviewer, which was the trade chosen.
 
-**Why both reviewers review one pinned snapshot, in a throwaway checkout each.** A round used to
+**Why both reviewers review one pinned snapshot, in the PR's worktree.** A round used to
 predict or carry parts of what it reviewed: which head, whether GitHub serves the PR's diff (it
 refuses one over 300 files or 20,000 rendered lines with HTTP 406, and no count of the PR's own
 predicts that: zdelrosario/py_grama#233 is refused at 16,690 changed lines while maho3/ltu-ili#210
@@ -728,51 +730,51 @@ vendored a 415-file skill, got no round at all, and a guess from its counts miss
 merge base was whatever commit its cut-off shared (#291), and the round recorded the worktree's
 `HEAD`, so a commit made while the reviewers ran passed as reviewed (#290, #289). So `feature
 reviewer` measures the snapshot once and the round carries it end to end. One `gh pr view` gives
-the head and the base branch, of one moment of the PR; it deepens a shallow clone before anything
-else, fetches the base's tip into its remote ref (an explicit refspec, which a single-branch clone's
-config wouldn't cover) and the head from `refs/pull/<n>/head`, and requires a merge base. It
-requires as well the local branch at that head, since the gate judges the local branch's tip: a
-head GitHub hadn't yet moved past a push, or a commit not pushed, would spend the round on a head
-the gate already calls stale. GitHub lagging a push clears by itself within seconds, and ship's
-fix round pushes just before the next review, so those refusals (the PR's head not yet in
-`refs/pull/<n>/head`, or GitHub still giving the old head) exit 75, which the review skill reruns,
-and only the others fail the round. Both reviewers review the range `<base sha>...<head sha>`: with the base branch's tip, it is the
-three-dot diff GitHub shows, stacked PRs included, and on #272 it lists the same 415 files as
-GitHub's files listing. GitHub's diff endpoint is never asked, so there is nothing about it to
-predict. The round records the printed head, never `git rev-parse HEAD`: a commit after it shows
-at the gate as unreviewed.
+the head, the base branch, the state and whether the head is in a fork, of one moment of the PR; it
+refuses a closed PR and a fork's, whose head origin's branch never reaches, deepens a shallow clone
+before anything else, fetches the base's tip into its remote ref (an explicit refspec, which a
+single-branch clone's config wouldn't cover) and the head from `refs/pull/<n>/head`, and requires a
+merge base. It requires as well the PR's worktree at that head, since the gate judges the local
+branch's tip: a head GitHub hadn't yet moved past a push, or a commit not pushed, would spend the
+round on a head the gate already calls stale. GitHub lagging a push clears by itself within
+seconds, and ship's fix round pushes just before the next review, so those refusals (the PR's head
+not yet in `refs/pull/<n>/head`, or GitHub still giving the old head) exit 75, which the review
+skill reruns for up to five minutes, and only the others fail the round. Both reviewers review the
+range `<base sha>...<head sha>`: with the base branch's tip, it is the three-dot diff GitHub shows,
+stacked PRs included, and on #272 it lists the same 415 files as GitHub's files listing. GitHub's
+diff endpoint is never asked, so there is nothing about it to predict. The round records the
+printed head, never `git rev-parse HEAD`: a commit after it shows at the gate as unreviewed.
 
-The checkout matters as much as the range. `/code-review` reads the code around the diff from its
-checkout and adds the checkout's uncommitted changes to its target (run on a range from a checkout
-with an uncommitted edit, it reported a finding in the edited file), and the default reviewer
-reads the code there too. The PR's own worktree is the wrong place for either: its author edits
-it and a fix lands in it during the round, so a review there reads whatever is on disk, not the
-pinned commit. So `feature reviewer` makes each reviewer a checkout of its own, `git worktree add
---detach <dir>/<role> <head>`, which shares the repo's objects, so the commits it fetched are there,
-and the round starts each reviewer in it with `t3_thread_launch` and `workspaceStrategy:
-{type: "existing_worktree"}`. T3 binds a thread to any registered worktree of the project, detached
-ones included: a Claude and a Codex thread started that way both ran in the checkout at the head,
-on no branch, holding nothing else.
+Both reviewers read the code around the diff from the PR's worktree, which ship already keeps.
+`/code-review` also adds its checkout's uncommitted changes to its target (run on a range from a
+checkout with an uncommitted edit, it reported a finding in the edited file), so `feature reviewer`
+refuses, changing nothing, unless the worktree's `HEAD` is the pinned head and `git status
+--porcelain --untracked-files=no` is empty. Untracked files aren't refused: a worktree in use always
+has some (a `.venv`, caches), and `git diff <range>` holds none of them. The reviewer is a
+`delegate_task` whose brief names the worktree to read in. The `/code-review` reviewer can't be:
+its first phase reads the checkout it starts in, and a `delegate_task` child starts in the
+project's checkout, with no say in where. So it runs in a top-level T3 thread, a `t3_thread_launch`
+bound to the PR's worktree with `workspaceStrategy: {type: "existing_worktree"}`; started that way,
+a thread's `pwd` is the worktree, at the head, with no tracked changes. A top-level thread stays in
+the user's sidebar after it finishes, so the round archives it on every exit from the step, a
+failed round included, once it has read the thread's final message to its end (`t3_thread_read`
+returns 20,000 characters a page, and a big PR's findings run past one).
 
-The round owns these checkouts because it made them, in a directory no one else has:
-`<ship state dir>/review-checkouts/<nonce>/`, created with `mkdir` that fails if it exists, the
-nonce drawn by `feature reviewer`. `feature review-cleanup --round <nonce>` removes every worktree of
-the repo's under it with `git worktree remove --force --force` (a locked one too), then the
-directory, without looking at what they hold: a reviewer is read-only, so whatever is in its
-checkout, a test run's `.venv` and caches or a file it wrote, is the round's scratch. A failure
-while `feature reviewer` makes them (a `post-checkout` hook exiting 1 fails `git worktree add` after
-git has registered and filled the checkout) removes the round's directory the same way before the
-error goes up, so a round that never started leaves nothing.
-
-An earlier design gave each reviewer T3's own `isolation: "worktree"` checkout, on a `t3/…` branch
-T3 made and keeps after the child, and had the child detach it at the head (`feature
-review-checkout`) and the round remove it and the branch afterwards (`feature review-cleanup
---worktree --branch`). Neither command had made what it handled, so both had to infer whose a
-checkout was and which state a failure had left it in, from marks, positions, upstreams and `git
-status`. Every round of review found another case they got wrong (#292, #295, #296, #297, #303,
-#304, #309, #310, #313, #314): an unpushed branch taken for T3's, a reviewer's ignored results
-deleted, a failed move leaving a mark that blocked both retry and cleanup, a test run's caches
-keeping every checkout. Making the checkouts removes the questions rather than answering them.
+**Why no throwaway checkouts.** Rounds 3 to 6 gave each reviewer a checkout of its own, so an edit
+to the PR's worktree mid-round couldn't reach a review: first T3's `isolation: "worktree"` checkout,
+which the child detached at the head and marked as the round's (`feature review-checkout`) and the
+round removed with its branch (`feature review-cleanup`), only while it held nothing but its commit;
+then checkouts `feature reviewer` made itself and `review-cleanup` force-removed whole. Every round
+of review found another git or T3 state, race or file that create, mark and clean got wrong (#292,
+#295 to #297, #303, #304, #309 to #316): an unpushed branch taken for T3's, a reviewer's ignored
+results deleted, a failed move leaving a mark that blocked both retry and cleanup, a test run's
+caches keeping every checkout, a check and the removal it guarded racing. A deletion bug loses
+what a revert can't restore. So a round makes and deletes no checkout, and the guards that replaced
+the lifecycle only refuse: a closed PR, a fork's PR, a worktree not at the pinned head, a tracked
+change. A refusal leaves everything as it was, so a state the guards misjudge costs a round, never
+data. The cost is that the worktree is shared: an edit made in it while the reviewers run reaches
+their reading. The review skill leaves the worktree alone until both finish, ship's fix round runs
+only after the review round, and a commit made mid-round is outside the recorded head.
 
 **Why every round runs at high.** Rounds used to be sized from `low` to `max` (`assess.py`): risk set
 the base effort, and a large or complex diff bought one or two steps more, first from the diff's

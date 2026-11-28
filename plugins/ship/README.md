@@ -90,7 +90,7 @@ chmod +x ~/.local/bin/feature
   git config --add feature.sensitive-path 'migrations/*'
   ```
 
-Every round runs **two reviewers** side by side, each a T3 Code thread (`t3_thread_launch`)
+Every round runs **two reviewers** side by side through T3 Code, in the PR's own worktree,
 at high reasoning effort: a T3 provider instance and a model family, of which a round takes the
 newest model the provider lists. **The reviewer** works from ship's own brief (defects, spec gaps,
 design smells, comments, and the grade); its default is of another model family than the author's
@@ -113,8 +113,8 @@ feature start add-oauth --body "Users want Google login."   # branch + worktree 
 # ... work, commit, push; then, to ship:
 feature adopt                                  # labels, tracking issue; links the open PR
 feature reviewer                               # pins the round: both reviewers, the head to record, the range
-# both reviewers review that range at high effort, each in the checkout `feature reviewer` made it at the head;
-# `feature review-cleanup --round <round>` removes both; the skill merges and dedups vs tracked problems, then:
+# both reviewers review that range at high effort in the PR's worktree; the skill merges and dedups vs tracked
+# problems, then:
 feature problem add --title "…" --sev high    # file each genuinely-new problem
 feature review record --sha <head> --found 46 47 48 49 50 \
     --summary "Token refresh race + unchecked PKCE verifier; 3 nits filed as low" \
@@ -141,8 +141,7 @@ feature gate                                   # exit 0 = safe to merge, 20 = as
 | `feature start <name> --body <motivation> [--base <b>] [--title <t>]` | Branch (off the fetched remote base) + worktree + empty first commit, pushed, + draft PR. No tracking issue. |
 | `feature adopt [--branch <b>] [--base <b>]` | Wire an existing branch into tracking: tracking issue, linked PR. |
 | `feature describe --body-file <f\|-> [--title <t>] [--attach <file>]…` | Replace the PR's description (and title). Pass it with or without ship's block (e.g. the fetched body, edited); the PR keeps exactly one. Each `--attach` uploads a screencast or screenshot, and `![](./<file>)` in the body becomes it. |
-| `feature reviewer [--branch <b>]` | Pin a round of the branch's PR: its head and base branch from one `gh pr view`, the base's tip and the head fetched (a shallow clone deepened first, whose cut history hides the true merge base), a merge base required, and the local branch at that head, the one `feature gate` judges (refusing one ahead or behind, or a PR GitHub hasn't moved to the pushed head yet). Prints the T3 provider and model family of both reviewers (the default, when the user names none, and the `/code-review` reviewer, with its command), the checkout it makes for each (a worktree detached at the head, in a directory of the round's own under ship's state dir), the round's nonce, the head the round records (`feature review record --sha`), the base, and the range `<base sha>...<head sha>` both review: GitHub's three-dot diff of the PR, stacked or not, whatever its size. |
-| `feature review-cleanup --round <round>` | Remove the round's directory of reviewer checkouts and every worktree of the repo's in it, with `git worktree remove --force --force`, whatever they hold: `feature reviewer` made all of it for the round, so nothing in it is anyone else's. Refuses a nonce that isn't 16 hex digits and a round with no directory. |
+| `feature reviewer [--branch <b>]` | Pin a round of the branch's PR: its head and base branch from one `gh pr view`, the base's tip and the head fetched (a shallow clone deepened first, whose cut history hides the true merge base), and a merge base required. Refuses, changing nothing, a closed PR, a fork's PR, and a PR's worktree that has a change to a tracked file or isn't at that head, the one `feature gate` judges; exits 75 when GitHub hasn't moved the PR to the pushed head yet. Prints the T3 provider and model family of both reviewers (the default, when the user names none, and the `/code-review` reviewer, with its command), the worktree both read, the head the round records (`feature review record --sha`), the base, and the range `<base sha>...<head sha>` both review: GitHub's three-dot diff of the PR, stacked or not, whatever its size. |
 | `feature effort --model-options <json>` | The T3 model options that run a model at high reasoning effort, from its `options` as `orchestrator_capabilities` lists them: the option whose values run `low`…`max`. Refuses a model that has none. |
 | `feature prompt <text>` | Record the latest prompt. |
 | `feature pr <number>` | Link a PR to the feature. |
