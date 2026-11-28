@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { inspect } from "node:util";
-import { boundRun, chartRun, configText } from "./backends/cfg.ts";
+import { boundRun, chartNames, chartRun, configText } from "./backends/cfg.ts";
 import { plainText } from "./backends/plain-text.ts";
 import { readConfig } from "./frontends/config.ts";
 import { parseDot, splitLines } from "./frontends/dot.ts";
@@ -312,6 +312,7 @@ export async function check(specFile: string, configFile: string): Promise<Check
       );
     }
     const sany = readSany(fs.readFileSync(xml.stdout, "utf8"));
+    const chart = chartNames(sany.names);
     const module = path.basename(specFile, ".tla");
     const spec = { ...readSpec({ module, sany, checks }), folder };
     const rules = stateRules(spec);
@@ -339,13 +340,13 @@ export async function check(specFile: string, configFile: string): Promise<Check
         if (invariants.length) extra.push(`INVARIANT ${invariants.join(" ")}`);
         if (properties.length) extra.push(`PROPERTY ${properties.join(" ")}`);
         const bounded = first !== undefined && !states.complete;
-        if (bounded) extra.push("CONSTRAINT ChartBound");
+        if (bounded) extra.push(`CONSTRAINT ${chart.bound}`);
         const r = await runJava(name, "tlc2.TLC", [
           "-tool",
           ...PINNED_FLAGS,
           ...(names(group, "deadlock").length ? [] : ["-deadlock"]),
           ...config(name, spec.written, extra),
-          bounded ? "ChartBound" : spec.module,
+          bounded ? chart.bound : spec.module,
         ]);
         first ??= r;
         const { broke, distinct, initial } = readVerdict(messagesOf(r.output));
@@ -383,7 +384,7 @@ export async function check(specFile: string, configFile: string): Promise<Check
       for (const rule of all) if (!verdicts.has(ruleKey(rule))) decide(rule, "not checked");
       return { first: first!, stop, states };
     };
-    fs.writeFileSync(path.join(dir, "ChartBound.tla"), boundRun(spec.module));
+    fs.writeFileSync(path.join(dir, `${chart.bound}.tla`), boundRun(spec.module, chart));
     const judged = await judge();
     const exit = exitClass(judged.first.status);
     const failed = (r: FileResult) =>
@@ -415,21 +416,25 @@ export async function check(specFile: string, configFile: string): Promise<Check
     };
     if (judged.states.distinct <= CHART_STATES) {
       const tag = `chart-${randomBytes(16).toString("hex")}`;
-      fs.writeFileSync(path.join(dir, "ChartRun.tla"), chartRun(spec, tag));
-      const drawn = await runJava("ChartRun", "tlc2.TLC", [
+      fs.writeFileSync(path.join(dir, `${chart.run}.tla`), chartRun(spec, tag, chart));
+      const drawn = await runJava(chart.run, "tlc2.TLC", [
         "-tool",
         ...PINNED_FLAGS,
         "-deadlock",
-        ...config("ChartRun", spec.written, ["INVARIANT ChartMark", "CONSTRAINT ChartBudget"]),
+        ...config(chart.run, spec.written, [
+          `INVARIANT ${chart.mark}`,
+          `CONSTRAINT ${chart.budget}`,
+        ]),
         "-dump",
         "dot,actionlabels",
         path.join(dir, "graph"),
-        "ChartRun",
+        chart.run,
       ]);
       const file = path.join(dir, "graph.dot");
       if (!fs.existsSync(file)) throw failed(drawn);
       if (readVerdict(messagesOf(drawn.output)).distinct <= CHART_STATES) {
         const graph = parseDot(fileLines(file));
+        if (drawn.status !== 0 && !graph.states.size) throw failed(drawn);
         const find = finder(graph, spec.variables);
         const drawing = drawn.status === 0 ? undefined : { status: drawn.status };
         const broken = new Set<string>();

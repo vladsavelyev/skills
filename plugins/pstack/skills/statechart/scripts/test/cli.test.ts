@@ -731,6 +731,24 @@ test("a drawing run that TLC cannot finish stops the command with exit 2", () =>
   assert.match(r.stderr, /TLC could not check .*Login\.tla \(exit 150\)/);
 });
 
+test("a drawing run that TLC stops before it reaches a state stops the command with exit 2 and TLC's error", () => {
+  const dir = copyCase("Login", (d) => {
+    fs.writeFileSync(path.join(d, "graph.dot"), "strict digraph DiskGraph {\n}\n");
+    fs.writeFileSync(
+      path.join(d, "ChartRun.out"),
+      "@!@!@STARTMSG 1000:1 @!@!@\nMultiply-defined symbol 'ChartBudget'\n@!@!@ENDMSG 1000 @!@!@\n",
+    );
+    fs.writeFileSync(path.join(d, "ChartRun.exit"), "150\n");
+  });
+  const r = run(dir);
+  assert.equal(
+    r.stderr,
+    `TLC could not check ${path.join(dir, "Login.tla")} (exit 150):\nError: Multiply-defined symbol 'ChartBudget'\n`,
+  );
+  assert.equal(r.status, 2);
+  assert.deepEqual(r.files, []);
+});
+
 test("a java that cannot start stops the command with exit 2 on a runtime that emits no close for it", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-no-java-"));
   const noClose = path.join(tmp, "no-close.mjs");

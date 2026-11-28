@@ -55,8 +55,8 @@ if (!replay) throw new Error("Set STATECHART_RECORD or STATECHART_REPLAY to a fo
 const file = (ext: string) => path.join(replay, `${name}${ext}`);
 if (dump && fs.existsSync(path.join(replay, "graph.dot")))
   fs.copyFileSync(path.join(replay, "graph.dot"), dump);
-const tag = fs.existsSync("ChartRun.tla")
-  ? fs.readFileSync("ChartRun.tla", "utf8").match(TAG)?.[0]
+const tag = fs.existsSync(`${name}.tla`)
+  ? fs.readFileSync(`${name}.tla`, "utf8").match(TAG)?.[0]
   : undefined;
 const saved = fs.readFileSync(file(".out"), "utf8");
 process.stdout.write(tag ? saved.replace(/(<<\s*)"chart"(?=,)/g, `$1${tag}`) : saved);

@@ -148,6 +148,53 @@ test("a model value key and a string key of one function stop a view that would 
   assert.equal(fs.existsSync(out), false);
 });
 
+test("a spec that defines the names of the command's own modules still checks and draws", { skip }, () => {
+  const base = writeSpec(
+    "ChartSymbols",
+    [
+      "---- MODULE ChartSymbols ----",
+      "EXTENDS Naturals",
+      "VARIABLE x",
+      "Init == x = 0",
+      "Next == x' = (x + 1) % 2",
+      "ChartRun == 0",
+      "ChartTLC == INSTANCE Naturals",
+      "ChartBound == x < 2",
+      "ChartBudget == x < 2",
+      "ChartMark == x < 2",
+      "NotOne == x # 1",
+      "Safe == x < 2",
+      "====",
+    ],
+    "INIT Init\nNEXT Next\nINVARIANT NotOne Safe\n",
+  );
+  const out = path.join(path.dirname(base), "out");
+  const r = spawnSync(
+    process.execPath,
+    [path.join(here, "../statechart.ts"), `${base}.tla`, "--out", out],
+    { encoding: "utf8" },
+  );
+  assert.equal(r.stderr, "");
+  assert.equal(r.status, 1);
+  assert.equal(
+    read(path.join(out, "report.md")),
+    [
+      "# ChartSymbols",
+      "",
+      "TLC reached 2 states and 2 steps. The chart draws 2 states and 2 arrows.",
+      "",
+      "## NotOne breaks",
+      "The shortest path has 1 step:",
+      "0. 0",
+      "1. Next: 1",
+      "",
+      "## Rules that hold",
+      "Safe, NoDeadlock",
+      "",
+    ].join("\n"),
+  );
+});
+
 const plainTlc = (base: string) => {
   const name = path.basename(base);
   const r = spawnSync(

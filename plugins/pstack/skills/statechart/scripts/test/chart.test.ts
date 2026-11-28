@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import v8 from "node:v8";
 import vm from "node:vm";
 import { mermaid } from "../backends/mermaid.ts";
+import { chartNames } from "../backends/cfg.ts";
 import { report } from "../backends/report.ts";
 import { readConfig } from "../frontends/config.ts";
 import { readChecks, readSany, readSpec } from "../frontends/spec.ts";
@@ -153,6 +154,23 @@ for (const [text, a, b, name] of [
     );
   });
 }
+
+test("the command's module and operator names take a prefix that no name of the spec uses", () => {
+  assert.equal(chartNames(new Set(["x", "Init"])).mark, "ChartMark");
+  assert.deepEqual(chartNames(new Set(["ChartBudget"])), {
+    run: "Chart1Run",
+    bound: "Chart1Bound",
+    tlc: "Chart1TLC",
+    naturals: "Chart1Naturals",
+    budget: "Chart1Budget",
+    broken: "Chart1Broken",
+    mark: "Chart1Mark",
+  });
+  assert.equal(chartNames(new Set(["ChartRun", "Chart1Bound"])).run, "Chart2Run");
+  const sany = readSany(fs.readFileSync(corpus("CounterInstance", "sany.out"), "utf8"));
+  for (const name of ["CounterInstance", "CounterSteps", "Naturals", "C", "vars", "x"])
+    assert.ok(sany.names.has(name), name);
+});
 
 test("a label can say undefined, NaN or [object Object]", () => {
   const graph = graphOf(

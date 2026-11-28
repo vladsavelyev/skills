@@ -55,6 +55,7 @@ const textOf = (node: XmlNode | undefined, tag: string) => child(node, tag)?.tex
 export type Sany = {
   variables: string[];
   definitions: Map<string, XmlNode>;
+  names: Set<string>;
 };
 
 const VARIABLE_KIND = "3";
@@ -64,6 +65,9 @@ export function readSany(xml: string): Sany {
   const symbols = new Map<string, XmlNode>();
   for (const entry of child(modules, "context")?.children ?? [])
     symbols.set(textOf(entry, "UID"), entry.children[1]);
+  const names = new Set<string>();
+  for (const [, name] of xml.matchAll(/<uniquename>([^<]*)<\/uniquename>/g))
+    names.add(decode(name));
   const root = textOf(modules, "RootModule");
   let module: XmlNode | undefined;
   for (const node of symbols.values())
@@ -81,7 +85,7 @@ export function readSany(xml: string): Sany {
       variables.push({ uid: Number(uid), name });
   }
   variables.sort((a, b) => a.uid - b.uid);
-  return { variables: variables.map((v) => v.name), definitions };
+  return { variables: variables.map((v) => v.name), definitions, names };
 }
 
 export function readSpec({
