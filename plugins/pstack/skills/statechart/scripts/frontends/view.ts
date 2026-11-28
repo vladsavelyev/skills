@@ -1,4 +1,4 @@
-import { type CheckedView, checked, list, type Value, type Vars } from "../ir.ts";
+import { type CheckedView, checked, list, show, type Value, type Vars } from "../ir.ts";
 
 type Json = boolean | number | string | Json[] | { [key: string]: Json };
 
@@ -49,9 +49,17 @@ export const json = (v: Value): Json => {
       j = members;
     } else {
       const fields: [string, Json][] = [];
+      const keyOf = new Map<string, Value>();
       for (let i = 0; i < v.keys.length; i++) {
         const k = json(v.keys[i]);
-        fields.push([typeof k === "object" ? JSON.stringify(k) : String(k), json(v.values[i])]);
+        const name = typeof k === "object" ? JSON.stringify(k) : String(k);
+        const other = keyOf.get(name);
+        if (other !== undefined)
+          throw new Error(
+            `The function ${show(v)} has the keys ${show(other)} and ${show(v.keys[i])}, which the view would both read as ${JSON.stringify(name)}. Give its keys names that differ as text, or draw the chart without --view.`,
+          );
+        keyOf.set(name, v.keys[i]);
+        fields.push([name, json(v.values[i])]);
       }
       j = strict(Object.fromEntries(fields), FUNCTION);
     }

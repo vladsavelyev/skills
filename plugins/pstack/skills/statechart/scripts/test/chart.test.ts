@@ -139,6 +139,21 @@ test("TLA+ values reach the view as the skill says: sequences from 1, sets as ar
   });
 });
 
+for (const [text, a, b, name] of [
+  ['(a :> 0 @@ "a" :> 9)', "a", '"a"', '"a"'],
+  ['(1 :> 0 @@ "1" :> 9)', "1", '"1"', '"1"'],
+  ['(<<1>> :> 0 @@ "{\\"1\\":1}" :> 9)', "<<1>>", '"{\\"1\\":1}"', '"{\\"1\\":1}"'],
+]) {
+  test(`a function with the keys ${a} and ${b} stops the view, which would read both as ${name}`, () => {
+    assert.throws(
+      () => json(parseValue(text)),
+      (error: Error) =>
+        error.message ===
+        `The function ${show(parseValue(text))} has the keys ${a} and ${b}, which the view would both read as ${name}. Give its keys names that differ as text, or draw the chart without --view.`,
+    );
+  });
+}
+
 test("a label can say undefined, NaN or [object Object]", () => {
   const graph = graphOf(
     [

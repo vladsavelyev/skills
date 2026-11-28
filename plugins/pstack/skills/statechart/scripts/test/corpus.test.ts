@@ -116,6 +116,38 @@ const broken = () =>
     "INIT Init\nNEXT Next\n",
   );
 
+test("a model value key and a string key of one function stop a view that would merge them", { skip }, () => {
+  const base = writeSpec(
+    "ModelKeys",
+    [
+      "---- MODULE ModelKeys ----",
+      "EXTENDS Naturals, TLC",
+      "CONSTANT a",
+      "VARIABLE f",
+      'Init == f = (a :> 0 @@ "a" :> 9)',
+      "Inc == f[a] = 0 /\\ f' = [f EXCEPT ![a] = 1]",
+      "Stay == UNCHANGED f",
+      "Next == Inc \\/ Stay",
+      "====",
+    ],
+    "CONSTANT a = a\nINIT Init\nNEXT Next\n",
+  );
+  const view = `${base}-view.mjs`;
+  fs.writeFileSync(view, "export const state = (v) => `counter ${v.f.a}`;\n");
+  const out = path.join(path.dirname(base), "out");
+  const r = spawnSync(
+    process.execPath,
+    [path.join(here, "../statechart.ts"), `${base}.tla`, "--view", view, "--out", out],
+    { encoding: "utf8" },
+  );
+  assert.equal(
+    r.stderr,
+    'The function (a :> 0 @@ "a" :> 9) has the keys a and "a", which the view would both read as "a". Give its keys names that differ as text, or draw the chart without --view.\n',
+  );
+  assert.equal(r.status, 2);
+  assert.equal(fs.existsSync(out), false);
+});
+
 const plainTlc = (base: string) => {
   const name = path.basename(base);
   const r = spawnSync(
