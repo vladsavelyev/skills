@@ -1,4 +1,4 @@
-"""Who reviews a PR, and the `delegate_task` option that runs each reviewer at the review effort.
+"""Who reviews a PR, and the T3 model option that runs each reviewer at the review effort.
 
 Every round runs two reviewers side by side: the reviewer, of another model family than the
 author's, with ship's own brief (the user can name another for a run); and Claude running Claude
@@ -9,9 +9,7 @@ differently: one calls it `reasoningEffort` and another `effort`. So the effort 
 its values, never by a provider's name for it.
 """
 
-import shlex
 from dataclasses import dataclass
-from pathlib import Path
 
 from .errors import Refusal
 
@@ -36,7 +34,7 @@ _EFFORT_SCALE = ("low", "medium", "high", "xhigh", "max")
 
 
 def effort_options(model_options: list[dict]) -> dict[str, str]:
-    """`delegate_task`'s `options` that run a model at `EFFORT`, from the model's options as T3 lists
+    """The `options` that run a model at `EFFORT`, from the model's options as T3 lists
     them: the one option whose values include the whole effort scale."""
     efforts = [o for o in model_options if set(_EFFORT_SCALE) <= set(o["values"])]
     if len(efforts) != 1:
@@ -52,14 +50,3 @@ def code_review_command(target: str) -> str:
     """`--max-findings all`, or `/code-review` reports only up to its level's limit, or up to
     whatever the user last typed in their own sessions."""
     return f"/code-review {CODE_REVIEW_LEVEL} {target} --max-findings all"
-
-
-ISOLATION = "worktree"
-
-
-# The plugin's own `bin/feature`, by its absolute path: a child of another provider may not have it on its PATH.
-_LAUNCHER = Path(__file__).resolve().parents[2] / "bin" / "feature"
-
-
-def checkout_step(head: str, round_: str) -> str:
-    return f"{shlex.quote(str(_LAUNCHER))} review-checkout --head {head} --round {round_}"

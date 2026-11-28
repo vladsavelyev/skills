@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from enum import Enum, auto
 from pathlib import Path
 
-from . import assess, feature, gate, github, hold, problems, review_checkout, reviewer, tidy
+from . import assess, feature, gate, github, hold, problems, review_checkouts, reviewer, tidy
 from .errors import NOT_YET, NotYet, Refusal
 from .shell import run, try_run
 from .gitwiring import (
@@ -33,7 +33,6 @@ from .gitwiring import (
     merge_base,
     parent_branch,
     remote_ref,
-    repo_root,
     run_head_sha,
     set_feature_issue,
     set_parent_branch,
@@ -260,17 +259,17 @@ def cmd_describe(args: argparse.Namespace) -> None:
 
 def cmd_reviewer(args: argparse.Namespace) -> None:
     pinned = _pin_round(args.branch or current_branch())
+    checkouts = review_checkouts.create(pinned.diff_range.head)
     default, code = reviewer.DEFAULT, reviewer.CODE_REVIEW
-    print(f"Default reviewer: provider {default.provider}, model family {default.family}")
+    print(
+        f"Default reviewer: provider {default.provider}, model family {default.family}, "
+        f"in its checkout {checkouts.paths['reviewer']}"
+    )
     print(
         f"/code-review reviewer: provider {code.provider}, model family {code.family}, "
-        f"runs `{reviewer.code_review_command(str(pinned.diff_range))}`"
+        f"runs `{reviewer.code_review_command(str(pinned.diff_range))}` in its checkout {checkouts.paths['code-review']}"
     )
-    print(
-        f'Both run as a delegate_task with isolation "{reviewer.ISOLATION}", and first run '
-        f"`{reviewer.checkout_step(pinned.diff_range.head, pinned.round)}` in that checkout"
-    )
-    print(f"Round: {pinned.round}, which each `feature review-cleanup` of its checkouts takes")
+    print(f"Round: {checkouts.round}, whose checkouts `feature review-cleanup --round {checkouts.round}` removes")
     print(f"PR #{pinned.pr}'s head: {pinned.diff_range.head}, the round's to record")
     print(f"PR #{pinned.pr}'s base: {pinned.base_branch} at {pinned.diff_range.base}")
     print(f"PR #{pinned.pr}'s diff: `git diff {pinned.diff_range}`")
@@ -278,7 +277,6 @@ def cmd_reviewer(args: argparse.Namespace) -> None:
 
 @dataclass(frozen=True)
 class PinnedRound:
-    round: str
     pr: int
     base_branch: str
     diff_range: CommitRange
@@ -304,10 +302,8 @@ def _pin_round(branch: str) -> PinnedRound:
     fetch_pr_head(pr)
     if not has_object(head):
         raise NotYet(f"origin's refs/pull/{pr}/head doesn't hold PR #{pr}'s head {head[:7]}: run this again.")
-    # Fetched even when the tip is the head: the reviewers' checkouts start at the head, and `review_checkout` takes
-    # one only when a ref of origin's has its tip, which a single-branch clone otherwise never fetches.
-    pushed = remote_ref(branch)
     if (tip := full_sha(f"refs/heads/{branch}")) != head:
+        pushed = remote_ref(branch)
         if pushed is not None and full_sha(pushed) == tip:
             raise NotYet(
                 f"origin's '{branch}' is at {tip[:7]}, but GitHub still gives PR #{pr}'s head as {head[:7]}: "
@@ -321,23 +317,14 @@ def _pin_round(branch: str) -> PinnedRound:
     if merge_base(base_sha, head) is None:
         raise Refusal(f"PR #{pr}'s head has no commit in common with '{base}', its base, so its diff has no start.")
     return PinnedRound(
-        round=review_checkout.new_round(),
         pr=pr,
         base_branch=base,
         diff_range=CommitRange(base=base_sha, head=head),
     )
 
 
-def cmd_review_checkout(args: argparse.Namespace) -> None:
-    checkout, head = repo_root(), full_sha(args.head)
-    review_checkout.place(checkout, args.round, head)
-    print(f"{checkout} is at {head}, detached, holding nothing its commit doesn't, and marked as round {args.round}'s.")
-
-
 def cmd_review_cleanup(args: argparse.Namespace) -> None:
-    checkout = str(Path(args.worktree).resolve())
-    review_checkout.remove(checkout, args.branch, args.round)
-    print(f"Removed {checkout} and branch '{args.branch}'.")
+    print(f"Removed {review_checkouts.remove(args.round)} and the round's checkouts in it.")
 
 
 def cmd_effort(args: argparse.Namespace) -> None:
@@ -984,7 +971,7 @@ def cmd_tidy(args: argparse.Namespace) -> None:
             sys.exit(f"Keeping {checkout}, which holds what the PR doesn't:\n{found}")
         # Git's own refusal of a modified or untracked file stays the last guard, for an edit made since the check.
         # Only a submodule, which git refuses outright however clean, takes --force: the check had the user accept it.
-        force = ["--force"] if tidy.checked_out_submodules(checkout) else []
+        force = ["--force"] if tidy.holds_submodule(checkout) else []
         run(["git", "worktree", "remove", *force, checkout], cwd=main)
         print(f"Removed the checkout {checkout}")
     if try_run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=main) is None:
@@ -1321,39 +1308,23 @@ def build_parser() -> argparse.ArgumentParser:
         "reviewer",
         help="Pin a round of the branch's PR (which it needs): fetch its head and base as one `gh pr view` "
         "saw them, and print the T3 provider and model family of the default reviewer and of Claude's "
-        "/code-review, the checkout step both run first, the head to record, the base, and the range "
-        "`<base sha>...<head sha>` both review. Exits 75 when GitHub hasn't caught up with a push yet: run it again",
+        "/code-review, the checkout it makes for each, detached at the head, the round's nonce, the head to "
+        "record, the base, and the range `<base sha>...<head sha>` both review. Exits 75 when GitHub hasn't caught up with a push yet: run it again",
     )
     c.add_argument("--branch", help="The branch whose PR is reviewed (default: current)")
     c.set_defaults(func=cmd_reviewer)
 
     c = sub.add_parser(
-        "review-checkout",
-        help="Own this checkout, a reviewer's fresh one, for the round, detach it at the round's head, and "
-        "mark it placed once it is there holding nothing but that commit; refuses, before moving anything, the "
-        "main checkout, one another round marked, a detached checkout it didn't detach, a branch with an "
-        "upstream, that ship tracks or whose tip no branch of origin's has, and a checkout holding any path "
-        "beyond its commit (modified, untracked or ignored, hidden by an index flag, a submodule)",
-    )
-    c.add_argument("--head", required=True, help="The PR head's full sha, as `feature reviewer` printed it")
-    c.add_argument("--round", required=True, help="The round's nonce, as `feature reviewer` printed it")
-    c.set_defaults(func=cmd_review_checkout)
-
-    c = sub.add_parser(
         "review-cleanup",
-        help="Remove a reviewer's checkout once its round is done, with the branch T3 made it on, in a state a "
-        "child can stop in: unmarked and still on that branch, owned by this round and still on the marked "
-        "branch at its tip, or placed by this round and still at the marked head; refuses another round's, and "
-        "any while it holds a path beyond its commit or the branch has a commit origin lacks",
+        help="Remove the round's directory of reviewer checkouts, which `feature reviewer` made, and every "
+        "worktree in it, whatever they hold: all of it is the round's",
     )
-    c.add_argument("--worktree", required=True, help="The checkout's path, as `t3_thread_read` gives it")
-    c.add_argument("--branch", required=True, help="The checkout's branch, as `t3_thread_read` gives it")
     c.add_argument("--round", required=True, help="The round's nonce, as `feature reviewer` printed it")
     c.set_defaults(func=cmd_review_cleanup)
 
     c = sub.add_parser(
         "effort",
-        help=f"The delegate_task options that run a reviewer's model at the review effort ({reviewer.EFFORT})",
+        help=f"The T3 model options that run a reviewer's model at the review effort ({reviewer.EFFORT})",
     )
     c.add_argument(
         "--model-options",

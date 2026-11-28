@@ -90,7 +90,7 @@ chmod +x ~/.local/bin/feature
   git config --add feature.sensitive-path 'migrations/*'
   ```
 
-Every round runs **two reviewers** side by side, each delegated through T3 Code (`delegate_task`)
+Every round runs **two reviewers** side by side, each a T3 Code thread (`t3_thread_launch`)
 at high reasoning effort: a T3 provider instance and a model family, of which a round takes the
 newest model the provider lists. **The reviewer** works from ship's own brief (defects, spec gaps,
 design smells, comments, and the grade); its default is of another model family than the author's
@@ -99,7 +99,7 @@ Gemini". **The `/code-review` reviewer** is Claude running Claude Code's `/code-
 with every finding it has (`reviewer.CODE_REVIEW`), which brings its own finders; it runs every
 round, so naming Claude as the reviewer makes both reviewers Claude. `feature reviewer` prints both. Models name
 their effort option differently, so `feature effort` reads it from the chosen model's options as
-T3 lists them. Both get the **PR by number** and nothing about earlier rounds, so each re-run finds
+T3 lists them. Both get the **pinned range** and nothing about earlier rounds, so each re-run finds
 blind; the `review` skill's forked subagent then merges the two reviewers' findings, dedups them
 against tracked problems, files the new ones, and records the run
 via this CLI. A linked PR is required — the PR diff defines the review scope (correct even for
@@ -113,9 +113,8 @@ feature start add-oauth --body "Users want Google login."   # branch + worktree 
 # ... work, commit, push; then, to ship:
 feature adopt                                  # labels, tracking issue; links the open PR
 feature reviewer                               # pins the round: both reviewers, the head to record, the range
-# both reviewers review that range, each in a checkout of its own after `feature review-checkout --head <head>
-# --round <round>`, at high effort; `feature review-cleanup` removes their checkouts; the skill merges and dedups vs
-# tracked problems, then:
+# both reviewers review that range at high effort, each in the checkout `feature reviewer` made it at the head;
+# `feature review-cleanup --round <round>` removes both; the skill merges and dedups vs tracked problems, then:
 feature problem add --title "…" --sev high    # file each genuinely-new problem
 feature review record --sha <head> --found 46 47 48 49 50 \
     --summary "Token refresh race + unchecked PKCE verifier; 3 nits filed as low" \
@@ -142,10 +141,9 @@ feature gate                                   # exit 0 = safe to merge, 20 = as
 | `feature start <name> --body <motivation> [--base <b>] [--title <t>]` | Branch (off the fetched remote base) + worktree + empty first commit, pushed, + draft PR. No tracking issue. |
 | `feature adopt [--branch <b>] [--base <b>]` | Wire an existing branch into tracking: tracking issue, linked PR. |
 | `feature describe --body-file <f\|-> [--title <t>] [--attach <file>]…` | Replace the PR's description (and title). Pass it with or without ship's block (e.g. the fetched body, edited); the PR keeps exactly one. Each `--attach` uploads a screencast or screenshot, and `![](./<file>)` in the body becomes it. |
-| `feature reviewer [--branch <b>]` | Pin a round of the branch's PR: its head and base branch from one `gh pr view`, the base's tip and the head fetched (a shallow clone deepened first, whose cut history hides the true merge base), a merge base required, and the local branch at that head, the one `feature gate` judges (refusing one ahead or behind, or a PR GitHub hasn't moved to the pushed head yet). Prints the T3 provider and model family of both reviewers (the default, when the user names none, and the `/code-review` reviewer, with its command), the step both run first in a `delegate_task` checkout of their own (`isolation: "worktree"`), the round's nonce, the head the round records (`feature review record --sha`), the base, and the range `<base sha>...<head sha>` both review: GitHub's three-dot diff of the PR, stacked or not, whatever its size. |
-| `feature review-checkout --head <sha> --round <round>` | A reviewer's first step, a small state machine whose mark (in the checkout's own git dir) records only a state it reached: it checks the checkout is fresh and holds nothing but its commit, marks it `owned` (the round's nonce, the branch, that branch's tip), runs `git checkout --detach <head>`, checks HEAD is detached at exactly `<head>` and the checkout still holds nothing else (a `post-checkout` hook can write to it), and only then marks it `placed` at `<head>`. A failed move leaves it `owned`, and the same round can run it again. Refuses, before moving anything, the main checkout, one another round marked, a detached checkout it didn't detach, a branch T3 didn't just make (one with an upstream, that ship tracks through a git-town parent or feature issue, as the PR's own worktree is, or whose tip no branch of origin's has), and a checkout holding any path beyond its commit: anything `git status --ignored --untracked-files=all` lists (an edit, an untracked file, ignored data or a cache, a repository), a file hidden by assume-unchanged or skip-worktree, a checked-out submodule. Nothing counts as safe for being in the main checkout too. |
-| `feature review-cleanup --worktree <path> --branch <b> --round <round>` | Remove a reviewer's checkout after the round, and the branch T3 made it on (T3 keeps both), both as `t3_thread_read` gives them for the round's child, in exactly the states a child can stop in: unmarked and still on `<b>` (a child that failed before its checkout step), `owned` by this round and still on the marked branch at its tip, or `placed` by this round and still detached at the marked head. Then only while it holds nothing but its commit, by `review-checkout`'s rule, and, checked last, the branch tracks no remote branch, carries no ship config, is checked out nowhere else and has its tip on a branch of origin's. Refuses anything else, another round's checkout included, leaving it all in place and naming the path. Removes the checkout with `git worktree remove`, never `--force`, and the branch only at the tip it checked. |
-| `feature effort --model-options <json>` | The `delegate_task` options that run a model at high reasoning effort, from its `options` as `orchestrator_capabilities` lists them: the option whose values run `low`…`max`. Refuses a model that has none. |
+| `feature reviewer [--branch <b>]` | Pin a round of the branch's PR: its head and base branch from one `gh pr view`, the base's tip and the head fetched (a shallow clone deepened first, whose cut history hides the true merge base), a merge base required, and the local branch at that head, the one `feature gate` judges (refusing one ahead or behind, or a PR GitHub hasn't moved to the pushed head yet). Prints the T3 provider and model family of both reviewers (the default, when the user names none, and the `/code-review` reviewer, with its command), the checkout it makes for each (a worktree detached at the head, in a directory of the round's own under ship's state dir), the round's nonce, the head the round records (`feature review record --sha`), the base, and the range `<base sha>...<head sha>` both review: GitHub's three-dot diff of the PR, stacked or not, whatever its size. |
+| `feature review-cleanup --round <round>` | Remove the round's directory of reviewer checkouts and every worktree of the repo's in it, with `git worktree remove --force --force`, whatever they hold: `feature reviewer` made all of it for the round, so nothing in it is anyone else's. Refuses a nonce that isn't 16 hex digits and a round with no directory. |
+| `feature effort --model-options <json>` | The T3 model options that run a model at high reasoning effort, from its `options` as `orchestrator_capabilities` lists them: the option whose values run `low`…`max`. Refuses a model that has none. |
 | `feature prompt <text>` | Record the latest prompt. |
 | `feature pr <number>` | Link a PR to the feature. |
 | `feature review record --sha <s> --found [<problem#> ...] [--regressions <problem#> ...] --summary <t> --risk <r> --door <one-way\|two-way> --blast-radius <t> --complexity <c> --why <t>` | Record a review run with the reviewer's grade (moves the gate, writes the grade and one line per round into the PR body, each shown once the problems it found are closed) and print the resulting verdict. |

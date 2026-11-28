@@ -624,21 +624,21 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
    2. `feature describe` ─▶ title + description from the motivation and commit messages
    3. two reviewers, started together; `feature reviewer --branch` pins the round's snapshot: the
       PR's head and base branch from one `gh pr view`, the base's tip and the head fetched (a shallow
-      clone deepened first), and prints the provider + model family of each, the head to record and
-      the round's nonce and the range `<base sha>...<head sha>` both review
+      clone deepened first), makes each reviewer a worktree detached at the head in a directory of the
+      round's own, and prints the provider + model family and checkout of each, the round's nonce, the
+      head to record and the range `<base sha>...<head sha>` both review
       (the reviewer: the one the user named, else the default; the `/code-review` reviewer: Claude)
       orchestrator_capabilities ─▶ each one's newest model and that model's options
       `feature effort --model-options <json>` ─▶ the option that sets its effort to high
-      delegate_task(<reviewer>, <options>, isolation worktree, "`feature review-checkout --head <head sha> --round <nonce>`,
-                    then <the brief> for PR #<n> on `git diff <base sha>...<head sha>`, read only there")
+      t3_thread_launch(<reviewer>, <options>, existing_worktree <its checkout>,
+                       "<the brief> for PR #<n> on `git diff <base sha>...<head sha>`, read only there")
       ─▶ raw defects, spec gaps, design smells, flaws comments cover + the reviewer's grade of risk and complexity
          (the reviewer gets the recorded request as intent, never tracked state)
-      delegate_task(<the /code-review reviewer>, <options>, isolation worktree,
-                    "`feature review-checkout --head <head sha> --round <nonce>`, then
-                     /code-review high <base sha>...<head sha> --max-findings all, read only, findings as text")
+      t3_thread_launch(<the /code-review reviewer>, <options>, existing_worktree <its checkout>,
+                       "/code-review high <base sha>...<head sha> --max-findings all, read only, findings as text")
       ─▶ raw defects from /code-review's own finders
-      once both have finished: `feature review-cleanup --worktree --branch --round <nonce>`, path and branch from
-      t3_thread_read of each child, removes that checkout and T3's branch, or refuses and the report names it
+      once neither runs, on every path: archive both threads, then `feature review-cleanup --round <nonce>`
+      removes the round's directory and both checkouts in it
    4. NOW load tracked state, merge the two reviewers' findings (the same defect from both is one),
       and for each finding decide (real code + problems):
        ├─ traced or ran?     no ─▶ drop (only cited: a false positive until shown)
@@ -747,56 +747,32 @@ checkout and adds the checkout's uncommitted changes to its target (run on a ran
 with an uncommitted edit, it reported a finding in the edited file), and the default reviewer
 reads the code there too. The PR's own worktree is the wrong place for either: its author edits
 it and a fix lands in it during the round, so a review there reads whatever is on disk, not the
-pinned commit. So each reviewer is a `delegate_task` with `isolation: "worktree"`, a fresh git
-worktree of the repo that shares its objects, so the commits `feature reviewer` fetched are there,
-and its first step is `feature review-checkout --head <sha> --round <nonce>`, which detaches it at the
-pinned head.
+pinned commit. So `feature reviewer` makes each reviewer a checkout of its own, `git worktree add
+--detach <dir>/<role> <head>`, which shares the repo's objects, so the commits it fetched are there,
+and the round starts each reviewer in it with `t3_thread_launch` and `workspaceStrategy:
+{type: "existing_worktree"}`. T3 binds a thread to any registered worktree of the project, detached
+ones included: a Claude and a Codex thread started that way both ran in the checkout at the head,
+on no branch, holding nothing else.
 
-T3 keeps a child's checkout and branch after the child finishes (four check children's were all
-still there, the oldest 45 minutes on), so the round removes the two it made once both reviewers
-have finished or failed. Each round of #292, #296, #297 and #295 found another checkout or file
-that `review-checkout` or `review-cleanup` wrongly took, because both decided what was the round's
-throwaway, and what was safe to delete, from the absence of signals: no upstream, no ship config,
-`git status` clean. An unpushed branch passed for a throwaway and lost its only commit; ignored
-results and assume-unchanged edits went with a checkout `status` called clean; a child that failed
-before its first step left a checkout nothing would remove. So the two commands answer two
-questions apart.
+The round owns these checkouts because it made them, in a directory no one else has:
+`<ship state dir>/review-checkouts/<nonce>/`, created with `mkdir` that fails if it exists, the
+nonce drawn by `feature reviewer`. `feature review-cleanup --round <nonce>` removes every worktree of
+the repo's under it with `git worktree remove --force --force` (a locked one too), then the
+directory, without looking at what they hold: a reviewer is read-only, so whatever is in its
+checkout, a test run's `.venv` and caches or a file it wrote, is the round's scratch. A failure
+while `feature reviewer` makes them (a `post-checkout` hook exiting 1 fails `git worktree add` after
+git has registered and filled the checkout) removes the round's directory the same way before the
+error goes up, so a round that never started leaves nothing.
 
-Ownership is positive. `feature reviewer` draws a nonce for the round, and both children's checkout
-step carries it. `review-checkout` is a small state machine, and its mark (in the checkout's own git
-dir, which `git worktree remove` deletes with it) only ever records a state the checkout has reached.
-It first takes only a checkout T3 just made (its branch tracks nothing, carries no git-town or ship
-config, and has its tip on a branch of origin's, so it has no commits of its own) that holds nothing
-but its commit. It marks it `owned`: the nonce, the branch and that branch's tip. It runs `git
-checkout --detach <head>`, then checks HEAD is detached at exactly that head and the checkout still
-holds nothing but its commit, since a `post-checkout` hook can write to it. Only then does it mark it
-`placed` at the head. A move that fails (a required smudge filter that isn't installed exits 128)
-or doesn't verify leaves `owned`, and a retry of the same round from `owned` is allowed. An earlier
-version wrote the head into the mark before the move, so a failed checkout left a mark describing a
-state never reached, which the retry and the cleanup then refused (#303).
-`review-cleanup` takes the path and branch from T3's record of the round's own child
-(`t3_thread_read` on the `childThreadId` its `delegate_task` returned), never from what a checkout
-looks like. It accepts exactly the states a child can stop in: unmarked and still on that branch (a
-child that failed before its first step), `owned` by this round and still on the marked branch at
-its tip, or `placed` by this round and still detached at the marked head. A checkout another round
-marked is refused, so a reviewer of a round still running is never removed under it. An absent
-signal can't prove ownership, since any checkout someone forgot to configure shows it; a nonce only
-this round knows can.
-
-Safety is one strict rule: the checkout holds nothing but its commit. `git status --ignored
---untracked-files=all` lists nothing (no modified, untracked or ignored path, caches included, and no
-repository, which shows as untracked or ignored), no file is hidden from it by assume-unchanged or
-skip-worktree (`git ls-files -v`), and no submodule is checked out. A reviewer's checkout is fresh, so
-whatever is in it was made there. `review-checkout` runs it before and after the move, since a
-reviewer would read what it finds as if it were the PR's, and `review-cleanup` before it removes
-anything. These commands used `tidy.check` before, which counts an ignored path as safe when the main
-checkout has one of the same name: right for a closed-out feature's `.env` and logs, wrong here, where
-it deleted a reviewer's own `results/` because the main checkout had a `results/` too (#304). There is
-no reasoning of that kind on this path. A branch goes only when it has no commits origin lacks, checked
-right before anything is removed: the rule of `git branch -d`, judged against origin rather than
-whichever branch the cleaning checkout has, with `update-ref -d` at the tip the check saw, so a commit
-made in between keeps it. The checkout goes with `git worktree remove`, never `--force`. A refusal
-leaves everything in place and names the path, and the round reports the checkouts it kept.
+An earlier design gave each reviewer T3's own `isolation: "worktree"` checkout, on a `t3/…` branch
+T3 made and keeps after the child, and had the child detach it at the head (`feature
+review-checkout`) and the round remove it and the branch afterwards (`feature review-cleanup
+--worktree --branch`). Neither command had made what it handled, so both had to infer whose a
+checkout was and which state a failure had left it in, from marks, positions, upstreams and `git
+status`. Every round of review found another case they got wrong (#292, #295, #296, #297, #303,
+#304, #309, #310, #313, #314): an unpushed branch taken for T3's, a reviewer's ignored results
+deleted, a failed move leaving a mark that blocked both retry and cleanup, a test run's caches
+keeping every checkout. Making the checkouts removes the questions rather than answering them.
 
 **Why every round runs at high.** Rounds used to be sized from `low` to `max` (`assess.py`): risk set
 the base effort, and a large or complex diff bought one or two steps more, first from the diff's
@@ -827,8 +803,8 @@ review never finished. Verified empirically: no jetsam (OOM) events fired, and s
 calls succeed; only the long review child was killed, and only when spawned as a grandchild of a
 managed session. A subagent is a sub-task *inside the already-alive session process* — there is
 no second `claude` to reap — so it keeps the reaping fix while restoring reviewer independence.
-The reviewers are not grandchildren of the session either: T3 Code runs each `delegate_task` child,
-the `/code-review` one included, as a thread of its own, outside the session's process tree.
+The reviewers are not grandchildren of the session either: T3 Code runs each reviewer, the
+`/code-review` one included, as a thread of its own, outside the session's process tree.
 
 **Dedup is semantic, not string-based.** An even earlier design fingerprinted `sha1(file +
 title)`, but two reviews word the same bug differently every time, so a title fingerprint almost

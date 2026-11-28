@@ -2,7 +2,6 @@
 
 import fcntl
 import json
-import os
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -13,9 +12,11 @@ from types import SimpleNamespace
 import pytest
 
 from ship import __main__ as cli
-from ship import feature, github, hold, problems, review_checkout
-from ship.errors import NOT_YET, Refusal
+from ship import feature, github, hold, problems, review_checkouts
+from ship.errors import NOT_YET
+from ship.statedir import ship_state_dir
 from ship.shell import CommandFailed, run
+from ship.gitwiring import worktree_paths
 from ship.state import SCHEMA, StaleSchema, new_state, parse_block, record_review, render_block
 
 
@@ -891,18 +892,13 @@ def _printed_range(out: str) -> str:
 
 
 def test_reviewer_pins_the_prs_head_and_base_for_both_reviewers(pr_repo, capsys, monkeypatch):
-    monkeypatch.setattr(review_checkout, "new_round", lambda: ROUND)
-    cli.main(["reviewer", "--branch", "add-oauth"])
+    checkouts = _pin(monkeypatch)
     head, base = pr_repo.shas["add-oauth"], pr_repo.shas["main"]
-    launcher = Path(cli.__file__).parents[2] / "bin" / "feature"
-    assert os.access(launcher, os.X_OK)
     assert capsys.readouterr().out == (
-        "Default reviewer: provider codex, model family sol\n"
+        f"Default reviewer: provider codex, model family sol, in its checkout {checkouts['reviewer']}\n"
         "/code-review reviewer: provider claudeAgent, model family opus, "
-        f"runs `/code-review high {base}...{head} --max-findings all`\n"
-        'Both run as a delegate_task with isolation "worktree", and first run '
-        f"`{launcher} review-checkout --head {head} --round {ROUND}` in that checkout\n"
-        f"Round: {ROUND}, which each `feature review-cleanup` of its checkouts takes\n"
+        f"runs `/code-review high {base}...{head} --max-findings all` in its checkout {checkouts['code-review']}\n"
+        f"Round: {ROUND}, whose checkouts `feature review-cleanup --round {ROUND}` removes\n"
         f"PR #9's head: {head}, the round's to record\n"
         f"PR #9's base: main at {base}\n"
         f"PR #9's diff: `git diff {base}...{head}`\n"
@@ -934,7 +930,7 @@ def test_the_range_from_the_bases_tip_is_the_prs_own_diff_stacked_or_not(pr_repo
     cli.main(["reviewer", "--branch", "add-oauth"])
     out = capsys.readouterr().out
     diff_range = f"{pr_repo.shas[base]}...{pr_repo.shas['add-oauth']}"
-    assert f"runs `/code-review high {diff_range} --max-findings all`\n" in out
+    assert f"runs `/code-review high {diff_range} --max-findings all` in its checkout " in out
     assert _printed_range(out) == diff_range
     expected = {"main": ["add-oauth.txt", "stack-parent.txt"], "stack-parent": ["add-oauth.txt"]}[base]
     assert _git(pr_repo.clone, "diff", "--name-only", diff_range).split() == expected
@@ -1081,597 +1077,128 @@ def test_reviewer_refuses_a_base_with_no_commit_in_common(pr_repo):
         cli.main(["reviewer", "--branch", "add-oauth"])
 
 
-def _t3_checkout(clone, checkout, branch: str = "t3/review") -> None:
-    """What a delegate_task with isolation "worktree" gives a child: a fresh branch with no upstream."""
-    _git(clone, "worktree", "add", "--quiet", "-b", branch, str(checkout), "main")
-
-
-def _detached_checkout(clone, checkout) -> None:
-    _git(clone, "worktree", "add", "--quiet", "--detach", str(checkout), "main")
-
-
-def _pr_worktree(clone, checkout) -> None:
-    """The PR's own worktree, which a delegate_task with isolation "shared" runs in."""
-    _git(clone, "branch", "--quiet", "--set-upstream-to", "origin/add-oauth", "add-oauth")
-    _git(clone, "worktree", "add", "--quiet", str(checkout), "add-oauth")
-
-
-def _git_town_branch_worktree(clone, checkout) -> None:
-    _git(clone, "worktree", "add", "--quiet", str(checkout), "add-oauth")
-    _git(clone, "config", "git-town-branch.add-oauth.parent", "main")
-
-
-def _issue_linked_worktree(clone, checkout) -> None:
-    _git(clone, "worktree", "add", "--quiet", str(checkout), "add-oauth")
-    _git(clone, "config", "branch.add-oauth.feature-issue", "7")
-
-
 ROUND, OTHER_ROUND = "1111aaaa2222bbbb", "3333cccc4444dddd"
 
 
-@pytest.fixture
-def pinned(pr_repo):
-    _git(pr_repo.clone, "fetch", "--quiet", "origin", "refs/pull/9/head")
-    return pr_repo
+def _round_dir(round_: str = ROUND) -> Path:
+    return (ship_state_dir() / "review-checkouts" / round_).resolve()
 
 
-def _review_checkout(head: str, round_: str = ROUND) -> None:
-    cli.main(["review-checkout", "--head", head, "--round", round_])
-
-
-def _mark_file(checkout) -> Path:
-    return Path(_git(checkout, "rev-parse", "--absolute-git-dir")) / "ship-review-round.json"
-
-
-def test_review_checkout_marks_a_fresh_checkout_as_the_rounds_and_detaches_it_at_the_head(
-    pinned, tmp_path, monkeypatch, capsys
-):
-    checkout = tmp_path / "reviewer-checkout"
-    _t3_checkout(pinned.clone, checkout)
-    head = pinned.shas["add-oauth"]
-    monkeypatch.chdir(checkout)
-    _review_checkout(head)
-    assert capsys.readouterr().out == (
-        f"{checkout} is at {head}, detached, holding nothing its commit doesn't, and marked as round {ROUND}'s.\n"
-    )
-    assert _git(checkout, "rev-parse", "HEAD") == head
-    assert _git(checkout, "branch", "--show-current") == ""
-    assert json.loads(_mark_file(checkout).read_text()) == {
-        "round": ROUND,
-        "head": head,
-        "branch": "t3/review",
-        "tip": pinned.shas["main"],
-    }
-
-
-def test_review_checkout_takes_a_checkout_t3_made_at_the_prs_head_in_a_single_branch_clone(
-    pr_repo, tmp_path, monkeypatch, capsys
-):
-    clone, head = pr_repo.clone, pr_repo.shas["add-oauth"]
-    _git(clone, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
-    for branch in ("add-oauth", "stack-parent"):
-        _git(clone, "update-ref", "-d", f"refs/remotes/origin/{branch}")
+def _pin(monkeypatch, round_: str = ROUND) -> dict[str, Path]:
+    monkeypatch.setattr(review_checkouts, "new_round", lambda: round_)
     cli.main(["reviewer", "--branch", "add-oauth"])
-    checkout = tmp_path / "reviewer-checkout"
-    _git(clone, "worktree", "add", "--quiet", "-b", "t3/review", str(checkout), "add-oauth")
-    monkeypatch.chdir(checkout)
-    capsys.readouterr()
-    _review_checkout(head)
-    assert capsys.readouterr().out == (
-        f"{checkout} is at {head}, detached, holding nothing its commit doesn't, and marked as round {ROUND}'s.\n"
-    )
+    return {role: _round_dir(round_) / role for role in review_checkouts.ROLES}
 
 
-def _break_smudging_add_oauth(clone) -> None:
-    """A required smudge filter that fails, as an LFS filter that isn't installed does: `git checkout` of a commit
-    with add-oauth.txt exits 128 and leaves HEAD where it was."""
-    (clone / ".git" / "info" / "attributes").write_text("add-oauth.txt filter=broken\n")
-    _git(clone, "config", "filter.broken.smudge", "false")
-    _git(clone, "config", "filter.broken.required", "true")
+def _worktrees(clone) -> set[str]:
+    return {str(Path(path).resolve()) for path in worktree_paths(cwd=str(clone))}
 
 
-def _fix_smudging(clone) -> None:
-    _git(clone, "config", "--unset", "filter.broken.smudge")
-    _git(clone, "config", "--unset", "filter.broken.required")
-    (clone / ".git" / "info" / "attributes").unlink()
+def test_each_reviewer_gets_a_checkout_of_its_own_detached_at_the_head_holding_nothing_else(pr_repo, monkeypatch):
+    checkouts = _pin(monkeypatch)
+    for checkout in checkouts.values():
+        assert _git(checkout, "rev-parse", "HEAD") == pr_repo.shas["add-oauth"]
+        assert _git(checkout, "branch", "--show-current") == ""
+        assert _git(checkout, "status", "--porcelain", "--ignored", "--untracked-files=all") == ""
+    assert _worktrees(pr_repo.clone) == {str(pr_repo.clone.resolve()), *map(str, checkouts.values())}
+    assert _git(pr_repo.clone, "branch", "--list", "--format=%(refname:short)").split() == ["add-oauth", "main"]
 
 
-@pytest.fixture
-def failed_checkout(pinned, tmp_path, monkeypatch):
-    checkout = tmp_path / "reviewer-checkout"
-    _t3_checkout(pinned.clone, checkout)
-    _break_smudging_add_oauth(pinned.clone)
-    monkeypatch.chdir(checkout)
-    with pytest.raises(CommandFailed, match="smudge filter broken failed"):
-        _review_checkout(pinned.shas["add-oauth"])
-    assert (_git(checkout, "branch", "--show-current"), _git(checkout, "rev-parse", "HEAD")) == (
-        "t3/review",
-        pinned.shas["main"],
-    )
-    _fix_smudging(pinned.clone)
-    return checkout
+def test_a_reviewers_checkout_stays_at_the_head_while_the_prs_worktree_moves_on(pr_repo, monkeypatch):
+    checkouts = _pin(monkeypatch)
+    _git(pr_repo.clone, "checkout", "--quiet", "add-oauth")
+    (pr_repo.clone / "add-oauth.txt").write_text("edited mid-round")
+    _commit(pr_repo.clone, "mid-round")
+    for checkout in checkouts.values():
+        assert _git(checkout, "rev-parse", "HEAD") == pr_repo.shas["add-oauth"]
+        assert (checkout / "add-oauth.txt").read_text() == "add-oauth"
+        assert not (checkout / "mid-round.txt").exists()
 
 
-def test_review_checkout_whose_git_checkout_failed_owns_the_checkout_but_has_not_placed_it(failed_checkout, pinned):
-    assert json.loads(_mark_file(failed_checkout).read_text()) == {
-        "round": ROUND,
-        "branch": "t3/review",
-        "tip": pinned.shas["main"],
-        "head": None,
-    }
-
-
-def test_review_checkout_run_again_after_its_git_checkout_failed_moves_it(failed_checkout, pinned, capsys):
-    head = pinned.shas["add-oauth"]
-    _review_checkout(head)
-    assert capsys.readouterr().out == (
-        f"{failed_checkout} is at {head}, detached, holding nothing its commit doesn't, "
-        f"and marked as round {ROUND}'s.\n"
-    )
-    assert _git(failed_checkout, "rev-parse", "HEAD") == head
-
-
-def test_review_cleanup_removes_a_checkout_whose_git_checkout_failed(failed_checkout, pinned, monkeypatch, capsys):
-    monkeypatch.chdir(pinned.clone)
-    _cleans(failed_checkout, pinned.clone, capsys)
-
-
-def _rewrite_main_txt_on_checkout(clone) -> None:
+def _install_failing_post_checkout_hook(clone) -> None:
     hook = clone / ".git" / "hooks" / "post-checkout"
-    hook.write_text("#!/bin/sh\necho rewritten > main.txt\n")
+    hook.write_text("#!/bin/sh\nexit 1\n")
     hook.chmod(0o755)
 
 
-def test_review_checkout_refuses_what_git_checkout_left_in_the_checkout(pinned, tmp_path, monkeypatch):
-    checkout = tmp_path / "reviewer-checkout"
-    _t3_checkout(pinned.clone, checkout)
-    _rewrite_main_txt_on_checkout(pinned.clone)
-    monkeypatch.chdir(checkout)
-    head = pinned.shas["add-oauth"]
-    with pytest.raises(SystemExit) as refused:
-        _review_checkout(head)
-    assert str(refused.value) == (
-        f"{checkout} is at {head}, detached, but `git checkout` left it holding what its commit doesn't, "
-        f"which the review would read too:\n{CHANGED}main.txt"
-    )
-    assert json.loads(_mark_file(checkout).read_text())["head"] is None
-    monkeypatch.chdir(pinned.clone)
-    _refuses_to_clean(
-        checkout,
-        f"Keeping {checkout}: it is at {head[:9]}, detached, not 't3/review' at {pinned.shas['main'][:9]}, "
-        "where `feature review-checkout` left it.",
-    )
+def test_a_round_whose_checkout_git_fails_to_finish_leaves_no_checkout_behind(pr_repo, monkeypatch, capsys):
+    """Git registers and fills the worktree before the hook's exit fails `git worktree add`."""
+    _install_failing_post_checkout_hook(pr_repo.clone)
+    with pytest.raises(CommandFailed):
+        _pin(monkeypatch)
+    assert not _round_dir().exists()
+    assert _worktrees(pr_repo.clone) == {str(pr_repo.clone.resolve())}
 
 
-def test_review_checkout_refuses_a_head_git_checkout_did_not_leave_it_at(pinned, tmp_path, monkeypatch):
-    checkout = tmp_path / "reviewer-checkout"
-    _t3_checkout(pinned.clone, checkout)
-    hook = pinned.clone / ".git" / "hooks" / "post-checkout"
-    hook.write_text(f"#!/bin/sh\ngit update-ref --no-deref HEAD {pinned.shas['main']}\n")
-    hook.chmod(0o755)
-    monkeypatch.chdir(checkout)
-    head = pinned.shas["add-oauth"]
-    with pytest.raises(SystemExit) as refused:
-        _review_checkout(head)
-    assert str(refused.value) == (
-        f"`git checkout` left {checkout} at {pinned.shas['main'][:9]}, detached, not at {head[:9]}, detached."
-    )
-    assert json.loads(_mark_file(checkout).read_text())["head"] is None
-
-
-def test_review_checkout_run_again_by_its_round_once_placed_checks_it_again(pinned, tmp_path, monkeypatch, capsys):
-    checkout = tmp_path / "reviewer-checkout"
-    _t3_checkout(pinned.clone, checkout)
-    monkeypatch.chdir(checkout)
-    head = pinned.shas["add-oauth"]
-    _review_checkout(head)
-    capsys.readouterr()
-    _review_checkout(head)
-    assert capsys.readouterr().out == (
-        f"{checkout} is at {head}, detached, holding nothing its commit doesn't, and marked as round {ROUND}'s.\n"
-    )
-    monkeypatch.chdir(pinned.clone)
-    _cleans(checkout, pinned.clone, capsys)
-
-
-def test_review_checkout_refuses_to_move_a_placed_checkout_to_another_head(pinned, tmp_path, monkeypatch):
-    checkout = tmp_path / "reviewer-checkout"
-    _t3_checkout(pinned.clone, checkout)
-    monkeypatch.chdir(checkout)
-    head = pinned.shas["add-oauth"]
-    _review_checkout(head)
-    _refuses_without_moving(
-        checkout,
-        pinned.shas["stack-parent"],
-        f"{checkout} is placed at round {ROUND}'s head {head[:9]}, not at {pinned.shas['stack-parent'][:9]}.",
-    )
-
-
-def _refuses_without_moving(checkout, head: str, message: str) -> None:
-    before = (_git(checkout, "rev-parse", "HEAD"), _git(checkout, "branch", "--show-current"))
-    with pytest.raises(SystemExit, match=f"^{re.escape(message)}$"):
-        _review_checkout(head)
-    assert (_git(checkout, "rev-parse", "HEAD"), _git(checkout, "branch", "--show-current")) == before
-
-
-OWN_CHECKOUT = 'Run this in a reviewer\'s own checkout, a delegate_task with isolation "worktree".'
-
-
-def _unpushed_work(clone, checkout) -> None:
-    _git(clone, "worktree", "add", "--quiet", "-b", "wip", str(checkout), "main")
-    _commit(checkout, "unpushed")
-
-
-def _own_commits(checkout) -> str:
-    tip = _git(checkout, "rev-parse", "HEAD")
-    return f"its tip {tip[:9]} is on no branch of origin's, so it has commits of its own"
-
-
-UNFRESH_BRANCHES = {
-    "pr-worktree": (_pr_worktree, "add-oauth", lambda checkout: "it tracks origin/add-oauth"),
-    "git-town-parent": (_git_town_branch_worktree, "add-oauth", lambda checkout: "ship tracks it as a feature branch"),
-    "feature-issue": (_issue_linked_worktree, "add-oauth", lambda checkout: "ship tracks it as a feature branch"),
-    "own-commit": (_unpushed_work, "wip", _own_commits),
-}
-
-
-@pytest.mark.parametrize(("make", "branch", "why"), UNFRESH_BRANCHES.values(), ids=UNFRESH_BRANCHES.keys())
-def test_review_checkout_refuses_a_branch_t3_did_not_just_make_before_it_moves(
-    pinned, tmp_path, monkeypatch, make, branch, why
-):
-    checkout = tmp_path / "work"
-    make(pinned.clone, checkout)
-    monkeypatch.chdir(checkout)
-    _refuses_without_moving(
-        checkout,
-        pinned.shas["add-oauth"],
-        f"{checkout} has '{branch}' checked out, and {why(checkout)}. {OWN_CHECKOUT}",
-    )
-
-
-def test_review_checkout_refuses_a_detached_checkout_it_never_detached(pinned, tmp_path, monkeypatch):
-    checkout = tmp_path / "rebasing"
-    _detached_checkout(pinned.clone, checkout)
-    monkeypatch.chdir(checkout)
-    _refuses_without_moving(
-        checkout,
-        pinned.shas["add-oauth"],
-        f"{checkout} is detached, and no `feature review-checkout` detached it. {OWN_CHECKOUT}",
-    )
-
-
-def test_review_checkout_refuses_a_checkout_another_round_marked(pinned, tmp_path, monkeypatch):
-    checkout = tmp_path / "reviewer-checkout"
-    _t3_checkout(pinned.clone, checkout)
-    monkeypatch.chdir(checkout)
-    _review_checkout(pinned.shas["add-oauth"], OTHER_ROUND)
-    _refuses_without_moving(
-        checkout,
-        pinned.shas["stack-parent"],
-        f"{checkout} is round {OTHER_ROUND}'s reviewer's checkout, not round {ROUND}'s. {OWN_CHECKOUT}",
-    )
-
-
-MOVES = {
-    "detached-elsewhere": (["--detach", "main"], lambda shas: f"{shas['main'][:9]}, detached"),
-    "back-on-its-branch": (["t3/review"], lambda shas: f"'t3/review' at {shas['main'][:9]}"),
-}
-
-
-@pytest.mark.parametrize(("move", "moved"), MOVES.values(), ids=MOVES.keys())
-def test_review_checkout_refuses_its_checkout_once_moved_from_where_it_left_it(
-    pinned, tmp_path, monkeypatch, move, moved
-):
-    checkout = tmp_path / "reviewer-checkout"
-    _t3_checkout(pinned.clone, checkout)
-    monkeypatch.chdir(checkout)
-    _review_checkout(pinned.shas["add-oauth"])
-    _git(checkout, "checkout", "--quiet", *move)
-    _refuses_without_moving(
-        checkout,
-        pinned.shas["add-oauth"],
-        f"{checkout} is at {moved(pinned.shas)}, not {pinned.shas['add-oauth'][:9]}, detached, "
-        f"where `feature review-checkout` left it. {OWN_CHECKOUT}",
-    )
-
-
-def test_review_checkout_refuses_the_main_checkout_before_it_moves(pinned):
-    _git(pinned.clone, "checkout", "--quiet", "--detach")
-    _refuses_without_moving(
-        pinned.clone, pinned.shas["add-oauth"], f"{pinned.clone} is the repo's main checkout. {OWN_CHECKOUT}"
-    )
+def _review_cleanup(round_: str = ROUND) -> None:
+    cli.main(["review-cleanup", "--round", round_])
 
 
 def _edit(checkout) -> None:
     (checkout / "main.txt").write_text("edited")
 
 
-def _stage_a_file_the_head_has(checkout) -> None:
-    (checkout / "add-oauth.txt").write_text("edited")
-    _git(checkout, "add", "add-oauth.txt")
-
-
 def _leave_untracked(checkout) -> None:
-    (checkout / "untracked.txt").write_text("left")
+    (checkout / "notes.txt").write_text("notes")
 
 
-def _hide_an_edit(checkout) -> None:
-    (checkout / "main.txt").write_text("edited, then hidden")
-    _git(checkout, "update-index", "--assume-unchanged", "main.txt")
+def _leave_a_test_runs_caches(checkout) -> None:
+    (checkout / ".gitignore").write_text(".venv/\n__pycache__/\n.pytest_cache/\nresults/\n")
+    for cache in (".venv/bin", "__pycache__", ".pytest_cache", "results"):
+        (checkout / cache).mkdir(parents=True)
+        (checkout / cache / "f").write_text("x")
 
 
-def _skip_an_edit(checkout) -> None:
-    _git(checkout, "update-index", "--skip-worktree", "main.txt")
-    (checkout / "main.txt").write_text("edited behind skip-worktree")
+def _commit_on_the_detached_head(checkout) -> None:
+    _commit(checkout, "a-reviewers-commit")
 
 
-def _leave_ignored_data(checkout) -> None:
-    (checkout / "results").mkdir()
-    (checkout / "results" / "replay.log").write_text("a replay's only output")
+def _lock(checkout) -> None:
+    _git(checkout, "worktree", "lock", "--reason", "in use", str(checkout))
 
 
-def _leave_ignored_data_the_main_checkout_names_too(checkout) -> None:
-    main = Path(_git(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")).parent
-    (main / "results").mkdir(exist_ok=True)
-    (main / "results" / "replay.log").write_text("the main checkout's own replay")
-    _leave_ignored_data(checkout)
-
-
-def _leave_a_cache(checkout) -> None:
-    (checkout / "__pycache__").mkdir()
-    (checkout / "__pycache__" / "main.cpython-314.pyc").write_bytes(b"")
-
-
-def _nest_a_repository(checkout) -> None:
-    _git(checkout, "init", "--quiet", "nested")
-
-
-CHANGED = "  changed: "
-HIDDEN = "  hidden by assume-unchanged or skip-worktree: main.txt"
-HELD = {
-    "edited": (_edit, CHANGED + "main.txt"),
-    "staged": (_stage_a_file_the_head_has, CHANGED + "add-oauth.txt"),
-    "untracked": (_leave_untracked, "  untracked: untracked.txt"),
-    "assume-unchanged": (_hide_an_edit, HIDDEN),
-    "skip-worktree": (_skip_an_edit, HIDDEN),
-    "ignored-data": (_leave_ignored_data, "  ignored: results/replay.log"),
-    "ignored-data-the-main-checkout-names": (
-        _leave_ignored_data_the_main_checkout_names_too,
-        "  ignored: results/replay.log",
-    ),
-    "ignored-cache": (_leave_a_cache, "  ignored: __pycache__/main.cpython-314.pyc"),
-    "nested-repository": (_nest_a_repository, "  untracked: nested/"),
+HOLDINGS = {
+    "edit": _edit,
+    "untracked": _leave_untracked,
+    "a-test-runs-caches": _leave_a_test_runs_caches,
+    "commit": _commit_on_the_detached_head,
+    "lock": _lock,
 }
 
 
-def _ignore_results_and_caches(clone) -> None:
-    (clone / ".git" / "info" / "exclude").write_text("results/\n__pycache__/\n")
-
-
-@pytest.mark.parametrize(("leave", "held"), HELD.values(), ids=HELD.keys())
-def test_review_checkout_refuses_a_checkout_holding_anything_before_it_moves(
-    pinned, tmp_path, monkeypatch, leave, held
-):
-    _ignore_results_and_caches(pinned.clone)
-    checkout = tmp_path / "reviewer-checkout"
-    _t3_checkout(pinned.clone, checkout)
-    leave(checkout)
-    monkeypatch.chdir(checkout)
-    _refuses_without_moving(
-        checkout,
-        pinned.shas["add-oauth"],
-        f"{checkout} holds what its commit doesn't, which the review would read too:\n{held}",
-    )
-    assert not _mark_file(checkout).exists()
-
-
-def test_a_checked_out_submodule_git_status_reports_nothing_of_is_a_holding(tmp_path):
-    sub, top = tmp_path / "sub", tmp_path / "top"
-    for repo in (sub, top):
-        _git(tmp_path, "init", "--quiet", str(repo))
-        _commit(repo, repo.name)
-    _git(top, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", str(sub), "sub")
-    _git(top, "commit", "--quiet", "-m", "sub")
-    assert _git(top, "status", "--porcelain", "--ignored", "--untracked-files=all") == ""
-    assert review_checkout.holdings(str(top)) == ["repository inside it: sub"]
-
-
-def test_a_file_sparse_checkout_leaves_out_of_a_checkout_is_no_holding(tmp_path):
-    repo, checkout = tmp_path / "repo", tmp_path / "checkout"
-    _git(tmp_path, "init", "--quiet", str(repo))
-    for path in ("a/f", "b/g"):
-        (repo / path).parent.mkdir()
-        (repo / path).write_text(path)
-    _git(repo, "add", ".")
-    _git(repo, "commit", "--quiet", "-m", "two folders")
-    _git(repo, "sparse-checkout", "set", "a")
-    _git(repo, "worktree", "add", "--quiet", "--detach", str(checkout), "HEAD")
-    assert _git(checkout, "ls-files", "-v").splitlines() == ["H a/f", "S b/g"]
-    assert review_checkout.holdings(str(checkout)) == []
-
-
-@pytest.fixture
-def reviewed(pinned, tmp_path, monkeypatch):
-    checkout = tmp_path / "reviewer-checkout"
-    _t3_checkout(pinned.clone, checkout)
-    monkeypatch.chdir(checkout)
-    _review_checkout(pinned.shas["add-oauth"])
-    monkeypatch.chdir(pinned.clone)
-    return checkout
-
-
-def _review_cleanup(checkout, branch: str = "t3/review", round_: str = ROUND) -> None:
-    cli.main(["review-cleanup", "--worktree", str(checkout), "--branch", branch, "--round", round_])
-
-
-def _cleans(checkout, clone, capsys) -> None:
+@pytest.mark.parametrize("leave", HOLDINGS.values(), ids=HOLDINGS.keys())
+def test_review_cleanup_removes_the_rounds_checkouts_whatever_they_hold(pr_repo, monkeypatch, capsys, leave):
+    checkouts = _pin(monkeypatch)
+    for checkout in checkouts.values():
+        leave(checkout)
     capsys.readouterr()
-    _review_cleanup(checkout)
-    assert capsys.readouterr().out == f"Removed {checkout} and branch 't3/review'.\n"
-    assert not checkout.exists()
-    assert str(checkout) not in _git(clone, "worktree", "list")
-    assert _git(clone, "branch", "--list", "t3/review") == ""
+    _review_cleanup()
+    assert capsys.readouterr().out == f"Removed {_round_dir()} and the round's checkouts in it.\n"
+    assert not _round_dir().exists()
+    assert _worktrees(pr_repo.clone) == {str(pr_repo.clone.resolve())}
 
 
-def test_review_cleanup_removes_its_rounds_marked_checkout_and_its_branch(reviewed, pinned, capsys):
-    _cleans(reviewed, pinned.clone, capsys)
+def test_review_cleanup_leaves_another_rounds_checkouts_and_the_prs_worktree(pr_repo, monkeypatch):
+    _git(pr_repo.clone, "checkout", "--quiet", "add-oauth")
+    _leave_untracked(pr_repo.clone)
+    _pin(monkeypatch)
+    others = _pin(monkeypatch, OTHER_ROUND)
+    _review_cleanup()
+    assert _worktrees(pr_repo.clone) == {str(pr_repo.clone.resolve()), *map(str, others.values())}
+    assert (pr_repo.clone / "notes.txt").exists()
 
 
-def test_review_cleanup_removes_an_unmarked_fresh_checkout_whose_round_failed_before_review_checkout(
-    pinned, tmp_path, capsys
-):
-    checkout = tmp_path / "reviewer-checkout"
-    _t3_checkout(pinned.clone, checkout)
-    _cleans(checkout, pinned.clone, capsys)
+@pytest.mark.parametrize("round_", ["../..", "1111aaaa2222bbbb/..", "1111AAAA2222BBBB", ""])
+def test_review_cleanup_refuses_what_isnt_a_rounds_nonce(pr_repo, monkeypatch, round_):
+    _pin(monkeypatch)
+    with pytest.raises(SystemExit, match=r"isn't a round's nonce"):
+        _review_cleanup(round_)
+    assert _round_dir().is_dir()
 
 
-def _refuses_to_clean(checkout, message: str, branch: str = "t3/review", round_: str = ROUND) -> None:
-    with pytest.raises(SystemExit, match=f"^{re.escape(message)}$"):
-        _review_cleanup(checkout, branch, round_)
-    assert checkout.exists()
-
-
-def test_review_cleanup_keeps_a_checkout_another_round_marked(reviewed, pinned):
-    _refuses_to_clean(
-        reviewed,
-        f"Keeping {reviewed}: it is round {ROUND}'s reviewer's checkout, not round {OTHER_ROUND}'s.",
-        round_=OTHER_ROUND,
-    )
-    assert _git(pinned.clone, "branch", "--list", "t3/review") != ""
-
-
-def test_review_cleanup_keeps_a_marked_checkout_named_with_another_branch(reviewed, pinned):
-    _git(pinned.clone, "branch", "--quiet", "t3/other", "main")
-    _refuses_to_clean(
-        reviewed, f"Keeping {reviewed}: `feature review-checkout` left 't3/review' there, not 't3/other'.", "t3/other"
-    )
-    assert _git(pinned.clone, "branch", "--list", "t3/other") != ""
-
-
-def test_review_cleanup_keeps_a_marked_branch_moved_since_review_checkout(reviewed, pinned):
-    _git(pinned.clone, "branch", "--quiet", "--force", "t3/review", pinned.shas["stack-parent"])
-    _refuses_to_clean(
-        reviewed,
-        f"Keeping {reviewed} and 't3/review': the branch is at {pinned.shas['stack-parent'][:9]}, "
-        f"not {pinned.shas['main'][:9]}, where `feature review-checkout` left it.",
-    )
-
-
-def test_review_cleanup_keeps_an_unmarked_checkout_on_another_branch(pinned, tmp_path):
-    checkout = tmp_path / "reviewer-checkout"
-    _t3_checkout(pinned.clone, checkout, "t3/someone-elses")
-    _refuses_to_clean(
-        checkout,
-        f"Keeping {checkout}: no `feature review-checkout` marked it, "
-        "and it has 't3/someone-elses' checked out, not 't3/review'.",
-    )
-
-
-def test_review_cleanup_keeps_a_detached_checkout_review_checkout_never_marked(pinned, tmp_path):
-    checkout = tmp_path / "rebasing"
-    _detached_checkout(pinned.clone, checkout)
-    _refuses_to_clean(
-        checkout,
-        f"Keeping {checkout}: it is detached, and no `feature review-checkout` detached it.",
-    )
-
-
-@pytest.mark.parametrize(("leave", "held"), HELD.values(), ids=HELD.keys())
-def test_review_cleanup_keeps_a_marked_checkout_that_holds_anything(reviewed, pinned, leave, held):
-    _ignore_results_and_caches(pinned.clone)
-    leave(reviewed)
-    _refuses_to_clean(reviewed, f"Keeping {reviewed}, which holds what its commit doesn't:\n{held}")
-    assert _git(pinned.clone, "branch", "--list", "t3/review") != ""
-
-
-@pytest.mark.parametrize(("leave", "held"), HELD.values(), ids=HELD.keys())
-def test_review_cleanup_keeps_an_unmarked_checkout_that_holds_anything(pinned, tmp_path, leave, held):
-    _ignore_results_and_caches(pinned.clone)
-    checkout = tmp_path / "reviewer-checkout"
-    _t3_checkout(pinned.clone, checkout)
-    leave(checkout)
-    _refuses_to_clean(checkout, f"Keeping {checkout}, which holds what its commit doesn't:\n{held}")
-
-
-@pytest.mark.parametrize(("move", "moved"), MOVES.values(), ids=MOVES.keys())
-def test_review_cleanup_keeps_a_checkout_moved_from_where_review_checkout_left_it(reviewed, pinned, move, moved):
-    _git(reviewed, "checkout", "--quiet", *move)
-    _refuses_to_clean(
-        reviewed,
-        f"Keeping {reviewed}: it is at {moved(pinned.shas)}, not {pinned.shas['add-oauth'][:9]}, detached, "
-        "where `feature review-checkout` left it.",
-    )
-
-
-@pytest.mark.parametrize(("make", "branch", "why"), UNFRESH_BRANCHES.values(), ids=UNFRESH_BRANCHES.keys())
-def test_review_cleanup_keeps_an_unmarked_checkout_on_a_branch_t3_did_not_just_make(
-    pinned, tmp_path, make, branch, why
-):
-    checkout = tmp_path / "work"
-    make(pinned.clone, checkout)
-    _refuses_to_clean(checkout, f"Keeping {checkout} and '{branch}': {why(checkout)}.", branch)
-    assert _git(pinned.clone, "branch", "--list", branch) != ""
-
-
-def _track_origin_main(clone) -> str:
-    _git(clone, "branch", "--quiet", "--set-upstream-to", "origin/main", "t3/review")
-    return "it tracks origin/main"
-
-
-def _stack_on_main(clone) -> str:
-    _git(clone, "config", "git-town-branch.t3/review.parent", "main")
-    return "ship tracks it as a feature branch"
-
-
-@pytest.mark.parametrize("setup", [_track_origin_main, _stack_on_main], ids=["upstream", "tracked"])
-def test_review_cleanup_keeps_a_marked_branch_ship_or_a_remote_tracks(reviewed, pinned, setup):
-    why = setup(pinned.clone)
-    _refuses_to_clean(reviewed, f"Keeping {reviewed} and 't3/review': {why}.")
-
-
-def _forget_origins_branches(clone) -> None:
-    for ref in _git(clone, "for-each-ref", "--format=%(refname)", "refs/remotes/origin").split():
-        _git(clone, "update-ref", "-d", ref)
-
-
-def test_review_cleanup_keeps_a_marked_branch_whose_tip_origin_no_longer_has(reviewed, pinned):
-    _forget_origins_branches(pinned.clone)
-    _refuses_to_clean(
-        reviewed,
-        f"Keeping {reviewed} and 't3/review': its tip {pinned.shas['main'][:9]} is on no branch of origin's, "
-        "so it has commits of its own.",
-    )
-
-
-def test_review_cleanup_keeps_a_branch_another_checkout_has(reviewed, pinned, tmp_path):
-    other = tmp_path / "other"
-    _git(pinned.clone, "worktree", "add", "--quiet", str(other), "t3/review")
-    _refuses_to_clean(reviewed, f"Keeping {reviewed} and 't3/review': the branch is checked out in {other}.")
-
-
-def test_review_cleanup_keeps_the_main_checkout(pinned):
-    _git(pinned.clone, "checkout", "--quiet", "--detach")
-    _refuses_to_clean(pinned.clone, f"{pinned.clone} is the repo's main checkout, so it stays.")
-
-
-def test_review_cleanup_refuses_a_path_that_is_no_worktree(pinned, tmp_path):
-    (tmp_path / "elsewhere").mkdir()
-    _refuses_to_clean(tmp_path / "elsewhere", f"{tmp_path / 'elsewhere'} isn't a worktree of this repo.")
-
-
-def test_a_branch_goes_only_at_the_tip_its_check_saw(pinned):
-    _git(pinned.clone, "branch", "--quiet", "t3/review", "main")
-    with pytest.raises(CommandFailed):
-        review_checkout.delete_branch("t3/review", pinned.shas["stack-parent"], cwd=str(pinned.clone))
-    assert _git(pinned.clone, "rev-parse", "t3/review") == pinned.shas["main"]
-
-
-def test_a_branch_goes_only_while_origin_has_its_tip(pinned):
-    _git(pinned.clone, "branch", "--quiet", "t3/review", "main")
-    _forget_origins_branches(pinned.clone)
-    with pytest.raises(Refusal, match=r"^Keeping branch 't3/review': its tip \w{9} is on no branch of origin's.$"):
-        review_checkout.delete_branch("t3/review", pinned.shas["main"], cwd=str(pinned.clone))
-    assert _git(pinned.clone, "rev-parse", "t3/review") == pinned.shas["main"]
+def test_review_cleanup_refuses_a_round_with_no_checkouts(pr_repo):
+    with pytest.raises(SystemExit, match=rf"^Round {OTHER_ROUND} has no checkouts at "):
+        _review_cleanup(OTHER_ROUND)
 
 
 # Each model's `options` as `orchestrator_capabilities` listed them on 2026-11-26.

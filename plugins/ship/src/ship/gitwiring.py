@@ -33,30 +33,6 @@ def main_checkout_root(cwd: str | None = None) -> str:
     return str(Path(common_dir).parent)
 
 
-def status_entries(checkout: str, *flags: str) -> list[tuple[str, str]]:
-    """`git status` entries as (kind, path), kind one of changed, untracked, ignored.
-
-    Porcelain v2 with NUL separators: no path is quoted or split, and no record starts with a space for the stripped
-    output to eat (v1's " M" would lose it).
-    """
-    out = run(["git", "-C", checkout, "status", "--porcelain=v2", "-z", *flags])
-    entries, records = [], iter(out.split("\0"))
-    for record in records:
-        match record[:1]:
-            case "1":
-                entries.append(("changed", record.split(" ", 8)[8]))
-            case "2":
-                entries.append(("changed", record.split(" ", 9)[9]))
-                next(records)  # a rename's source path follows its target
-            case "u":
-                entries.append(("changed", record.split(" ", 10)[10]))
-            case "?":
-                entries.append(("untracked", record[2:]))
-            case "!":
-                entries.append(("ignored", record[2:]))
-    return entries
-
-
 def run_head_sha(cwd: str | None = None) -> str:
     return run(["git", "rev-parse", "--short", "HEAD"], cwd=cwd)
 
@@ -91,17 +67,6 @@ def commits_since(since: str, head: str, cwd: str | None = None) -> list[tuple[s
     its parents: a merge stands for everything it brought in."""
     out = run(["git", "rev-list", "--reverse", "--first-parent", "--parents", f"{since}..{head}"], cwd=cwd)
     return [(sha, parents) for sha, *parents in (line.split() for line in out.splitlines())]
-
-
-def checked_out_branch(cwd: str | None = None) -> str | None:
-    """The branch the checkout has checked out, or None when its HEAD is detached."""
-    return run(["git", "branch", "--show-current"], cwd=cwd) or None
-
-
-def upstream(branch: str, cwd: str | None = None) -> str | None:
-    """The remote branch `branch` tracks (`origin/<b>`), or None when it tracks none."""
-    out = run(["git", "for-each-ref", "--format=%(upstream:short)", f"refs/heads/{branch}"], cwd=cwd)
-    return out or None
 
 
 @dataclass(frozen=True)

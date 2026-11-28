@@ -27,7 +27,6 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .gitwiring import status_entries
 from .shell import CommandFailed, run, try_run
 
 # Folder names whose contents any checkout rebuilds: environments, dependency trees, bytecode, tool caches.
@@ -98,6 +97,30 @@ class Check:
         return "\n".join(lines)
 
 
+def _status(checkout: str, *flags: str) -> list[tuple[str, str]]:
+    """`git status` entries as (kind, path), kind one of changed, untracked, ignored.
+
+    Porcelain v2 with NUL separators: no path is quoted or split, and no record starts with a space for the stripped
+    output to eat (v1's " M" would lose it).
+    """
+    out = run(["git", "-C", checkout, "status", "--porcelain=v2", "-z", *flags])
+    entries, records = [], iter(out.split("\0"))
+    for record in records:
+        match record[:1]:
+            case "1":
+                entries.append(("changed", record.split(" ", 8)[8]))
+            case "2":
+                entries.append(("changed", record.split(" ", 9)[9]))
+                next(records)  # a rename's source path follows its target
+            case "u":
+                entries.append(("changed", record.split(" ", 10)[10]))
+            case "?":
+                entries.append(("untracked", record[2:]))
+            case "!":
+                entries.append(("ignored", record[2:]))
+    return entries
+
+
 def rebuildable(path: str) -> bool:
     """Whether an ignored path lies in a cache any checkout rebuilds."""
     parts = Path(path.rstrip("/")).parts
@@ -108,7 +131,7 @@ def unexpected_ignored(checkout: str, main: str, accepted: set[str]) -> list[str
     """Ignored paths that running the project doesn't explain: not in the main checkout, not a rebuildable cache, not
     one of the `accepted` paths (as `check` normalises them)."""
     # `normal`, not `all`: an ignored folder is one entry, so `logs/` is matched as a whole against the main checkout.
-    entries = status_entries(checkout, "--ignored", "--untracked-files=normal")
+    entries = _status(checkout, "--ignored", "--untracked-files=normal")
     ignored = [path for kind, path in entries if kind == "ignored"]
     return [
         path
@@ -209,30 +232,22 @@ def scan(checkout: str) -> tuple[list[str], list[str], list[str]]:
     return stuck, nested, worktrees
 
 
-def hidden(checkout: str) -> list[str]:
-    """Tracked files `git status` doesn't compare with their commit: marked assume-unchanged, or skip-worktree and on
-    disk. Sparse checkout marks every file outside its patterns skip-worktree and leaves it off the disk, so it holds
-    no edit."""
-    entries = run(["git", "-C", checkout, "ls-files", "-v", "-z"]).split("\0")
-    return [
-        entry[2:]
-        for entry in entries
-        if entry[:1].islower() or (entry[:1] == "S" and os.path.lexists(Path(checkout) / entry[2:]))
-    ]
-
-
 def check(checkout: str, main: str, head: str, accepted: set[str]) -> Check:
     """What `checkout` holds that removing it would lose, or that would stop the removal halfway."""
     found = Check()
     # Git prints an ignored folder as `results/`; take it with or without the slash, but only that path, not what's under.
     accepted = {path.rstrip("/") for path in accepted}
-    found.changed = [path for _, path in status_entries(checkout, "--untracked-files=all")]
+    found.changed = [path for _, path in _status(checkout, "--untracked-files=all")]
     local = run(["git", "-C", checkout, "rev-parse", "HEAD"])
     if local != head:
         found.head_mismatch = (
             f"HEAD is {local[:9]}, not the PR's head {head[:9]}: commits the PR doesn't have would be lost"
         )
-    found.hidden = hidden(checkout)
+    found.hidden = [
+        line[2:]
+        for line in run(["git", "-C", checkout, "ls-files", "-v"]).splitlines()
+        if line[:1].islower() or line[:1] == "S"
+    ]
     found.unexpected = unexpected_ignored(checkout, main, accepted)
     found.undeletable, nested, worktrees = scan(checkout)
     # The feature's repository names its worktrees under this one even where the scan can't read them.
@@ -246,12 +261,14 @@ def check(checkout: str, main: str, head: str, accepted: set[str]) -> Check:
     return found
 
 
-def checked_out_submodules(checkout: str) -> list[str]:
-    """The submodules checked out in `checkout`: repositories inside it that `git status` reports nothing of while
-    they sit at their recorded commit, and the one thing `git worktree remove` refuses without --force."""
+def holds_submodule(checkout: str) -> bool:
+    """Whether a submodule is checked out in `checkout`, the one thing `git worktree remove` refuses without --force
+    however clean it is. Asked once `check` is clear, so the user accepted each one."""
     entries = run(["git", "-C", checkout, "ls-files", "--stage", "-z"]).split("\0")
-    paths = [entry.split("\t", 1)[1] for entry in entries if entry.startswith("160000 ")]
-    return [path for path in paths if (Path(checkout) / path / ".git").exists()]
+    return any(
+        entry.startswith("160000 ") and (Path(checkout) / entry.split("\t", 1)[1] / ".git").exists()
+        for entry in entries
+    )
 
 
 def stacked_on(branch: str, cwd: str) -> list[str]:
