@@ -48,15 +48,28 @@ def effort_options(model_options: list[dict]) -> dict[str, str]:
 
 
 def code_review_command(target: str) -> str:
-    """The command the `/code-review` reviewer runs on a target `code_review_target` chose.
-    `--max-findings all`, or it reports only up to its level's limit, or up to whatever the user
-    last typed in their own sessions."""
+    """`--max-findings all`, or `/code-review` reports only up to its level's limit, or up to
+    whatever the user last typed in their own sessions."""
     return f"/code-review {CODE_REVIEW_LEVEL} {target} --max-findings all"
 
 
-def code_review_target(*, pr_url: str, diff_served: bool, diff_range: CommitRange) -> str:
-    """What the `/code-review` reviewer reviews: the PR by URL, so it reads GitHub's diff of the
-    PR and stops when it can't, rather than fall back to the checkout's own diff against the
-    default branch. A PR whose diff GitHub won't serve gets `diff_range`, the same diff read from
-    the repo's own commits."""
-    return pr_url if diff_served else str(diff_range)
+@dataclass(frozen=True)
+class CodeReviewRun:
+    isolation: str
+    steps: tuple[str, ...]
+
+
+def code_review_run(*, pr_url: str, diff_served: bool, diff_range: CommitRange) -> CodeReviewRun:
+    """How the `/code-review` reviewer reviews a PR, and the `delegate_task` isolation it runs in.
+
+    By URL it reads GitHub's diff of the PR and stops when it can't, rather than fall back to the
+    checkout's own diff against the default branch, so the shared checkout does. A PR whose diff
+    GitHub won't serve gets `diff_range`, the same diff from the repo's commits; then it reads the
+    code from its checkout and adds the checkout's uncommitted changes to what it reviews, so it
+    runs in a fresh checkout of its own, detached at the PR's head."""
+    if diff_served:
+        return CodeReviewRun(isolation="shared", steps=(code_review_command(pr_url),))
+    return CodeReviewRun(
+        isolation="worktree",
+        steps=(f"feature review-checkout --head {diff_range.head}", code_review_command(str(diff_range))),
+    )

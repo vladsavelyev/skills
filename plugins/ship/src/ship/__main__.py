@@ -22,10 +22,12 @@ from .gitwiring import (
     CommitRange,
     commits_since,
     create_branch_and_worktree,
+    fetch_pr_head,
     current_branch,
     feature_issue,
     full_sha,
     git_town_sync,
+    has_object,
     local_only_commits,
     main_checkout_root,
     merge_base,
@@ -35,7 +37,7 @@ from .gitwiring import (
     set_feature_issue,
     set_parent_branch,
     start_commit_and_push,
-    uncommitted_changes,
+    tracked_changes,
     unshallow,
     worktree_for_branch,
 )
@@ -260,9 +262,10 @@ def cmd_reviewer(args: argparse.Namespace) -> None:
     review = _review_run(args.branch or current_branch())
     print(f"Default reviewer: provider {reviewer.DEFAULT.provider}, model family {reviewer.DEFAULT.family}")
     code = reviewer.CODE_REVIEW
+    steps = ", then ".join(f"`{step}`" for step in review.code_review.steps)
     print(
         f"/code-review reviewer: provider {code.provider}, model family {code.family}, "
-        f"runs `{reviewer.code_review_command(review.target)}` in {review.worktree}"
+        f'isolation "{review.code_review.isolation}", runs {steps}'
     )
     print(f"PR #{review.pr}'s diff: `git diff {review.diff_range}`")
 
@@ -270,47 +273,48 @@ def cmd_reviewer(args: argparse.Namespace) -> None:
 @dataclass(frozen=True)
 class ReviewRun:
     pr: int
-    worktree: str
     diff_range: CommitRange
-    target: str
+    code_review: reviewer.CodeReviewRun
 
 
 def _review_run(branch: str) -> ReviewRun:
-    """What a review round of the branch's PR reads. The `/code-review` reviewer starts in the
-    PR's worktree, so that worktree must hold the PR's head and nothing else: `/code-review` reads
-    the code around the diff from its checkout, and adds the checkout's uncommitted changes to what
-    it reviews, whatever its target."""
+    """A review round of the branch's PR, pinned to the PR's head and base as GitHub has them now,
+    both fetched into this repo, so a checkout of it can diff them whatever it has checked out."""
     _, state, _ = feature.load_state(branch)
     pr = state["pr"]
     if pr is None:
         raise Refusal(f"No PR linked to '{branch}'. Run `feature pr <number>` first.")
-    worktree = worktree_for_branch(branch)
-    if worktree is None:
-        raise Refusal(f"No worktree has '{branch}' checked out, so /code-review has nowhere to review PR #{pr} from.")
-    if changes := uncommitted_changes(worktree):
-        raise Refusal(
-            f"{worktree} has uncommitted changes, which /code-review would review as part of PR #{pr}:\n{changes}\n"
-            f"Commit and push them, or move them out of the worktree."
-        )
     head = github.pr_head_sha(pr)
-    if (local := full_sha("HEAD", cwd=worktree)) != head:
-        raise Refusal(
-            f"{worktree} is at {local[:7]}, not PR #{pr}'s head {head[:7]}: push or pull it, so the reviewers "
-            f"read the PR's code."
-        )
     base = github.pr_base_branch(pr)
-    base_ref = remote_ref(base, cwd=worktree)
+    base_ref = remote_ref(base)
     if base_ref is None:
         raise Refusal(f"origin has no branch '{base}', PR #{pr}'s base.")
-    base_sha = full_sha(base_ref, cwd=worktree)
-    unshallow(cwd=worktree)
-    if merge_base(base_sha, head, cwd=worktree) is None:
-        raise Refusal(f"PR #{pr}'s head has no commit in common with '{base}', its base, so its diff has no start.")
+    fetch_pr_head(pr)
+    if not has_object(head):
+        raise Refusal(f"origin's refs/pull/{pr}/head doesn't hold PR #{pr}'s head {head[:7]}: run this again.")
+    base_sha = full_sha(base_ref)
+    if merge_base(base_sha, head) is None:
+        unshallow()
+        if merge_base(base_sha, head) is None:
+            raise Refusal(f"PR #{pr}'s head has no commit in common with '{base}', its base, so its diff has no start.")
     diff_range = CommitRange(base=base_sha, head=head)
-    target = reviewer.code_review_target(
+    code_review = reviewer.code_review_run(
         pr_url=github.pr_url(pr), diff_served=github.pr_diff_served(pr), diff_range=diff_range
     )
-    return ReviewRun(pr=pr, worktree=worktree, diff_range=diff_range, target=target)
+    return ReviewRun(pr=pr, diff_range=diff_range, code_review=code_review)
+
+
+def cmd_review_checkout(args: argparse.Namespace) -> None:
+    checkout = run(["git", "rev-parse", "--show-toplevel"])
+    if checkout == main_checkout_root():
+        raise Refusal(
+            f"{checkout} is the repo's main checkout. Run this in the /code-review reviewer's own "
+            f'checkout, a delegate_task with isolation "worktree".'
+        )
+    run(["git", "checkout", "--quiet", "--detach", args.head])
+    if changes := tracked_changes():
+        raise Refusal(f"{checkout} has changes to tracked files, which /code-review would review too:\n{changes}")
+    print(f"{checkout} is at {args.head}, detached, with no changes to tracked files.")
 
 
 def cmd_effort(args: argparse.Namespace) -> None:
@@ -1295,6 +1299,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     c.add_argument("--branch", help="The branch whose PR is reviewed (default: current)")
     c.set_defaults(func=cmd_reviewer)
+
+    c = sub.add_parser(
+        "review-checkout",
+        help="Detach this checkout at a PR's head for /code-review, refusing tracked changes or the main checkout",
+    )
+    c.add_argument("--head", required=True, help="The PR head's full sha, as `feature reviewer` printed it")
+    c.set_defaults(func=cmd_review_checkout)
 
     c = sub.add_parser(
         "effort",

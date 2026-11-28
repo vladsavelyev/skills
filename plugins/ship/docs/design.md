@@ -623,17 +623,18 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
       PR's base isn't the tracked parent
    2. `feature describe` ─▶ title + description from the motivation and commit messages
    3. two reviewers, started together; `feature reviewer --branch` ─▶ provider + model family of each,
-      the /code-review command for this PR and the worktree it runs in (refused unless the worktree
-      is clean and at the PR's head), and the PR's diff as `git diff <base sha>...<head sha>`
+      how /code-review runs on this PR, and the PR's diff as `git diff <base sha>...<head sha>`,
+      with the PR's head and base fetched
       (the reviewer: the one the user named, else the default; the `/code-review` reviewer: Claude)
       orchestrator_capabilities ─▶ each one's newest model and that model's options
       `feature effort --model-options <json>` ─▶ the option that sets its effort to high
       delegate_task(<reviewer>, <options>, "<the brief> for PR #<n>, read only under <worktree>")
       ─▶ raw defects, spec gaps, design smells, flaws comments cover + the reviewer's grade of risk and complexity
          (the reviewer gets the recorded request as intent, never tracked state)
-      t3_thread_launch(<the /code-review reviewer>, <options>, in <worktree>,
-                       "/code-review high <PR URL> --max-findings all, read only, findings as text")
-      (a diff GitHub won't serve: <base sha>...<head sha> in place of <PR URL>)
+      delegate_task(<the /code-review reviewer>, <options>, isolation shared,
+                    "/code-review high <PR URL> --max-findings all, read only, findings as text")
+      (a diff GitHub won't serve: isolation worktree, and the task runs
+       `feature review-checkout --head <head sha>`, then <base sha>...<head sha> in place of <PR URL>)
       ─▶ raw defects from /code-review's own finders
    4. NOW load tracked state, merge the two reviewers' findings (the same defect from both is one),
       and for each finding decide (real code + problems):
@@ -703,29 +704,33 @@ what they call their effort, so `feature effort` finds the effort option by its 
 twice in review: a provider-wide entry gave one model a value it didn't list.
 
 **Why two reviewers.** One reviewer finds what one model finds. So every round also runs Claude
-Code's `/code-review` (`reviewer.CODE_REVIEW`), in its own Claude thread beside the reviewer, and the fork
+Code's `/code-review` (`reviewer.CODE_REVIEW`), in its own Claude child beside the reviewer, and the fork
 merges what both found before it verifies and files anything. The two differ in more than the
 model. The reviewer works from ship's brief, which asks for spec gaps, design smells, comments and
 the grade. `/code-review` runs its own finders and is maintained with Claude Code, so ship doesn't
 hand-roll a second review prompt (motivation.md #2). It gets the PR by URL, because by number a diff it can't read (one GitHub won't serve)
 falls back to the checkout's own diff against the default branch, the wrong scope for a stacked
 PR; by URL it stops, and the round fails rather than review the wrong diff. GitHub refuses that
-diff (HTTP 406) for every PR over 300 files or 20,000 lines of diff, which left such a PR with no
-review round at all (#272, which vendored a 415-file skill). The line count includes the diff's
-context, so no count of the PR's own predicts the refusal: `feature reviewer` asks GitHub for the
-diff (`gh pr diff`) and takes its 406 as the answer. Such a PR gets the range of its commits instead,
-`<base sha>...<head sha>`: the base branch's tip, fetched from origin into its remote ref, and the
-PR's head. That is the three-dot diff GitHub shows, stacked or not, and on #272 it lists the same
-415 files as GitHub's files listing. Its SHAs are the same in every checkout of the repo, so the
-scope doesn't hang on the checkout's branch, `origin/HEAD` or a stale remote ref. The checkout
-still matters: `/code-review` reads the code around the diff from it, and adds its uncommitted
-changes to whatever target it reviews (run on a range from a checkout with an uncommitted edit,
-it reported a finding in the edited file, "as the review rules require"). So the `/code-review`
-reviewer starts in the PR's worktree, as a T3 thread bound to it: a `delegate_task` child starts
-in the project's own checkout, and a forked skill's shell resets there between calls, so a `cd`
-can't move it. `feature reviewer` refuses a worktree with uncommitted changes or not at the PR's
-head, since both reviewers read the PR's code from it. It runs with
-`--max-findings all`: without
+diff (HTTP 406) for every PR over 300 files or 20,000 lines (cli/cli#10712), which left such a PR
+with no review round at all (#272, which vendored a 415-file skill). Such a PR gets the range of
+its commits instead, `<base sha>...<head sha>`: the base branch's tip, fetched from origin into
+its remote ref, and the PR's head, fetched from `refs/pull/<n>/head`. That is the three-dot diff
+GitHub shows, stacked or not, and on #272 it lists the same 415 files as GitHub's files listing.
+
+On a range, the checkout matters too: `/code-review` reads the code around the diff from it, and
+adds its uncommitted changes to whatever target it reviews (run on a range from a checkout with an
+uncommitted edit, it reported a finding in the edited file, "as the review rules require"). The
+PR's own worktree is the wrong checkout for that: it lives as long as the PR, its author edits it,
+and it moves when a fix lands during the round, so a review there reads whatever is on disk, not
+the commit the round pins. A first version bound the reviewer to that worktree as a top-level T3
+thread and refused the round on an uncommitted change in it; each guard opened another gap (a
+thread to read in pages and archive, untracked files a repo's config hides, a head that moves
+mid-round). So the pinned range gets a checkout of its own: a `delegate_task` with `isolation:
+"worktree"`, a fresh git worktree of the repo nobody else uses, which shares the repo's objects,
+so the commits `feature reviewer` fetched are there. Its first step, `feature review-checkout`,
+detaches it at the pinned head and refuses it on any change to tracked files (`/code-review` adds
+`git diff HEAD`, which leaves untracked files out). A PR reviewed by URL reads GitHub's diff, so it
+keeps the shared checkout. `/code-review` runs with `--max-findings all`: without
 it, `/code-review` reports only up to its level's limit, or up to the limit the user last typed in
 their own sessions, so a round would drop findings past it. A Claude child returns the findings as text: run
 on PR #264, it ran read-only and listed its three findings, each with file, failure scenario and fix.
@@ -762,9 +767,8 @@ review never finished. Verified empirically: no jetsam (OOM) events fired, and s
 calls succeed; only the long review child was killed, and only when spawned as a grandchild of a
 managed session. A subagent is a sub-task *inside the already-alive session process* — there is
 no second `claude` to reap — so it keeps the reaping fix while restoring reviewer independence.
-The reviewers are not grandchildren of the session either: T3 Code runs the `delegate_task` child
-and the `/code-review` reviewer's launched thread each as a thread of its own, outside the
-session's process tree.
+The reviewers are not grandchildren of the session either: T3 Code runs each `delegate_task` child,
+the `/code-review` one included, as a thread of its own, outside the session's process tree.
 
 **Dedup is semantic, not string-based.** An even earlier design fingerprinted `sha1(file +
 title)`, but two reviews word the same bug differently every time, so a title fingerprint almost

@@ -10,7 +10,7 @@ import re
 
 from . import prbody
 from .errors import Refusal
-from .shell import CommandFailed, run
+from .shell import run
 
 LABELS = [
     ("feature", "0e8a16", "Feature tracking issue"),
@@ -335,22 +335,6 @@ def pr_url(number: int) -> str:
     return f"https://github.com/{owner}/{name}/pull/{number}"
 
 
-# How GitHub's diff endpoint refuses a PR's diff it won't serve: HTTP 406 over 300 files or over
-# 20,000 lines of diff, context lines included, so no count of the PR's own predicts it exactly.
-DIFF_TOO_LARGE = "HTTP 406: Sorry, the diff exceeded the maximum number of"
-
-
-def pr_diff_served(number: int) -> bool:
-    """Whether GitHub serves the PR's diff (`gh pr diff`), asked of GitHub itself."""
-    try:
-        run(["gh", "pr", "diff", str(number)])
-    except CommandFailed as e:
-        if DIFF_TOO_LARGE in e.stderr:
-            return False
-        raise
-    return True
-
-
 def pr_diff_stats(number: int) -> tuple[int, int]:
     """(changed_files, changed_lines) for a PR — the size half of review-budget sizing."""
     out = run(
@@ -367,6 +351,16 @@ def pr_diff_stats(number: int) -> tuple[int, int]:
     )
     files, lines = out.split("\t")
     return int(files), int(lines)
+
+
+# The largest diff GitHub serves of a PR; past either it answers HTTP 406 (cli/cli#10712).
+MAX_DIFF_FILES = 300
+MAX_DIFF_LINES = 20_000
+
+
+def pr_diff_served(number: int) -> bool:
+    files, lines = pr_diff_stats(number)
+    return files <= MAX_DIFF_FILES and lines <= MAX_DIFF_LINES
 
 
 def pr_changed_paths(number: int, *, expected: int) -> list[str]:

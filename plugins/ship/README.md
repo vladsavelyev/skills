@@ -90,16 +90,16 @@ chmod +x ~/.local/bin/feature
   git config --add feature.sensitive-path 'migrations/*'
   ```
 
-Every round runs **two reviewers** side by side, each a T3 Code thread at high reasoning effort: a T3 provider instance and a model family, of which a round takes the
+Every round runs **two reviewers** side by side, each delegated through T3 Code (`delegate_task`)
+at high reasoning effort: a T3 provider instance and a model family, of which a round takes the
 newest model the provider lists. **The reviewer** works from ship's own brief (defects, spec gaps,
 design smells, comments, and the grade); its default is of another model family than the author's
 (`reviewer.DEFAULT`), and the user picks another for one run by naming it: "ship it, review with
 Gemini". **The `/code-review` reviewer** is Claude running Claude Code's `/code-review high`
 with every finding it has (`reviewer.CODE_REVIEW`), which brings its own finders; it runs every
-round, so naming Claude as the reviewer makes both reviewers Claude, and it runs in the PR's
-worktree. `feature reviewer` prints both. Models name
+round, so naming Claude as the reviewer makes both reviewers Claude. `feature reviewer` prints both. Models name
 their effort option differently, so `feature effort` reads it from the chosen model's options as
-T3 lists them. Both get the **PR** and nothing about earlier rounds, so each re-run finds
+T3 lists them. Both get the **PR by number** and nothing about earlier rounds, so each re-run finds
 blind; the `review` skill's forked subagent then merges the two reviewers' findings, dedups them
 against tracked problems, files the new ones, and records the run
 via this CLI. A linked PR is required — the PR diff defines the review scope (correct even for
@@ -139,7 +139,8 @@ feature gate                                   # exit 0 = safe to merge, 20 = as
 | `feature start <name> --body <motivation> [--base <b>] [--title <t>]` | Branch (off the fetched remote base) + worktree + empty first commit, pushed, + draft PR. No tracking issue. |
 | `feature adopt [--branch <b>] [--base <b>]` | Wire an existing branch into tracking: tracking issue, linked PR. |
 | `feature describe --body-file <f\|-> [--title <t>] [--attach <file>]…` | Replace the PR's description (and title). Pass it with or without ship's block (e.g. the fetched body, edited); the PR keeps exactly one. Each `--attach` uploads a screencast or screenshot, and `![](./<file>)` in the body becomes it. |
-| `feature reviewer [--branch <b>]` | The T3 provider and model family of both reviewers of a round of the branch's PR: the default reviewer (when the user names none) and the `/code-review` reviewer, with the command it runs and the PR's worktree it runs in; and the PR's diff as `git diff <base sha>...<head sha>`. The command takes the PR by URL, or the range of its commits when GitHub won't serve the PR's diff (over 300 files or 20,000 lines). Refuses a worktree with uncommitted changes or not at the PR's head. |
+| `feature reviewer [--branch <b>]` | The T3 provider and model family of both reviewers of a round of the branch's PR: the default reviewer (when the user names none) and the `/code-review` reviewer, with the steps it runs and its `delegate_task` isolation; and the PR's diff as `git diff <base sha>...<head sha>`, both fetched. `/code-review` takes the PR by URL in the shared checkout, or, when GitHub won't serve the PR's diff (over 300 files or 20,000 lines), the range in a fresh checkout of its own, which `feature review-checkout` first detaches at the PR's head. Refuses a PR whose head has no commit in common with its base, after deepening a shallow clone. |
+| `feature review-checkout --head <sha>` | Detach this checkout at the PR's head for the `/code-review` reviewer; refuses changes to tracked files (which `/code-review` would review too) and the repo's main checkout. |
 | `feature effort --model-options <json>` | The `delegate_task` options that run a model at high reasoning effort, from its `options` as `orchestrator_capabilities` lists them: the option whose values run `low`…`max`. Refuses a model that has none. |
 | `feature prompt <text>` | Record the latest prompt. |
 | `feature pr <number>` | Link a PR to the feature. |
