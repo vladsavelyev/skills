@@ -699,7 +699,10 @@ round sets `high` on the option the model's own listing gives for its effort. A 
 provider's spelling broke twice in review: a provider-wide entry gave one model a value it didn't
 list. `feature effort` (#210) then found the option by its values, `low`…`max`, until a reviewer the
 user named, Gemini Neon, whose `variant` runs `low`…`high`, never started a round (#318): with one
-effort for every round there is nothing to compute, so the command went.
+effort for every round there is nothing to compute, so the command went. The round still refuses
+rather than guesses: it fails when none of the model's options is an effort that lists `high`, or
+when more than one could be, and it passes that option alone, since a child inherits the options
+it isn't passed from the thread that starts it when both are of one provider.
 
 **Why two reviewers.** One reviewer finds what one model finds. So every round also runs Claude
 Code's `/code-review` (`reviewer.CODE_REVIEW`), in its own Claude thread beside the reviewer, and the fork

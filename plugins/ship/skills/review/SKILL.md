@@ -85,19 +85,21 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    Every round runs each reviewer at `high` reasoning effort, whatever the PR: among that model's
    options, as listed, set the one that is its reasoning effort to `high` (Codex calls it
    `reasoningEffort`, Claude `effort`, Gemini `variant`; take the name the listing gives, never one
-   from memory) and leave every other option at its default. Start both in one message, each a
-   `delegate_task` with `mode: "wait"`, `role: "review"`, `timeoutMs: 45000` (the most the tool
-   takes; a timeout doesn't cancel the child), and `target: {providerInstanceId: "<provider>", model: <model>, options:
-   <that effort option>}`. Keep both task ids.
+   from memory). Pass that option alone: an option you don't pass isn't reset to the model's
+   default, a child of this thread's provider inherits it from this thread. Start both in one
+   message, each a `delegate_task` with `mode: "wait"`, `role: "review"`, `timeoutMs: 45000` (the
+   most the tool takes; a timeout doesn't cancel the child), and `target: {providerInstanceId:
+   "<provider>", model: <model>, options: {"<that option's id>": "high"}}`. Keep both task ids.
    Both tasks carry nothing about tracked problems or earlier rounds: the reviewers must find
    without them. Fill the user's request in the brief from the `Last prompt` line of `feature
    status`. A review runs longer than the wait: when one comes back unfinished, call
    `t3_thread_wait` on its child thread, and again each time that returns unfinished, until both
    runs finish, even where a result says to end your turn. You run as a subagent, so ending your
    turn ends the round without a review. Never cancel a running reviewer to review yourself
-   instead. The round fails, and you stop, when no model of a family is listed, or none of its
-   options is a reasoning effort that lists `high`, either task comes back failed (an auth or
-   gateway error, a crash, or the `/code-review` reviewer's "review failed"), or either waits on a question or an approval:
+   instead. The round fails, and you stop, when no model of a family is listed, none of its
+   options is a reasoning effort that lists `high`, more than one of them could be its reasoning
+   effort, either task comes back failed (an auth or gateway error, a crash, or the
+   `/code-review` reviewer's "review failed"), or either waits on a question or an approval:
    nobody here answers it. Then `task_cancel` the other if it's still running, record no review,
    put the failing reviewer's error or question verbatim in the report, and don't substitute
    another reviewer or record the round on one reviewer's findings.
