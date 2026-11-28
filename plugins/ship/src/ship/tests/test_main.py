@@ -12,7 +12,7 @@ import pytest
 
 from ship import __main__ as cli
 from ship import feature, github, hold, problems
-from ship.shell import CommandFailed
+from ship.shell import CommandFailed, run
 from ship.state import SCHEMA, StaleSchema, new_state, parse_block, render_block
 
 
@@ -825,63 +825,121 @@ def test_a_bought_round_answers_the_recurrence_it_saw_not_the_next_one(monkeypat
     assert parse_block(stored["body"])["review_budget_run"] is None
 
 
-def test_reviewer_prints_both_reviewers_of_a_round(capsys):
-    cli.main(["reviewer"])
-    assert capsys.readouterr().out == (
-        "Default reviewer: provider codex, model family sol\n"
-        "/code-review reviewer: provider claudeAgent, model family opus, runs `/code-review high <PR URL> --max-findings all`\n"
-    )
-
-
 URL = "https://github.com/o/r/pull/9"
 
 
-@pytest.mark.parametrize(
-    ("files", "base", "target"),
-    [
-        (300, "stack-parent", URL),  # GitHub serves the diff: by URL, so /code-review scopes it by the PR's base
-        (301, "main", ""),  # over the limit on the default branch: origin/HEAD...HEAD is the PR's diff
-    ],
-)
-def test_code_review_target_is_the_url_until_github_refuses_the_diff(files, base, target):
-    assert cli.reviewer.code_review_target(pr_url=URL, files=files, base=base, default_branch="main") == target
+def _git(cwd, *args: str) -> str:
+    return run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args], cwd=str(cwd))
 
 
-def test_code_review_target_refuses_a_stacked_pr_over_the_limit():
-    # With no target, /code-review diffs against the default branch, which would pull the parent in.
-    with pytest.raises(cli.Refusal, match="stacked on 'stack-parent'"):
-        cli.reviewer.code_review_target(pr_url=URL, files=415, base="stack-parent", default_branch="main")
+def _commit(repo, name: str) -> str:
+    (repo / f"{name}.txt").write_text(name)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "--quiet", "-m", name)
+    return _git(repo, "rev-parse", "HEAD")
 
 
-def _stub_reviewed_pr(monkeypatch, *, files: int, origin_head: str | None) -> None:
+@pytest.fixture
+def pr_worktree(tmp_path, monkeypatch):
+    """PR #9's worktree: a clone of `origin` with `add-oauth` checked out at the PR's head. `origin`
+    has `main`, `stack-parent` on it, and `add-oauth` on that; `seed` is where they were pushed from.
+    GitHub is stubbed: PR #9 is `add-oauth`, based on `main`, with 12 files."""
+    origin, seed, clone = tmp_path / "origin.git", tmp_path / "seed", tmp_path / "clone"
+    run(["git", "init", "--quiet", "--bare", "-b", "main", str(origin)])
+    run(["git", "init", "--quiet", "-b", "main", str(seed)])
+    _git(seed, "remote", "add", "origin", str(origin))
+    shas = {"main": _commit(seed, "main")}
+    _git(seed, "checkout", "--quiet", "-b", "stack-parent")
+    shas["stack-parent"] = _commit(seed, "stack-parent")
+    _git(seed, "checkout", "--quiet", "-b", "add-oauth")
+    shas["add-oauth"] = _commit(seed, "add-oauth")
+    _git(seed, "push", "--quiet", "origin", "main", "stack-parent", "add-oauth")
+    run(["git", "clone", "--quiet", "--branch", "add-oauth", str(origin), str(clone)])
+    monkeypatch.chdir(clone)
+
     state = new_state(branch="add-oauth", base="main", updated="2026-08-21T00:00:00Z")
     state["pr"] = 9
-    monkeypatch.setattr(feature, "load_state", lambda branch, raw=False: (7, state, render_block(state)))
+    pr = SimpleNamespace(head=shas["add-oauth"], base="main", files=12)
+    loaded: list[str] = []
+
+    def load_state(branch, raw=False):
+        loaded.append(branch)
+        return 7, state, render_block(state)
+
+    monkeypatch.setattr(feature, "load_state", load_state)
     monkeypatch.setattr(github, "use_owner_account", lambda: None)
-    monkeypatch.setattr(github, "pr_diff_stats", lambda number: (files, 10 * files))
-    monkeypatch.setattr(github, "pr_base_branch", lambda number: "main")
-    monkeypatch.setattr(github, "default_branch", lambda: "main")
+    monkeypatch.setattr(github, "pr_head_sha", lambda number: pr.head)
+    monkeypatch.setattr(github, "pr_base_branch", lambda number: pr.base)
+    monkeypatch.setattr(github, "pr_diff_stats", lambda number: (pr.files, 10 * pr.files))
     monkeypatch.setattr(github, "pr_url", lambda number: URL)
-    monkeypatch.setattr(cli, "origin_head", lambda: origin_head)
+    return SimpleNamespace(seed=seed, clone=clone, shas=shas, pr=pr, loaded=loaded)
 
 
-def test_reviewer_for_a_branch_gives_its_prs_command(monkeypatch, capsys):
-    _stub_reviewed_pr(monkeypatch, files=12, origin_head="main")
+def test_reviewer_prints_both_reviewers_and_the_prs_command_in_its_worktree(pr_worktree, capsys):
     cli.main(["reviewer", "--branch", "add-oauth"])
-    assert f"runs `/code-review high {URL} --max-findings all`\n" in capsys.readouterr().out
+    assert capsys.readouterr().out == (
+        "Default reviewer: provider codex, model family sol\n"
+        "/code-review reviewer: provider claudeAgent, model family opus, "
+        f"runs `/code-review high {URL} --max-findings all` in {pr_worktree.clone}\n"
+        f"PR #9's diff: `git diff {pr_worktree.shas['main']}...{pr_worktree.shas['add-oauth']}`\n"
+    )
 
 
-def test_reviewer_for_a_pr_over_the_limit_runs_without_a_target(monkeypatch, capsys):
-    _stub_reviewed_pr(monkeypatch, files=415, origin_head="main")
+def test_reviewer_takes_the_current_branchs_pr(pr_worktree, capsys):
+    cli.main(["reviewer"])
+    assert pr_worktree.loaded == ["add-oauth"]
+    assert f"runs `/code-review high {URL} --max-findings all`" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("base", ["main", "stack-parent"])
+def test_a_pr_over_the_limit_is_reviewed_as_its_commit_range(pr_worktree, capsys, base):
+    # GitHub refuses the diff of a PR over 300 files, so by URL /code-review couldn't read it.
+    # `<base tip>...<head>` is the diff GitHub shows, stacked or not, from any checkout of the repo.
+    pr_worktree.pr.files, pr_worktree.pr.base = 301, base
     cli.main(["reviewer", "--branch", "add-oauth"])
-    out = capsys.readouterr().out
-    assert "runs `/code-review high --max-findings all`\n" in out
-    assert "`git diff origin/HEAD...HEAD`" in out and "after `git fetch origin`" in out
+    command = f"/code-review high {pr_worktree.shas[base]}...{pr_worktree.shas['add-oauth']} --max-findings all"
+    assert f"runs `{command}` in {pr_worktree.clone}\n" in capsys.readouterr().out
 
 
-def test_reviewer_refuses_no_target_when_origin_head_is_not_the_default(monkeypatch):
-    _stub_reviewed_pr(monkeypatch, files=415, origin_head=None)
-    with pytest.raises(SystemExit, match="git remote set-head origin main"):
+def test_the_range_starts_at_the_bases_tip_on_origin_not_a_stale_remote_ref(pr_worktree, capsys):
+    # Fetching with the clone's own refspec leaves origin/main where it was when the refspec
+    # doesn't cover it (a single-branch clone): the range would pull in main's newer commits.
+    _git(pr_worktree.clone, "config", "remote.origin.fetch", "+refs/heads/add-oauth:refs/remotes/origin/add-oauth")
+    _git(pr_worktree.seed, "checkout", "--quiet", "main")
+    tip = _commit(pr_worktree.seed, "main-moved-on")
+    _git(pr_worktree.seed, "push", "--quiet", "origin", "main")
+    _git(pr_worktree.clone, "fetch", "--quiet", "origin")
+    assert _git(pr_worktree.clone, "rev-parse", "origin/main") == pr_worktree.shas["main"]
+    pr_worktree.pr.files = 301
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    assert (
+        f"runs `/code-review high {tip}...{pr_worktree.shas['add-oauth']} --max-findings all`"
+        in capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "listed"),
+    [
+        (lambda clone: (clone / "main.txt").write_text("edited"), "M main.txt"),
+        (lambda clone: (clone / "stray.txt").write_text("stray"), "?? stray.txt"),
+    ],
+    ids=["edited", "untracked"],
+)
+def test_reviewer_refuses_a_worktree_with_uncommitted_changes(pr_worktree, change, listed):
+    # /code-review adds its checkout's uncommitted changes to whatever target it reviews.
+    change(pr_worktree.clone)
+    with pytest.raises(
+        SystemExit, match=f"uncommitted changes, which /code-review would review as part of PR #9:\n{re.escape(listed)}"
+    ):
+        cli.main(["reviewer", "--branch", "add-oauth"])
+
+
+def test_reviewer_refuses_a_worktree_behind_the_prs_head(pr_worktree):
+    _git(pr_worktree.seed, "checkout", "--quiet", "add-oauth")
+    pr_worktree.pr.head = _commit(pr_worktree.seed, "pushed-elsewhere")
+    _git(pr_worktree.seed, "push", "--quiet", "origin", "add-oauth")
+    with pytest.raises(SystemExit, match=f"not PR #9's head {pr_worktree.pr.head[:7]}: push or pull it"):
         cli.main(["reviewer", "--branch", "add-oauth"])
 
 

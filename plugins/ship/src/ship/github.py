@@ -330,14 +330,6 @@ def pr_base_branch(number: int) -> str:
     return out
 
 
-def default_branch() -> str:
-    """The repo's default branch (`defaultBranchRef`), which a checkout's `origin/HEAD` names."""
-    out = run(["gh", "repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"])
-    if not out:
-        raise ValueError("Could not resolve the repo's default branch")
-    return out
-
-
 def pr_url(number: int) -> str:
     owner, name = _owner_repo()
     return f"https://github.com/{owner}/{name}/pull/{number}"

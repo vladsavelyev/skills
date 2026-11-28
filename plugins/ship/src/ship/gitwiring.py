@@ -68,11 +68,10 @@ def commits_since(since: str, head: str, cwd: str | None = None) -> list[tuple[s
     return [(sha, parents) for sha, *parents in (line.split() for line in out.splitlines())]
 
 
-def origin_head(cwd: str | None = None) -> str | None:
-    """The branch `origin/HEAD` names (`main` for `refs/remotes/origin/main`), or None when the
-    checkout has no `origin/HEAD`: a clone sets it, a `git remote add` doesn't."""
-    ref = try_run(["git", "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], cwd=cwd)
-    return ref.removeprefix("refs/remotes/origin/") if ref else None
+def uncommitted_changes(cwd: str | None = None) -> str:
+    """`git status --porcelain` of a checkout: its staged, unstaged and untracked changes, one
+    per line, or nothing when it is clean."""
+    return run(["git", "status", "--porcelain"], cwd=cwd)
 
 
 def is_ancestor(commit: str, of: str, cwd: str | None = None) -> bool:

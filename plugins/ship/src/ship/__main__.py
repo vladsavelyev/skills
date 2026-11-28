@@ -27,13 +27,13 @@ from .gitwiring import (
     git_town_sync,
     local_only_commits,
     main_checkout_root,
-    origin_head,
     parent_branch,
     remote_ref,
     run_head_sha,
     set_feature_issue,
     set_parent_branch,
     start_commit_and_push,
+    uncommitted_changes,
     worktree_for_branch,
 )
 from .state import (
@@ -254,40 +254,55 @@ def cmd_describe(args: argparse.Namespace) -> None:
 
 
 def cmd_reviewer(args: argparse.Namespace) -> None:
+    review = _review_run(args.branch or current_branch())
     print(f"Default reviewer: provider {reviewer.DEFAULT.provider}, model family {reviewer.DEFAULT.family}")
     code = reviewer.CODE_REVIEW
-    target = _code_review_target(args.branch) if args.branch else "<PR URL>"
     print(
         f"/code-review reviewer: provider {code.provider}, model family {code.family}, "
-        f"runs `{reviewer.code_review_command(target)}`"
+        f"runs `{reviewer.code_review_command(review.target)}` in {review.worktree}"
     )
-    if not target:
-        print(
-            f"No target: the PR is over the {reviewer.DIFF_FILE_LIMIT} files whose diff GitHub serves, so "
-            f"/code-review reviews its checkout's `git diff origin/HEAD...HEAD`. Run it in the PR's worktree, "
-            f"after `git fetch origin`."
-        )
+    print(f"PR #{review.pr}'s diff: `git diff {review.diff_range}`")
 
 
-def _code_review_target(branch: str) -> str:
-    """The `/code-review` reviewer's target for the branch's PR (see `reviewer.code_review_target`).
-    The empty target leans on the checkout's `origin/HEAD`, so it must name the default branch."""
+@dataclass(frozen=True)
+class ReviewRun:
+    pr: int
+    worktree: str
+    diff_range: str  # `<base sha>...<head sha>`: the PR's diff, as GitHub shows it
+    target: str  # what `/code-review` reviews (see `reviewer.code_review_target`)
+
+
+def _review_run(branch: str) -> ReviewRun:
+    """What a review round of the branch's PR reads. The `/code-review` reviewer starts in the
+    PR's worktree, so that worktree must hold the PR's head and nothing else: `/code-review` reads
+    the code around the diff from its checkout, and adds the checkout's uncommitted changes to what
+    it reviews, whatever its target."""
     _, state, _ = feature.load_state(branch)
     pr = state["pr"]
     if pr is None:
         raise Refusal(f"No PR linked to '{branch}'. Run `feature pr <number>` first.")
-    files, _ = github.pr_diff_stats(pr)
-    default = github.default_branch()
-    target = reviewer.code_review_target(
-        pr_url=github.pr_url(pr), files=files, base=github.pr_base_branch(pr), default_branch=default
-    )
-    if not target and (head := origin_head()) != default:
+    worktree = worktree_for_branch(branch)
+    if worktree is None:
+        raise Refusal(f"No worktree has '{branch}' checked out, so /code-review has nowhere to review PR #{pr} from.")
+    if changes := uncommitted_changes(worktree):
         raise Refusal(
-            f"PR #{pr} is over {reviewer.DIFF_FILE_LIMIT} files, so /code-review reviews "
-            f"`git diff origin/HEAD...HEAD`, but origin/HEAD names {head or 'nothing'}, not '{default}'. "
-            f"Run `git remote set-head origin {default}`."
+            f"{worktree} has uncommitted changes, which /code-review would review as part of PR #{pr}:\n{changes}\n"
+            f"Commit and push them, or move them out of the worktree."
         )
-    return target
+    head = github.pr_head_sha(pr)
+    if (local := full_sha("HEAD", cwd=worktree)) != head:
+        raise Refusal(
+            f"{worktree} is at {local[:7]}, not PR #{pr}'s head {head[:7]}: push or pull it, so the reviewers "
+            f"read the PR's code."
+        )
+    base = github.pr_base_branch(pr)
+    base_ref = remote_ref(base, cwd=worktree)
+    if base_ref is None:
+        raise Refusal(f"origin has no branch '{base}', PR #{pr}'s base.")
+    files, _ = github.pr_diff_stats(pr)
+    diff_range = f"{full_sha(base_ref, cwd=worktree)}...{head}"
+    target = reviewer.code_review_target(pr_url=github.pr_url(pr), files=files, diff_range=diff_range)
+    return ReviewRun(pr=pr, worktree=worktree, diff_range=diff_range, target=target)
 
 
 def cmd_effort(args: argparse.Namespace) -> None:
@@ -1270,7 +1285,7 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser(
         "reviewer", help="T3 provider and model family of each reviewer: the default, and Claude's /code-review"
     )
-    c.add_argument("--branch", help="Give the /code-review command for this branch's PR, not its template")
+    c.add_argument("--branch", help="The branch whose PR is reviewed (default: current)")
     c.set_defaults(func=cmd_reviewer)
 
     c = sub.add_parser(

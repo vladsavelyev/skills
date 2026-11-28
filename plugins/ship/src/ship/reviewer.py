@@ -49,28 +49,16 @@ def effort_options(model_options: list[dict]) -> dict[str, str]:
 
 
 def code_review_command(target: str) -> str:
-    """The command the `/code-review` reviewer runs, on a target `code_review_target` chose.
+    """The command the `/code-review` reviewer runs on a target `code_review_target` chose.
     `--max-findings all`, or it reports only up to its level's limit, or up to whatever the user
     last typed in their own sessions."""
-    return f"/code-review {CODE_REVIEW_LEVEL} {target + ' ' if target else ''}--max-findings all"
+    return f"/code-review {CODE_REVIEW_LEVEL} {target} --max-findings all"
 
 
-def code_review_target(*, pr_url: str, files: int, base: str, default_branch: str) -> str:
-    """What the `/code-review` reviewer reviews: the PR, given by URL, while GitHub serves its
-    diff. By number, a diff it can't read falls back to the checkout's diff against the default
-    branch; by URL it stops, so it never reviews the wrong scope.
-
-    GitHub refuses the diff of a PR over `DIFF_FILE_LIMIT` files. With no target, `/code-review`
-    reviews its checkout's `git diff origin/HEAD...HEAD`, the branch against the default branch:
-    for a PR based on the default branch that is the PR's own diff, so the target is empty. A
-    stacked PR that large has no target that scopes it, so this refuses, and the round fails."""
-    if files <= DIFF_FILE_LIMIT:
-        return pr_url
-    if base == default_branch:
-        return ""
-    raise Refusal(
-        f"{pr_url} changes {files} files, over the {DIFF_FILE_LIMIT} whose diff GitHub serves, and it "
-        f"is stacked on '{base}', not the default branch '{default_branch}'. With no target, "
-        f"/code-review would review the branch against '{default_branch}', which includes '{base}'. "
-        f"Split the PR below {DIFF_FILE_LIMIT} files, or land '{base}' first."
-    )
+def code_review_target(*, pr_url: str, files: int, diff_range: str) -> str:
+    """What the `/code-review` reviewer reviews: the PR by URL, so it reads GitHub's diff of the
+    PR and stops when it can't, rather than fall back to the checkout's own diff against the
+    default branch. GitHub refuses that diff for a PR over `DIFF_FILE_LIMIT` files; such a PR gets
+    `diff_range`, `<base sha>...<head sha>`, the same three-dot diff GitHub shows, read from the
+    repo's own commits."""
+    return pr_url if files <= DIFF_FILE_LIMIT else diff_range

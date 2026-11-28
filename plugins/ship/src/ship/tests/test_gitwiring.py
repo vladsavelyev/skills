@@ -28,11 +28,3 @@ def test_local_only_commits_empty_when_in_sync(monkeypatch):
 def test_local_only_commits_lists_unpushed_even_without_upstream(monkeypatch):
     monkeypatch.setattr(gitwiring, "run", _fake_git(local_exists=True, ahead="abc1234\ndef5678"))
     assert gitwiring.local_only_commits("main", "origin/main") == ["abc1234", "def5678"]
-
-
-def test_origin_head_names_the_branch_or_none(tmp_path):
-    repo = str(tmp_path)
-    gitwiring.run(["git", "init", "--quiet", repo])
-    assert gitwiring.origin_head(repo) is None  # `git remote add` leaves origin/HEAD unset
-    gitwiring.run(["git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"], cwd=repo)
-    assert gitwiring.origin_head(repo) == "trunk"
