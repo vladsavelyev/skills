@@ -855,6 +855,7 @@ def pr_repo(tmp_path, monkeypatch):
     _git(seed, "push", "--quiet", "origin", "main", "stack-parent")
     _push_pr_head(seed)
     run(["git", "clone", "--quiet", "--branch", "main", str(origin), str(clone)])
+    _git(clone, "branch", "--quiet", "--no-track", "add-oauth", "origin/add-oauth")
     monkeypatch.chdir(clone)
 
     state = new_state(branch="add-oauth", base="main", updated="2026-08-21T00:00:00Z")
@@ -895,7 +896,6 @@ def test_reviewer_pins_the_prs_head_and_base_for_both_reviewers(pr_repo, capsys)
 def test_a_commit_made_mid_round_is_left_for_the_next_round(pr_repo, capsys, monkeypatch):
     cli.main(["reviewer", "--branch", "add-oauth"])
     printed = re.search(r"^PR #9's head: (\S+), the round's to record$", capsys.readouterr().out, re.MULTILINE)
-    _git(pr_repo.clone, "fetch", "--quiet", "origin", "add-oauth:add-oauth")
     _git(pr_repo.clone, "checkout", "--quiet", "add-oauth")
     (pr_repo.clone / "mid_round.py").write_text("x = 1\n")
     _git(pr_repo.clone, "add", ".")
@@ -973,6 +973,7 @@ def test_the_range_starts_at_the_bases_tip_on_origin_not_a_stale_remote_ref(pr_r
     _git(seed, "push", "--quiet", "origin", "main")
     pr_repo.pr.head = _push_pr_head(seed)
     _git(clone, "fetch", "--quiet", "origin")
+    _git(clone, "branch", "--quiet", "--force", "add-oauth", "origin/add-oauth")
     assert _git(clone, "rev-parse", "origin/main") == pr_repo.shas["main"]
     cli.main(["reviewer", "--branch", "add-oauth"])
     diff_range = _printed_range(capsys.readouterr().out)
@@ -995,6 +996,31 @@ def test_reviewer_refuses_a_head_the_prs_ref_on_origin_lacks(pr_repo):
     pr_repo.pr.head = "f" * 40
     with pytest.raises(
         SystemExit, match=r"^origin's refs/pull/9/head doesn't hold PR #9's head fffffff: run this again.$"
+    ):
+        cli.main(["reviewer", "--branch", "add-oauth"])
+
+
+def test_reviewer_refuses_a_branch_with_commits_its_pr_lacks(pr_repo):
+    _git(pr_repo.clone, "checkout", "--quiet", "add-oauth")
+    tip = _commit(pr_repo.clone, "unpushed")
+    with pytest.raises(
+        SystemExit,
+        match=rf"^'add-oauth' is at {tip[:7]} here but at {pr_repo.shas['add-oauth'][:7]} in PR #9: push or pull it, "
+        r"so the round reviews the commit `feature gate` judges.$",
+    ):
+        cli.main(["reviewer", "--branch", "add-oauth"])
+
+
+def test_reviewer_refuses_a_pr_github_has_not_moved_to_the_pushed_head_yet(pr_repo):
+    _git(pr_repo.seed, "checkout", "--quiet", "add-oauth")
+    pushed = _commit(pr_repo.seed, "pushed")
+    _git(pr_repo.seed, "push", "--quiet", "origin", "add-oauth")
+    _git(pr_repo.clone, "fetch", "--quiet", "origin")
+    _git(pr_repo.clone, "branch", "--quiet", "--force", "add-oauth", "origin/add-oauth")
+    with pytest.raises(
+        SystemExit,
+        match=rf"^origin's 'add-oauth' is at {pushed[:7]}, but GitHub still gives PR #9's head as "
+        rf"{pr_repo.shas['add-oauth'][:7]}: it hasn't caught up with the push yet, so run this again.$",
     ):
         cli.main(["reviewer", "--branch", "add-oauth"])
 
@@ -1023,18 +1049,18 @@ def _detached_checkout(clone, checkout) -> None:
 
 def _pr_worktree(clone, checkout) -> None:
     """The PR's own worktree, which a delegate_task with isolation "shared" runs in."""
-    _git(clone, "fetch", "--quiet", "origin", "add-oauth:refs/remotes/origin/add-oauth")
-    _git(clone, "worktree", "add", "--quiet", "-b", "add-oauth", "--track", str(checkout), "origin/add-oauth")
+    _git(clone, "branch", "--quiet", "--set-upstream-to", "origin/add-oauth", "add-oauth")
+    _git(clone, "worktree", "add", "--quiet", str(checkout), "add-oauth")
 
 
 def _stacked_feature_worktree(clone, checkout) -> None:
     """A feature branch before its first push: no upstream, but git-town has its parent."""
-    _git(clone, "worktree", "add", "--quiet", "-b", "add-oauth", str(checkout), "main")
+    _git(clone, "worktree", "add", "--quiet", str(checkout), "add-oauth")
     _git(clone, "config", "git-town-branch.add-oauth.parent", "main")
 
 
 def _issue_linked_worktree(clone, checkout) -> None:
-    _git(clone, "worktree", "add", "--quiet", "-b", "add-oauth", str(checkout), "main")
+    _git(clone, "worktree", "add", "--quiet", str(checkout), "add-oauth")
     _git(clone, "config", "branch.add-oauth.feature-issue", "7")
 
 

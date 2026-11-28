@@ -303,6 +303,17 @@ def _snapshot(branch: str) -> Snapshot:
     fetch_pr_head(pr)
     if not has_object(head):
         raise Refusal(f"origin's refs/pull/{pr}/head doesn't hold PR #{pr}'s head {head[:7]}: run this again.")
+    if (tip := full_sha(f"refs/heads/{branch}")) != head:
+        pushed = remote_ref(branch)
+        if pushed is not None and full_sha(pushed) == tip:
+            raise Refusal(
+                f"origin's '{branch}' is at {tip[:7]}, but GitHub still gives PR #{pr}'s head as {head[:7]}: "
+                "it hasn't caught up with the push yet, so run this again."
+            )
+        raise Refusal(
+            f"'{branch}' is at {tip[:7]} here but at {head[:7]} in PR #{pr}: push or pull it, "
+            "so the round reviews the commit `feature gate` judges."
+        )
     base_sha = full_sha(base_ref)
     if merge_base(base_sha, head) is None:
         raise Refusal(f"PR #{pr}'s head has no commit in common with '{base}', its base, so its diff has no start.")

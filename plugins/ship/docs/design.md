@@ -729,7 +729,10 @@ merge base was whatever commit its cut-off shared (#291), and the round recorded
 reviewer` measures the snapshot once and the round carries it end to end. One `gh pr view` gives
 the head and the base branch, of one moment of the PR; it deepens a shallow clone before anything
 else, fetches the base's tip into its remote ref (an explicit refspec, which a single-branch clone's
-config wouldn't cover) and the head from `refs/pull/<n>/head`, and requires a merge base. Both
+config wouldn't cover) and the head from `refs/pull/<n>/head`, and requires a merge base. It
+requires as well the local branch at that head, since the gate judges the local branch's tip: a
+head GitHub hadn't yet moved past a push, or a commit not pushed, would spend the round on a head
+the gate already calls stale. Both
 reviewers review the range `<base sha>...<head sha>`: with the base branch's tip, it is the
 three-dot diff GitHub shows, stacked PRs included, and on #272 it lists the same 415 files as
 GitHub's files listing. GitHub's diff endpoint is never asked, so there is nothing about it to
