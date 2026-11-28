@@ -68,7 +68,7 @@ Claude Code has no Cursor Automations, Bugbot, Cursor cloud agents, or built-in 
 
 ## This subset
 
-This copy is the `pstack` plugin of the `vlad-skills` marketplace, not the whole of pstack. It ships `how`, `why`, `arena`, `blast-radius`, `bro`, `unslop` and the principle skills they cite. `unslop` is the one change to a skill: the agent may start it on its own (`Skill(pstack:unslop)`) when it writes prose for people. Everything above this section is pstack's own adapter, unchanged. This section maps what the subset leaves out.
+This copy is the `pstack` plugin of the `vlad-skills` marketplace, not the whole of pstack. It ships `how`, `why`, `arena`, `blast-radius`, `bro`, `no-comments` (with its `comment-sicko` agent), `architect`, `create-verification-skill`, `maintain-verification-skill`, `create-formal-verification-skill`, `maintain-formal-verification-skill`, `unslop` and the principle skills they cite. `no-comments`, `architect` and the four verification skills are already written in Claude Code terms (`Agent`, `.claude/skills/`, `/pstack:<name>`), so they need no mapping. `create-formal-verification-skill` drops upstream's pointer to `statechart`, which this subset leaves out, so a generated TLA+ skill tells its counterexamples in plain words itself. The agent may start `unslop` on its own (`Skill(pstack:unslop)`) when it writes prose for people. Everything above this section is pstack's own adapter, unchanged. This section maps what the subset leaves out.
 
 | A step names | In this subset |
 | --- | --- |
