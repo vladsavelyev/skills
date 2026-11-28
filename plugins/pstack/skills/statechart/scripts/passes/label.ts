@@ -21,8 +21,7 @@ import {
   type Walk,
 } from "../ir.ts";
 
-const isLabel = (l: unknown): l is string =>
-  typeof l === "string" && l !== "" && !/\bundefined\b|\bNaN\b|\[object Object\]/.test(l);
+const isLabel = (l: unknown): l is string => typeof l === "string" && l !== "";
 
 const shapeOf = (shape: unknown, vars: Vars): Shape => {
   function fail(): never {

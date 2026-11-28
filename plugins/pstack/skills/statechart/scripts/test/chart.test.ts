@@ -139,6 +139,52 @@ test("TLA+ values reach the view as the skill says: sequences from 1, sets as ar
   });
 });
 
+test("a label can say undefined, NaN or [object Object]", () => {
+  const graph = graphOf(
+    [
+      ["s0", { x: 0 }, true],
+      ["s1", { x: 1 }],
+    ],
+    [["s0", "s1", "Next"]],
+  );
+  const view = checkView(
+    {
+      state: (v: { x: number }) => (v.x === 0 ? "the response is undefined" : "the total is NaN"),
+      step: () => "an [object Object] arrives",
+    },
+    inspect,
+  );
+  assert.deepEqual(drawn(draw(graph, view).chart).arrows, [
+    "the response is undefined --> the total is NaN: an [object Object] arrives",
+  ]);
+});
+
+test("a view that reads a key the state or a value lacks, or turns a value into text, names it", () => {
+  const graph = graphOf([["s0", { x: 0, r: parseValue("[ok |-> TRUE]") }, true]], []);
+  const drawWith = (state: (v: { [k: string]: { [k: string]: unknown } }) => unknown) =>
+    draw(graph, checkView({ state }, inspect)).chart;
+  assert.throws(
+    () => drawWith((v) => `${v.nope}`),
+    /^Error: The view read the variable "nope", which the model does not have\. Its variables are "x" and "r"\.$/,
+  );
+  assert.throws(
+    () => drawWith((v) => `${v.r.msg}`),
+    /^Error: The view read the key "msg" of a function or record whose keys are "ok"\. When a key can be missing, ask with the in operator first\.$/,
+  );
+  assert.throws(
+    () => drawWith((v) => `${v.r}`),
+    /^Error: The view turned a function or record into text\. Read its keys, "ok", instead\.$/,
+  );
+  assert.throws(
+    () => drawWith((v) => `${v}`),
+    /^Error: The view turned the state into text\. Read its variables, "x" and "r", instead\.$/,
+  );
+  assert.deepEqual(
+    drawn(drawWith((v) => ("msg" in v.r ? "a message" : JSON.stringify(v.r)))).states,
+    ['{"ok":true}'],
+  );
+});
+
 test("a value outside the grammar TLC prints is an error, never a guess", () => {
   for (const text of [
     "<<1, 2",

@@ -2,6 +2,36 @@ import { type CheckedView, checked, list, type Value, type Vars } from "../ir.ts
 
 type Json = boolean | number | string | Json[] | { [key: string]: Json };
 
+const quoted = (j: object) => list(Object.keys(j).map((k) => JSON.stringify(k))) || "none";
+
+type Words = { missing: (key: string, keys: string) => string; text: (keys: string) => string };
+
+const strict = (j: { [key: string]: Json }, words: Words) =>
+  new Proxy(j, {
+    get(target, key, receiver) {
+      if (key === Symbol.toPrimitive)
+        return () => {
+          throw new Error(words.text(quoted(target)));
+        };
+      if (typeof key === "string" && key !== "toJSON" && !(key in target))
+        throw new Error(words.missing(JSON.stringify(key), quoted(target)));
+      return Reflect.get(target, key, receiver);
+    },
+  });
+
+const STATE: Words = {
+  missing: (key, keys) =>
+    `The view read the variable ${key}, which the model does not have. Its variables are ${keys}.`,
+  text: (keys) => `The view turned the state into text. Read its variables, ${keys}, instead.`,
+};
+
+const FUNCTION: Words = {
+  missing: (key, keys) =>
+    `The view read the key ${key} of a function or record whose keys are ${keys}. When a key can be missing, ask with the in operator first.`,
+  text: (keys) =>
+    `The view turned a function or record into text. Read its keys, ${keys}, instead.`,
+};
+
 const projected = new WeakMap<object, Json>();
 
 export const json = (v: Value): Json => {
@@ -23,7 +53,7 @@ export const json = (v: Value): Json => {
         const k = json(v.keys[i]);
         fields.push([typeof k === "object" ? JSON.stringify(k) : String(k), json(v.values[i])]);
       }
-      j = Object.fromEntries(fields);
+      j = strict(Object.fromEntries(fields), FUNCTION);
     }
     projected.set(v, j);
   }
@@ -37,7 +67,7 @@ const jsonVars = (vars: Vars) => {
   if (j === undefined) {
     const fields: [string, Json][] = [];
     for (const [name, v] of Object.entries(vars)) fields.push([name, json(v)]);
-    j = Object.fromEntries(fields);
+    j = strict(Object.fromEntries(fields), STATE);
     projectedVars.set(vars, j);
   }
   return j;

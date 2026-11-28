@@ -776,7 +776,11 @@ test("a view that hides a step of a bug path stops the command with exit 2", () 
 
 for (const [what, body, words] of [
   ["state() returns a number", "export const state = (v) => 7;", /state\(\) returned 7/],
-  ["state() reads a missing variable", "export const state = (v) => `${v.nope}`;", /undefined/],
+  [
+    "state() reads a missing variable",
+    "export const state = (v) => `${v.nope}`;",
+    /^The view read the variable "nope", which the model does not have\. Its variables are "main"\.$/m,
+  ],
   ["step() returns an empty label", 'export const step = () => "";', /step\(\) returned ""/],
   [
     "group() names no color",
