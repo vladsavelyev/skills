@@ -295,7 +295,6 @@ def _pin_round(branch: str) -> PinnedRound:
         )
     view = github.pr_view(str(pr), repo=None)
     head, base = view["headRefOid"], view["baseRefName"]
-    # Both would leave the head where it is for good, so a NotYet below would never clear.
     if view["state"] != "OPEN":
         raise Refusal(f"PR #{pr} is {view['state'].lower()}, so GitHub no longer moves its head: no round reviews it.")
     if view["isCrossRepository"]:
