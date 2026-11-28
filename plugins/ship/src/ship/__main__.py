@@ -1302,7 +1302,10 @@ def build_parser() -> argparse.ArgumentParser:
     c.set_defaults(func=cmd_describe)
 
     c = sub.add_parser(
-        "reviewer", help="T3 provider and model family of each reviewer: the default, and Claude's /code-review"
+        "reviewer",
+        help="The reviewers of a round of the branch's PR (which it needs): the T3 provider and model family "
+        "of the default and of Claude's /code-review, the isolation and steps /code-review runs, the PR's "
+        "head to record, and its diff as a fetched `<base sha>...<head sha>`",
     )
     c.add_argument("--branch", help="The branch whose PR is reviewed (default: current)")
     c.set_defaults(func=cmd_reviewer)
