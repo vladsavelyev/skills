@@ -352,7 +352,7 @@ def cmd_review_checkout(args: argparse.Namespace) -> None:
         tip = at
     if not (held := _holds(checkout, at)).clear:
         raise Refusal(f"{checkout} holds what its commit doesn't, which the review would read too:\n{held}")
-    head = full_sha(f"{args.head}^{{commit}}")
+    head = full_sha(args.head)
     review_checkout.mark(checkout, review_checkout.Mark(round=args.round, head=head, branch=branch, tip=tip))
     run(["git", "checkout", "--quiet", "--detach", head])
     print(f"{checkout} is at {head}, detached, holding nothing its commit doesn't, and marked as round {args.round}'s.")

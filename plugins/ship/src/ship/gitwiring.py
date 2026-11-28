@@ -80,13 +80,6 @@ def upstream(branch: str, cwd: str | None = None) -> str | None:
     return out or None
 
 
-def changes(cwd: str | None = None) -> str:
-    """A checkout's changes to tracked files as `git status --porcelain` lists them (its first column,
-    the staged state, is blank for an unstaged edit), or nothing when there are none."""
-    out = run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=cwd, strip=False)
-    return out.rstrip("\n")
-
-
 @dataclass(frozen=True)
 class CommitRange:
     """The three-dot range `<base>...<head>`: what `head` changed since its merge base with

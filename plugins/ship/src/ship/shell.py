@@ -24,11 +24,9 @@ def run(
     input_text: str | None = None,
     timeout: float | None = None,
     ok: tuple[int, ...] = (0,),
-    strip: bool = True,
 ) -> str:
-    """Run a command, return stdout stripped (raw with `strip=False`, for output whose leading
-    whitespace means something). Raises CommandFailed on an exit code outside `ok` (`git
-    merge-tree`, say, exits 1 on a conflict and still prints the tree it wrote).
+    """Run a command, return stdout stripped. Raises CommandFailed on an exit code outside `ok`
+    (`git merge-tree`, say, exits 1 on a conflict and still prints the tree it wrote).
 
     We deliberately do NOT swallow errors: a missing branch, an unauthenticated gh, or a
     failed GraphQL call must crash loudly, not produce a misleading empty result. A `timeout`
@@ -45,7 +43,7 @@ def run(
     )
     if result.returncode not in ok:
         raise CommandFailed(result.returncode, cmd, result.stdout, result.stderr)
-    return result.stdout.strip() if strip else result.stdout
+    return result.stdout.strip()
 
 
 def try_run(cmd: list[str], *, cwd: str | None = None) -> str | None:
