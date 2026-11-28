@@ -26,7 +26,7 @@ Only edit the verification skill's own directory (its SKILL.md, features/, and a
 
 1. **Index hygiene.** Read the feature map README and glob its sibling files. Fix missing, extra, duplicate, or dead entries. Lightweight; no generated inventory.
 
-2. **Source wave.** One `Agent` with `subagent_type: "Explore"` per feature file, all started in one message so they run concurrently. Each explains "how does this user-facing feature work?" from source, flags likely doc drift with citations, and returns one concise live-verification recipe. Children never drive the app and never edit files: Explore keeps `Bash`, so each brief says so, and you check `git status` once they finish. Return shape: feature summary / source entry points / likely drift or none / one recipe.
+2. **Source wave.** One `Agent` with `subagent_type: "general-purpose"` per feature file, all started in one message so they run concurrently. Not `Explore`: it reads excerpts to locate code, and judging drift needs a full read of each handler the feature runs through. Each explains "how does this user-facing feature work?" from source, flags likely doc drift with citations, and returns one concise live-verification recipe. Children never drive the app and never edit files: they keep every tool, so each brief forbids both, and you check `git status` once they finish. Return shape: feature summary / source entry points / likely drift or none / one recipe.
 
 3. **Reconcile.** Every feature file has a returned summary. Merge overlapping recipes into as few app states as practical. Spot-check cited drift; don't re-prove clean claims. Sweep recent churn for user-facing surfaces missing from the map — require a concrete source path before calling one missing.
 
