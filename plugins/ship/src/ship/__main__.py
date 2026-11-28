@@ -16,7 +16,7 @@ from enum import Enum, auto
 from pathlib import Path
 
 from . import assess, feature, gate, github, hold, problems, review_checkout, reviewer, tidy
-from .errors import Refusal
+from .errors import NOT_YET, NotYet, Refusal
 from .shell import run, try_run
 from .gitwiring import (
     CommitRange,
@@ -299,11 +299,11 @@ def _pin_round(branch: str) -> PinnedRound:
         raise Refusal(f"origin has no branch '{base}', PR #{pr}'s base.")
     fetch_pr_head(pr)
     if not has_object(head):
-        raise Refusal(f"origin's refs/pull/{pr}/head doesn't hold PR #{pr}'s head {head[:7]}: run this again.")
+        raise NotYet(f"origin's refs/pull/{pr}/head doesn't hold PR #{pr}'s head {head[:7]}: run this again.")
     if (tip := full_sha(f"refs/heads/{branch}")) != head:
         pushed = remote_ref(branch)
         if pushed is not None and full_sha(pushed) == tip:
-            raise Refusal(
+            raise NotYet(
                 f"origin's '{branch}' is at {tip[:7]}, but GitHub still gives PR #{pr}'s head as {head[:7]}: "
                 "it hasn't caught up with the push yet, so run this again."
             )
@@ -1387,7 +1387,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Pin a round of the branch's PR (which it needs): fetch its head and base as one `gh pr view` "
         "saw them, and print the T3 provider and model family of the default reviewer and of Claude's "
         "/code-review, the checkout step both run first, the head to record, the base, and the range "
-        "`<base sha>...<head sha>` both review",
+        "`<base sha>...<head sha>` both review. Exits 75 when GitHub hasn't caught up with a push yet: run it again",
     )
     c.add_argument("--branch", help="The branch whose PR is reviewed (default: current)")
     c.set_defaults(func=cmd_reviewer)
@@ -1606,6 +1606,9 @@ def main(argv: list[str] | None = None) -> None:
     try:
         github.use_owner_account()
         args.func(args)
+    except NotYet as refusal:
+        print(refusal, file=sys.stderr)
+        sys.exit(NOT_YET)
     except Refusal as refusal:
         sys.exit(str(refusal))
 

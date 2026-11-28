@@ -107,7 +107,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    `t3_thread_wait` on its child thread, and again each time that returns unfinished, until both
    runs finish, even where a result says to end your turn. You run as a subagent, so ending your
    turn ends the round without a review. Never cancel a running reviewer to review yourself
-   instead. The round fails, and you stop, when `feature reviewer` refuses the PR, no model of a
+   instead. When `feature reviewer` exits 75, GitHub hasn't caught up with a push yet: run it
+   again, a few seconds later, until it pins the round or refuses otherwise. The round fails, and
+   you stop, when `feature reviewer` refuses the PR with any other exit code, no model of a
    family is listed, `feature effort` refuses it, either task comes back failed (an auth or
    gateway error, a crash, `feature review-checkout` refusing its checkout, or the `/code-review`
    reviewer's "review failed"), or either waits on a question or an approval: nobody here answers

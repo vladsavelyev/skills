@@ -733,8 +733,10 @@ else, fetches the base's tip into its remote ref (an explicit refspec, which a s
 config wouldn't cover) and the head from `refs/pull/<n>/head`, and requires a merge base. It
 requires as well the local branch at that head, since the gate judges the local branch's tip: a
 head GitHub hadn't yet moved past a push, or a commit not pushed, would spend the round on a head
-the gate already calls stale. Both
-reviewers review the range `<base sha>...<head sha>`: with the base branch's tip, it is the
+the gate already calls stale. GitHub lagging a push clears by itself within seconds, and ship's
+fix round pushes just before the next review, so those refusals (the PR's head not yet in
+`refs/pull/<n>/head`, or GitHub still giving the old head) exit 75, which the review skill reruns,
+and only the others fail the round. Both reviewers review the range `<base sha>...<head sha>`: with the base branch's tip, it is the
 three-dot diff GitHub shows, stacked PRs included, and on #272 it lists the same 415 files as
 GitHub's files listing. GitHub's diff endpoint is never asked, so there is nothing about it to
 predict. The round records the printed head, never `git rev-parse HEAD`: a commit after it shows

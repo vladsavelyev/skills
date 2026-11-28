@@ -14,7 +14,7 @@ import pytest
 
 from ship import __main__ as cli
 from ship import feature, github, hold, problems, review_checkout
-from ship.errors import Refusal
+from ship.errors import NOT_YET, Refusal
 from ship.shell import CommandFailed, run
 from ship.state import SCHEMA, StaleSchema, new_state, parse_block, record_review, render_block
 
@@ -999,12 +999,17 @@ def test_reviewer_refuses_a_base_origin_lacks(pr_repo):
         cli.main(["reviewer", "--branch", "add-oauth"])
 
 
-def test_reviewer_refuses_a_head_the_prs_ref_on_origin_lacks(pr_repo):
-    pr_repo.pr.head = "f" * 40
-    with pytest.raises(
-        SystemExit, match=r"^origin's refs/pull/9/head doesn't hold PR #9's head fffffff: run this again.$"
-    ):
+def _not_yet(capsys, message: str) -> None:
+    """`feature reviewer` refuses with NOT_YET, the exit code that tells its caller to run it again."""
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as refused:
         cli.main(["reviewer", "--branch", "add-oauth"])
+    assert (refused.value.code, capsys.readouterr()) == (NOT_YET, ("", f"{message}\n"))
+
+
+def test_reviewer_refuses_a_head_the_prs_ref_on_origin_lacks_yet(pr_repo, capsys):
+    pr_repo.pr.head = "f" * 40
+    _not_yet(capsys, "origin's refs/pull/9/head doesn't hold PR #9's head fffffff: run this again.")
 
 
 def test_reviewer_refuses_a_branch_with_commits_its_pr_lacks(pr_repo):
@@ -1018,18 +1023,17 @@ def test_reviewer_refuses_a_branch_with_commits_its_pr_lacks(pr_repo):
         cli.main(["reviewer", "--branch", "add-oauth"])
 
 
-def test_reviewer_refuses_a_pr_github_has_not_moved_to_the_pushed_head_yet(pr_repo):
+def test_reviewer_refuses_a_pr_github_has_not_moved_to_the_pushed_head_yet(pr_repo, capsys):
     _git(pr_repo.seed, "checkout", "--quiet", "add-oauth")
     pushed = _commit(pr_repo.seed, "pushed")
     _git(pr_repo.seed, "push", "--quiet", "origin", "add-oauth")
     _git(pr_repo.clone, "fetch", "--quiet", "origin")
     _git(pr_repo.clone, "branch", "--quiet", "--force", "add-oauth", "origin/add-oauth")
-    with pytest.raises(
-        SystemExit,
-        match=rf"^origin's 'add-oauth' is at {pushed[:7]}, but GitHub still gives PR #9's head as "
-        rf"{pr_repo.shas['add-oauth'][:7]}: it hasn't caught up with the push yet, so run this again.$",
-    ):
-        cli.main(["reviewer", "--branch", "add-oauth"])
+    _not_yet(
+        capsys,
+        f"origin's 'add-oauth' is at {pushed[:7]}, but GitHub still gives PR #9's head as "
+        f"{pr_repo.shas['add-oauth'][:7]}: it hasn't caught up with the push yet, so run this again.",
+    )
 
 
 def test_reviewer_refuses_a_base_with_no_commit_in_common(pr_repo):
