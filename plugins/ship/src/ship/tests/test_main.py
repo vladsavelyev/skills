@@ -862,7 +862,7 @@ def pr_repo(tmp_path, monkeypatch):
 
     state = new_state(branch="add-oauth", base="main", updated="2026-08-21T00:00:00Z")
     state["pr"] = 9
-    pr = SimpleNamespace(head=shas["add-oauth"], base="main", stats=(3, 3))
+    pr = SimpleNamespace(head=shas["add-oauth"], base="main", diff_served=True)
     loaded: list[str] = []
 
     def load_state(branch, raw=False):
@@ -874,7 +874,7 @@ def pr_repo(tmp_path, monkeypatch):
     monkeypatch.setattr(github, "use_owner_account", lambda: None)
     monkeypatch.setattr(github, "pr_head_sha", lambda number: pr.head)
     monkeypatch.setattr(github, "pr_base_branch", lambda number: pr.base)
-    monkeypatch.setattr(github, "pr_diff_stats", lambda number: pr.stats)
+    monkeypatch.setattr(github, "pr_diff_served", lambda number: pr.diff_served)
     monkeypatch.setattr(github, "pr_url", lambda number: URL)
     return SimpleNamespace(seed=seed, clone=clone, shas=shas, pr=pr, state=state, loaded=loaded)
 
@@ -900,11 +900,8 @@ def test_reviewer_takes_the_current_branchs_pr(pr_repo, capsys):
 
 
 @pytest.mark.parametrize("base", ["main", "stack-parent"])
-@pytest.mark.parametrize("stats", [(301, 3), (3, 20_001)], ids=["files", "lines"])
-def test_a_pr_whose_diff_github_wont_serve_is_reviewed_as_its_commits_in_a_checkout_of_its_own(
-    pr_repo, capsys, base, stats
-):
-    pr_repo.pr.base, pr_repo.pr.stats = base, stats
+def test_a_pr_whose_diff_github_wont_serve_is_reviewed_as_its_commits_in_a_checkout_of_its_own(pr_repo, capsys, base):
+    pr_repo.pr.base, pr_repo.pr.diff_served = base, False
     cli.main(["reviewer", "--branch", "add-oauth"])
     out = capsys.readouterr().out
     head, diff_range = pr_repo.shas["add-oauth"], f"{pr_repo.shas[base]}...{pr_repo.shas['add-oauth']}"

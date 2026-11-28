@@ -107,9 +107,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 
    The reviewer's brief:
    ```
-   Review PR #<n> in <owner/repo>: `gh pr view <n>` and `gh pr diff <n>` (GitHub won't serve
-   the diff of a PR over 300 files or 20,000 lines; then use `<the git diff feature reviewer
-   printed>` in the checkout instead). The PR's branch is checked out at <worktree abs path>;
+   Review PR #<n> in <owner/repo>: `gh pr view <n>` and `gh pr diff <n>` (when GitHub refuses
+   the diff as too large, use `<the git diff feature reviewer printed>` in the checkout instead). The PR's branch is checked out at <worktree abs path>;
    read code only there, never another checkout. Read-only:
    no edits, commits, pushes or GitHub comments.
 

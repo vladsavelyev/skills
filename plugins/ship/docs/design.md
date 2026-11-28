@@ -711,8 +711,12 @@ the grade. `/code-review` runs its own finders and is maintained with Claude Cod
 hand-roll a second review prompt (motivation.md #2). It gets the PR by URL, because by number a diff it can't read (one GitHub won't serve)
 falls back to the checkout's own diff against the default branch, the wrong scope for a stacked
 PR; by URL it stops, and the round fails rather than review the wrong diff. GitHub refuses that
-diff (HTTP 406) for every PR over 300 files or 20,000 lines (cli/cli#10712), which left such a PR
-with no review round at all (#272, which vendored a 415-file skill). Such a PR gets the range of
+diff (HTTP 406, "the diff exceeded the maximum number of files (300)", or of "lines (20000)"),
+which left such a PR with no review round at all (#272, which vendored a 415-file skill). Its line
+count is of the diff it would render, which no count of the PR's own predicts:
+zdelrosario/py_grama#233 is refused at 16,690 changed lines while maho3/ltu-ili#210 is served at
+17,258. So `feature reviewer` asks the diff endpoint itself (`gh pr diff`), takes that 406 as the
+answer, and crashes on any other failure. Such a PR gets the range of
 its commits instead, `<base sha>...<head sha>`: the base branch's tip, fetched from origin into
 its remote ref, and the PR's head, fetched from `refs/pull/<n>/head`. That is the three-dot diff
 GitHub shows, stacked or not, and on #272 it lists the same 415 files as GitHub's files listing.
