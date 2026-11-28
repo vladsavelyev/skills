@@ -519,10 +519,13 @@ def test_resolve_without_a_commit_records_no_fix(monkeypatch):
     assert did == ["Resolved."]
 
 
-_RECORD = (
-    "review record --sha abc --found 8 --summary s --risk low --door two-way "
-    "--blast-radius b --complexity low --why w --branch add-oauth"
-).split()
+_RECORD = [
+    *(
+        "review record --sha abc --found 8 --summary s --risk low --door two-way "
+        "--blast-radius b --complexity low --why w --branch add-oauth"
+    ).split(),
+    *("--reviewer-model", "Gemini 4 Neon", "--code-review-model", "Claude Opus 5.5"),
+]
 
 
 def _stub_review_record(monkeypatch, state: dict | None = None, subs: list[dict] | None = None) -> tuple[dict, list]:
@@ -574,6 +577,23 @@ def test_recording_a_review_holds_nobody(monkeypatch, tmp_path):
     stored, _ = _stub_review_record(monkeypatch)
     cli.main(_RECORD)
     assert parse_block(stored["body"])["review_runs"] == 1 and hold.held("s1") == []
+
+
+def test_review_record_stores_the_model_of_each_reviewer(monkeypatch):
+    stored, _ = _stub_review_record(monkeypatch)
+    cli.main(_RECORD)
+    recorded = parse_block(stored["body"])["review_history"][-1]
+    assert recorded["models"] == {"reviewer": "Gemini 4 Neon", "code_review": "Claude Opus 5.5"}
+
+
+@pytest.mark.parametrize("flag", ["--reviewer-model", "--code-review-model"])
+def test_review_record_requires_the_model_of_each_reviewer(monkeypatch, capsys, flag):
+    _, did = _stub_review_record(monkeypatch)
+    at = _RECORD.index(flag)
+    with pytest.raises(SystemExit):
+        cli.main([*_RECORD[:at], *_RECORD[at + 2 :]])
+    assert f"the following arguments are required: {flag}" in capsys.readouterr().err
+    assert did == []
 
 
 def _add_args(repeats: int | None = None):

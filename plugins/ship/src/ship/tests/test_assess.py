@@ -118,6 +118,23 @@ def test_render_shows_rounds_recorded_before_found_existed():
     ]
 
 
+def test_a_rounds_line_names_the_model_of_each_reviewer():
+    grade = {"risk": "low", "complexity": "low", "why": "docs"}
+    models = {"reviewer": "Gemini 4 Neon", "code_review": "Claude Opus 5.5"}
+    history = [{"run": 8, "found": {"low": [329, 330, 331]}, "regressions": 0, "models": models}]
+    out = assess.render(issue=39, review=_review(grade, history))
+    assert out.splitlines()[-1] == (
+        "> **Review round 8** (Gemini 4 Neon, Claude Opus 5.5 /code-review). Findings: 3 low (#329, #330, #331)."
+    )
+
+
+def test_a_round_recorded_before_its_models_were_stored_renders_as_it_did():
+    grade = {"risk": "low", "complexity": "low", "why": "docs"}
+    history = [{"run": 7, "found": {"low": [324, 325]}, "regressions": 0}]
+    out = assess.render(issue=39, review=_review(grade, history))
+    assert out.splitlines()[-1] == "> **Review round 7**. Findings: 2 low (#324, #325)."
+
+
 _GRADE = {"risk": "high", "door": "two-way", "blast_radius": "this repo", "complexity": "med", "why": "a parser"}
 # navari-stack #23: round 1's finds are fixed, round 2 filed #36 (med) and #38 (low).
 _ROUNDS = [
