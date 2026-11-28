@@ -74,7 +74,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    reviewer and step 5 read this description to know the PR's intent, so it comes first.
 3. **Have both reviewers find, blind, side by side.** Every round runs two, and `feature
    reviewer --branch <branch>` prints a T3 provider instance and a model family for each, how the
-   `/code-review` reviewer runs on this PR, and the PR's diff as a `git diff` of its commits:
+   `/code-review` reviewer runs on this PR, the PR's head, which the round reviews and step 7
+   records, and the PR's diff as a `git diff` of its commits up to that head:
    - **the reviewer**, with the brief below: the one your arguments name ("review with Gemini"),
      else the default. A name replaces only this reviewer: the `/code-review` reviewer runs
      every round, so naming Claude makes both reviewers Claude;
@@ -107,10 +108,10 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 
    The reviewer's brief:
    ```
-   Review PR #<n> in <owner/repo>: `gh pr view <n>` and `gh pr diff <n>` (when GitHub refuses
-   the diff as too large, use `<the git diff feature reviewer printed>` in the checkout instead). The PR's branch is checked out at <worktree abs path>;
-   read code only there, never another checkout. Read-only:
-   no edits, commits, pushes or GitHub comments.
+   Review PR #<n> in <owner/repo> at its head <the head feature reviewer printed>: `gh pr view
+   <n>` for its description, and its diff as `<the git diff feature reviewer printed>`, run in
+   <worktree abs path>, where the PR's branch is checked out; read code only there, never another
+   checkout. Read-only: no edits, commits, pushes or GitHub comments.
 
    Find real defects this PR introduces: wrong results, crashes, data loss, security holes,
    broken edge cases on realistic paths, races, missing error handling, and breakage outside
@@ -260,7 +261,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    intent; for a design finding, the rule or smell and the code; for a comment, the comment, which kind
    it is and why no keep clause covers it), `file:line` and the suggested
    root-cause fix.
-7. **Record**: `feature review record --sha $(git rev-parse HEAD) --found <#> … …`, with
+7. **Record**: `feature review record --sha <the head feature reviewer printed> --found <#> … …`,
+   never the worktree's `git rev-parse HEAD`: a commit that lands there mid-round was reviewed by
+   neither reviewer, and recording the printed head leaves it to the next round. Pass
    `--found` listing every problem steps 5–6 filed or blocked this round (bare `--found` if none);
    the CLI counts them by severity and lists them on the round's line in the PR body, which shows
    once they're all closed. Write

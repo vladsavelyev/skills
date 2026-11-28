@@ -623,12 +623,13 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
       PR's base isn't the tracked parent
    2. `feature describe` ─▶ title + description from the motivation and commit messages
    3. two reviewers, started together; `feature reviewer --branch` ─▶ provider + model family of each,
-      how /code-review runs on this PR, and the PR's diff as `git diff <base sha>...<head sha>`,
-      with the PR's head and base fetched
+      how /code-review runs on this PR, the PR's head, and its diff as `git diff <base sha>...<head sha>`,
+      with the PR's head and base fetched, both read from GitHub in one `gh pr view`
       (the reviewer: the one the user named, else the default; the `/code-review` reviewer: Claude)
       orchestrator_capabilities ─▶ each one's newest model and that model's options
       `feature effort --model-options <json>` ─▶ the option that sets its effort to high
-      delegate_task(<reviewer>, <options>, "<the brief> for PR #<n>, read only under <worktree>")
+      delegate_task(<reviewer>, <options>, "<the brief> for PR #<n> at <head sha>, its diff
+                    `git diff <base sha>...<head sha>`, read only under <worktree>")
       ─▶ raw defects, spec gaps, design smells, flaws comments cover + the reviewer's grade of risk and complexity
          (the reviewer gets the recorded request as intent, never tracked state)
       delegate_task(<the /code-review reviewer>, <options>, isolation shared,
@@ -649,7 +650,7 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
               ├─ matches a WONTFIX one      ─▶ skip, unless the repro answers its reason
               └─ distinct                   ─▶ `feature problem add --sev high|med|low`
                                                     (spec, design and comment findings: always low)
-   5. `feature review record --found <problems filed & regressed>
+   5. `feature review record --sha <the head feature reviewer printed> --found <problems filed & regressed>
                              --regressions <high/med reopened #s> --risk --door --blast-radius --complexity --why`   (refuses if no PR linked;
                              it writes state last, so a failed call records nothing and a retry records once)
    6. report ─▶ the ship run: the verdict and every open problem, which it fixes before the next round
@@ -738,7 +739,15 @@ untracked files out). Someone works in a checkout whose branch is pushed (tracks
 or has commits no remote has: the PR's own worktree, which a task left on isolation "shared" would
 get, and whose next fix would land on a detached head. T3's fresh worktree is on a branch of its
 own at the base's tip, which tracks nothing. A PR reviewed by URL reads GitHub's diff, so it
-keeps the shared checkout. `/code-review` runs with `--max-findings all`: without
+keeps the shared checkout.
+
+The round is recorded at the head `feature reviewer` printed, never at the worktree's `HEAD`: a
+commit that lands in the worktree while the reviewers run (another session, a hook) was reviewed by
+neither, and recorded as the round's head it would open the gate on it. Recorded at the printed
+head, the gate sees the branch past it and asks for another round. The head, the base and the URL
+come from one `gh pr view`, so they are of one moment of the PR. `/code-review` by URL reads
+GitHub's head when it runs, which a push after `feature reviewer` moves; it then reviews the newer
+commits early, and the round, recorded at the printed head, still leaves them to the next one. `/code-review` runs with `--max-findings all`: without
 it, `/code-review` reports only up to its level's limit, or up to the limit the user last typed in
 their own sessions, so a round would drop findings past it. A Claude child returns the findings as text: run
 on PR #264, it ran read-only and listed its three findings, each with file, failure scenario and fix.

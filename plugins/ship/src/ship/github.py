@@ -291,9 +291,10 @@ def pr_state(number: int) -> str:
 def pr_view(target: str | None, *, repo: str | None) -> dict:
     """The PR `gh pr merge` would merge: `target` is its number, URL or branch, None for the current
     branch's PR, in `repo` (`OWNER/NAME`) or the current one. Returns `number`, `url`, `body`,
-    `headRefName`, `headRefOid`, `state`, and `repo` as `OWNER/NAME`."""
+    `headRefName`, `headRefOid`, `baseRefName`, `state`, and `repo` as `OWNER/NAME`, all of one
+    moment of the PR."""
     args = ["gh", "pr", "view", *([target] if target else []), *(["--repo", repo] if repo else [])]
-    pr = json.loads(run([*args, "--json", "number,url,body,headRefName,headRefOid,state"]))
+    pr = json.loads(run([*args, "--json", "number,url,body,headRefName,headRefOid,baseRefName,state"]))
     owner, name = re.fullmatch(r"https://[^/]+/([^/]+)/([^/]+)/pull/\d+", pr["url"]).groups()
     return {**pr, "repo": f"{owner}/{name}"}
 

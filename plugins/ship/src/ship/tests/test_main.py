@@ -13,7 +13,7 @@ import pytest
 from ship import __main__ as cli
 from ship import feature, github, hold, problems
 from ship.shell import CommandFailed, run
-from ship.state import SCHEMA, StaleSchema, new_state, parse_block, render_block
+from ship.state import SCHEMA, StaleSchema, new_state, parse_block, record_review, render_block
 
 
 @pytest.fixture(autouse=True)
@@ -872,10 +872,10 @@ def pr_repo(tmp_path, monkeypatch):
     monkeypatch.setattr(feature, "load_state", load_state)
     monkeypatch.setattr(cli, "current_branch", lambda: "add-oauth")
     monkeypatch.setattr(github, "use_owner_account", lambda: None)
-    monkeypatch.setattr(github, "pr_head_sha", lambda number: pr.head)
-    monkeypatch.setattr(github, "pr_base_branch", lambda number: pr.base)
+    monkeypatch.setattr(
+        github, "pr_view", lambda target, repo: {"headRefOid": pr.head, "baseRefName": pr.base, "url": URL}
+    )
     monkeypatch.setattr(github, "pr_diff_served", lambda number: pr.diff_served)
-    monkeypatch.setattr(github, "pr_url", lambda number: URL)
     return SimpleNamespace(seed=seed, clone=clone, shas=shas, pr=pr, state=state, loaded=loaded)
 
 
@@ -889,8 +889,23 @@ def test_reviewer_prints_both_reviewers_and_reviews_a_pr_github_serves_by_url(pr
         "Default reviewer: provider codex, model family sol\n"
         "/code-review reviewer: provider claudeAgent, model family opus, "
         f'isolation "shared", runs `/code-review high {URL} --max-findings all`\n'
+        f"PR #9's head: {pr_repo.shas['add-oauth']}, the round's to record\n"
         f"PR #9's diff: `git diff {pr_repo.shas['main']}...{pr_repo.shas['add-oauth']}`\n"
     )
+
+
+def test_a_commit_made_mid_round_is_left_for_the_next_round(pr_repo, capsys, monkeypatch):
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    printed = re.search(r"^PR #9's head: (\S+), the round's to record$", capsys.readouterr().out, re.MULTILINE)
+    _git(pr_repo.clone, "fetch", "--quiet", "origin", "add-oauth:add-oauth")
+    _git(pr_repo.clone, "checkout", "--quiet", "add-oauth")
+    (pr_repo.clone / "mid_round.py").write_text("x = 1\n")
+    _git(pr_repo.clone, "add", ".")
+    _git(pr_repo.clone, "commit", "--quiet", "-m", "mid-round")
+    monkeypatch.setattr(github, "pr_base_branch", lambda number: "main")
+    pr_repo.state["review_budget"] = 3
+    record_review(pr_repo.state, sha=printed.group(1), new_blocking=0, new_low=0, regressions=0, summary="s")
+    assert feature.decide("add-oauth", pr_repo.state, [], merged=False).verdict == "REVIEW_AGAIN"
 
 
 def test_reviewer_takes_the_current_branchs_pr(pr_repo, capsys):
