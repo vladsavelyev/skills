@@ -14,11 +14,13 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum, auto
 from pathlib import Path
+from time import monotonic, sleep
 
 from . import assess, feature, gate, github, hold, problems, reviewer, tidy
 from .errors import Refusal
 from .shell import run, try_run
 from .gitwiring import (
+    CommitRange,
     commits_since,
     create_branch_and_worktree,
     current_branch,
@@ -27,12 +29,16 @@ from .gitwiring import (
     git_town_sync,
     local_only_commits,
     main_checkout_root,
+    merge_base,
     parent_branch,
     remote_ref,
+    remote_tip,
     run_head_sha,
     set_feature_issue,
     set_parent_branch,
     start_commit_and_push,
+    status,
+    fetch_with_history,
     worktree_for_branch,
 )
 from .state import (
@@ -252,17 +258,106 @@ def cmd_describe(args: argparse.Namespace) -> None:
     print(f"Updated the description of PR #{pr}")
 
 
-def cmd_reviewer(_args: argparse.Namespace) -> None:
-    print(f"Default reviewer: provider {reviewer.DEFAULT.provider}, model family {reviewer.DEFAULT.family}")
-    code = reviewer.CODE_REVIEW
+def cmd_reviewer(args: argparse.Namespace) -> None:
+    pinned = _pin_round(args.branch or current_branch())
+    default, code = reviewer.DEFAULT, reviewer.CODE_REVIEW
+    print(f"Default reviewer: provider {default.provider}, model family {default.family}")
     print(
         f"/code-review reviewer: provider {code.provider}, model family {code.family}, "
-        f"runs `{reviewer.code_review_command('<PR URL>')}`"
+        f"runs `{reviewer.code_review_command(str(pinned.diff_range))}`"
+    )
+    print(f"Both read code only in PR #{pinned.pr}'s worktree {pinned.worktree}")
+    print(f"PR #{pinned.pr}'s head: {pinned.diff_range.head}, the round's to record")
+    print(f"PR #{pinned.pr}'s base: {pinned.base_branch} at {pinned.diff_range.base}")
+    print(f"PR #{pinned.pr}'s diff: `git diff {pinned.diff_range}`")
+
+
+@dataclass(frozen=True)
+class PinnedRound:
+    pr: int
+    worktree: str
+    base_branch: str
+    diff_range: CommitRange
+
+
+def _pin_round(branch: str) -> PinnedRound:
+    _, state, _ = feature.load_state(branch)
+    pr = state["pr"]
+    if pr is None:
+        raise Refusal(f"No PR linked to '{branch}'. Run `feature pr <number>` first.")
+    worktree = worktree_for_branch(branch)
+    if worktree is None:
+        raise Refusal(f"No worktree has '{branch}' checked out, so PR #{pr}'s reviewers have no checkout to read.")
+    if changed := [path for _, path in status(worktree, "--untracked-files=no")]:
+        raise Refusal(
+            f"{worktree} has changes to tracked files, which the reviewers would read as PR #{pr}'s code: "
+            f"{', '.join(changed)}. Commit and push them, or move them out of the worktree."
+        )
+    view = _pr_view_at_worktree_head(pr, branch, worktree)
+    head, base = view["headRefOid"], view["baseRefName"]
+    if remote_tip(base) is None:
+        raise Refusal(f"origin has no branch '{base}', PR #{pr}'s base.")
+    # A shallow clone's merge base is whatever commit its cut-off happens to share, not the PR's.
+    base_sha = fetch_with_history(base, branch)[base]
+    if merge_base(base_sha, head) is None:
+        raise Refusal(f"PR #{pr}'s head has no commit in common with '{base}', its base, so its diff has no start.")
+    return PinnedRound(
+        pr=pr,
+        worktree=worktree,
+        base_branch=base,
+        diff_range=CommitRange(base=base_sha, head=head),
     )
 
 
-def cmd_effort(args: argparse.Namespace) -> None:
-    print(json.dumps(reviewer.effort_options(json.loads(args.model_options))))
+# GitHub moves a PR's head within seconds of a push: how long `feature reviewer` waits for it, and how often it asks.
+PR_HEAD_WAIT_SECONDS = 300
+PR_HEAD_POLL_SECONDS = 5
+
+
+def _pr_view_at_worktree_head(pr: int, branch: str, worktree: str) -> dict:
+    """PR #`pr`'s `gh pr view` once its head is the worktree's `HEAD`, which the gate judges. Refuses at once a PR no
+    round reviews and a worktree that isn't at origin's branch. ship's fix round pushes just before the next review,
+    so while origin's branch is at the worktree's `HEAD` and only GitHub lags, it asks again every
+    PR_HEAD_POLL_SECONDS for up to PR_HEAD_WAIT_SECONDS: the policy is the command's, not each agent's to time."""
+    local = full_sha("HEAD", cwd=worktree)
+    deadline = monotonic() + PR_HEAD_WAIT_SECONDS
+    waiting = False
+    while True:
+        view = github.pr_view(str(pr), repo=None)
+        if view["state"] != "OPEN":
+            raise Refusal(
+                f"PR #{pr} is {view['state'].lower()}, so GitHub no longer moves its head: no round reviews it."
+            )
+        if view["isCrossRepository"]:
+            raise Refusal(
+                f"PR #{pr}'s head is in a fork, not on origin's '{branch}', which is all a round reviews from."
+            )
+        if view["headRefName"] != branch:
+            raise Refusal(
+                f"PR #{pr}'s head is origin's '{view['headRefName']}', not '{branch}', so pushing '{branch}' never "
+                "moves it: link the branch's own PR (`feature pr <number>`)."
+            )
+        if (head := view["headRefOid"]) == local:
+            return view
+        if remote_tip(branch) != local:
+            raise Refusal(
+                f"{worktree} is at {local[:7]}, but PR #{pr}'s head is {head[:7]}: push or pull it, "
+                "so the reviewers read the commit `feature gate` judges."
+            )
+        if monotonic() >= deadline:
+            raise Refusal(
+                f"origin's '{branch}' is at {local[:7]}, but GitHub still gives PR #{pr}'s head as {head[:7]} "
+                f"after {PR_HEAD_WAIT_SECONDS // 60} minutes of waiting for it to catch up with the push."
+            )
+        if not waiting:
+            print(
+                f"origin's '{branch}' is at {local[:7]}, but GitHub still gives PR #{pr}'s head as {head[:7]}: "
+                f"asking again every {PR_HEAD_POLL_SECONDS}s for up to {PR_HEAD_WAIT_SECONDS // 60} minutes…",
+                file=sys.stderr,
+                flush=True,
+            )
+            waiting = True
+        sleep(PR_HEAD_POLL_SECONDS)
 
 
 def _round_finds(issue: int, subs: list[dict], numbers: list[int]) -> tuple[dict[str, list[int]], int, int]:
@@ -1239,20 +1334,15 @@ def build_parser() -> argparse.ArgumentParser:
     c.set_defaults(func=cmd_describe)
 
     c = sub.add_parser(
-        "reviewer", help="T3 provider and model family of each reviewer: the default, and Claude's /code-review"
+        "reviewer",
+        help="Pin a round of the branch's PR (which it needs): take its head and base as one `gh pr view` "
+        "saw them, refuse unless the PR's worktree is at that head with no tracked changes, fetch the base, and "
+        "print the T3 provider and model family of the default reviewer and of Claude's /code-review, the worktree "
+        "both read, the head to record, the base, and the range `<base sha>...<head sha>` both review. Exits 75 when GitHub "
+        "hasn't caught up with a push yet: run it again",
     )
+    c.add_argument("--branch", help="The branch whose PR is reviewed (default: current)")
     c.set_defaults(func=cmd_reviewer)
-
-    c = sub.add_parser(
-        "effort",
-        help=f"The delegate_task options that run a reviewer's model at the review effort ({reviewer.EFFORT})",
-    )
-    c.add_argument(
-        "--model-options",
-        required=True,
-        help="The model's `options` array, as JSON, from T3's orchestrator_capabilities",
-    )
-    c.set_defaults(func=cmd_effort)
 
     c = sub.add_parser("review", help="Review subcommands")
     rsub = c.add_subparsers(dest="review_command", required=True)
