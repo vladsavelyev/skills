@@ -863,7 +863,7 @@ def pr_repo(tmp_path, monkeypatch):
 
     state = new_state(branch="add-oauth", base="main", updated="2026-08-21T00:00:00Z")
     state["pr"] = 9
-    pr = SimpleNamespace(head=shas["add-oauth"], base="main")
+    pr = SimpleNamespace(head=shas["add-oauth"], base="main", state="OPEN", fork=False)
     loaded: list[str] = []
 
     def load_state(branch, raw=False):
@@ -873,7 +873,16 @@ def pr_repo(tmp_path, monkeypatch):
     monkeypatch.setattr(feature, "load_state", load_state)
     monkeypatch.setattr(cli, "current_branch", lambda: "add-oauth")
     monkeypatch.setattr(github, "use_owner_account", lambda: None)
-    monkeypatch.setattr(github, "pr_view", lambda target, repo: {"headRefOid": pr.head, "baseRefName": pr.base})
+    monkeypatch.setattr(
+        github,
+        "pr_view",
+        lambda target, repo: {
+            "headRefOid": pr.head,
+            "baseRefName": pr.base,
+            "state": pr.state,
+            "isCrossRepository": pr.fork,
+        },
+    )
     return SimpleNamespace(seed=seed, clone=clone, shas=shas, pr=pr, state=state, loaded=loaded)
 
 
@@ -1023,15 +1032,39 @@ def test_reviewer_refuses_a_branch_with_commits_its_pr_lacks(pr_repo):
 
 
 def test_reviewer_refuses_a_pr_github_has_not_moved_to_the_pushed_head_yet(pr_repo, capsys):
+    pushed = _push_past_the_pr(pr_repo)
+    _not_yet(
+        capsys,
+        f"origin's 'add-oauth' is at {pushed[:7]}, but GitHub still gives PR #9's head as "
+        f"{pr_repo.shas['add-oauth'][:7]}: it hasn't caught up with the push yet, so run this again.",
+    )
+
+
+def _push_past_the_pr(pr_repo) -> str:
     _git(pr_repo.seed, "checkout", "--quiet", "add-oauth")
     pushed = _commit(pr_repo.seed, "pushed")
     _git(pr_repo.seed, "push", "--quiet", "origin", "add-oauth")
     _git(pr_repo.clone, "fetch", "--quiet", "origin")
     _git(pr_repo.clone, "branch", "--quiet", "--force", "add-oauth", "origin/add-oauth")
-    _not_yet(
-        capsys,
-        f"origin's 'add-oauth' is at {pushed[:7]}, but GitHub still gives PR #9's head as "
-        f"{pr_repo.shas['add-oauth'][:7]}: it hasn't caught up with the push yet, so run this again.",
+    return pushed
+
+
+@pytest.mark.parametrize("state", ["CLOSED", "MERGED"])
+def test_reviewer_refuses_a_pr_that_is_not_open_rather_than_wait_for_its_head_to_move(pr_repo, state):
+    _push_past_the_pr(pr_repo)
+    pr_repo.pr.state = state
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["reviewer", "--branch", "add-oauth"])
+    assert str(refused.value) == f"PR #9 is {state.lower()}, so GitHub no longer moves its head: no round reviews it."
+
+
+def test_reviewer_refuses_a_pr_from_a_fork_rather_than_wait_for_its_head_to_move(pr_repo):
+    _push_past_the_pr(pr_repo)
+    pr_repo.pr.fork = True
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["reviewer", "--branch", "add-oauth"])
+    assert str(refused.value) == (
+        "PR #9's head is in a fork, not on origin's 'add-oauth', which is all a round reviews from."
     )
 
 

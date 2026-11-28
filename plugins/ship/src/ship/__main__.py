@@ -292,6 +292,11 @@ def _pin_round(branch: str) -> PinnedRound:
         raise Refusal(f"No PR linked to '{branch}'. Run `feature pr <number>` first.")
     view = github.pr_view(str(pr), repo=None)
     head, base = view["headRefOid"], view["baseRefName"]
+    # Both would leave the head where it is for good, so a NotYet below would never clear.
+    if view["state"] != "OPEN":
+        raise Refusal(f"PR #{pr} is {view['state'].lower()}, so GitHub no longer moves its head: no round reviews it.")
+    if view["isCrossRepository"]:
+        raise Refusal(f"PR #{pr}'s head is in a fork, not on origin's '{branch}', which is all a round reviews from.")
     # A shallow clone's merge base is whatever commit its cut-off happens to share, not the PR's.
     unshallow()
     base_ref = remote_ref(base)
