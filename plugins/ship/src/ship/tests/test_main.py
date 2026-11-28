@@ -596,6 +596,24 @@ def test_review_record_requires_the_model_of_each_reviewer(monkeypatch, capsys, 
     assert did == []
 
 
+@pytest.mark.parametrize("flag", ["--reviewer-model", "--code-review-model"])
+@pytest.mark.parametrize("value", ["", "   ", "Claude Opus 5.5\nx", "Claude Opus 5.5\rx"])
+def test_review_record_refuses_a_blank_or_multi_line_model(monkeypatch, capsys, flag, value):
+    stored, did = _stub_review_record(monkeypatch)
+    at = _RECORD.index(flag)
+    with pytest.raises(SystemExit):
+        cli.main([*_RECORD[: at + 1], value, *_RECORD[at + 2 :]])
+    assert f"argument {flag}: a model name is one non-blank line" in capsys.readouterr().err
+    assert did == [] and parse_block(stored["body"])["review_runs"] == 0
+
+
+def test_review_record_strips_a_model_name(monkeypatch):
+    stored, _ = _stub_review_record(monkeypatch)
+    at = _RECORD.index("--reviewer-model")
+    cli.main([*_RECORD[: at + 1], "  Gemini 4 Neon ", *_RECORD[at + 2 :]])
+    assert parse_block(stored["body"])["review_history"][-1]["models"]["reviewer"] == "Gemini 4 Neon"
+
+
 def _add_args(repeats: int | None = None):
     return cli.argparse.Namespace(
         branch="add-oauth",

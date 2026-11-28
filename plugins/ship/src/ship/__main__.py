@@ -1287,6 +1287,14 @@ def _record_sync(change: feature.Draft, after: str) -> None:
 # ── arg parsing ───────────────────────────────────────────────────────────────
 
 
+def _model_name(value: str) -> str:
+    """A reviewer's model as the round's line names it: one line, not blank, so it stays in the block."""
+    name = value.strip()
+    if len(name.splitlines()) != 1:
+        raise argparse.ArgumentTypeError(f"a model name is one non-blank line, not {value!r}")
+    return name
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="feature", description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -1374,11 +1382,13 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument(
         "--reviewer-model",
         required=True,
+        type=_model_name,
         help="The model the reviewer ran, as T3 lists it (its label, else its id); the round's line names it",
     )
     r.add_argument(
         "--code-review-model",
         required=True,
+        type=_model_name,
         help="The model the /code-review reviewer ran, as T3 lists it (its label, else its id); the round's line names it",
     )
     r.add_argument("--branch")
