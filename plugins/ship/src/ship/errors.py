@@ -1,3 +1,6 @@
+import os
+
+
 class Refusal(Exception):
     """An expected condition a command can't go past, worded for the person or agent who hit it:
     a branch with no feature issue, an account setup the rule can't resolve. The CLI prints it and
@@ -9,4 +12,4 @@ class NotYet(Refusal):
     exits NOT_YET, so its caller runs the command again instead of failing."""
 
 
-NOT_YET = 75  # sysexits' EX_TEMPFAIL
+NOT_YET = os.EX_TEMPFAIL
