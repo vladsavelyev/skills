@@ -283,8 +283,6 @@ class ReviewRun:
 
 
 def _review_run(branch: str) -> ReviewRun:
-    """A review round of the branch's PR, pinned to the PR's head and base as GitHub has them now,
-    both fetched into this repo, so a checkout of it can diff them whatever it has checked out."""
     _, state, _ = feature.load_state(branch)
     pr = state["pr"]
     if pr is None:
