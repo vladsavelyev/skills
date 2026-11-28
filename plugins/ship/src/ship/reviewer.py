@@ -1,17 +1,11 @@
-"""Who reviews a PR, and the `delegate_task` option that runs each reviewer at the review effort.
+"""Who reviews a PR.
 
 Every round runs two reviewers side by side: the reviewer, of another model family than the
 author's, with ship's own brief (the user can name another for a run); and Claude running Claude
 Code's `/code-review`, which brings its own finders.
-
-T3 lists each model's options (`orchestrator_capabilities`), and models name their effort
-differently: one calls it `reasoningEffort` and another `effort`. So the effort option is found by
-its values, never by a provider's name for it.
 """
 
 from dataclasses import dataclass
-
-from .errors import Refusal
 
 
 @dataclass(frozen=True)
@@ -23,25 +17,8 @@ class Reviewer:
 DEFAULT = Reviewer(provider="codex", family="sol")
 CODE_REVIEW = Reviewer(provider="claudeAgent", family="opus")
 
-# The reasoning effort of every review round, whatever the PR's size or risk.
-EFFORT = "high"
 # `/code-review`'s own level, on a scale of its own (low…max) that sets how many finders it runs.
 CODE_REVIEW_LEVEL = "high"
-# The values that mark a model's option as its reasoning effort. Every effort option T3 lists has
-# them, and some stop there: Gemini Neon's `variant` runs low…high (2026-11-28). A model listing two
-# such options doesn't say which one is its effort, so it is refused rather than guessed.
-_EFFORT_VALUES = ("low", "medium", "high")
-
-
-def effort_options(model_options: list[dict]) -> dict[str, str]:
-    """`delegate_task`'s `options` that run a model at `EFFORT`, from the model's options as T3 lists
-    them: the one option whose values include `low`, `medium` and `high`."""
-    efforts = [o for o in model_options if set(_EFFORT_VALUES) <= set(o["values"])]
-    if len(efforts) != 1:
-        ids = [o["id"] for o in model_options]
-        raise Refusal(f"The model has no option, or more than one, whose values include low/medium/high: {ids}.")
-    [effort] = efforts
-    return {effort["id"]: EFFORT}
 
 
 def code_review_command(pr_url: str) -> str:
