@@ -35,7 +35,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 | Link the PR | `feature pr <number>` |
 | Rewrite the PR description | `feature describe [--title "<t>"] [--attach <file>]… --body-file - <<'EOF' … EOF` |
 | Pin the round: both reviewers, the head to record, the range they review | `feature reviewer --branch <branch>` |
-| Remove a reviewer's checkout after the round | `feature review-cleanup --worktree <path>` |
+| Remove a reviewer's checkout after the round | `feature review-cleanup --worktree <path> --branch <branch> --round <round>` |
 | Options for a reviewer's effort | `feature effort --model-options '<json>'` |
 | Record a review | `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>"` |
 | Problems | `feature problem list [--open]`, `add [--repeats <fixed #>]`, `block <#> --reason "…"` |
@@ -76,8 +76,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 3. **Have both reviewers find, blind, side by side.** Every round runs two. `feature reviewer
    --branch <branch>` pins what they review: the PR's head and base as one `gh pr view` saw them,
    both fetched. It prints a T3 provider instance and a model family for each reviewer, the step
-   both run first, the head, which step 7 records, and the range `<base sha>...<head sha>` both
-   review, the diff GitHub shows of the PR, stacked or not, whatever its size:
+   both run first, the head, which step 7 records, the round's nonce, which each cleanup below
+   takes, and the range `<base sha>...<head sha>` both review, the diff GitHub shows of the PR,
+   stacked or not, whatever its size:
    - **the reviewer**, with the brief below: the one your arguments name ("review with Gemini"),
      else the default. A name replaces only this reviewer: the `/code-review` reviewer runs
      every round, so naming Claude makes both reviewers Claude;
@@ -94,11 +95,12 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    takes; a timeout doesn't cancel the child), and `target: {providerInstanceId: "<provider>",
    model: <model>, options: <its printed options>}`. Keep both task ids. Each child gets a fresh
    checkout of its own, and its first step, `feature review-checkout`, detaches it at the pinned
-   head and marks it as the round's; it refuses first a checkout that isn't a throwaway (the PR's
-   own worktree among them) or one with changes to tracked files or a file hidden from `git
-   status`. So a commit or an edit in the PR's worktree mid-round reaches neither review. `feature
-   reviewer` prints that step with `feature` by its absolute path, which a child of another
-   provider may lack on its PATH: each task carries it as printed.
+   head and marks it with the round's nonce; it refuses first a checkout that isn't one T3 just
+   made (the PR's own worktree among them), one another round marked, and one holding anything
+   its commit doesn't (an edit, an untracked file, ignored data, a hidden edit). So a commit or an
+   edit in the PR's worktree mid-round reaches neither review. `feature reviewer` prints that step
+   with `feature` by its absolute path, which a child of another provider may lack on its PATH:
+   each task carries it as printed.
    Both tasks carry nothing about tracked problems or earlier rounds: the reviewers must find
    without them. Fill the user's request in the brief from the `Last prompt` line of `feature
    status`. A review runs longer than the wait: when one comes back unfinished, call
@@ -114,10 +116,13 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    substitute another reviewer or record the round on one reviewer's findings.
 
    T3 keeps a child's checkout when the child finishes. Once both reviewers have finished or been
-   cancelled, remove the two this round made, and only those: `t3_thread_read` each child thread
-   for its `worktreePath`, then `feature review-cleanup --worktree <worktreePath>`, which removes
-   T3's branch with it. It refuses a checkout that holds anything removing it would lose, or that
-   isn't a reviewer's; then leave it, and name it in the report.
+   cancelled, remove the two this round made, and only those: `t3_thread_read` the child thread
+   each `delegate_task` returned (its `childThreadId`) for its `worktreePath` and `branch`, then
+   `feature review-cleanup --worktree <worktreePath> --branch <branch> --round <the round's
+   nonce>`, which removes T3's branch with it. It removes only a checkout marked with this round's
+   nonce, or one still unmarked on that branch (a child that failed before its checkout step), and
+   only while nothing in it or the branch exists only there. When it refuses, leave the checkout
+   and put the refusal in the report's `Checkouts:` line: never remove one by hand.
 
    The reviewer's brief:
    ```

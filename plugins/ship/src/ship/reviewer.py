@@ -61,5 +61,5 @@ ISOLATION = "worktree"
 _LAUNCHER = Path(__file__).resolve().parents[2] / "bin" / "feature"
 
 
-def checkout_step(head: str) -> str:
-    return f"{shlex.quote(str(_LAUNCHER))} review-checkout --head {head}"
+def checkout_step(head: str, round_: str) -> str:
+    return f"{shlex.quote(str(_LAUNCHER))} review-checkout --head {head} --round {round_}"

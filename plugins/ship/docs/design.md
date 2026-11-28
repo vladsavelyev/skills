@@ -625,19 +625,20 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
    3. two reviewers, started together; `feature reviewer --branch` pins the round's snapshot: the
       PR's head and base branch from one `gh pr view`, the base's tip and the head fetched (a shallow
       clone deepened first), and prints the provider + model family of each, the head to record and
-      the range `<base sha>...<head sha>` both review
+      the round's nonce and the range `<base sha>...<head sha>` both review
       (the reviewer: the one the user named, else the default; the `/code-review` reviewer: Claude)
       orchestrator_capabilities ─▶ each one's newest model and that model's options
       `feature effort --model-options <json>` ─▶ the option that sets its effort to high
-      delegate_task(<reviewer>, <options>, isolation worktree, "`feature review-checkout --head <head sha>`,
+      delegate_task(<reviewer>, <options>, isolation worktree, "`feature review-checkout --head <head sha> --round <nonce>`,
                     then <the brief> for PR #<n> on `git diff <base sha>...<head sha>`, read only there")
       ─▶ raw defects, spec gaps, design smells, flaws comments cover + the reviewer's grade of risk and complexity
          (the reviewer gets the recorded request as intent, never tracked state)
       delegate_task(<the /code-review reviewer>, <options>, isolation worktree,
-                    "`feature review-checkout --head <head sha>`, then
+                    "`feature review-checkout --head <head sha> --round <nonce>`, then
                      /code-review high <base sha>...<head sha> --max-findings all, read only, findings as text")
       ─▶ raw defects from /code-review's own finders
-      once both have finished: `feature review-cleanup` removes each child's checkout and T3's branch
+      once both have finished: `feature review-cleanup --worktree --branch --round <nonce>`, path and branch from
+      t3_thread_read of each child, removes that checkout and T3's branch, or refuses and the report names it
    4. NOW load tracked state, merge the two reviewers' findings (the same defect from both is one),
       and for each finding decide (real code + problems):
        ├─ traced or ran?     no ─▶ drop (only cited: a false positive until shown)
@@ -746,27 +747,43 @@ reads the code there too. The PR's own worktree is the wrong place for either: i
 it and a fix lands in it during the round, so a review there reads whatever is on disk, not the
 pinned commit. So each reviewer is a `delegate_task` with `isolation: "worktree"`, a fresh git
 worktree of the repo that shares its objects, so the commits `feature reviewer` fetched are there,
-and its first step is `feature review-checkout --head <sha>`, which detaches it at the pinned head.
-T3's fresh checkout is on a `t3/<slug>` branch with no upstream, at the parent's commit, so every
-commit on it is on another ref too. Before it moves anything, `review-checkout` refuses a checkout
-that isn't such a throwaway: the main checkout, a detached one (a feature worktree mid-rebase is
-detached and clean), a branch with an upstream, one ship tracks through its git-town parent or
-feature issue (the PR's own worktree, which isolation "shared" would hand the child, is both), and
-one with a commit no other ref has. It refuses as well any change to tracked files, and a file
-hidden from `git status` by assume-unchanged or skip-worktree, whose bytes on disk aren't the
-pinned commit's. Then it marks the checkout, in a file of the checkout's own git dir, with the head
-and the branch it left.
+and its first step is `feature review-checkout --head <sha> --round <nonce>`, which detaches it at the
+pinned head.
 
 T3 keeps a child's checkout and branch after the child finishes (four check children's were all
 still there, the oldest 45 minutes on), so the round removes the two it made once both reviewers
-have finished or failed: `feature review-cleanup` takes each child's path from `t3_thread_read`.
-It goes by the mark, never by what a checkout looks like (#292 and #296: a test of missing
-metadata took an unpushed branch for a throwaway and deleted its only commit). A marked checkout
-goes with the branch its mark names; an unmarked one only while it is still on its branch, which
-is a round that failed before `review-checkout` ran; a detached checkout without a mark stays. Either
-way the branch must still be a throwaway, and `tidy.check`, the one test of what a checkout holds,
-must find the checkout clear against the marked head: `git worktree remove` alone would delete
-ignored data and hidden edits.
+have finished or failed. Each round of #292, #296, #297 and #295 found another checkout or file
+that `review-checkout` or `review-cleanup` wrongly took, because both decided what was the round's
+throwaway, and what was safe to delete, from the absence of signals: no upstream, no ship config,
+`git status` clean. An unpushed branch passed for a throwaway and lost its only commit; ignored
+results and assume-unchanged edits went with a checkout `status` called clean; a child that failed
+before its first step left a checkout nothing would remove. So the two commands answer two
+questions apart.
+
+Ownership is positive. `feature reviewer` draws a nonce for the round, and both children's checkout
+step carries it. `review-checkout` takes only a checkout T3 just made (its branch tracks nothing,
+carries no git-town or ship config, and has its tip on a branch of origin's, so it has no commits of
+its own), and writes a mark in that checkout's own git dir, which `git worktree remove` deletes with
+it: the nonce, the pinned head, the branch it left and that branch's tip. Only then does it detach.
+`review-cleanup` takes the path and branch from T3's record of the round's own child
+(`t3_thread_read` on the `childThreadId` its `delegate_task` returned), never from what a checkout
+looks like, and removes a checkout marked with this round's nonce, still at the marked head, whose
+branch is the marked one at the marked tip; or, for a child that failed before its first step, an
+unmarked checkout still on that branch. A checkout another round marked is refused, so a reviewer
+of a round still running is never removed under it. An absent signal can't prove ownership, since
+any checkout someone forgot to configure shows it; a nonce only this round knows can.
+
+Safety is "nothing in it exists only there", and it is one policy: `tidy.check`, which `feature
+tidy` already ran before it removes a closed-out feature's checkout. It refuses a modified or
+untracked file, ignored data that neither the main checkout nor a rebuildable cache explains, a file
+hidden from `status` by assume-unchanged or skip-worktree (`git ls-files -v`), a repository inside
+the checkout, and a file nobody here can delete. `review-checkout` runs it before it moves anything,
+since a reviewer would read what it finds as if it were the PR's, and `review-cleanup` before it
+removes anything. A second, weaker copy of the policy is how #297 happened, so there is none. A
+branch goes only when it has no commits origin lacks: the rule of `git branch -d`, judged against
+origin rather than whichever branch the cleaning checkout has, with `update-ref -d` at the tip the
+check saw, so a commit made in between keeps it. The checkout goes with `git worktree remove`, never
+`--force`. A refusal names the path, and the round reports the checkouts it kept.
 
 **Why every round runs at high.** Rounds used to be sized from `low` to `max` (`assess.py`): risk set
 the base effort, and a large or complex diff bought one or two steps more, first from the diff's
