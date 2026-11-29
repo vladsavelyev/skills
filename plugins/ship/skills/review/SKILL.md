@@ -35,7 +35,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 | Link the PR | `feature pr <number>` |
 | Rewrite the PR description | `feature describe [--title "<t>"] [--attach <file>]… --body-file - <<'EOF' … EOF` |
 | Pin the round: both reviewers, the worktree they read, the head to record, the range they review | `feature reviewer --branch <branch>` |
-| Record a review | `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer-model "<model>" --code-review-model "<model>"` |
+| Record a review | `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer-model "<model>" --reviewer-reported <n> --reviewer-found [<problem#> ...] --code-review-model "<model>" --code-review-reported <n> --code-review-found [<problem#> ...]` |
 | Problems | `feature problem list [--open]`, `add [--repeats <fixed #>]`, `block <#> --reason "…"` |
 | Merge check | `feature gate`: exit 0 OPEN, 10 REVIEW_AGAIN, 20 NEEDS_DECISION, 30 MERGED, 40 REDESIGN; 1/2 mean the command failed |
 | Old repo/issue after a CLI upgrade | `feature migrate` |
@@ -235,9 +235,13 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    reviewed, report the review failed, quoting its sentence.
    ```
 4. **Now load state**: `feature problem list --open`, plus closed problems for regression checks.
-5. **Verify and dedup each finding** of both reviewers against the real code:
+5. **Verify and dedup each finding** of both reviewers against the real code. First count, for
+   each reviewer, every finding its report lists, defects and spec, design and comment findings
+   alike, whatever becomes of them: step 7 records that count. Then, finding by finding, keep
+   which reviewer it came from, so each problem steps 5–6 file or block is credited to the
+   reviewer, or both, whose findings went into it:
    - The same defect from both reviewers is one finding: merge them, keeping the better evidence
-     and failure scenario.
+     and failure scenario, and credit its problem to both.
    - Take its evidence at least to traced, and to ran when a script or test against the real
      code is cheap. Stuck at cited → drop it.
    - Never run `sudo`, not even `sudo -n`: it stops for the user's approval. To make a file owned by
@@ -292,9 +296,17 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    the findings show the change was harder to get right than the reviewer graded. Raise risk only
    when a finding shows a bug costs more than it graded: it reaches further (widen the blast
    radius) or is harder to undo (the door turns one-way). Many findings in a low-risk change still
-   mean low risk. The CLI writes the grade into the PR body for the human. Pass the model each
-   reviewer ran as `--reviewer-model` and `--code-review-model`, as `orchestrator_capabilities`
-   listed it in step 3: its `label`, else its `id`. The round's line in the PR body names both.
+   mean low risk. The CLI writes the grade into the PR body for the human. Then what each
+   reviewer brought, which the round's line shows for the user to compare the reviewers by, so
+   never round it up or down:
+   - `--reviewer-model` and `--code-review-model`: the model each ran, as
+     `orchestrator_capabilities` listed it in step 3: its `label`, else its `id`.
+   - `--reviewer-reported` and `--code-review-reported`: step 5's count of the findings each
+     reported, dropped, skipped and pre-existing ones included.
+   - `--reviewer-found` and `--code-review-found`: the problems of `--found` credited to each
+     (bare if none). A problem both found goes in both, and every problem of `--found` in at least
+     one: the CLI refuses a problem no reviewer found, and more problems for a reviewer than it
+     reported.
 
 ## Rules
 

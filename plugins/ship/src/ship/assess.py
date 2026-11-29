@@ -63,24 +63,30 @@ def last_grade(history: list[dict]) -> dict | None:
 
 # The severities a round's finds are listed under, worst first. `?` is an unlabelled problem.
 FOUND_SEVS = ("high", "med", "low", "?")
+# A round's two reviewers, as `entry["reviewers"]` keys them, in the order its line names them,
+# each with the mark that follows its model's name there.
+REVIEWER_ROLES = (("reviewer", ""), ("code_review", " /code-review"))
 # How a grade level reads in the PR body.
 _SPELLED = {"low": "low", "med": "medium", "high": "high"}
 
 
+def _severity_parts(found: dict[str, list[int]]) -> list[str]:
+    """`found`'s problems by severity, e.g. `1 med (#12)`: known severities worst first, then any
+    other `sev:*` label a problem was given by hand."""
+    return [
+        f"{len(nums)} {sev} ({', '.join(f'#{n}' for n in nums)})"
+        for sev in [*FOUND_SEVS, *sorted(found.keys() - set(FOUND_SEVS))]
+        if (nums := found.get(sev))
+    ]
+
+
 def _found_parts(entry: dict) -> list[str]:
     if "found" in entry:
-        parts = [
-            f"{len(nums)} {sev} ({', '.join(f'#{n}' for n in nums)})"
-            # Known severities worst first, then any other `sev:*` label a problem was given by hand.
-            for sev in [*FOUND_SEVS, *sorted(entry["found"].keys() - set(FOUND_SEVS))]
-            if (nums := entry["found"].get(sev))
-        ]
-    else:
-        # Rounds recorded before `--found` existed carry only their counts. Kept ON PURPOSE: those
-        # rounds are already written into feature issues of PRs in flight.
-        counts = (("blocking", entry["new_blocking"]), ("low", entry["new_low"]))
-        parts = [f"{n} {kind}" for kind, n in counts if n]
-    return parts
+        return _severity_parts(entry["found"])
+    # Rounds recorded before `--found` existed carry only their counts. Kept ON PURPOSE: those
+    # rounds are already written into feature issues of PRs in flight.
+    counts = (("blocking", entry["new_blocking"]), ("low", entry["new_low"]))
+    return [f"{n} {kind}" for kind, n in counts if n]
 
 
 def _found(entry: dict) -> str:
@@ -94,18 +100,45 @@ def _found(entry: dict) -> str:
 def _round_title(entry: dict) -> str:
     title = f"**Review round {entry['run']}**"
     if "models" not in entry:
-        # Rounds recorded before `--reviewer-model` existed name no models. Kept ON PURPOSE: those
-        # rounds are already written into feature issues of PRs in flight.
         return title
+    # Rounds recorded before `reviewers` existed name their models here, with no counts, and rounds
+    # from before that name none. Kept ON PURPOSE: both are already written into feature issues of
+    # PRs in flight.
     models = entry["models"]
     return f"{title} ({models['reviewer']}, {models['code_review']} /code-review)"
+
+
+def _among(found: dict[str, list[int]], numbers: set[int]) -> dict[str, list[int]]:
+    """`found`, a round's problems by severity, cut down to `numbers`."""
+    return {sev: kept for sev, nums in found.items() if (kept := [n for n in nums if n in numbers])}
+
+
+def _reviewer_part(name: str, finds: dict, found: dict[str, list[int]]) -> str:
+    """What one reviewer brought to a round: how many of the findings it reported held up as the
+    round's problems, and those problems by severity."""
+    if not finds["reported"]:
+        return f"{name}: none reported"
+    confirmed = f"{name}: {len(finds['found'])} of {finds['reported']} confirmed"
+    return ", ".join([confirmed, *_severity_parts(_among(found, set(finds["found"])))])
+
+
+def _reviewers_part(entry: dict) -> str:
+    """Each reviewer's part of a round (`_reviewer_part`), then the problems both of them found."""
+    finds = entry["reviewers"]
+    parts = [
+        _reviewer_part(f"{finds[role]['model']}{mark}", finds[role], entry["found"]) for role, mark in REVIEWER_ROLES
+    ]
+    both = set.intersection(*(set(finds[role]["found"]) for role, _ in REVIEWER_ROLES))
+    overlap = ", ".join(_severity_parts(_among(entry["found"], both))) or "none"
+    return ". ".join([*parts, f"Found by both: {overlap}"]) + "."
 
 
 def _round_line(entry: dict) -> str:
     title = _round_title(entry)
     if entry.get("placeholder"):
         return f"{title}. Not recorded."
-    return f"{title}. Findings: {_found(entry)}."
+    line = f"{title}. Findings: {_found(entry)}."
+    return f"{line} {_reviewers_part(entry)}" if "reviewers" in entry else line
 
 
 @dataclass(frozen=True)

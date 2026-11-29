@@ -524,8 +524,25 @@ _RECORD = [
         "review record --sha abc --found 8 --summary s --risk low --door two-way "
         "--blast-radius b --complexity low --why w --branch add-oauth"
     ).split(),
-    *("--reviewer-model", "Gemini 4 Neon", "--code-review-model", "Claude Opus 5.5"),
+    *("--reviewer-model", "Gemini 4 Neon", "--reviewer-reported", "3", "--reviewer-found", "8"),
+    *("--code-review-model", "Claude Opus 5.5", "--code-review-reported", "1", "--code-review-found"),
 ]
+
+
+def _with(flag: str, *values: str) -> list[str]:
+    """`_RECORD` with `flag` taking `values` in place of its own."""
+    at = _RECORD.index(flag)
+    end = next((i for i in range(at + 1, len(_RECORD)) if _RECORD[i].startswith("--")), len(_RECORD))
+    return [*_RECORD[: at + 1], *values, *_RECORD[end:]]
+
+
+def _finding(*numbers: str) -> list[str]:
+    """`_RECORD` for a round that found `numbers`, all of them the reviewer's."""
+    argv = _with("--found", *numbers)
+    at = argv.index("--reviewer-found")
+    argv[at + 1 : at + 2] = numbers
+    argv[argv.index("--reviewer-reported") + 1] = str(len(numbers))
+    return argv
 
 
 def _stub_review_record(monkeypatch, state: dict | None = None, subs: list[dict] | None = None) -> tuple[dict, list]:
@@ -579,21 +596,63 @@ def test_recording_a_review_holds_nobody(monkeypatch, tmp_path):
     assert parse_block(stored["body"])["review_runs"] == 1 and hold.held("s1") == []
 
 
-def test_review_record_stores_the_model_of_each_reviewer(monkeypatch):
+def test_review_record_stores_what_each_reviewer_brought_to_the_round(monkeypatch):
     stored, _ = _stub_review_record(monkeypatch)
     cli.main(_RECORD)
     recorded = parse_block(stored["body"])["review_history"][-1]
-    assert recorded["models"] == {"reviewer": "Gemini 4 Neon", "code_review": "Claude Opus 5.5"}
+    assert recorded["reviewers"] == {
+        "reviewer": {"model": "Gemini 4 Neon", "reported": 3, "found": [8]},
+        "code_review": {"model": "Claude Opus 5.5", "reported": 1, "found": []},
+    }
 
 
-@pytest.mark.parametrize("flag", ["--reviewer-model", "--code-review-model"])
-def test_review_record_requires_the_model_of_each_reviewer(monkeypatch, capsys, flag):
+_REVIEWER_FLAGS = [
+    f"--{role}-{what}" for role in ("reviewer", "code-review") for what in ("model", "reported", "found")
+]
+
+
+@pytest.mark.parametrize("flag", _REVIEWER_FLAGS)
+def test_review_record_requires_what_each_reviewer_brought(monkeypatch, capsys, flag):
     _, did = _stub_review_record(monkeypatch)
-    at = _RECORD.index(flag)
+    at, rest = _RECORD.index(flag), _with(flag)
     with pytest.raises(SystemExit):
-        cli.main([*_RECORD[:at], *_RECORD[at + 2 :]])
+        cli.main([*rest[:at], *rest[at + 1 :]])
     assert f"the following arguments are required: {flag}" in capsys.readouterr().err
     assert did == []
+
+
+@pytest.mark.parametrize("value", ["-1", "two", "1.5", "²"])
+def test_review_record_refuses_a_count_of_findings_that_is_no_whole_number(monkeypatch, capsys, value):
+    stored, did = _stub_review_record(monkeypatch)
+    with pytest.raises(SystemExit):
+        cli.main(_with("--reviewer-reported", value))
+    assert "argument --reviewer-reported: a count of findings is a whole number" in capsys.readouterr().err
+    assert did == [] and parse_block(stored["body"])["review_runs"] == 0
+
+
+@pytest.mark.parametrize(
+    ("args", "refusal"),
+    [
+        # A reviewer's problem that the round didn't file or bring back.
+        (["--code-review-found", "9"], "--code-review-found #9 is not in --found"),
+        # More problems credited to a reviewer than it reported findings.
+        (["--reviewer-reported", "0"], "--reviewer-found names 1 problems, but --reviewer-reported says it reported 0"),
+        # A problem of the round that neither reviewer found.
+        (["--reviewer-found"], "no reviewer found #8 in --found"),
+    ],
+)
+def test_review_record_refuses_reviewer_finds_that_dont_add_up_to_the_round(monkeypatch, args, refusal):
+    stored, did = _stub_review_record(monkeypatch, subs=[_problem(8, "sev:med"), _problem(9, "sev:low")])
+    with pytest.raises(SystemExit, match=re.escape(refusal)):
+        cli.main(_with(*args))
+    assert did == [] and parse_block(stored["body"])["review_runs"] == 0
+
+
+def test_review_record_credits_a_problem_both_reviewers_found_to_each(monkeypatch):
+    stored, _ = _stub_review_record(monkeypatch)
+    cli.main(_with("--code-review-found", "8"))
+    finds = parse_block(stored["body"])["review_history"][-1]["reviewers"]
+    assert finds["reviewer"]["found"] == finds["code_review"]["found"] == [8]
 
 
 @pytest.mark.parametrize("flag", ["--reviewer-model", "--code-review-model"])
@@ -609,9 +668,8 @@ def test_review_record_refuses_a_blank_or_multi_line_model(monkeypatch, capsys, 
 
 def test_review_record_strips_a_model_name(monkeypatch):
     stored, _ = _stub_review_record(monkeypatch)
-    at = _RECORD.index("--reviewer-model")
-    cli.main([*_RECORD[: at + 1], "  Gemini 4 Neon ", *_RECORD[at + 2 :]])
-    assert parse_block(stored["body"])["review_history"][-1]["models"]["reviewer"] == "Gemini 4 Neon"
+    cli.main(_with("--reviewer-model", "  Gemini 4 Neon "))
+    assert parse_block(stored["body"])["review_history"][-1]["reviewers"]["reviewer"]["model"] == "Gemini 4 Neon"
 
 
 def _add_args(repeats: int | None = None):
@@ -678,8 +736,7 @@ def test_review_record_keeps_the_rounds_finds_filed_as_repeating_a_fixed_problem
     subs = [_problem(40, "sev:low"), _problem(41, "sev:high"), _problem(42, "sev:med"), _problem(50, "sev:med")]
     stored, _ = _stub_review_record(monkeypatch, state, subs)
     _stub_problem_bodies(monkeypatch, {40: problems.with_repeat("repro", 30), 41: problems.with_repeat("repro", 31)})
-    found = _RECORD.index("8")
-    cli.main([*_RECORD[:found], "40", "41", "42", "50", *_RECORD[found + 1 :], "--regressions", "50"])
+    cli.main([*_finding("40", "41", "42", "50"), "--regressions", "50"])
     recorded = parse_block(stored["body"])["review_history"][-1]
     assert recorded["repeats"] == {"40": 30, "41": 31}
     assert recorded["regressed"] == [50] and recorded["regressions"] == 1
@@ -696,9 +753,8 @@ def test_a_low_find_bridges_the_recurrence_chain_its_redesign_covered(monkeypatc
     stored, _ = _stub_review_record(monkeypatch, state, subs)
     repeats = {12: 10, 14: 12, 16: 14}
     _stub_problem_bodies(monkeypatch, {n: problems.with_repeat("repro", r) for n, r in repeats.items()})
-    found = _RECORD.index("8")
     for number in ("12", "14", "16"):
-        cli.main([*_RECORD[:found], number, *_RECORD[found + 1 :]])
+        cli.main(_finding(number))
         if number == "12":
             state = parse_block(stored["body"])
             chains = cli.gate.redesign_chains(state["review_history"], dismissed=frozenset())
@@ -724,9 +780,8 @@ def test_review_record_refuses_a_regression_that_is_not_a_high_or_med_find(monke
     subs = [_problem(40, "sev:low"), _problem(41, "sev:high")]
     stored, did = _stub_review_record(monkeypatch, _merged_state(), subs)
     body = stored["body"]
-    found = _RECORD.index("8")
     with pytest.raises(SystemExit, match=f"--regressions #{regressed} is not a high/med problem in --found"):
-        cli.main([*_RECORD[:found], "40", "41", *_RECORD[found + 1 :], "--regressions", regressed])
+        cli.main([*_finding("40", "41"), "--regressions", regressed])
     assert (did, stored["body"]) == ([], body)
 
 

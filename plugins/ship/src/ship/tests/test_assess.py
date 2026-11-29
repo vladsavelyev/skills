@@ -128,6 +128,38 @@ def test_a_rounds_line_names_the_model_of_each_reviewer():
     )
 
 
+def test_a_rounds_line_shows_how_much_of_each_reviewers_report_held_up_and_what_both_found():
+    """The user compares the reviewers across PRs: what each reported, what held up, what overlapped."""
+    grade = {"risk": "low", "complexity": "low", "why": "docs"}
+    reviewers = {
+        "reviewer": {"model": "Sol 5.5", "reported": 5, "found": [12, 13, 14]},
+        "code_review": {"model": "Claude Opus 5.5", "reported": 4, "found": [13]},
+    }
+    found = {"med": [12], "low": [13, 14]}
+    history = [{"run": 2, "found": found, "regressions": 0, "reviewers": reviewers}]
+    out = assess.render(issue=39, review=_review(grade, history))
+    assert out.splitlines()[-1] == (
+        "> **Review round 2**. Findings: 1 med (#12), 2 low (#13, #14). "
+        "Sol 5.5: 3 of 5 confirmed, 1 med (#12), 2 low (#13, #14). "
+        "Claude Opus 5.5 /code-review: 1 of 4 confirmed, 1 low (#13). "
+        "Found by both: 1 low (#13)."
+    )
+
+
+def test_a_rounds_line_says_when_a_reviewer_reported_nothing_or_nothing_held_up():
+    grade = {"risk": "low", "complexity": "low", "why": "docs"}
+    reviewers = {
+        "reviewer": {"model": "Sol 5.5", "reported": 0, "found": []},
+        "code_review": {"model": "Claude Opus 5.5", "reported": 3, "found": []},
+    }
+    history = [{"run": 3, "found": {}, "regressions": 0, "reviewers": reviewers}]
+    out = assess.render(issue=39, review=_review(grade, history))
+    assert out.splitlines()[-1] == (
+        "> **Review round 3**. Findings: none. Sol 5.5: none reported. "
+        "Claude Opus 5.5 /code-review: 0 of 3 confirmed. Found by both: none."
+    )
+
+
 def test_a_round_recorded_before_its_models_were_stored_renders_as_it_did():
     grade = {"risk": "low", "complexity": "low", "why": "docs"}
     history = [{"run": 7, "found": {"low": [324, 325]}, "regressions": 0}]

@@ -379,6 +379,37 @@ def _round_finds(issue: int, subs: list[dict], numbers: list[int]) -> tuple[dict
     return found, len(set(numbers)) - new_low, new_low
 
 
+def _reviewer_finds(issue: int, args: argparse.Namespace) -> dict[str, dict]:
+    """What each reviewer brought to the round, by its role (`assess.REVIEWER_ROLES`): its model, how
+    many findings it reported, and the problems of `--found` its findings went into. Aborts unless
+    each reviewer's problems are in `--found`, no more of them than it reported, and the two
+    reviewers' problems together are all of `--found`: the review files only what they found."""
+    numbers = set(args.found)
+    finds = {}
+    for role, _ in assess.REVIEWER_ROLES:
+        flag = f"--{role.replace('_', '-')}"
+        mine = sorted(set(getattr(args, f"{role}_found")))
+        reported = getattr(args, f"{role}_reported")
+        if stray := [n for n in mine if n not in numbers]:
+            sys.exit(
+                f"Refusing to record a review for #{issue}: {flag}-found {', '.join(f'#{n}' for n in stray)} is not "
+                f"in --found, the problems this round filed or brought back."
+            )
+        if len(mine) > reported:
+            sys.exit(
+                f"Refusing to record a review for #{issue}: {flag}-found names {len(mine)} problems, but "
+                f"{flag}-reported says it reported {reported} findings, and each of its problems comes from one."
+            )
+        finds[role] = {"model": getattr(args, f"{role}_model"), "reported": reported, "found": mine}
+    if orphans := sorted(numbers - {n for f in finds.values() for n in f["found"]}):
+        sys.exit(
+            f"Refusing to record a review for #{issue}: no reviewer found {', '.join(f'#{n}' for n in orphans)} "
+            f"in --found. Name each problem in the --reviewer-found or --code-review-found of the reviewer "
+            f"whose finding it came from, or both."
+        )
+    return finds
+
+
 def cmd_review_record(args: argparse.Namespace) -> None:
     branch = args.branch or current_branch()
     with feature.changing(branch) as change:
@@ -410,6 +441,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     # round, and the gate's counts can't disagree with the labels the gate reads.
     subs = github.sub_issues(issue)
     found, new_serious, new_low = _round_finds(issue, subs, args.found)
+    reviewers = _reviewer_finds(issue, args)
     serious = problems.serious(found)
     regressed = sorted(set(args.regressions))
     if stray := [n for n in regressed if n not in serious]:
@@ -427,7 +459,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
         summary=args.summary,
     )
     run_num = entry["run"]
-    entry["models"] = {"reviewer": args.reviewer_model, "code_review": args.code_review_model}
+    entry["reviewers"] = reviewers
     entry["found"] = found
     entry["regressed"] = regressed
     entry["repeats"] = problems.repeat_links(found, earlier=earlier, body=github.get_issue_body)
@@ -1295,6 +1327,13 @@ def _model_name(value: str) -> str:
     return name
 
 
+def _finding_count(value: str) -> int:
+    """How many findings a reviewer reported: a whole number, 0 or more."""
+    if not (value.isascii() and value.isdigit()):
+        raise argparse.ArgumentTypeError(f"a count of findings is a whole number, 0 or more, not {value!r}")
+    return int(value)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="feature", description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -1379,18 +1418,28 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--blast-radius", required=True, help="A few words: who or what a bug in the PR would reach")
     r.add_argument("--complexity", required=True, choices=assess.LEVELS, help="The reviewer's grade of its complexity")
     r.add_argument("--why", required=True, help="One or two sentences: what drives that risk and complexity")
-    r.add_argument(
-        "--reviewer-model",
-        required=True,
-        type=_model_name,
-        help="The model the reviewer ran, as T3 lists it (its label, else its id); the round's line names it",
-    )
-    r.add_argument(
-        "--code-review-model",
-        required=True,
-        type=_model_name,
-        help="The model the /code-review reviewer ran, as T3 lists it (its label, else its id); the round's line names it",
-    )
+    for role, mark in assess.REVIEWER_ROLES:
+        flag, who = f"--{role.replace('_', '-')}", f"the{mark} reviewer"
+        r.add_argument(
+            f"{flag}-model",
+            required=True,
+            type=_model_name,
+            help=f"The model {who} ran, as T3 lists it (its label, else its id); the round's line names it",
+        )
+        r.add_argument(
+            f"{flag}-reported",
+            required=True,
+            type=_finding_count,
+            help=f"How many findings {who} reported, every one, whether it held up or not",
+        )
+        r.add_argument(
+            f"{flag}-found",
+            type=int,
+            nargs="*",
+            required=True,
+            metavar="PROBLEM",
+            help=f"The problems of --found that findings of {who} went into; bare for none",
+        )
     r.add_argument("--branch")
     r.set_defaults(func=cmd_review_record)
 
