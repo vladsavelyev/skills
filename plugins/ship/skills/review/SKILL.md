@@ -288,7 +288,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    never the worktree's `git rev-parse HEAD`: a commit that lands there mid-round was reviewed by
    neither reviewer, and recording the printed head leaves it to the next round. Pass
    `--found` listing every problem steps 5–6 filed or blocked this round (bare `--found` if none);
-   the CLI counts them by severity and lists them on the round's line in the PR body, which shows
+   the CLI counts them by severity and lists them in the round's row of the PR body's rounds table, which shows
    once they're all closed. Write
    `--summary` as a real sentence about what was reviewed and found, never a bare "clean pass";
    name any spec, design and comment findings in it. Pass the reviewer's grade as `--risk`,
@@ -297,7 +297,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    when a finding shows a bug costs more than it graded: it reaches further (widen the blast
    radius) or is harder to undo (the door turns one-way). Many findings in a low-risk change still
    mean low risk. The CLI writes the grade into the PR body for the human. Then what each
-   reviewer brought, which the round's line shows for the user to compare the reviewers by, so
+   reviewer brought, which the round's row shows for the user to compare the reviewers by, so
    never round it up or down:
    - `--reviewer-model` and `--code-review-model`: the model each ran, as
      `orchestrator_capabilities` listed it in step 3: its `label`, else its `id`.

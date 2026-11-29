@@ -1343,7 +1343,7 @@ def test_reviewer_refuses_a_base_with_no_commit_in_common(pr_repo):
 
 
 # navari-stack #23 in small: round 1's #30 is fixed; round 2 filed #36 (med) and #38 (low).
-_ROUND_2 = "**Review round 2**. Findings: 1 med (#36), 1 low (#38)."
+_ROUND_2 = "| 2 | 1 med (#36), 1 low (#38) |"
 
 
 def _graded_state() -> dict:
@@ -1402,7 +1402,7 @@ def test_a_round_is_recorded_without_its_line_while_its_problems_are_open(monkey
     written: list[str] = []
     monkeypatch.setattr(github, "set_pr_block", lambda pr, content, issue: written.append(content) or True)
     cli.main(_RECORD)
-    assert "Review round 1" in written[-1] and "Review round 2" not in written[-1]
+    assert "| 1 |" in written[-1] and "| 2 |" not in written[-1]
 
 
 def test_closing_a_rounds_last_open_problem_shows_its_line(monkeypatch):
@@ -1424,7 +1424,7 @@ def test_reopening_a_rounds_problem_takes_its_line_down(monkeypatch):
     subs.append(_problem(38, "sev:low", state="CLOSED"))
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
     cli.main(["problem", "block", "36", "--reason", "back again", "--branch", "add-oauth"])
-    assert "Review round 2" not in blocks[-1] and "Review round 1" in blocks[-1]
+    assert "| 2 |" not in blocks[-1] and "| 1 |" in blocks[-1]
 
 
 def test_a_wontfix_rerun_after_its_block_write_failed_shows_the_line(monkeypatch):
@@ -1477,7 +1477,7 @@ def test_a_block_rerun_after_its_block_write_failed_takes_the_line_down(monkeypa
         cli.main(["problem", "block", "36", "--reason", "back again", "--branch", "add-oauth"])
     monkeypatch.setattr(github, "set_pr_block", lambda pr, content, issue: blocks.append(content) or True)
     cli.main(["problem", "block", "36", "--reason", "back again", "--branch", "add-oauth"])
-    assert "Review round 2" not in blocks[-1] and "Review round 1" in blocks[-1]
+    assert "| 2 |" not in blocks[-1] and "| 1 |" in blocks[-1]
 
 
 def test_a_block_written_while_a_problem_reopens_is_written_over(monkeypatch):
@@ -1497,7 +1497,7 @@ def test_a_block_written_while_a_problem_reopens_is_written_over(monkeypatch):
     monkeypatch.setattr(github, "reopen_issue", reopen_meanwhile)
     cli.main(["problem", "block", "36", "--reason", "back again", "--branch", "add-oauth"])
     assert _ROUND_2 in concurrent[0]
-    assert "Review round 2" not in blocks[-1]
+    assert "| 2 |" not in blocks[-1]
 
 
 def test_a_round_recorded_while_a_problem_closes_stays_in_the_block(monkeypatch):
@@ -1519,7 +1519,7 @@ def test_a_round_recorded_while_a_problem_closes_stays_in_the_block(monkeypatch)
 
     monkeypatch.setattr(github, "close_issue", close_meanwhile)
     cli.main(["problem", "wontfix", "38", "--reason", "by design", "--branch", "add-oauth"])
-    assert "Review round 3" in blocks[-1] and _ROUND_2 in blocks[-1]
+    assert "| 3 |" in blocks[-1] and _ROUND_2 in blocks[-1]
 
 
 @pytest.mark.parametrize(

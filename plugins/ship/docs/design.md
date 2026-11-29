@@ -138,9 +138,12 @@ for GitHub to close the tracking issue:
 > **Complexity:** low, size M (8 files, 412 lines)
 > **Deployed preview**: [https://example.com/previews/pr-40/](https://example.com/previews/pr-40/)
 > **Tracking issue:** closes #39
-> **Review round 1**. Findings: 1 low (#40). <model>: 1 of 3 confirmed, 1 low (#40). <model> /code-review: none reported. Found by both: none.
-> **Review round 2**. Findings: 4 med (#41, #42, #43, #44). <model>: 3 of 4 confirmed, 3 med (#41, #42, #43). <model> /code-review: 2 of 5 confirmed, 2 med (#43, #44). Found by both: 1 med (#43).
-> **Review round 3**. Findings: none. <model>: 0 of 1 confirmed. <model> /code-review: none reported. Found by both: none.
+>
+> | Round | Problems | <model> | <model> /code-review | Found by both |
+> | --- | --- | --- | --- | --- |
+> | 1 | 1 low (#40) | 3 reported, 1 confirmed: 1 low (#40) | none reported | none |
+> | 2 | 4 med (#41, #42, #43, #44) | 4 reported, 3 confirmed: 3 med (#41, #42, #43) | 5 reported, 2 confirmed: 2 med (#43, #44) | 1 med (#43) |
+> | 3 | none | 1 reported, none confirmed | none reported | none |
 <!-- /ship -->
 
 🤖 Claude Opus 5.5 in Claude Code (T3 Code)
@@ -156,30 +159,33 @@ it is the reference line alone; once the reviewer has graded the PR, the grade c
 finds the stakes before the review log. It is one quote with no header: a footnote to the
 author's description, not a section competing with it (a `## Risk` and `## Review` version read
 as overcomplicated). GitHub breaks a PR body's lines at single newlines, so each line stays a
-line. A body without the block gets it above the author's signature (a trailing one-line
+line, and the rounds table has a blank quote line above it, without which GitHub reads its header as
+the last line of the paragraph above. A body without the block gets it above the author's signature (a trailing one-line
 paragraph starting with `🤖`, the attribution line an agent harness asks for), or at the end. The grade is the reviewer's latest, its risk read as its two halves: the door (whether a revert
-undoes what a bug did) and the blast radius (who or what a bug reaches). Each round's line lists
-what it found by severity (recorded with the round from `--found`), then what each reviewer brought to
-it, named by the model it ran, the `/code-review` reviewer's marked as such: how many of the findings it
-reported held up as the round's problems, those problems by severity, and last the problems both found.
+undoes what a bug did) and the blast radius (who or what a bug reaches). The rounds table has a
+row per round: what it found by severity (recorded with the round from `--found`), then a column per
+reviewer, headed by the model that ran it, the `/code-review` reviewer's marked as such, with how many
+findings it reported, how many held up as the round's problems and those problems by severity, and
+last the problems both found. A column that several models ran in (the user named another reviewer
+for one run) names them all in its header, and each of its cells names its own.
 That is for the user, who compares the reviewers across PRs: which finds what the other misses, and
 which reports mostly what doesn't hold up. A problem counts as confirmed, so a finding skipped as an
 open problem's duplicate or listed as pre-existing doesn't, and several findings merged into one
 problem count as one. The review skill counts each reviewer's findings and credits each problem to
 the reviewers whose findings went into it, and `review record` refuses a credit outside `--found`, a
 problem no reviewer is credited with, and more problems for a reviewer than it reported. A round
-recorded before that names the two models in its title with no counts, and one from before
-`--reviewer-model` names none; each reads as it always did. A round's line never changes after the
-round, and it shows only once every problem it lists is closed, fixed or `wontfix`. Until then the
-block has no line for that round: a round that found problems is reported once they're dealt with,
+recorded before that kept only the two models, which head their columns, and one from before
+`--reviewer-model` kept none; either shows `not recorded` in the reviewers' cells. A round's row never
+changes after the round, and it shows only once every problem it lists is closed, fixed or `wontfix`.
+Until then the table has no row for that round, and the block no table while no round has one: a round that found problems is reported once they're dealt with,
 never as a list of problems waiting for their fix (navari-stack #23 showed round 2's nine finds while
 all nine sat open; motivation.md #15). A round that found nothing shows at once, and a problem
-reopened by `problem block` takes its round's line down again. The feature state doesn't hold which
+reopened by `problem block` takes its round's row down again. The feature state doesn't hold which
 problems are open, so the writers pass in the sub-issues they read anyway: `review record`, and the
 `problem` commands, which read them to check the number; `pr`, `describe` and `reconcile` read them
 once a round is graded. A problem closed or reopened outside ship (by hand on GitHub) shows at the
 block's next write. Handed-off problems are still open, so a merged PR's round that left one keeps
-its line hidden.
+its row hidden.
 
 The `Deployed preview` line, above the reference, gives the URL of each environment the PR is
 deployed to now, so a reviewer reading the block can click through what changed; with several,
@@ -443,12 +449,12 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature pr <number>` | Link an existing PR number to the current branch: record it in the state block and move status to `in-review`. (Open the PR yourself with `gh`/`git town propose`; `adopt` auto-links an already-open PR.) |
 | `feature status [--branch <b>] [--json]` | Print reconstructed state for a branch (used by the SessionStart hook). |
 | `feature prompt <text>` | Record the latest prompt into the state block. |
-| `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary <text> --risk <r> --door <one-way\|two-way> --blast-radius <text> --complexity <c> --why <text> --reviewer-model <model> --reviewer-reported <n> --reviewer-found [<problem#> ...] --code-review-model <model> --code-review-reported <n> --code-review-found [<problem#> ...]` | Record a review run with the reviewer's grade (written into the PR body) and what each reviewer brought: its model as T3 lists it, how many findings it reported and the problems of `--found` credited to it (shown on the round's line in the PR body; see "The PR body"): append to `review_history`, set `last_review`, post a timeline comment, and print the resulting gate verdict + next step. Refuses if no PR is linked, or if the PR's base branch ≠ the feature's tracked parent (either means a wrongly-scoped review). See "The in-session review". |
+| `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary <text> --risk <r> --door <one-way\|two-way> --blast-radius <text> --complexity <c> --why <text> --reviewer-model <model> --reviewer-reported <n> --reviewer-found [<problem#> ...] --code-review-model <model> --code-review-reported <n> --code-review-found [<problem#> ...]` | Record a review run with the reviewer's grade (written into the PR body) and what each reviewer brought: its model as T3 lists it, how many findings it reported and the problems of `--found` credited to it (shown in the round's row in the PR body; see "The PR body"): append to `review_history`, set `last_review`, post a timeline comment, and print the resulting gate verdict + next step. Refuses if no PR is linked, or if the PR's base branch ≠ the feature's tracked parent (either means a wrongly-scoped review). See "The in-session review". |
 | `feature problem add --title <t> --sev <high\|med\|low> [--body <b> \| --body-file <path\|->] [--repeats <number>]` | Create a problem sub-issue linked to the feature. It blocks the gate until closed, at any severity. `--body-file -` reads the detail from stdin (multi-line failure scenarios with code snippets survive intact); mutually exclusive with `--body`. `--repeats` names a fixed problem this one is the same kind of bug as: its body says so, and a round that finds it (high/med) tells the gate to recommend a redesign. Refuses a problem that is open or `wontfix`. |
-| `feature problem resolve <number> [--commit <sha> …]` | Close a problem sub-issue, recording its fix commits in `fixes`. If a review round found it, rewrite the PR's ship block, which shows that round's line once all its problems are closed. |
+| `feature problem resolve <number> [--commit <sha> …]` | Close a problem sub-issue, recording its fix commits in `fixes`. If a review round found it, rewrite the PR's ship block, which shows that round's row once all its problems are closed. |
 | `feature problem wontfix <number> --reason <why>` | Not relevant (false positive, by design, out of this PR's scope): creates the workflow labels if the repo lacks them, labels it `wontfix` and closes it as not planned with the reason. The only way besides a fix to close a problem. Rewrites the PR's ship block like `resolve`; run again on a problem it already closed, it only rewrites the block. |
 | `feature problem hand-off <number> --reason <why>` | Only once the PR has merged: posts the reason (a separate fix PR, or kept as an issue), then labels the open problem `handed-off`, which releases the close-out. It stays open, outside the feature. Refuses until then: that would be shipping debt. Old `follow-up` labels count as `handed-off`, and old `rejected` ones as `wontfix`. |
-| `feature problem block <number> --reason <why>` | Reopen a closed problem, dropping `wontfix`, so it holds the merge again: a regression of a fixed problem, or a `wontfix` reason a new repro answers. If a round found it, then rewrites the PR's ship block, which takes that round's line out. Run on an open problem, which already blocks, it only rewrites the block. |
+| `feature problem block <number> --reason <why>` | Reopen a closed problem, dropping `wontfix`, so it holds the merge again: a regression of a fixed problem, or a `wontfix` reason a new repro answers. If a round found it, then rewrites the PR's ship block, which takes that round's row out. Run on an open problem, which already blocks, it only rewrites the block. |
 | `feature problem list [--open]` | List problem sub-issues with severity and whether each is blocking (open), handed off, fixed or `wontfix`. |
 | `feature budget [--set <n> \| --auto] [--branch <b>]` | Show the review-round budget and how much of it is used; `--set` pins it, `--auto` returns to diff-sizing. |
 | `feature escalate --reason <text> [--problem <#> …] [--branch <b>]` | Park the feature at `needs-decision` and post the gate state + your recommendation for a human, and release this session's hold (see "Driving the loop to the end"). Refuses while an open problem isn't named with `--problem` (each named one gets the question posted on it), while the gate is `REVIEW_AGAIN` or `REDESIGN` and no problem is named; and at `OPEN` or `MERGED`. |
@@ -852,7 +858,7 @@ regressions, and counts them by their severity labels: the high/med ones are the
 `new_blocking` count (the stored key predates every-problem-blocks and keeps its name, since it is
 already written into feature issues), the low ones its `new_low` count. A clean pass is a bare
 `--found`, which (with zero open sub-issues) opens the gate. Every find blocks until it is closed;
-the round's line in the PR body lists them by severity. `--regressions` names the re-opened high/med
+the round's row in the PR body lists them by severity. `--regressions` names the re-opened high/med
 problems among them, kept as `regressed`, and the round keeps its finds filed with `--repeats` as `repeats`; both feed
 the recurrence signal, which reads their high/med ones only: a low-severity nit back again is not evidence the design is
 wrong. A low find's link still joins the chain it is part of, so the kind it bridges stays one kind.

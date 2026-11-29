@@ -74,7 +74,7 @@ def _blocking(issue: int) -> list[dict]:
 def _reconcile_block(branch: str, number: int, *, done: str | None) -> None:
     """Re-render the PR's ship block from the feature as GitHub has it now, once a command has changed
     problem `number` (`done` names how, for a refusal to say), if a review round found it: that round's
-    line shows only once every problem it found is closed (`assess.render`)."""
+    row shows only once every problem it found is closed (`assess.render`)."""
     change = feature.draft(branch)
     if change.state["pr"] is None or number not in found_in(change.state["review_history"]):
         return
@@ -1320,7 +1320,7 @@ def _record_sync(change: feature.Draft, after: str) -> None:
 
 
 def _model_name(value: str) -> str:
-    """A reviewer's model as the round's line names it: one line, not blank, so it stays in the block."""
+    """A reviewer's model as the rounds table names it: one line, not blank, so it stays in the block."""
     name = value.strip()
     if len(name.splitlines()) != 1:
         raise argparse.ArgumentTypeError(f"a model name is one non-blank line, not {value!r}")
@@ -1424,7 +1424,7 @@ def build_parser() -> argparse.ArgumentParser:
             f"{flag}-model",
             required=True,
             type=_model_name,
-            help=f"The model {who} ran, as T3 lists it (its label, else its id); the round's line names it",
+            help=f"The model {who} ran, as T3 lists it (its label, else its id); the rounds table names it",
         )
         r.add_argument(
             f"{flag}-reported",
