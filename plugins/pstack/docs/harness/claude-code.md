@@ -68,7 +68,18 @@ Claude Code has no Cursor Automations, Bugbot, Cursor cloud agents, or built-in 
 
 ## This subset
 
-This copy is the `pstack` plugin of the `vlad-skills` marketplace, not the whole of pstack. It ships `how`, `why`, `arena`, `blast-radius`, `bro`, `no-comments` (with its `comment-sicko` agent), `architect`, `create-verification-skill`, `maintain-verification-skill`, `create-formal-verification-skill`, `maintain-formal-verification-skill`, `unslop` and the principle skills they cite. `no-comments`, `architect` and the four verification skills are already written in Claude Code terms (`Agent`, `.claude/skills/`, `/pstack:<name>`), so they need no mapping. `create-formal-verification-skill` drops upstream's pointer to `statechart`, which this subset leaves out, so a generated TLA+ skill tells its counterexamples in plain words itself. The agent may start `unslop` on its own (`Skill(pstack:unslop)`) when it writes prose for people. Everything above this section is pstack's own adapter, unchanged. This section maps what the subset leaves out.
+This copy is the `pstack` plugin of the `vlad-skills` marketplace, not the whole of pstack. It ships `how`, `why`, `arena`, `blast-radius`, `bro`, `no-comments` (with its `comment-sicko` agent), `architect`, `create-verification-skill`, `maintain-verification-skill`, `create-formal-verification-skill`, `maintain-formal-verification-skill`, `statechart`, `unslop` and the principle skills they cite. `no-comments`, `architect`, the four verification skills and `statechart` are already written in Claude Code terms (`Agent`, `.claude/skills/`, `/pstack:<name>`), so they need no mapping. A TLA+ verify skill that `create-formal-verification-skill` generates lives in the user's repo, not next to pstack, so it finds `statechart`'s SKILL.md through `~/.claude/plugins/installed_plugins.json` (under `$CLAUDE_CONFIG_DIR` when that is set), not through `../statechart/SKILL.md`: `plugins` → `pstack@vlad-skills` lists one entry for each install, and it takes the `installPath` of the `local` entry whose `projectPath` is its repo, else the `project` entry whose `projectPath` is its repo, else the `user` entry. The agent may start `unslop` on its own (`Skill(pstack:unslop)`) when it writes prose for people. Everything above this section is pstack's own adapter, unchanged. This section maps what the subset leaves out.
+
+`skills/statechart` is vendored from cursor/plugins at `b7b93c3`, with these local changes. A re-vendor keeps or drops each one, and the numbers are this repo's issues:
+
+- `SKILL.md`'s description names the command `/pstack:statechart`, its name in Claude Code.
+- The view stops on a function whose keys it would read as one name, such as the model value `a` and the string `"a"`, instead of keeping only the last value (#334).
+- The drawing and rerun modules take a name prefix (`Chart`, `Chart1`, ...) that no name of the spec uses, and a drawing run that stops before it reaches a state is an error with TLC's message, not an empty chart (#335).
+- A label can be any non-empty string. The view's `vars` throw on a read of a variable or key that the value does not have, and on turning a record or the state into text, and `SKILL.md` says so (#336).
+- The command refuses a spec whose name does not end in `.tla`, and builds the default config and `--out` from the spec's name (#337).
+- Errors show TLC's and SANY's text, a mark, and a value whole, with no line or character cut-off (#339).
+- `killGroup` ignores only a group that is already gone, `taskkill` fails on any exit but 0 and 128, and the janitor cleans up, then fails, when its stdin breaks (#340).
+- The test corpus names its rules after the promise (`NeverSignedInWhileLocked`, `NeverLoudWhenStopped`, `FifteenMinutesPass`) and has no generator headers or narration comments, so its goldens are regenerated (#341, #342).
 
 | A step names | In this subset |
 | --- | --- |
