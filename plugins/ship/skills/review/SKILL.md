@@ -93,6 +93,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      the PR body's rounds table. An added model that already runs the brief this round (adding
      Sol when Sol is a default) is that reviewer: start it once, and record it once in step 7.
 
+   Those are the round's reviewers: look up and check only them, never a default it doesn't run.
    Load the T3 tools with ToolSearch and call `orchestrator_capabilities` once, for all of them.
    A reviewer `feature reviewer` printed is that provider's model with that exact id, never
    another of its family, even a newer one: the short list lags what T3 can run. Only an id
@@ -128,8 +129,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    `textOffset: <the nextTextOffset returned>`, until no `nextTextOffset` comes back. A page holds
    20,000 characters at most, and a big PR's findings run past it. You run as a subagent, so
    ending your turn ends the round without a review. Never cancel a running reviewer to review
-   yourself instead. The round fails, and you stop, when `feature reviewer` refuses the PR, a
-   printed model id or a named family isn't listed even by its search, none of its options is a reasoning effort that lists `high`, more
+   yourself instead. The round fails, and you stop, when `feature reviewer` refuses the PR, the
+   id or named family of a reviewer the round runs isn't listed even by its search, none of its options is a reasoning effort that lists `high`, more
    than one of them could be its reasoning effort, any reviewer comes back failed (an auth or
    gateway error, a crash, or the `/code-review` reviewer's "review failed"), or any waits on a
    question or an approval:

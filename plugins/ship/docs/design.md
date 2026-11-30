@@ -743,7 +743,8 @@ every round of the run. Each default is pinned to a T3 model
 id, not a family whose newest model the round would take: T3's short list of a provider's models
 lags its catalog, and kept offering gpt-6.1-sol, alone, once gpt-6.2-sol was in it, while a search
 for "sol" returned 6.1 too. So a release is a one-line change to `reviewer.py`, and a pinned id T3
-doesn't list fails the round rather than falling back to an older model. A reviewer the user names
+doesn't list fails a round that runs it rather than falling back to an older model; a default the
+user's name replaced isn't looked up, so it can't fail the round. A reviewer the user names
 is a name, not an id: one of a pin's names (`Reviewer.names`, which `feature reviewer` prints:
 Gemini Neon's include a plain "Gemini") takes that pin, so "review with Sol" runs the same model as
 the default and adding Sol is that default reviewer; any other name is a family with no pin, and
