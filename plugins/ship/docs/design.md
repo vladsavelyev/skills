@@ -173,7 +173,7 @@ completed (GitHub's `stateReason`), not as `wontfix` or by hand as not planned. 
 others miss, and whose problems turn out not to be real. Fixed is the count to trust, because a
 fix is a later, separate judgement: the review's own verification is one agent's call, and a
 problem it filed can still close as `wontfix`. What it dropped before filing isn't counted. A
-problem unlinked at GitHub's sub-issue limit is read by its number, so it keeps its fix credit. The review skill credits each problem to every reviewer whose findings went into it, and
+problem unlinked at GitHub's sub-issue limit stays the feature's: its state records the unlink, and the block, the gate and the `problem` commands read it by its number, so it keeps its fix credit. The review skill credits each problem to every reviewer whose findings went into it, and
 `review record` refuses a credit outside `--found` and a problem no reviewer is credited with. A
 round recorded before that kept only the two models, which head their columns, and one from before
 `--reviewer-model` kept none. The first shows `not recorded` under its two models' columns and a dash

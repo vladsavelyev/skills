@@ -28,7 +28,7 @@ from .gitwiring import (
     remote_ref,
     sensitive_patterns,
 )
-from .state import budget_run, fixes, parse_block, parse_block_raw, redesigns, replace_block
+from .state import budget_run, fixes, parse_block, parse_block_raw, redesigns, replace_block, unlinked
 from .statedir import ship_state_dir
 
 
@@ -50,9 +50,18 @@ def load_state(branch: str, *, raw: bool = False) -> tuple[int, dict, str]:
     return issue, (parse_block_raw if raw else parse_block)(body), body
 
 
+def problems_of(issue: int, state: dict) -> list[dict]:
+    """The problems of feature `issue`: its sub-issues, and the ones its `state` says were unlinked at GitHub's
+    sub-issue limit (`unlinked`), which are its problems still."""
+    linked = github.sub_issues(issue)
+    numbers = {s["number"] for s in linked}
+    return [*linked, *github.problems_by_number([n for n in unlinked(state) if n not in numbers])]
+
+
 @dataclass(frozen=True)
 class Snapshot:
-    """A feature as one command reads it: its tracking issue, the state in its body, and its problems."""
+    """A feature as one command reads it: its tracking issue, the state in its body, and its problems
+    (`problems_of`)."""
 
     issue: int
     state: dict
@@ -67,7 +76,7 @@ class Snapshot:
         sub = next((s for s in self.subs if s["number"] == number), None)
         if sub is None:
             raise Refusal(
-                f"#{number} is not a problem sub-issue of feature #{self.issue} — refusing to touch it. "
+                f"#{number} is not a problem of feature #{self.issue} — refusing to touch it. "
                 f"Run `feature problem list` to see this feature's problems."
             )
         return sub
@@ -75,7 +84,7 @@ class Snapshot:
 
 def snapshot(branch: str) -> Snapshot:
     issue, state, body = load_state(branch)
-    return Snapshot(issue, state, body, github.sub_issues(issue))
+    return Snapshot(issue, state, body, problems_of(issue, state))
 
 
 class StateChanged(Refusal):
@@ -113,7 +122,7 @@ class Draft:
         self.baseline_json = _canonical(self.state)
 
     def snapshot(self) -> Snapshot:
-        return Snapshot(self.issue, self.state, self.body, github.sub_issues(self.issue))
+        return Snapshot(self.issue, self.state, self.body, problems_of(self.issue, self.state))
 
 
 def _canonical(state: dict) -> str:
@@ -255,7 +264,7 @@ def dismissed(subs: list[dict]) -> frozenset[int]:
 
 
 def decide(branch: str, state: dict, subs: list[dict], merged: bool, *, head: str | None = None) -> gate.GateDecision:
-    """The merge gate for `branch`, from its state and its problems (`github.sub_issues`), judged at
+    """The merge gate for `branch`, from its state and its problems (`problems_of`), judged at
     `head` (default `review_head`)."""
     rounds, pinned, _ = resolve_budget(state)
     return gate.evaluate(
@@ -277,7 +286,7 @@ def gate_for(branch: str) -> tuple[int, dict, list[dict], gate.GateDecision]:
 
 
 def judge(branch: str, issue: int, state: dict) -> tuple[list[dict], gate.GateDecision]:
-    subs = github.sub_issues(issue)
+    subs = problems_of(issue, state)
     return problems.blocking(subs), decide(branch, state, subs, pr_merged(state))
 
 

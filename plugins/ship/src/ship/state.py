@@ -114,6 +114,8 @@ def new_state(*, branch: str, base: str, updated: str) -> dict:
         "last_review": None,
         # Fix commit (full sha) -> the problems it fixed, from `feature problem resolve --commit`.
         "fixes": {},
+        # The problems unlinked at GitHub's sub-issue limit (`_make_room`): still the feature's.
+        "unlinked": [],
         "updated": updated,
     }
 
@@ -157,6 +159,18 @@ def record_fix(state: dict, problem: int, commits: list[str]) -> None:
     for sha in commits:
         if problem not in recorded.setdefault(sha, []):
             recorded[sha].append(problem)
+
+
+def unlinked(state: dict) -> list[int]:
+    """The problems unlinked from the feature at GitHub's sub-issue limit. A block without the key unlinked none it
+    knows of: kept ON PURPOSE, as blocks from before `unlinked` are in the feature issues of PRs in flight."""
+    return state.get("unlinked", [])
+
+
+def record_unlinked(state: dict, problem: int) -> None:
+    """Record that `problem` is unlinked from the feature. Idempotent, so a retried unlink is safe."""
+    if problem not in (recorded := state.setdefault("unlinked", [])):
+        recorded.append(problem)
 
 
 def found_in(history: list[dict]) -> set[int]:

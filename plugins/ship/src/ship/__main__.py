@@ -52,6 +52,7 @@ from .state import (
     record_fix,
     record_redesign,
     record_review,
+    record_unlinked,
     set_budget,
     set_status,
 )
@@ -67,8 +68,8 @@ def _save(change: feature.Draft, *, published: str | None = None) -> None:
     feature.save(change, updated=_now(), published=published)
 
 
-def _blocking(issue: int) -> list[dict]:
-    return problems.blocking(github.sub_issues(issue))
+def _blocking(issue: int, state: dict) -> list[dict]:
+    return problems.blocking(feature.problems_of(issue, state))
 
 
 def _reconcile_block(branch: str, number: int, *, done: str | None) -> None:
@@ -220,17 +221,14 @@ def _block_content(feat: feature.Snapshot) -> str:
     if grade is None:
         return assess.render(issue=feat.issue, review=None, deployments=deployments)
     files, lines = github.pr_diff_stats(state["pr"])
-    # A problem unlinked at the sub-issue limit (`_make_room`) is still an issue that says how it closed.
-    unlinked = github.problems_by_number(sorted(found_in(history) - {s["number"] for s in feat.subs}))
-    listed = [*feat.subs, *unlinked]
     review = assess.Review(
         grade=grade,
         size=assess.size_bucket(files, lines),
         changed_files=files,
         changed_lines=lines,
         history=history,
-        open_problems=frozenset(s["number"] for s in problems.blocking(listed)),
-        fixed_problems=frozenset(s["number"] for s in problems.fixed(listed)),
+        open_problems=frozenset(s["number"] for s in problems.blocking(feat.subs)),
+        fixed_problems=frozenset(s["number"] for s in problems.fixed(feat.subs)),
     )
     return assess.render(issue=feat.issue, review=review, deployments=deployments)
 
@@ -433,7 +431,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
         )
     # The round's finds by severity come from the problems themselves: the PR body lists them per
     # round, and the gate's counts can't disagree with the labels the gate reads.
-    subs = github.sub_issues(issue)
+    subs = feature.problems_of(issue, state)
     found, new_serious, new_low = _round_finds(issue, subs, args.found)
     reviewers = _checked_reviewers(issue, args.reviewers, args.found)
     serious = problems.serious(found)
@@ -490,22 +488,23 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
 SUB_ISSUE_LIMIT = 100
 
 
-def _add_problem(parent: int, title: str, sev: str, detail: str) -> int:
+def _add_problem(change: feature.Draft, title: str, sev: str, detail: str) -> int:
     """Create a problem sub-issue linked to the feature. Dedup across runs is semantic (the
     reviewing agent judges by meaning), so no fingerprint is stamped in the body."""
-    _make_room(parent)
+    _make_room(change)
     child = github.create_issue(title, detail, labels=["problem", SEV_LABELS[sev]])
-    github.link_sub_issue(parent, child)
+    github.link_sub_issue(change.issue, child)
     return child
 
 
-def _make_room(parent: int) -> None:
+def _make_room(change: feature.Draft) -> None:
     """Unlink the oldest closed problem while the feature is at GitHub's sub-issue limit.
 
-    An unlinked problem stays closed on GitHub, but ship no longer sees it: it can't be repeated
-    (`--repeats`) or reopened (`problem block`), and a review no longer dedups against it. The oldest
-    goes first, as the least likely to come back (human call, 2026-11-26, over a continuation issue).
+    An unlinked problem stays the feature's: its state records it (`unlinked`), and every reader of the
+    feature's problems (`feature.problems_of`) reads it by number. The oldest goes first, as the least
+    likely to come back (human call, 2026-11-26, over a continuation issue).
     """
+    parent = change.issue
     subs = github.sub_issues(parent)
     if len(subs) < SUB_ISSUE_LIMIT:
         return
@@ -513,6 +512,9 @@ def _make_room(parent: int) -> None:
     if not closed:
         sys.exit(f"Feature #{parent} has {len(subs)} open problems, GitHub's limit: close some before filing more.")
     oldest = closed[0]
+    # State first: if the unlink fails, the problem is recorded and still linked, and `problems_of` reads it once.
+    record_unlinked(change.state, oldest)
+    _save(change)
     github.unlink_sub_issue(parent, oldest)
     print(f"Unlinked closed problem #{oldest} from #{parent}: GitHub allows {SUB_ISSUE_LIMIT} sub-issues.")
 
@@ -542,11 +544,11 @@ def cmd_problem_add(args: argparse.Namespace) -> None:
         detail = sys.stdin.read() if args.body_file == "-" else Path(args.body_file).read_text()
     else:
         detail = args.body or f"Found during review of feature #{parent}."
-    with feature.locked(branch):
+    with feature.changing(branch) as change:
         if args.repeats is not None:
-            _require_fixed(feature.snapshot(branch), args.repeats)
+            _require_fixed(change.snapshot(), args.repeats)
             detail = problems.with_repeat(detail, args.repeats)
-        child = _add_problem(parent, args.title, args.sev, detail)
+        child = _add_problem(change, args.title, args.sev, detail)
     print(f"Added problem #{child} ({args.sev}) under feature #{parent}")
 
 
@@ -688,8 +690,7 @@ def _problem_line(sub: dict) -> str:
 
 def cmd_problem_list(args: argparse.Namespace) -> None:
     branch = args.branch or current_branch()
-    parent = feature.resolve_issue(branch)
-    subs = github.sub_issues(parent)
+    subs = feature.snapshot(branch).subs
     if args.open:
         subs = problems.blocking(subs)
     if not subs:
@@ -707,7 +708,7 @@ def cmd_status(args: argparse.Namespace) -> None:
         print(f"Branch '{branch}' is not a tracked feature (no wired issue).")
         return
     _, state, _ = feature.load_state(branch)
-    subs = github.sub_issues(issue)
+    subs = feature.problems_of(issue, state)
     blocking = problems.blocking(subs)
     # The PR's real state, not just its number: a merged PR whose feature never reached `merged` is
     # the failure that left a repo full of open tracking issues for PRs merged weeks earlier, and
@@ -862,7 +863,7 @@ def cmd_redesign(args: argparse.Namespace) -> None:
 
 def _record_redesign(args: argparse.Namespace, branch: str, change: feature.Draft) -> None:
     issue, state = change.issue, change.state
-    subs = github.sub_issues(issue)
+    subs = feature.problems_of(issue, state)
     decision = feature.decide(branch, state, subs, feature.pr_merged(state))
     blocking = problems.blocking(subs)
     head = feature.review_head(branch, state, False)
@@ -1209,7 +1210,7 @@ def _decide(row: dict, state: dict, pr_state: str) -> _Decision:
                 f"{subject}: PR #{pr} was closed unmerged, but branch '{state['branch']}' has open PR "
                 f"#{successor} — run `feature pr {successor}`",
             )
-    blocking = _blocking(row["number"])
+    blocking = _blocking(row["number"], state)
     # Every open problem needs a decision first, merged or abandoned alike: once the feature is
     # closed nothing would ever come back to an undecided one.
     if undecided := problems.undecided(blocking):

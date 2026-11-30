@@ -284,7 +284,7 @@ def check(call: MergeCall) -> str | None:
     if not has_object(head):
         fetch_pr_head(pr["number"])
     state = parse_block(github.get_issue_body(issue))
-    subs = github.sub_issues(issue)
+    subs = feature.problems_of(issue, state)
     decision = feature.decide(pr["headRefName"], state, subs, False, head=head)
     deferral = _deferral(call, pr)
     if decision.settled and deferral is None:

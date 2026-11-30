@@ -24,18 +24,6 @@ def _no_deployments(monkeypatch):
     monkeypatch.setattr(github, "pr_deployments", lambda number: [])
 
 
-@pytest.fixture(autouse=True)
-def _every_problem_linked(monkeypatch):
-    """The block reads by number each problem of the review history its feature no longer links: here it links them
-    all."""
-
-    def unlinked(numbers):
-        assert not numbers, f"the test's feature doesn't link {numbers}"
-        return []
-
-    monkeypatch.setattr(github, "problems_by_number", unlinked)
-
-
 def _merged_state() -> dict:
     state = new_state(branch="add-oauth", base="main", updated="2026-08-21T00:00:00Z")
     state["pr"] = 123
@@ -701,12 +689,11 @@ def _add_args(repeats: int | None = None):
 
 def _stub_problem_add(monkeypatch, repeated: dict | None) -> list[str]:
     filed: list[str] = []
-    monkeypatch.setattr(feature, "resolve_issue", lambda branch: 7)
-    subs = [] if repeated is None else [repeated]
-    monkeypatch.setattr(feature, "snapshot", lambda branch: feature.Snapshot(7, _merged_state(), "", subs))
+    _stub_issue(monkeypatch, _merged_state())
+    monkeypatch.setattr(github, "sub_issues", lambda issue: [] if repeated is None else [repeated])
     monkeypatch.setattr(github, "set_issue_body", lambda issue, body: pytest.fail("wrote the state"))
 
-    def add(parent, title, sev, detail):
+    def add(change, title, sev, detail):
         filed.append(detail)
         return 12
 
@@ -1441,14 +1428,44 @@ def test_a_problem_closed_by_hand_as_not_planned_counts_as_reported_and_not_fixe
     assert "| 2 | 1/1 med (#36), 0/1 low (#38) |" in blocks[-1]
 
 
+def _unlinked(monkeypatch, closed: str | None) -> None:
+    """GitHub's problem issues by number, each a med one `closed` as given."""
+    monkeypatch.setattr(
+        github, "problems_by_number", lambda numbers: [problem(n, "sev:med", closed=closed) for n in numbers]
+    )
+
+
 def test_a_fixed_problem_unlinked_at_the_sub_issue_limit_keeps_its_fix_credit(monkeypatch):
     subs = [problem(36, "sev:med"), problem(38, "sev:low", closed="fixed")]
-    blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
-    asked: list[list[int]] = []
-    unlinked = [problem(30, "sev:med", closed="fixed")]
-    monkeypatch.setattr(github, "problems_by_number", lambda numbers: asked.append(numbers) or unlinked)
+    blocks = _stub_pr_block(monkeypatch, _graded_state() | {"unlinked": [30]}, subs)
+    _unlinked(monkeypatch, "fixed")
     cli.main(["problem", "resolve", "36", "--commit", "c3", "--branch", "add-oauth"])
-    assert asked == [[30]] and "| 1 | 1/1 med (#30) |" in blocks[-1]
+    assert "| 1 | 1/1 med (#30) |" in blocks[-1]
+
+
+def test_the_block_asks_github_only_for_the_problems_the_feature_unlinked(monkeypatch):
+    """#30, which round 1 found, was deleted or moved out of the repo: asking for it fails every block write."""
+    subs = [problem(36, "sev:med"), problem(38, "sev:low", closed="fixed")]
+    blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
+
+    def gone(numbers):
+        if numbers:
+            raise CommandFailed(1, ["gh"], "", f"Could not resolve to an Issue with the number of {numbers[0]}.")
+        return []
+
+    monkeypatch.setattr(github, "problems_by_number", gone)
+    cli.main(["problem", "resolve", "36", "--commit", "c3", "--branch", "add-oauth"])
+    assert "| 2 | 1/1 med (#36), 1/1 low (#38) |" in blocks[-1]
+
+
+def test_an_unlinked_problem_reopened_by_hand_holds_the_block_the_gate_and_the_problem_commands_alike(monkeypatch):
+    state = _graded_state() | {"unlinked": [30]}
+    _stub_pr_block(monkeypatch, state, [problem(36, "sev:med", closed="fixed"), problem(38, "sev:low", closed="fixed")])
+    _unlinked(monkeypatch, None)
+    feat = feature.snapshot("add-oauth")
+    assert feat.problem(30)["state"] == "OPEN"
+    assert [s["number"] for s in problems.blocking(feature.problems_of(7, state))] == [30]
+    assert "| 1 |" not in cli._block_content(feat) and "| 2 |" in cli._block_content(feat)
 
 
 def test_resolving_a_rounds_last_open_problem_shows_its_row(monkeypatch):
@@ -1591,32 +1608,40 @@ def test_closing_a_problem_no_round_found_leaves_the_block_alone(monkeypatch):
     assert blocks == []
 
 
-def _stub_filing(monkeypatch, subs: list[dict]) -> list[tuple[str, int]]:
-    calls: list[tuple[str, int]] = []
+def _stub_filing(monkeypatch, subs: list[dict]) -> tuple[feature.Draft, list[tuple]]:
+    state = _merged_state()
+    stored = _stub_issue(monkeypatch, state)
+    calls: list[tuple] = []
+
+    def save(issue, body):
+        calls.append(("save", parse_block(body)["unlinked"]))
+        stored["body"] = body
+
+    monkeypatch.setattr(github, "set_issue_body", save)
     monkeypatch.setattr(github, "sub_issues", lambda parent: subs)
     monkeypatch.setattr(github, "unlink_sub_issue", lambda parent, child: calls.append(("unlink", child)))
     monkeypatch.setattr(github, "create_issue", lambda title, detail, labels: 200)
     monkeypatch.setattr(github, "link_sub_issue", lambda parent, child: calls.append(("link", child)))
-    return calls
+    return feature.draft("add-oauth"), calls
 
 
-def test_add_problem_at_the_sub_issue_limit_unlinks_the_oldest_closed_one_first(monkeypatch):
+def test_add_problem_at_the_sub_issue_limit_records_then_unlinks_the_oldest_closed_one_first(monkeypatch):
     subs = [problem(n, "sev:low", closed=None if n % 2 else "fixed") for n in range(101, 101 + cli.SUB_ISSUE_LIMIT)]
-    calls = _stub_filing(monkeypatch, subs)
-    assert cli._add_problem(7, "t", "low", "d") == 200
-    assert calls == [("unlink", 102), ("link", 200)]
+    change, calls = _stub_filing(monkeypatch, subs)
+    assert cli._add_problem(change, "t", "low", "d") == 200
+    assert calls == [("save", [102]), ("unlink", 102), ("link", 200)]
 
 
 def test_add_problem_under_the_limit_unlinks_nothing(monkeypatch):
-    calls = _stub_filing(monkeypatch, [problem(5, "sev:low", closed="fixed")])
-    cli._add_problem(7, "t", "low", "d")
+    change, calls = _stub_filing(monkeypatch, [problem(5, "sev:low", closed="fixed")])
+    cli._add_problem(change, "t", "low", "d")
     assert calls == [("link", 200)]
 
 
 def test_add_problem_at_the_limit_with_every_problem_open_refuses_before_filing(monkeypatch):
-    calls = _stub_filing(monkeypatch, [problem(n, "sev:low") for n in range(cli.SUB_ISSUE_LIMIT)])
+    change, calls = _stub_filing(monkeypatch, [problem(n, "sev:low") for n in range(cli.SUB_ISSUE_LIMIT)])
     with pytest.raises(SystemExit, match="GitHub's limit"):
-        cli._add_problem(7, "t", "low", "d")
+        cli._add_problem(change, "t", "low", "d")
     assert calls == []
 
 
@@ -1906,7 +1931,7 @@ def test_adopt_holds_the_feature_from_its_tracking_check_to_its_last_write(monke
 
 def test_problem_add_holds_the_feature_while_it_files(monkeypatch, lock_waited):
     monkeypatch.setattr(feature, "resolve_issue", lambda branch: 7)
-    calls = _stub_filing(monkeypatch, [])
+    _, calls = _stub_filing(monkeypatch, [])
     args = cli.argparse.Namespace(branch="add-oauth", title="t", sev="low", body="d", body_file=None, repeats=None)
     _waits_for_the_lock(lock_waited, "add-oauth", lambda: cli.cmd_problem_add(args), calls)
 

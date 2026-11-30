@@ -86,8 +86,8 @@ def handed_off(subs: list[dict]) -> list[dict]:
 def low_fix_commits(fixes: dict[str, list[int]], subs: list[dict]) -> set[str]:
     """The fix commits (`state.fixes`) whose every problem is `low`.
 
-    A problem unlinked at the sub-issue limit (`_make_room`) is no longer in `subs`: its severity
-    is unknown, so its commit isn't counted as low and a review still sees it.
+    A problem missing from `subs` (one unlinked at the sub-issue limit before the feature recorded its
+    unlinks) has no severity to read, so its commit isn't counted as low and a review still sees it.
     """
     sev = {s["number"]: severity(s) for s in subs}
     return {sha for sha, fixed in fixes.items() if all(sev.get(n) == LOW_SEV for n in fixed)}
