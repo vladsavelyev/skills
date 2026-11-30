@@ -55,8 +55,9 @@ def is_wontfix(sub: dict) -> bool:
 
 
 def fixed(subs: list[dict]) -> list[dict]:
-    """The problems closed as fixed: closed, and not as `wontfix`."""
-    return [s for s in subs if s["state"] == "CLOSED" and not is_wontfix(s)]
+    """The problems closed as fixed: closed as completed, and not as `wontfix`. One closed by hand on
+    GitHub as not planned wasn't fixed either."""
+    return [s for s in subs if s["state_reason"] == "COMPLETED" and not is_wontfix(s)]
 
 
 def is_handed_off(sub: dict) -> bool:

@@ -23,7 +23,15 @@ def _no_deployments(monkeypatch):
 
 
 def _problem(number: int, sev: str, *, state: str = "OPEN", extra: tuple[str, ...] = ()) -> dict:
-    return {"number": number, "title": f"problem {number}", "state": state, "labels": [sev, *extra]}
+    """A problem as ship reads it, closed the way ship closes one: `wontfix` as not planned, else as completed."""
+    reason = None if state == "OPEN" else "NOT_PLANNED" if problems.WONTFIX in extra else "COMPLETED"
+    return {
+        "number": number,
+        "title": f"problem {number}",
+        "state": state,
+        "state_reason": reason,
+        "labels": [sev, *extra],
+    }
 
 
 def _merged_state() -> dict:
@@ -1367,10 +1375,14 @@ def _stub_pr_block(monkeypatch, state: dict, subs: list[dict]) -> list[str]:
     monkeypatch.setattr(github, "sub_issues", lambda issue: list(subs))
     monkeypatch.setattr(github, "pr_diff_stats", lambda pr: (3, 40))
     monkeypatch.setattr(github, "set_pr_block", lambda pr, content, issue: blocks.append(content) or True)
+
+    def close(n, note, not_planned=False):
+        edit(n, lambda s: s | {"state": "CLOSED", "state_reason": "NOT_PLANNED" if not_planned else "COMPLETED"})
+
+    monkeypatch.setattr(github, "close_issue", close)
     monkeypatch.setattr(
-        github, "close_issue", lambda n, note, not_planned=False: edit(n, lambda s: s | {"state": "CLOSED"})
+        github, "reopen_issue", lambda n, note: edit(n, lambda s: s | {"state": "OPEN", "state_reason": "REOPENED"})
     )
-    monkeypatch.setattr(github, "reopen_issue", lambda n, note: edit(n, lambda s: s | {"state": "OPEN"}))
     monkeypatch.setattr(github, "add_label", lambda n, label: edit(n, lambda s: s | {"labels": [*s["labels"], label]}))
     monkeypatch.setattr(
         github,
@@ -1404,6 +1416,14 @@ def test_closing_a_rounds_last_open_problem_shows_its_line(monkeypatch):
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
     cli.main(["problem", "wontfix", "38", "--reason", "by design", "--branch", "add-oauth"])
     # #38 isn't relevant, so it counts as reported and not fixed.
+    assert "| 2 | 1/1 med (#36), 0/1 low (#38) |" in blocks[-1]
+
+
+def test_a_problem_closed_by_hand_as_not_planned_counts_as_reported_and_not_fixed(monkeypatch):
+    by_hand = _problem(38, "sev:low", state="CLOSED") | {"state_reason": "NOT_PLANNED"}
+    subs = [_problem(30, "sev:med", state="CLOSED"), _problem(36, "sev:med"), by_hand]
+    blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
+    cli.main(["problem", "resolve", "36", "--commit", "c3", "--branch", "add-oauth"])
     assert "| 2 | 1/1 med (#36), 0/1 low (#38) |" in blocks[-1]
 
 

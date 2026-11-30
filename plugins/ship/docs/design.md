@@ -168,8 +168,8 @@ reviewer model, the `/code-review` ones marked as such and last, with the proble
 and last the problems every reviewer of the round found. A model's cell in a round it didn't run in
 is a dash: the user named another reviewer for one run ("review with Gemini"), or added one beside
 the default ("also review with Gemini"). Every count reads fixed/reported, per severity, with the
-numbers of every problem reported: reported counts the problems filed, and fixed those closed by a fix rather
-than as `wontfix`. That is for the user, who compares the reviewers across PRs: which finds what the
+numbers of every problem reported: reported counts the problems filed, and fixed those closed by a fix: as
+completed (GitHub's `stateReason`), not as `wontfix` or by hand as not planned. That is for the user, who compares the reviewers across PRs: which finds what the
 others miss, and whose problems turn out not to be real. Fixed is the count to trust, because a
 fix is a later, separate judgement: the review's own verification is one agent's call, and a
 problem it filed can still close as `wontfix`. What it dropped before filing isn't counted. A

@@ -491,8 +491,24 @@ def unlink_sub_issue(parent: int, child: int) -> None:
     )
 
 
+# The fields of an issue that `_problem` reads.
+_PROBLEM_FIELDS = "number title state stateReason labels(first:50){nodes{name}}"
+
+
+def _problem(node: dict) -> dict:
+    """A problem issue as ship reads it: {number, title, state, state_reason, labels:[...]}, where
+    `state_reason` is how GitHub says it was closed (`COMPLETED`, `NOT_PLANNED`, `DUPLICATE`) or reopened."""
+    return {
+        "number": node["number"],
+        "title": node["title"],
+        "state": node["state"],
+        "state_reason": node["stateReason"],
+        "labels": [label["name"] for label in node["labels"]["nodes"]],
+    }
+
+
 def sub_issues(parent: int) -> list[dict]:
-    """Return [{number, title, state, labels:[...]}] for ALL of a feature's sub-issues.
+    """Every one of a feature's sub-issues, as problems (`_problem`).
 
     Fully paginated — `gh api graphql --paginate` follows the cursor as long as the query
     exposes `pageInfo{hasNextPage,endCursor}` and an `$endCursor` variable. No arbitrary cap:
@@ -502,8 +518,7 @@ def sub_issues(parent: int) -> list[dict]:
     q = (
         "query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r)"
         "{issue(number:$n){subIssues(first:100,after:$endCursor){"
-        "pageInfo{hasNextPage,endCursor} nodes{number title state "
-        "labels(first:50){nodes{name}}}}}}}"
+        f"pageInfo{{hasNextPage,endCursor}} nodes{{{_PROBLEM_FIELDS}}}}}}}}}}}"
     )
     # --paginate concatenates each page's JSON document; --jq runs per page, so we get one
     # JSON array of nodes per page. Parse each line and flatten.
@@ -530,12 +545,4 @@ def sub_issues(parent: int) -> list[dict]:
         page = page.strip()
         if page:
             nodes.extend(json.loads(page))
-    return [
-        {
-            "number": n["number"],
-            "title": n["title"],
-            "state": n["state"],
-            "labels": [label["name"] for label in n["labels"]["nodes"]],
-        }
-        for n in nodes
-    ]
+    return [_problem(n) for n in nodes]

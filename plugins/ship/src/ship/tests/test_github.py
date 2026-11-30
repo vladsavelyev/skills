@@ -121,6 +121,21 @@ def test_feature_issues_flattens_paginated_pages(monkeypatch):
     assert [i["number"] for i in github.feature_issues()] == [1, 2]
 
 
+def test_sub_issues_say_how_each_problem_was_closed(monkeypatch):
+    node = {"number": 5, "title": "A", "state": "CLOSED", "stateReason": "NOT_PLANNED", "labels": {"nodes": []}}
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["gh", "repo", "view"]:
+            return "acme\tnavari"
+        assert "stateReason" in next(arg for arg in cmd if arg.startswith("query="))
+        return json.dumps([node])
+
+    monkeypatch.setattr(github, "run", fake_run)
+    assert github.sub_issues(1) == [
+        {"number": 5, "title": "A", "state": "CLOSED", "state_reason": "NOT_PLANNED", "labels": []}
+    ]
+
+
 def test_pr_changed_paths_pages_the_files_listing(monkeypatch):
     # `gh pr diff` 406s on any PR over 300 files; the REST listing must be paginated instead.
     def fake_run(cmd, **kwargs):

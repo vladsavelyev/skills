@@ -2,7 +2,9 @@
 
 from ship.problems import (
     HANDED_OFF,
+    WONTFIX,
     blocking,
+    fixed,
     handed_off,
     is_blocking,
     low_fix_commits,
@@ -16,12 +18,21 @@ from ship.problems import (
 
 
 def sub(number: int, *, sev: str = "sev:high", state: str = "OPEN", extra: list[str] | None = None) -> dict:
+    labels = ["problem", sev, *(extra or [])]
     return {
         "number": number,
         "title": f"problem {number}",
         "state": state,
-        "labels": ["problem", sev, *(extra or [])],
+        "state_reason": None if state == "OPEN" else "NOT_PLANNED" if WONTFIX in labels else "COMPLETED",
+        "labels": labels,
     }
+
+
+def test_a_problem_closed_as_not_planned_was_not_fixed():
+    """Closed by `problem resolve`, by `problem wontfix`, by hand as not planned, and still open."""
+    by_hand = sub(3, state="CLOSED") | {"state_reason": "NOT_PLANNED"}
+    subs = [sub(1, state="CLOSED"), sub(2, state="CLOSED", extra=[WONTFIX]), by_hand, sub(4)]
+    assert [s["number"] for s in fixed(subs)] == [1]
 
 
 def test_every_open_problem_blocks_at_every_severity():
