@@ -11,8 +11,9 @@ from types import SimpleNamespace
 import pytest
 
 from ship import __main__ as cli
-from ship import feature, github, hold, problems
+from ship import feature, github, hold, problems, reviewer
 from ship.errors import Refusal
+from ship.reviewer import Reviewer
 from ship.shell import CommandFailed, run
 from ship.state import SCHEMA, StaleSchema, new_state, parse_block, record_review, render_block
 
@@ -999,13 +1000,16 @@ def _printed_range(out: str) -> str:
     return re.search(r"^PR #9's diff: `git diff (\S+)`$", out, re.MULTILINE).group(1)
 
 
-def test_reviewer_pins_the_prs_head_and_base_for_every_reviewer_in_its_worktree(pr_repo, capsys):
+def test_reviewer_pins_the_prs_head_and_base_for_every_reviewer_in_its_worktree(pr_repo, capsys, monkeypatch):
+    # Fixture pins, so a release changes reviewer.py alone.
+    monkeypatch.setattr(reviewer, "BRIEF", (Reviewer("prov-a", "model-a"), Reviewer("prov-b", "model-b")))
+    monkeypatch.setattr(reviewer, "CODE_REVIEW", Reviewer("prov-c", "model-c"))
     cli.main(["reviewer", "--branch", "add-oauth"])
     head, base = pr_repo.shas["add-oauth"], pr_repo.shas["main"]
     assert capsys.readouterr().out == (
-        "Default reviewer: provider codex, model gpt-6.2-sol\n"
-        "Default reviewer: provider opencode, model google/google/gemini-4-neon\n"
-        "/code-review reviewer: provider claudeAgent, model claude-opus-5-5, "
+        "Default reviewer: provider prov-a, model model-a\n"
+        "Default reviewer: provider prov-b, model model-b\n"
+        "/code-review reviewer: provider prov-c, model model-c, "
         f"runs `/code-review high {base}...{head} --max-findings all`\n"
         f"All read code only in PR #9's worktree {pr_repo.clone}\n"
         f"PR #9's head: {head}, the round's to record\n"
