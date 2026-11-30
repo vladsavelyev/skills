@@ -1404,7 +1404,7 @@ def test_closing_a_rounds_last_open_problem_shows_its_line(monkeypatch):
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
     cli.main(["problem", "wontfix", "38", "--reason", "by design", "--branch", "add-oauth"])
     # #38 isn't relevant, so it counts as reported and not fixed.
-    assert "| 2 | 1/1 med (#36), 0/1 low |" in blocks[-1]
+    assert "| 2 | 1/1 med (#36), 0/1 low (#38) |" in blocks[-1]
 
 
 def test_resolving_a_rounds_last_open_problem_shows_its_line(monkeypatch):

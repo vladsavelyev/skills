@@ -141,18 +141,18 @@ def test_the_table_has_a_column_per_reviewer_with_what_it_found_fixed_of_reporte
         "> | Round | Problems (fixed/reported) | Sol 6.1 | Gemini 4 Neon | Claude Opus 5.5 /code-review | Found by all |",
         "> | --- | --- | --- | --- | --- | --- |",
         "> | 1 | 1/1 low (#40) | 1/1 low (#40) | — | none | none |",
-        "> | 2 | 4/5 med (#41, #42, #43, #44) | 3/4 med (#41, #42, #43) | 1/2 med (#43) | 2/3 med (#43, #44) "
-        "| 1/2 med (#43) |",
+        "> | 2 | 4/5 med (#41, #42, #43, #44, #45) | 3/4 med (#41, #42, #43, #45) | 1/2 med (#43, #45) "
+        "| 2/3 med (#43, #44, #45) | 1/2 med (#43, #45) |",
     ]
 
 
-def test_a_reviewer_cell_tallies_each_severity_and_names_only_the_fixed():
+def test_a_reviewer_cell_tallies_each_severity_and_names_every_reported_problem():
     grade = {"risk": "low", "complexity": "low", "why": "docs"}
     reviewers = [_reviewer("Sol 6.1", 8, 9, 10), _reviewer("Claude Opus 5.5", 9, code_review=True)]
     history = [{"run": 1, "found": {"low": [9, 10], "high": [8]}, "regressions": 0, "reviewers": reviewers}]
     out = assess.render(issue=39, review=_review(grade, history, fixed_problems=frozenset({8, 10})))
     assert _table(out)[2] == (
-        "> | 1 | 1/1 high (#8), 1/2 low (#10) | 1/1 high (#8), 1/2 low (#10) | 0/1 low | 0/1 low |"
+        "> | 1 | 1/1 high (#8), 1/2 low (#9, #10) | 1/1 high (#8), 1/2 low (#9, #10) | 0/1 low (#9) | 0/1 low (#9) |"
     )
 
 
@@ -205,7 +205,7 @@ def test_a_problem_ship_no_longer_sees_counts_as_reported_and_not_fixed():
     reviewers = [_reviewer("Sol 6.1", 7, 8), _reviewer("Claude Opus 5.5", code_review=True)]
     history = [{"run": 1, "found": {"med": [7, 8]}, "regressions": 0, "reviewers": reviewers}]
     out = assess.render(issue=39, review=_review(grade, history, fixed_problems=frozenset({8})))
-    assert _table(out)[2] == "> | 1 | 1/2 med (#8) | 1/2 med (#8) | none | none |"
+    assert _table(out)[2] == "> | 1 | 1/2 med (#7, #8) | 1/2 med (#7, #8) | none | none |"
 
 
 def test_a_pipe_in_a_models_name_stays_inside_its_cell():

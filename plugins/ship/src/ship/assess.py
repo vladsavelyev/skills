@@ -77,14 +77,14 @@ def reviewer_name(reviewer: dict) -> str:
 
 def _tally(found: dict[str, list[int]], numbers: set[int], fixed: frozenset[int]) -> str:
     """The problems of `found` (a round's, by severity) that are in `numbers`, as fixed/reported per
-    severity with the fixed ones' numbers, e.g. `3/4 med (#41, #42, #43)`: known severities worst
-    first, then any other `sev:*` label a problem was given by hand."""
+    severity with every reported one's number, e.g. `3/4 med (#41, #42, #43, #45)`: known severities
+    worst first, then any other `sev:*` label a problem was given by hand."""
     parts = []
     for sev in [*FOUND_SEVS, *sorted(found.keys() - set(FOUND_SEVS))]:
         if reported := [n for n in found.get(sev, []) if n in numbers]:
-            done = [n for n in reported if n in fixed]
-            refs = f" ({', '.join(f'#{n}' for n in done)})" if done else ""
-            parts.append(f"{len(done)}/{len(reported)} {sev}{refs}")
+            done = sum(n in fixed for n in reported)
+            refs = ", ".join(f"#{n}" for n in reported)
+            parts.append(f"{done}/{len(reported)} {sev} ({refs})")
     return ", ".join(parts) or "none"
 
 

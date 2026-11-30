@@ -142,7 +142,7 @@ for GitHub to close the tracking issue:
 > | Round | Problems (fixed/reported) | <model> | <added model> | <model> /code-review | Found by all |
 > | --- | --- | --- | --- | --- | --- |
 > | 1 | 1/1 low (#40) | 1/1 low (#40) | — | none | none |
-> | 2 | 4/5 med (#41, #42, #43, #44) | 3/4 med (#41, #42, #43) | 1/2 med (#43) | 2/3 med (#43, #44) | 1/2 med (#43) |
+> | 2 | 4/5 med (#41, #42, #43, #44, #45) | 3/4 med (#41, #42, #43, #45) | 1/2 med (#43, #45) | 2/3 med (#43, #44, #45) | 1/2 med (#43, #45) |
 > | 3 | none | none | — | none | none |
 <!-- /ship -->
 
@@ -168,7 +168,7 @@ reviewer model, the `/code-review` ones marked as such and last, with the proble
 and last the problems every reviewer of the round found. A model's cell in a round it didn't run in
 is a dash: the user named another reviewer for one run ("review with Gemini"), or added one beside
 the default ("also review with Gemini"). Every count reads fixed/reported, per severity, with the
-fixed problems' numbers: reported counts the problems filed, and fixed those closed by a fix rather
+numbers of every problem reported: reported counts the problems filed, and fixed those closed by a fix rather
 than as `wontfix`. That is for the user, who compares the reviewers across PRs: which finds what the
 others miss, and whose problems turn out not to be real. Fixed is the count to trust, because a
 fix is a later, separate judgement: the review's own verification is one agent's call, and a
