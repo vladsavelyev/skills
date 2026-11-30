@@ -11,8 +11,9 @@ from types import SimpleNamespace
 import pytest
 
 from ship import __main__ as cli
-from ship import feature, github, hold, problems
+from ship import feature, github, hold, problems, reviewer
 from ship.errors import Refusal
+from ship.reviewer import Reviewer
 from ship.shell import CommandFailed, run
 from ship.state import SCHEMA, StaleSchema, new_state, parse_block, record_review, render_block
 
@@ -999,18 +1000,28 @@ def _printed_range(out: str) -> str:
     return re.search(r"^PR #9's diff: `git diff (\S+)`$", out, re.MULTILINE).group(1)
 
 
-def test_reviewer_pins_the_prs_head_and_base_for_both_reviewers_in_its_worktree(pr_repo, capsys):
+def test_reviewer_pins_the_prs_head_and_base_for_every_reviewer_in_its_worktree(pr_repo, capsys, monkeypatch):
+    # Fixture pins, so a release changes reviewer.py alone.
+    brief = (Reviewer("prov-a", "model-a", ("A",)), Reviewer("prov-b", "model-b", ("B Neon", "B")))
+    monkeypatch.setattr(reviewer, "BRIEF", brief)
+    monkeypatch.setattr(reviewer, "CODE_REVIEW", Reviewer("prov-c", "model-c", ("C",)))
     cli.main(["reviewer", "--branch", "add-oauth"])
     head, base = pr_repo.shas["add-oauth"], pr_repo.shas["main"]
     assert capsys.readouterr().out == (
-        "Default reviewer: provider codex, model family sol\n"
-        "/code-review reviewer: provider claudeAgent, model family opus, "
+        "Default reviewer: provider prov-a, model model-a, named A\n"
+        "Default reviewer: provider prov-b, model model-b, named B Neon or B\n"
+        "/code-review reviewer: provider prov-c, model model-c, named C, "
         f"runs `/code-review high {base}...{head} --max-findings all`\n"
-        f"Both read code only in PR #9's worktree {pr_repo.clone}\n"
+        f"All read code only in PR #9's worktree {pr_repo.clone}\n"
         f"PR #9's head: {head}, the round's to record\n"
         f"PR #9's base: main at {base}\n"
         f"PR #9's diff: `git diff {base}...{head}`\n"
     )
+
+
+def test_a_name_takes_one_pin_at_most():
+    names = [n.casefold() for pin in (*reviewer.BRIEF, reviewer.CODE_REVIEW) for n in pin.names]
+    assert names and len(names) == len(set(names))
 
 
 def test_a_commit_made_mid_round_is_left_for_the_next_round(pr_repo, capsys, monkeypatch):

@@ -99,7 +99,7 @@ def test_render_quotes_the_grade_the_reference_and_a_table_of_the_rounds():
         "> **Tracking issue:** closes #39\n"
         # GitHub reads a table's header as a paragraph's last line without a blank line above it.
         ">\n"
-        "> | Round | Problems (fixed/reported) | Found by all |\n"
+        "> | # | Problems (fixed/reported) | Found by 2 |\n"
         "> | --- | --- | --- |\n"
         "> | 1 | 1 low (#40) | not recorded |\n"
         "> | 2 | 1 high (#41), 2 med (#42, #44), 1 of them back after a fix | not recorded |\n"
@@ -123,18 +123,18 @@ def test_the_table_has_a_column_per_reviewer_with_what_it_found_and_how_each_clo
             "reviewers": [
                 _reviewer("Sol 6.1", 41, 42, 43, 45),
                 _reviewer("Gemini 4 Neon", 43, 45),
-                _reviewer("Claude Opus 5.5", 43, 44, 45, code_review=True),
+                _reviewer("Claude Opus 5.5", 41, 43, 44, 45, code_review=True),
             ],
         },
     ]
     out = assess.render(issue=39, review=_review(grade, history, _fixed(40, 41, 42, 43, 44) | {45: "wontfix"}))
     assert _table(out) == [
-        "> | Round | Problems (fixed/reported) | Sol 6.1 | Gemini 4 Neon | Claude Opus 5.5 /code-review | Found by all |",
+        "> | # | Problems (fixed/reported) | Sol 6.1 | Gemini 4 Neon | Claude Opus 5.5 /code-review | Found by 2 |",
         "> | --- | --- | --- | --- | --- | --- |",
         "> | 1 | 1 low (#40) | 1 low (#40) | — | none | none |",
         "> | 2 | 4/5 med (4 fixed: #41, #42, #43, #44, 1 wontfix: #45) | 3/4 med (3 fixed: #41, #42, #43, 1 wontfix: #45) "
-        "| 1/2 med (1 fixed: #43, 1 wontfix: #45) | 2/3 med (2 fixed: #43, #44, 1 wontfix: #45) "
-        "| 1/2 med (1 fixed: #43, 1 wontfix: #45) |",
+        "| 1/2 med (1 fixed: #43, 1 wontfix: #45) | 3/4 med (3 fixed: #41, #43, #44, 1 wontfix: #45) "
+        "| 2/3 med (2 fixed: #41, #43, 1 wontfix: #45) |",
     ]
 
 
@@ -205,7 +205,7 @@ def test_a_round_recorded_with_its_models_alone_shows_not_recorded_under_theirs_
     ]
     out = assess.render(issue=39, review=_review(grade, history, _fixed(329, 330, 331)))
     assert _table(out) == [
-        "> | Round | Problems (fixed/reported) | Gemini 4 Neon | Sol 6.1 | Claude Opus 5.5 /code-review | Found by all |",
+        "> | # | Problems (fixed/reported) | Gemini 4 Neon | Sol 6.1 | Claude Opus 5.5 /code-review | Found by 2 |",
         "> | --- | --- | --- | --- | --- | --- |",
         "> | 7 | 1 low | not recorded | not recorded | not recorded | not recorded |",
         "> | 8 | 3 low (#329, #330, #331) | not recorded | — | not recorded | not recorded |",
@@ -231,8 +231,8 @@ def test_a_brief_reviewers_column_comes_before_the_code_review_ones_whatever_its
     ]
     out = assess.render(issue=39, review=_review(grade, history, {}))
     assert _table(out)[0] == (
-        "> | Round | Problems (fixed/reported) | Zed 2 | Sol 6.1 | Claude Opus 5.5 /code-review | X /code-review "
-        "| Found by all |"
+        "> | # | Problems (fixed/reported) | Zed 2 | Sol 6.1 | Claude Opus 5.5 /code-review | X /code-review "
+        "| Found by 2 |"
     )
     assert _table(out)[2:] == [
         "> | 1 | none | none | — | none | — | none |",
@@ -247,7 +247,7 @@ def test_a_pipe_in_a_models_name_stays_inside_its_cell():
         issue=39, review=_review(grade, [{"run": 1, "found": {}, "regressions": 0, "reviewers": reviewers}], {})
     )
     assert _table(out)[0] == (
-        r"> | Round | Problems (fixed/reported) | Sol \| fast | Claude Opus 5.5 /code-review | Found by all |"
+        r"> | # | Problems (fixed/reported) | Sol \| fast | Claude Opus 5.5 /code-review | Found by 2 |"
     )
 
 

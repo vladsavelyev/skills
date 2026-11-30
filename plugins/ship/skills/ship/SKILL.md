@@ -49,9 +49,9 @@ the same way twice.
 
 1. **Review.** A review round, with `args` naming the PR and anything the user asked of the
    review (a fresh one past an `OPEN` gate). If the user named a reviewer ("ship
-   it, review with Gemini") or added one ("also review with Gemini"), say so in every round's `args`
+   it, review with Grok") or added one ("also review with Grok"), say so in every round's `args`
    for the whole run; otherwise the
-   round takes the default. Then `EnterWorktree` with `path: <worktree>` from its report (never
+   round takes the defaults. Then `EnterWorktree` with `path: <worktree>` from its report (never
    `name:`), unless you're in it.
    - `Blocked:` no PR, or its base isn't the tracked parent: open a draft against the parent (`gh
      pr create --draft --base <parent>`) or retarget it (`gh pr edit <PR#> --base <parent>`), and
@@ -115,7 +115,7 @@ the same way twice.
 
 ## Rules
 
-- Never lower a severity, or the reviewer's grade, to buy a cheaper review.
+- Never lower a severity, or the reviewers' grade, to buy a cheaper review.
 - Pre-existing bugs (ones the review lists, a check that fails on the base too) aren't this PR's
   and don't hold its gate. Ask the user, for each, whether to fix it in a separate PR
   (`Skill(ship:start)` off the base branch) or file an issue for it (`gh issue create`, with the

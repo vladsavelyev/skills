@@ -210,10 +210,6 @@ def cmd_pr(args: argparse.Namespace) -> None:
 
 
 def _block_content(feat: feature.Snapshot) -> str:
-    """The content of the PR body's ship block, rendered from `feat`: the reference to its issue, the link to each
-    environment the PR is deployed to now, and once a review has graded the PR, the reviewer's latest grade and every
-    round whose problems are all closed. Every command that writes the block renders it here, so the block always
-    shows the current state."""
     state = feat.state
     # `feature reconcile` reads schema-1 states too; those predate grading, so they show the
     # reference alone.
@@ -262,16 +258,19 @@ def cmd_describe(args: argparse.Namespace) -> None:
 
 def cmd_reviewer(args: argparse.Namespace) -> None:
     pinned = _pin_round(args.branch or current_branch())
-    default, code = reviewer.DEFAULT, reviewer.CODE_REVIEW
-    print(f"Default reviewer: provider {default.provider}, model family {default.family}")
+    for brief in reviewer.BRIEF:
+        print(f"Default reviewer: {_pin(brief)}")
     print(
-        f"/code-review reviewer: provider {code.provider}, model family {code.family}, "
-        f"runs `{reviewer.code_review_command(str(pinned.diff_range))}`"
+        f"/code-review reviewer: {_pin(reviewer.CODE_REVIEW)}, runs `{reviewer.code_review_command(str(pinned.diff_range))}`"
     )
-    print(f"Both read code only in PR #{pinned.pr}'s worktree {pinned.worktree}")
+    print(f"All read code only in PR #{pinned.pr}'s worktree {pinned.worktree}")
     print(f"PR #{pinned.pr}'s head: {pinned.diff_range.head}, the round's to record")
     print(f"PR #{pinned.pr}'s base: {pinned.base_branch} at {pinned.diff_range.base}")
     print(f"PR #{pinned.pr}'s diff: `git diff {pinned.diff_range}`")
+
+
+def _pin(pin: reviewer.Reviewer) -> str:
+    return f"provider {pin.provider}, model {pin.model}, named {' or '.join(pin.names)}"
 
 
 @dataclass(frozen=True)
@@ -1408,8 +1407,8 @@ def build_parser() -> argparse.ArgumentParser:
         "reviewer",
         help="Pin a round of the branch's PR (which it needs): take its head and base as one `gh pr view` "
         "saw them, refuse unless the PR's worktree is at that head with no tracked changes, fetch the base, and "
-        "print the T3 provider and model family of the default reviewer and of Claude's /code-review, the worktree "
-        "both read, the head to record, the base, and the range `<base sha>...<head sha>` both review. Exits 75 when GitHub "
+        "print the T3 provider, model and names of each default reviewer and of Claude's /code-review, the worktree "
+        "all read, the head to record, the base, and the range `<base sha>...<head sha>` all review. Exits 75 when GitHub "
         "hasn't caught up with a push yet: run it again",
     )
     c.add_argument("--branch", help="The branch whose PR is reviewed (default: current)")
@@ -1436,10 +1435,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="The high/med problems in --found that were fixed and are back (`problem block`): a fix that didn't hold",
     )
     r.add_argument("--summary", required=True)
-    r.add_argument("--risk", required=True, choices=assess.LEVELS, help="The reviewer's grade of the PR's risk")
+    r.add_argument("--risk", required=True, choices=assess.LEVELS, help="The reviewers' grade of the PR's risk")
     r.add_argument("--door", required=True, choices=assess.DOORS, help="Whether reverting the PR undoes a bug in it")
     r.add_argument("--blast-radius", required=True, help="A few words: who or what a bug in the PR would reach")
-    r.add_argument("--complexity", required=True, choices=assess.LEVELS, help="The reviewer's grade of its complexity")
+    r.add_argument("--complexity", required=True, choices=assess.LEVELS, help="The reviewers' grade of its complexity")
     r.add_argument("--why", required=True, help="One or two sentences: what drives that risk and complexity")
     for flag, code_review, who in (
         ("--reviewer", False, "A reviewer with ship's brief (repeatable)"),
