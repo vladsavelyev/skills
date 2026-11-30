@@ -816,7 +816,7 @@ stats and paths, then from the reviewer's grade. A PR the reviewer graded high r
 complexity and large ran every round after the first at `max`, and so did the next round it
 announced (a navari PR in November 2026 ran rounds 2 and 3 there, with a fourth due). The user ruled that no review runs above
 `high`, and one effort for every round needs no sizing, so the sizing went: every round runs at
-`high`, and the round's line in the PR body no longer names an effort. Rounds recorded
+`high`, and the PR body's rounds table no longer names a round's effort. Rounds recorded
 before then keep their `depth` in the feature issue, and the block ignores it. The reviewer still
 grades risk and complexity, for the human reading the PR body.
 

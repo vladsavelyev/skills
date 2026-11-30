@@ -1414,7 +1414,7 @@ def _unavailable(pr, content, issue):
     raise CommandFailed(1, ["gh"], "", "503")
 
 
-def test_a_round_is_recorded_without_its_line_while_its_problems_are_open(monkeypatch):
+def test_a_round_is_recorded_without_its_row_while_its_problems_are_open(monkeypatch):
     state = _graded_state()
     state["review_history"].pop()
     state["review_runs"], state["last_review"] = 1, state["review_history"][-1]
@@ -1426,7 +1426,7 @@ def test_a_round_is_recorded_without_its_line_while_its_problems_are_open(monkey
     assert "| 1 |" in written[-1] and "| 2 |" not in written[-1]
 
 
-def test_closing_a_rounds_last_open_problem_shows_its_line(monkeypatch):
+def test_closing_a_rounds_last_open_problem_shows_its_row(monkeypatch):
     subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med", closed="fixed"), problem(38, "sev:low")]
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
     cli.main(["problem", "wontfix", "38", "--reason", "by design", "--branch", "add-oauth"])
@@ -1451,14 +1451,14 @@ def test_a_fixed_problem_unlinked_at_the_sub_issue_limit_keeps_its_fix_credit(mo
     assert asked == [[30]] and "| 1 | 1/1 med (#30) |" in blocks[-1]
 
 
-def test_resolving_a_rounds_last_open_problem_shows_its_line(monkeypatch):
+def test_resolving_a_rounds_last_open_problem_shows_its_row(monkeypatch):
     subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med"), problem(38, "sev:low", closed="fixed")]
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
     cli.main(["problem", "resolve", "36", "--commit", "c3", "--branch", "add-oauth"])
     assert "| 2 | 1/1 med (#36), 1/1 low (#38) |" in blocks[-1]
 
 
-def test_reopening_a_rounds_problem_takes_its_line_down(monkeypatch):
+def test_reopening_a_rounds_problem_takes_its_row_down(monkeypatch):
     subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med", closed="fixed")]
     subs.append(problem(38, "sev:low", closed="fixed"))
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
@@ -1466,7 +1466,7 @@ def test_reopening_a_rounds_problem_takes_its_line_down(monkeypatch):
     assert "| 2 |" not in blocks[-1] and "| 1 |" in blocks[-1]
 
 
-def test_a_wontfix_rerun_after_its_block_write_failed_shows_the_line(monkeypatch):
+def test_a_wontfix_rerun_after_its_block_write_failed_shows_the_row(monkeypatch):
     subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med", closed="fixed"), problem(38, "sev:low")]
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
     monkeypatch.setattr(github, "set_pr_block", _unavailable)
@@ -1485,7 +1485,7 @@ def test_wontfix_still_refuses_a_problem_closed_as_fixed(monkeypatch):
     assert blocks == []
 
 
-def test_two_overlapping_closes_of_a_rounds_last_problems_show_its_line(monkeypatch, tmp_path):
+def test_two_overlapping_closes_of_a_rounds_last_problems_show_its_row(monkeypatch, tmp_path):
     subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med"), problem(38, "sev:low")]
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
     add_label = github.add_label
@@ -1501,8 +1501,8 @@ def test_two_overlapping_closes_of_a_rounds_last_problems_show_its_line(monkeypa
     assert _ROUND_2 not in blocks[0] and _ROUND_2 in blocks[-1]
 
 
-def test_a_block_rerun_after_its_block_write_failed_takes_the_line_down(monkeypatch):
-    """The reopen went through and the block write after it didn't, so the round's line still shows."""
+def test_a_block_rerun_after_its_block_write_failed_takes_the_row_down(monkeypatch):
+    """The reopen went through and the block write after it didn't, so the round's row still shows."""
     subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med", closed="fixed")]
     subs.append(problem(38, "sev:low", closed="fixed"))
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
@@ -1584,7 +1584,7 @@ def test_a_command_refuses_to_publish_the_block_over_a_change_made_while_it_rend
 
 
 def test_closing_a_problem_no_round_found_leaves_the_block_alone(monkeypatch):
-    """A failed check or a reviewer's comment, filed while babysitting: no round's line waits on it."""
+    """A failed check or a reviewer's comment, filed while babysitting: no round's row waits on it."""
     subs = [problem(30, "sev:med", closed="fixed"), problem(50, "sev:med")]
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
     cli.main(["problem", "resolve", "50", "--commit", "c4", "--branch", "add-oauth"])
