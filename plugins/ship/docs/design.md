@@ -139,7 +139,7 @@ for GitHub to close the tracking issue:
 > **Deployed preview**: [https://example.com/previews/pr-40/](https://example.com/previews/pr-40/)
 > **Tracking issue:** closes #39
 >
-> | # | Problems (fixed/reported) | <model> | <added model> | <model> /code-review | Found by all |
+> | # | Problems (fixed/reported) | <model> | <added model> | <model> /code-review | Found by 2 |
 > | --- | --- | --- | --- | --- | --- |
 > | 1 | 1 low (#40) | 1 low (#40) | — | none | none |
 > | 2 | 4/5 med (4 fixed: #41, #42, #43, #44, 1 wontfix: #45) | 3/4 med (3 fixed: #41, #42, #43, 1 wontfix: #45) | 1/2 med (1 fixed: #43, 1 wontfix: #45) | 2/3 med (2 fixed: #43, #44, 1 wontfix: #45) | 1/2 med (1 fixed: #43, 1 wontfix: #45) |
@@ -165,7 +165,7 @@ paragraph starting with `🤖`, the attribution line an agent harness asks for),
 undoes what a bug did) and the blast radius (who or what a bug reaches). The rounds table has a
 row per round: the problems it found (recorded with the round from `--found`), then a column per
 reviewer model, the `/code-review` ones marked as such and last, with the problems its findings went into,
-and last the problems every reviewer of the round found. A model's cell in a round it didn't run in
+and last, under `Found by 2`, the problems at least two of the round's reviewers found. A model's cell in a round it didn't run in
 is a dash: the user named other reviewers for one run ("review with Grok"), or added one beside
 the defaults ("also review with Grok"). Every cell gives, per severity, how many of the problems
 reported were fixed out of how many, then their numbers grouped by how each closed, each group
