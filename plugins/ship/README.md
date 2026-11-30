@@ -90,7 +90,7 @@ chmod +x ~/.local/bin/feature
   git config --add feature.sensitive-path 'migrations/*'
   ```
 
-Every round runs **three reviewers**, and any the user adds for the run, side by side through T3 Code, in
+Every round runs **three reviewers** by default (two when the user names one), and any the user adds for the run, side by side through T3 Code, in
 the PR's own worktree, at high reasoning effort: each a T3 provider instance and a model id, pinned in
 `reviewer.py` because T3's short list of models lags what it can run. **The brief reviewers** work from
 ship's own brief (defects, spec gaps, design smells, comments, and the grade); the defaults are Sol
