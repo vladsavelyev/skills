@@ -67,6 +67,11 @@ FOUND_SEVS = ("high", "med", "low", "?")
 _SPELLED = {"low": "low", "med": "medium", "high": "high"}
 
 
+# What a /code-review reviewer's heading adds to its model's name, which no model's name ends in
+# (`review record` refuses one), so two reviewers' headings never read alike.
+CODE_REVIEW_MARK = " /code-review"
+
+
 @dataclass(frozen=True)
 class Reviewer:
     """A reviewer of a round: the model it ran, and whether it ran Claude Code's `/code-review` rather
@@ -82,7 +87,7 @@ class Reviewer:
 
     @property
     def heading(self) -> str:
-        return f"{self.model} /code-review" if self.code_review else self.model
+        return f"{self.model}{CODE_REVIEW_MARK}" if self.code_review else self.model
 
 
 def _tally(found: dict[str, list[int]], numbers: set[int], fixed: frozenset[int]) -> str:

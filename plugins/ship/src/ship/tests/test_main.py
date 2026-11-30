@@ -644,11 +644,15 @@ def test_review_record_refuses_reviewers_that_dont_add_up_to_the_round(monkeypat
     assert did == [] and parse_block(stored["body"])["review_runs"] == 0
 
 
-def test_review_record_tells_a_brief_reviewer_from_a_code_review_one_by_its_kind_not_its_name(monkeypatch):
-    stored, _ = _stub_review_record(monkeypatch)
-    cli.main(_recording(("8",), ("--reviewer", "X /code-review", "8"), ("--code-review", "X", "8")))
-    finds = parse_block(stored["body"])["review_history"][-1]["reviewers"]
-    assert [(r["model"], r["code_review"]) for r in finds] == [("X /code-review", False), ("X", True)]
+@pytest.mark.parametrize("flag", ["--reviewer", "--code-review"])
+def test_review_record_refuses_a_model_named_as_a_code_review_heading(monkeypatch, capsys, flag):
+    """`--reviewer 'X /code-review'` beside `--code-review X` would give the table two `X /code-review` columns."""
+    stored, did = _stub_review_record(monkeypatch)
+    reviewers = [(flag, "X /code-review ", "8") if r[0] == flag else (*r, "8") for r in [_GEMINI, _OPUS]]
+    with pytest.raises(SystemExit):
+        cli.main(_recording(("8",), *reviewers))
+    assert f"argument {flag}: a model name doesn't end in '/code-review'" in capsys.readouterr().err
+    assert did == [] and parse_block(stored["body"])["review_runs"] == 0
 
 
 def test_review_record_credits_a_problem_both_reviewers_found_to_each(monkeypatch):
