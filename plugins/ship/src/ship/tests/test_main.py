@@ -1486,6 +1486,37 @@ def test_blocking_an_unlinked_problem_links_it_again_and_reopens_it(monkeypatch)
     assert [number for number, *_ in state["unlinked"]] == [38]
 
 
+def test_a_block_of_an_unlinked_problem_that_fails_midway_reopens_it_only_once_linked_and_a_rerun_finishes(
+    monkeypatch,
+):
+    subs, _ = _at_the_limit_unlinking_30(monkeypatch, _graded_state())
+    cli.main(["problem", "add", "--title", "t", "--sev", "low", "--branch", "add-oauth"])
+    block = ["problem", "block", "30", "--reason", "back again", "--branch", "add-oauth"]
+    linked: list[int] = []
+    reopened: list[int] = []
+
+    def unavailable(*args):
+        raise CommandFailed(1, ["gh"], "", "502")
+
+    def link(parent, child):
+        linked.append(child)
+        subs.append(problem(child, "sev:med", closed="fixed"))
+
+    monkeypatch.setattr(github, "link_sub_issue", unavailable)
+    monkeypatch.setattr(github, "reopen_issue", lambda n, note: reopened.append(n))
+    with pytest.raises(CommandFailed):
+        cli.main(block)
+    assert reopened == []
+    monkeypatch.setattr(github, "link_sub_issue", link)
+    monkeypatch.setattr(github, "reopen_issue", unavailable)
+    with pytest.raises(CommandFailed):
+        cli.main(block)
+    monkeypatch.setattr(github, "reopen_issue", lambda n, note: reopened.append(n))
+    cli.main(block)
+    assert (linked, reopened) == ([30], [30])
+    assert 30 not in [number for number, *_ in feature.load_state("add-oauth")[1]["unlinked"]]
+
+
 def test_resolving_a_rounds_last_open_problem_shows_its_row(monkeypatch):
     subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med"), problem(38, "sev:low", closed="fixed")]
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)

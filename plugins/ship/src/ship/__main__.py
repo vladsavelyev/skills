@@ -688,7 +688,6 @@ def _block_problem(args: argparse.Namespace, branch: str) -> None:
     # looking fixed.
     reopened = sub["state"] != "OPEN"
     if reopened:
-        # Link first: if the reopen fails, the problem is linked and still closed, and a re-run reopens it.
         _link_again(branch, args.number)
         github.reopen_issue(args.number, f"↩️ Re-opened: {args.reason}")
     _reconcile_block(branch, args.number, done=f"#{args.number}'s reopen" if reopened else None)
