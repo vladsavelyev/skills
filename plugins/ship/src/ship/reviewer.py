@@ -1,13 +1,7 @@
-"""Who reviews a PR.
+"""The default reviewers of a PR, each a T3 provider and model id.
 
-Every round runs the brief reviewers side by side, each of another model family than the author's,
-with ship's own brief (the user can name others for a run); and Claude running Claude Code's
-`/code-review`, which brings its own finders. Any reviewer the user adds for a run runs the brief
-beside them. All review the same pinned range of commits.
-
-Each is pinned to a T3 model id, not a family: T3's short list of a provider's models lags its
-catalog (it kept offering gpt-6.1-sol after gpt-6.2-sol was in it), so "the newest listed" isn't
-the newest released. A new release is a new id here.
+An id, not a family: T3's short list of a provider's models lags its catalog, so a family's newest
+listed model isn't its newest released one.
 """
 
 from dataclasses import dataclass
