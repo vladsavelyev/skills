@@ -2,7 +2,6 @@
 
 from ship.problems import (
     HANDED_OFF,
-    WONTFIX,
     blocking,
     fixed,
     handed_off,
@@ -16,41 +15,30 @@ from ship.problems import (
     with_repeat,
 )
 
-
-def sub(number: int, *, sev: str = "sev:high", state: str = "OPEN", extra: list[str] | None = None) -> dict:
-    labels = ["problem", sev, *(extra or [])]
-    return {
-        "number": number,
-        "title": f"problem {number}",
-        "state": state,
-        "state_reason": None if state == "OPEN" else "NOT_PLANNED" if WONTFIX in labels else "COMPLETED",
-        "labels": labels,
-    }
+from .factories import problem
 
 
 def test_a_problem_closed_as_not_planned_was_not_fixed():
-    """Closed by `problem resolve`, by `problem wontfix`, by hand as not planned, and still open."""
-    by_hand = sub(3, state="CLOSED") | {"state_reason": "NOT_PLANNED"}
-    subs = [sub(1, state="CLOSED"), sub(2, state="CLOSED", extra=[WONTFIX]), by_hand, sub(4)]
+    subs = [problem(1, closed="fixed"), problem(2, closed="wontfix"), problem(3, closed="not planned"), problem(4)]
     assert [s["number"] for s in fixed(subs)] == [1]
 
 
 def test_every_open_problem_blocks_at_every_severity():
     """Nothing ships as debt: a low-severity problem holds the gate like a high one."""
-    assert is_blocking(sub(1, sev="sev:high"))
-    assert is_blocking(sub(2, sev="sev:med"))
-    assert is_blocking(sub(3, sev="sev:low"))
+    assert is_blocking(problem(1, sev="sev:high"))
+    assert is_blocking(problem(2, sev="sev:med"))
+    assert is_blocking(problem(3, sev="sev:low"))
 
 
 def test_closed_problems_never_block():
-    assert not is_blocking(sub(1, state="CLOSED"))
-    assert not is_blocking(sub(2, state="CLOSED", extra=["wontfix"]))
+    assert not is_blocking(problem(1, closed="fixed"))
+    assert not is_blocking(problem(2, closed="wontfix"))
 
 
 def test_labels_from_the_old_debt_dispositions_dont_unblock_an_open_problem():
     """`deferred` and `follow-up` once let a problem ship open; neither opens the gate now."""
-    assert is_blocking(sub(1, sev="sev:high", extra=["deferred"]))
-    assert is_blocking(sub(2, sev="sev:low", extra=["follow-up"]))
+    assert is_blocking(problem(1, sev="sev:high", labels=("deferred",)))
+    assert is_blocking(problem(2, sev="sev:low", labels=("follow-up",)))
 
 
 def test_a_problem_with_no_severity_label_blocks():
@@ -61,16 +49,16 @@ def test_a_problem_with_no_severity_label_blocks():
 
 def test_blocking_is_every_open_problem_and_drops_closed():
     subs = [
-        sub(1, sev="sev:high"),
-        sub(2, sev="sev:low"),
-        sub(3, sev="sev:med", state="CLOSED"),
-        sub(4, sev="sev:low", state="CLOSED", extra=["wontfix"]),
+        problem(1, sev="sev:high"),
+        problem(2, sev="sev:low"),
+        problem(3, sev="sev:med", closed="fixed"),
+        problem(4, sev="sev:low", closed="wontfix"),
     ]
     assert [s["number"] for s in blocking(subs)] == [1, 2]
 
 
 def test_a_handed_off_problem_still_blocks_but_no_longer_holds_the_close_out():
-    subs = [sub(1, sev="sev:low"), sub(2, sev="sev:med", extra=[HANDED_OFF]), sub(3, state="CLOSED")]
+    subs = [problem(1, sev="sev:low"), problem(2, sev="sev:med", labels=(HANDED_OFF,)), problem(3, closed="fixed")]
     assert [s["number"] for s in blocking(subs)] == [1, 2]
     assert [s["number"] for s in undecided(subs)] == [1]
     assert [s["number"] for s in handed_off(subs)] == [2]
@@ -78,7 +66,7 @@ def test_a_handed_off_problem_still_blocks_but_no_longer_holds_the_close_out():
 
 def test_an_old_follow_up_counts_as_handed_off_but_an_old_deferral_does_not():
     """`follow-up` was the old CLI's close-out decision on a merged PR; `deferred` was pre-merge debt."""
-    subs = [sub(1, sev="sev:low", extra=["follow-up"]), sub(2, sev="sev:low", extra=["deferred"])]
+    subs = [problem(1, sev="sev:low", labels=("follow-up",)), problem(2, sev="sev:low", labels=("deferred",))]
     assert [s["number"] for s in undecided(subs)] == [2]
 
 
@@ -112,5 +100,5 @@ def test_the_issue_body_carries_the_link():
 
 def test_low_fix_commits_counts_a_fix_of_an_unlinked_problem_as_not_low():
     """A problem unlinked at GitHub's sub-issue limit has no severity left to read."""
-    subs = [sub(1, sev="sev:low", state="CLOSED")]
+    subs = [problem(1, sev="sev:low", closed="fixed")]
     assert low_fix_commits({"a": [1], "b": [1, 2], "c": [2]}, subs) == {"a"}
