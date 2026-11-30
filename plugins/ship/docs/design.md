@@ -508,7 +508,7 @@ It ends only at an end state: `READY`, `MERGED`, `NEEDS_DECISION` escalated, a q
 user's call, or a run released on the record (`feature release`: the user stopped it, or the
 reviewer can't run). The caller drives the loop and the forks do the heavy work, so the caller's
 thread keeps their reports, not their reading. The finders, the triager and the fixer are separate
-agents: the two reviewers start each round, each in a new thread with the PR, a fresh fork merges,
+agents: the two reviewers, and any the user adds for the run, start each round, each in a new thread with the PR, a fresh fork merges,
 dedups and files their findings with no memory of the fixes, and another fork fixes them. The fixer starts with
 none of the caller's conversation, so the caller hands it what the code and the issues don't say
 (what the user asked of the change, a constraint they set, a fix they turned down). Why the fixes
@@ -641,7 +641,7 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
       takes the PR's base as the parent), `feature pr` if tracked but unlinked; stop if the
       PR's base isn't the tracked parent
    2. `feature describe` ─▶ title + description from the motivation and commit messages
-   3. two reviewers, started together; `feature reviewer --branch` pins the round's snapshot: the
+   3. two reviewers, and any the user adds for the run with the brief, started together; `feature reviewer --branch` pins the round's snapshot: the
       PR's head and base branch from one `gh pr view`, refuses, changing nothing, unless the PR's
       worktree is at the head with no tracked changes, then the base's tip fetched (a shallow clone
       deepened first), and prints the provider + model family of each, that worktree, the head to
@@ -657,7 +657,7 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
                        "/code-review high <base sha>...<head sha> --max-findings all, read only, findings as text")
       ─▶ raw defects from /code-review's own finders, its final message read to the end; the thread is
          archived on every exit from the step, a failed round included
-   4. NOW load tracked state, merge the two reviewers' findings (the same defect from both is one),
+   4. NOW load tracked state, merge the reviewers' findings (the same defect from several is one),
       and for each finding decide (real code + problems):
        ├─ traced or ran?     no ─▶ drop (only cited: a false positive until shown)
        ├─ caused by THIS PR? no ─▶ not a problem: reported as pre-existing; the user picks a
@@ -697,7 +697,7 @@ not an afterthought.
 **Why the reviewers run before the problem list is loaded.** The reviewers must find blind — no
 memory of prior runs, no list of already-filed problems to "just confirm." Rather than load that
 state and then instruct the agent not to pass it along (a rule it must remember to honor every
-run), the ordering does most of it: the fork starts both reviewers before it loads the problem
+run), the ordering does most of it: the fork starts every reviewer before it loads the problem
 list, which it reads only afterward for its own dedup. Before them it reads `feature status` for
 one line, the user's recorded request, which goes into the brief as intent; for the rest of that
 output, the rule that the tasks carry nothing about tracked problems or earlier rounds holds.
@@ -744,9 +744,11 @@ their own sessions, so a round would drop findings past it. A Claude child retur
 on PR #264, it ran read-only and listed its three findings, each with file, failure scenario and fix.
 A round needs both: if either reviewer fails, the round records no review, because a round recorded
 on half its finders would read as the full sweep. Each round costs about twice as much as with one
-reviewer, which was the trade chosen.
+reviewer, which was the trade chosen. The user can add more reviewers for a run ("also review with
+Gemini"): each runs ship's brief beside the two, every round of the run, and is needed like them, so
+the rounds table can compare what each model finds.
 
-**Why both reviewers review one pinned snapshot, in the PR's worktree.** A round used to
+**Why every reviewer reviews one pinned snapshot, in the PR's worktree.** A round used to
 predict or carry parts of what it reviewed: which head, whether GitHub serves the PR's diff (it
 refuses one over 300 files or 20,000 rendered lines with HTTP 406, and no count of the PR's own
 predicts that: zdelrosario/py_grama#233 is refused at 16,690 changed lines while maho3/ltu-ili#210

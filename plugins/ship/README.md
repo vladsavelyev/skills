@@ -2,7 +2,7 @@
 
 A CLI and hooks for running multiple Claude features in parallel. A feature starts as
 a branch, a worktree and a draft PR (the `start` skill); when it's shipped (the `ship` skill) it
-gets a GitHub tracking issue and a review by two reviewers, through T3, at high reasoning
+gets a GitHub tracking issue and a review by two reviewers, and any the user adds, through T3, at high reasoning
 effort: real defects, plus spec gaps, design smells and the flaws its new comments
 cover, and the reviewer's grade of the PR's risk and complexity goes into the PR body. Features can be **stacked** on each
 other (via git-town). Review-found problems are tracked as GitHub sub-issues, and a **merge
@@ -12,7 +12,7 @@ open problems) from GitHub. Once the PR merges, the `close` skill closes the fea
 records what shipped and closes the tracking issue, and never reviews.
 
 A ship run doesn't stop at the review. It fixes every problem the review files and reviews again
-until the gate settles. Each round runs in a background subagent, where two reviewers find blind, and each
+until the gate settles. Each round runs in a background subagent, where the reviewers find blind, and each
 round's fixes run in another, so the caller's thread keeps only their reports and stays free to
 talk to the user while a round runs. Then it babysits the PR
 until it's ready to merge: a failed check or a reviewer's comment becomes a problem like the
@@ -90,18 +90,18 @@ chmod +x ~/.local/bin/feature
   git config --add feature.sensitive-path 'migrations/*'
   ```
 
-Every round runs **two reviewers** side by side through T3 Code, in the PR's own worktree,
-at high reasoning effort: a T3 provider instance and a model family, of which a round takes the
+Every round runs **two reviewers**, and any the user adds for the run, side by side through T3 Code, in
+the PR's own worktree, at high reasoning effort: each a T3 provider instance and a model family, of which a round takes the
 newest model the provider lists. **The reviewer** works from ship's own brief (defects, spec gaps,
 design smells, comments, and the grade); its default is of another model family than the author's
 (`reviewer.DEFAULT`), and the user picks another for one run by naming it: "ship it, review with
-Gemini", or adds one beside it: "also review with Gemini". **The `/code-review` reviewer** is Claude running Claude Code's `/code-review high`
+Gemini", or adds one beside it, with the same brief and a column of its own in the PR body: "also review with Gemini". **The `/code-review` reviewer** is Claude running Claude Code's `/code-review high`
 with every finding it has (`reviewer.CODE_REVIEW`), which brings its own finders; it runs every
-round, so naming Claude as the reviewer makes both reviewers Claude. `feature reviewer` prints both. Models name
+round, so naming Claude as the reviewer makes both reviewers Claude. `feature reviewer` prints the two. Models name
 their effort option differently (`reasoningEffort`, `effort`, `variant`), so the round sets `high` on
-the option the chosen model's T3 listing gives for it. Both get the **pinned range** and nothing
+the option the chosen model's T3 listing gives for it. Every reviewer gets the **pinned range** and nothing
 about earlier rounds, so each re-run finds
-blind; the `review` skill's forked subagent then merges the two reviewers' findings, dedups them
+blind; the `review` skill's forked subagent then merges the reviewers' findings, dedups them
 against tracked problems, files the new ones, and records the run
 via this CLI. A linked PR is required — the PR diff defines the review scope (correct even for
 stacked branches), and `feature review record` refuses to run without one. There is no headless
@@ -113,8 +113,8 @@ review subcommand.
 feature start add-oauth --body "Users want Google login."   # branch + worktree + draft PR
 # ... work, commit, push; then, to ship:
 feature adopt                                  # labels, tracking issue; links the open PR
-feature reviewer                               # pins the round: both reviewers, the head to record, the range
-# both reviewers review that range at high effort in the PR's worktree; the skill merges and dedups vs tracked
+feature reviewer                               # pins the round: the two reviewers, the head to record, the range
+# every reviewer reviews that range at high effort in the PR's worktree; the skill merges and dedups vs tracked
 # problems, then:
 feature problem add --title "…" --sev high    # file each genuinely-new problem
 feature review record --sha <head> --found 46 47 48 49 50 \
@@ -214,7 +214,7 @@ See "Driving the loop to the end" and "The merge guard" in [docs/design.md](docs
 ## Claude skills
 
 `skills/start/SKILL.md` starts a feature; `skills/ship/SKILL.md` ships it (review, fix, review
-again to the gate, then babysit it to ready); `skills/review/SKILL.md` is one round of that (both reviewers' review,
+again to the gate, then babysit it to ready); `skills/review/SKILL.md` is one round of that (the reviewers' review,
 triage, filing, in a fork); `skills/close/SKILL.md` closes it out after the merge. Keep them in sync with the
 CLI: when you add or change a command, update the SKILL.md files in the same commit.
 
