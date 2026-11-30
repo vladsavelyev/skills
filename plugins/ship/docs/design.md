@@ -177,8 +177,9 @@ problem unlinked at GitHub's sub-issue limit is read by its number, so it keeps 
 `review record` refuses a credit outside `--found` and a problem no reviewer is credited with. A
 round recorded before that kept only the two models, which head their columns, and one from before
 `--reviewer-model` kept none. The first shows `not recorded` under its two models' columns and a dash
-under the rest, the second `not recorded` under every reviewer's. A round's row never
-changes after the round, and it shows only once every problem it lists is closed, fixed or `wontfix`.
+under the rest, the second `not recorded` under every reviewer's. The problems a
+round's row reports never change after the round, while its fixed counts follow how each problem is
+closed now. The row shows only once every problem it lists is closed, fixed or `wontfix`.
 Until then the table has no row for that round, and the block no table while no round has one: a round that found problems is reported once they're dealt with,
 never as a list of problems waiting for their fix (navari-stack #23 showed round 2's nine finds while
 all nine sat open; motivation.md #15). A round that found nothing shows at once, and a problem
