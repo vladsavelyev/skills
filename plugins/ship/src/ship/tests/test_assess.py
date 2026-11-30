@@ -1,6 +1,7 @@
 import pytest
 
 from ship import assess
+from ship.state import found_in
 
 
 @pytest.mark.parametrize(
@@ -46,11 +47,14 @@ def test_last_grade_skips_ungraded_entries():
 
 
 def _review(grade: dict, history: list[dict], **kw) -> assess.Review:
+    """A review of `history`, every problem of which is fixed unless `kw` says otherwise."""
+    open_problems = kw.pop("open_problems", frozenset())
     defaults = {
         "size": "M",
         "changed_files": 8,
         "changed_lines": 412,
-        "open_problems": frozenset(),
+        "open_problems": open_problems,
+        "fixed_problems": frozenset(found_in(history) - open_problems),
     }
     return assess.Review(grade=grade, history=history, **(defaults | kw))
 
@@ -70,14 +74,14 @@ def test_render_before_any_review_is_the_reference_alone():
     assert assess.render(issue=39, review=None) == "> **Tracking issue:** closes #39"
 
 
-_HEADER = "> | Round | Problems | Reviewer | /code-review | Found by both |"
-_RULE = "> | --- | --- | --- | --- | --- |"
-
-
 def _table(out: str) -> list[str]:
     """The rounds table of a rendered block, from its header on."""
     lines = out.splitlines()
     return lines[lines.index(">") + 1 :]
+
+
+def _reviewer(model: str, *found: int, code_review: bool = False) -> dict:
+    return {"model": model, "code_review": code_review, "found": list(found)}
 
 
 def test_render_quotes_the_grade_the_reference_and_a_table_of_the_rounds():
@@ -102,10 +106,53 @@ def test_render_quotes_the_grade_the_reference_and_a_table_of_the_rounds():
         "> **Tracking issue:** closes #39\n"
         # GitHub reads a table's header as a paragraph's last line without a blank line above it.
         ">\n"
-        f"{_HEADER}\n{_RULE}\n"
-        "> | 1 | 1 low (#40) | not recorded | not recorded | not recorded |\n"
-        "> | 2 | 1 high (#41), 2 med (#42, #44), 1 of them back after a fix | not recorded | not recorded | not recorded |\n"
-        "> | 3 | none | not recorded | not recorded | not recorded |"
+        "> | Round | Problems (fixed/reported) | Found by all |\n"
+        "> | --- | --- | --- |\n"
+        "> | 1 | 1/1 low (#40) | not recorded |\n"
+        "> | 2 | 1/1 high (#41), 2/2 med (#42, #44), 1 of them back after a fix | not recorded |\n"
+        "> | 3 | none | not recorded |"
+    )
+
+
+def test_the_table_has_a_column_per_reviewer_with_what_it_found_fixed_of_reported():
+    """The user's example: Gemini added beside Sol in round 2, and #45 closed as `wontfix`."""
+    grade = {"risk": "low", "complexity": "low", "why": "docs"}
+    history = [
+        {
+            "run": 1,
+            "found": {"low": [40]},
+            "regressions": 0,
+            "reviewers": [_reviewer("Sol 6.1", 40), _reviewer("Claude Opus 5.5", code_review=True)],
+        },
+        {
+            "run": 2,
+            "found": {"med": [41, 42, 43, 44, 45]},
+            "regressions": 0,
+            "reviewers": [
+                _reviewer("Sol 6.1", 41, 42, 43, 45),
+                _reviewer("Gemini 4 Neon", 43, 45),
+                _reviewer("Claude Opus 5.5", 43, 44, 45, code_review=True),
+            ],
+        },
+    ]
+    fixed = frozenset({40, 41, 42, 43, 44})
+    out = assess.render(issue=39, review=_review(grade, history, fixed_problems=fixed))
+    assert _table(out) == [
+        "> | Round | Problems (fixed/reported) | Sol 6.1 | Gemini 4 Neon | Claude Opus 5.5 /code-review | Found by all |",
+        "> | --- | --- | --- | --- | --- | --- |",
+        "> | 1 | 1/1 low (#40) | 1/1 low (#40) | — | none | none |",
+        "> | 2 | 4/5 med (#41, #42, #43, #44) | 3/4 med (#41, #42, #43) | 1/2 med (#43) | 2/3 med (#43, #44) "
+        "| 1/2 med (#43) |",
+    ]
+
+
+def test_a_reviewer_cell_tallies_each_severity_and_names_only_the_fixed():
+    grade = {"risk": "low", "complexity": "low", "why": "docs"}
+    reviewers = [_reviewer("Sol 6.1", 8, 9, 10), _reviewer("Claude Opus 5.5", 9, code_review=True)]
+    history = [{"run": 1, "found": {"low": [9, 10], "high": [8]}, "regressions": 0, "reviewers": reviewers}]
+    out = assess.render(issue=39, review=_review(grade, history, fixed_problems=frozenset({8, 10})))
+    assert _table(out)[2] == (
+        "> | 1 | 1/1 high (#8), 1/2 low (#10) | 1/1 high (#8), 1/2 low (#10) | 0/1 low | 0/1 low |"
     )
 
 
@@ -113,7 +160,7 @@ def test_render_lists_a_hand_given_severity_after_the_known_ones():
     grade = {"risk": "low", "complexity": "low", "why": "docs"}
     history = [{"run": 1, "found": {"critical": [9], "low": [8]}, "new_blocking": 1, "regressions": 0}]
     out = assess.render(issue=39, review=_review(grade, history))
-    assert out.splitlines()[-1].startswith("> | 1 | 1 low (#8), 1 critical (#9) |")
+    assert out.splitlines()[-1].startswith("> | 1 | 1/1 low (#8), 1/1 critical (#9) |")
 
 
 def test_render_shows_rounds_recorded_before_found_existed():
@@ -125,99 +172,51 @@ def test_render_shows_rounds_recorded_before_found_existed():
     ]
     out = assess.render(issue=39, review=_review(grade, history))
     assert _table(out)[2:] == [
-        "> | 1 | not recorded | not recorded | not recorded | not recorded |",
-        "> | 2 | 2 blocking, 1 low | not recorded | not recorded | not recorded |",
-        "> | 3 | none | not recorded | not recorded | not recorded |",
+        "> | 1 | not recorded | not recorded |",
+        "> | 2 | 2 blocking, 1 low | not recorded |",
+        "> | 3 | none | not recorded |",
     ]
 
 
-def test_the_table_shows_how_much_of_each_reviewers_report_held_up_and_what_both_found():
-    """The user compares the reviewers across PRs: what each reported, what held up, what overlapped."""
+def test_a_round_recorded_with_its_models_alone_heads_their_columns_without_counts():
     grade = {"risk": "low", "complexity": "low", "why": "docs"}
+    models = {"reviewer": "Gemini 4 Neon", "code_review": "Claude Opus 5.5"}
     history = [
+        {"run": 8, "found": {"low": [329, 330, 331]}, "regressions": 0, "models": models},
         {
-            "run": 1,
-            "found": {"low": [40]},
-            "regressions": 0,
-            "reviewers": {
-                "reviewer": {"model": "Sol 5.5", "reported": 3, "found": [40]},
-                "code_review": {"model": "Claude Opus 5.5", "reported": 0, "found": []},
-            },
-        },
-        {
-            "run": 2,
-            "found": {"med": [41, 42, 43, 44]},
-            "regressions": 0,
-            "reviewers": {
-                "reviewer": {"model": "Sol 5.5", "reported": 4, "found": [41, 42, 43]},
-                "code_review": {"model": "Claude Opus 5.5", "reported": 5, "found": [43, 44]},
-            },
-        },
-        {
-            "run": 3,
+            "run": 9,
             "found": {},
             "regressions": 0,
-            "reviewers": {
-                "reviewer": {"model": "Sol 5.5", "reported": 1, "found": []},
-                "code_review": {"model": "Claude Opus 5.5", "reported": 0, "found": []},
-            },
+            "reviewers": [_reviewer("Sol 6.1"), _reviewer("Claude Opus 5.5", code_review=True)],
         },
     ]
     out = assess.render(issue=39, review=_review(grade, history))
     assert _table(out) == [
-        "> | Round | Problems | Sol 5.5 | Claude Opus 5.5 /code-review | Found by both |",
-        _RULE,
-        "> | 1 | 1 low (#40) | 3 reported, 1 confirmed: 1 low (#40) | none reported | none |",
-        "> | 2 | 4 med (#41, #42, #43, #44) | 4 reported, 3 confirmed: 3 med (#41, #42, #43) "
-        "| 5 reported, 2 confirmed: 2 med (#43, #44) | 1 med (#43) |",
-        "> | 3 | none | 1 reported, none confirmed | none reported | none |",
+        "> | Round | Problems (fixed/reported) | Gemini 4 Neon | Sol 6.1 | Claude Opus 5.5 /code-review | Found by all |",
+        "> | --- | --- | --- | --- | --- | --- |",
+        "> | 8 | 3/3 low (#329, #330, #331) | not recorded | not recorded | not recorded | not recorded |",
+        "> | 9 | none | — | none | none | none |",
     ]
 
 
-def test_a_column_several_models_ran_in_names_each_in_its_cells():
-    """The user named Gemini as the reviewer for one ship run of the PR."""
+def test_a_problem_ship_no_longer_sees_counts_as_reported_and_not_fixed():
+    """#7 was unlinked at GitHub's sub-issue limit: it isn't open, and ship can't see how it closed."""
     grade = {"risk": "low", "complexity": "low", "why": "docs"}
-
-    def round_(run: int, model: str) -> dict:
-        reviewers = {
-            "reviewer": {"model": model, "reported": 1, "found": [run]},
-            "code_review": {"model": "Claude Opus 5.5", "reported": 0, "found": []},
-        }
-        return {"run": run, "found": {"low": [run]}, "regressions": 0, "reviewers": reviewers}
-
-    out = assess.render(issue=39, review=_review(grade, [round_(1, "Sol 5.5"), round_(2, "Gemini 4 Neon")]))
-    assert (
-        _table(out)[0]
-        == "> | Round | Problems | Sol 5.5, Gemini 4 Neon | Claude Opus 5.5 /code-review | Found by both |"
-    )
-    assert _table(out)[2:] == [
-        "> | 1 | 1 low (#1) | Sol 5.5: 1 reported, 1 confirmed: 1 low (#1) | none reported | none |",
-        "> | 2 | 1 low (#2) | Gemini 4 Neon: 1 reported, 1 confirmed: 1 low (#2) | none reported | none |",
-    ]
+    reviewers = [_reviewer("Sol 6.1", 7, 8), _reviewer("Claude Opus 5.5", code_review=True)]
+    history = [{"run": 1, "found": {"med": [7, 8]}, "regressions": 0, "reviewers": reviewers}]
+    out = assess.render(issue=39, review=_review(grade, history, fixed_problems=frozenset({8})))
+    assert _table(out)[2] == "> | 1 | 1/2 med (#8) | 1/2 med (#8) | none | none |"
 
 
 def test_a_pipe_in_a_models_name_stays_inside_its_cell():
     grade = {"risk": "low", "complexity": "low", "why": "docs"}
-    reviewers = {
-        "reviewer": {"model": "Sol | fast", "reported": 0, "found": []},
-        "code_review": {"model": "Claude Opus 5.5", "reported": 0, "found": []},
-    }
+    reviewers = [_reviewer("Sol | fast"), _reviewer("Claude Opus 5.5", code_review=True)]
     out = assess.render(
         issue=39, review=_review(grade, [{"run": 1, "found": {}, "regressions": 0, "reviewers": reviewers}])
     )
-    assert _table(out)[0] == r"> | Round | Problems | Sol \| fast | Claude Opus 5.5 /code-review | Found by both |"
-
-
-def test_a_round_recorded_with_its_models_alone_names_them_without_counts():
-    grade = {"risk": "low", "complexity": "low", "why": "docs"}
-    models = {"reviewer": "Gemini 4 Neon", "code_review": "Claude Opus 5.5"}
-    history = [{"run": 8, "found": {"low": [329, 330, 331]}, "regressions": 0, "models": models}]
-    out = assess.render(issue=39, review=_review(grade, history))
-    assert _table(out) == [
-        "> | Round | Problems | Gemini 4 Neon | Claude Opus 5.5 /code-review | Found by both |",
-        _RULE,
-        "> | 8 | 3 low (#329, #330, #331) | not recorded | not recorded | not recorded |",
-    ]
+    assert _table(out)[0] == (
+        r"> | Round | Problems (fixed/reported) | Sol \| fast | Claude Opus 5.5 /code-review | Found by all |"
+    )
 
 
 _GRADE = {"risk": "high", "door": "two-way", "blast_radius": "this repo", "complexity": "med", "why": "a parser"}
@@ -226,8 +225,8 @@ _ROUNDS = [
     {"run": 1, "found": {"med": [30]}, "new_blocking": 1, "regressions": 0},
     {"run": 2, "found": {"med": [36], "low": [38]}, "new_blocking": 1, "regressions": 0},
 ]
-_ROW_1 = "> | 1 | 1 med (#30) | not recorded | not recorded | not recorded |"
-_ROW_2 = "> | 2 | 1 med (#36), 1 low (#38) | not recorded | not recorded | not recorded |"
+_ROW_1 = "> | 1 | 1/1 med (#30) | not recorded |"
+_ROW_2 = "> | 2 | 1/1 med (#36), 1/1 low (#38) | not recorded |"
 
 
 def test_a_rounds_row_waits_until_every_problem_it_filed_is_closed():

@@ -228,6 +228,7 @@ def _block_content(feat: feature.Snapshot) -> str:
         changed_lines=lines,
         history=history,
         open_problems=frozenset(s["number"] for s in still_open),
+        fixed_problems=frozenset(s["number"] for s in problems.fixed(feat.subs)),
     )
     return assess.render(issue=feat.issue, review=review, deployments=deployments)
 
@@ -379,35 +380,30 @@ def _round_finds(issue: int, subs: list[dict], numbers: list[int]) -> tuple[dict
     return found, len(set(numbers)) - new_low, new_low
 
 
-def _reviewer_finds(issue: int, args: argparse.Namespace) -> dict[str, dict]:
-    """What each reviewer brought to the round, by its role (`assess.REVIEWER_ROLES`): its model, how
-    many findings it reported, and the problems of `--found` its findings went into. Aborts unless
-    each reviewer's problems are in `--found`, no more of them than it reported, and the two
-    reviewers' problems together are all of `--found`: the review files only what they found."""
-    numbers = set(args.found)
-    finds = {}
-    for role, _ in assess.REVIEWER_ROLES:
-        flag = f"--{role.replace('_', '-')}"
-        mine = sorted(set(getattr(args, f"{role}_found")))
-        reported = getattr(args, f"{role}_reported")
-        if stray := [n for n in mine if n not in numbers]:
+def _checked_reviewers(issue: int, reviewers: list[dict], found: list[int]) -> list[dict]:
+    """The round's reviewers (`--reviewer`, `--code-review`), each with the problems of `--found` its
+    findings went into. Aborts unless exactly one ran `/code-review`, no two share a column of the
+    rounds table, each one's problems are in `--found`, and together they are all of `--found`: the
+    review files only what its reviewers found."""
+    refuse = f"Refusing to record a review for #{issue}:"
+    if (runs := sum(r["code_review"] for r in reviewers)) != 1:
+        sys.exit(f"{refuse} a round runs /code-review once, but --code-review is given {runs} times.")
+    names = [assess.reviewer_name(r) for r in reviewers]
+    if twice := sorted({n for n in names if names.count(n) > 1}):
+        sys.exit(f"{refuse} {', '.join(twice)} is given as more than one reviewer; name each reviewer once.")
+    numbers = set(found)
+    for credited, name in zip(reviewers, names):
+        if stray := [n for n in credited["found"] if n not in numbers]:
             sys.exit(
-                f"Refusing to record a review for #{issue}: {flag}-found {', '.join(f'#{n}' for n in stray)} is not "
-                f"in --found, the problems this round filed or brought back."
+                f"{refuse} {name} is credited with {', '.join(f'#{n}' for n in stray)}, which is not in --found, "
+                f"the problems this round filed or brought back."
             )
-        if len(mine) > reported:
-            sys.exit(
-                f"Refusing to record a review for #{issue}: {flag}-found names {len(mine)} problems, but "
-                f"{flag}-reported says it reported {reported} findings, and each of its problems comes from one."
-            )
-        finds[role] = {"model": getattr(args, f"{role}_model"), "reported": reported, "found": mine}
-    if orphans := sorted(numbers - {n for f in finds.values() for n in f["found"]}):
+    if orphans := sorted(numbers - {n for r in reviewers for n in r["found"]}):
         sys.exit(
-            f"Refusing to record a review for #{issue}: no reviewer found {', '.join(f'#{n}' for n in orphans)} "
-            f"in --found. Name each problem in the --reviewer-found or --code-review-found of the reviewer "
-            f"whose finding it came from, or both."
+            f"{refuse} no reviewer found {', '.join(f'#{n}' for n in orphans)} in --found. Name each problem "
+            f"after the model of every reviewer whose finding went into it."
         )
-    return finds
+    return reviewers
 
 
 def cmd_review_record(args: argparse.Namespace) -> None:
@@ -441,7 +437,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     # round, and the gate's counts can't disagree with the labels the gate reads.
     subs = github.sub_issues(issue)
     found, new_serious, new_low = _round_finds(issue, subs, args.found)
-    reviewers = _reviewer_finds(issue, args)
+    reviewers = _checked_reviewers(issue, args.reviewers, args.found)
     serious = problems.serious(found)
     regressed = sorted(set(args.regressions))
     if stray := [n for n in regressed if n not in serious]:
@@ -1327,11 +1323,21 @@ def _model_name(value: str) -> str:
     return name
 
 
-def _finding_count(value: str) -> int:
-    """How many findings a reviewer reported: a whole number, 0 or more."""
-    if not (value.isascii() and value.isdigit()):
-        raise argparse.ArgumentTypeError(f"a count of findings is a whole number, 0 or more, not {value!r}")
-    return int(value)
+class _Reviewer(argparse.Action):
+    """`--reviewer MODEL [PROBLEM ...]` and `--code-review MODEL [PROBLEM ...]`: a reviewer of the round,
+    the model it ran and the problems of `--found` its findings went into, appended to `reviewers`.
+    `const` says whether it ran `/code-review`."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        model, *numbers = values
+        try:
+            name = _model_name(model)
+        except argparse.ArgumentTypeError as e:
+            raise argparse.ArgumentError(self, str(e)) from e
+        if bad := [n for n in numbers if not (n.isascii() and n.isdigit())]:
+            raise argparse.ArgumentError(self, f"a problem is its issue number, not {bad[0]!r}")
+        reviewer = {"model": name, "code_review": self.const, "found": sorted({int(n) for n in numbers})}
+        setattr(namespace, self.dest, [*(getattr(namespace, self.dest) or []), reviewer])
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1418,27 +1424,20 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--blast-radius", required=True, help="A few words: who or what a bug in the PR would reach")
     r.add_argument("--complexity", required=True, choices=assess.LEVELS, help="The reviewer's grade of its complexity")
     r.add_argument("--why", required=True, help="One or two sentences: what drives that risk and complexity")
-    for role, mark in assess.REVIEWER_ROLES:
-        flag, who = f"--{role.replace('_', '-')}", f"the{mark} reviewer"
+    for flag, code_review, who in (
+        ("--reviewer", False, "A reviewer with ship's brief (repeatable)"),
+        ("--code-review", True, "The reviewer that ran /code-review"),
+    ):
         r.add_argument(
-            f"{flag}-model",
+            flag,
+            dest="reviewers",
+            action=_Reviewer,
+            const=code_review,
+            nargs="+",
             required=True,
-            type=_model_name,
-            help=f"The model {who} ran, as T3 lists it (its label, else its id); the rounds table names it",
-        )
-        r.add_argument(
-            f"{flag}-reported",
-            required=True,
-            type=_finding_count,
-            help=f"How many findings {who} reported, every one, whether it held up or not",
-        )
-        r.add_argument(
-            f"{flag}-found",
-            type=int,
-            nargs="*",
-            required=True,
-            metavar="PROBLEM",
-            help=f"The problems of --found that findings of {who} went into; bare for none",
+            metavar=("MODEL", "PROBLEM"),
+            help=f"{who}: the model it ran, as T3 lists it (its label, else its id), which names its column in "
+            f"the PR body's rounds table, then the problems of --found its findings went into",
         )
     r.add_argument("--branch")
     r.set_defaults(func=cmd_review_record)

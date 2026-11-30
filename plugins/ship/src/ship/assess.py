@@ -63,69 +63,56 @@ def last_grade(history: list[dict]) -> dict | None:
 
 # The severities a round's finds are listed under, worst first. `?` is an unlabelled problem.
 FOUND_SEVS = ("high", "med", "low", "?")
-# A round's two reviewers, as `entry["reviewers"]` keys them, in the order the rounds table shows
-# them, each with the mark that follows its model's name in its column's header.
-REVIEWER_ROLES = (("reviewer", ""), ("code_review", " /code-review"))
 # How a grade level reads in the PR body.
 _SPELLED = {"low": "low", "med": "medium", "high": "high"}
+# What follows the model's name in the column of the reviewer that runs Claude Code's `/code-review`.
+CODE_REVIEW_MARK = " /code-review"
 
 
-def _severity_parts(found: dict[str, list[int]]) -> list[str]:
-    """`found`'s problems by severity, e.g. `1 med (#12)`: known severities worst first, then any
-    other `sev:*` label a problem was given by hand."""
-    return [
-        f"{len(nums)} {sev} ({', '.join(f'#{n}' for n in nums)})"
-        for sev in [*FOUND_SEVS, *sorted(found.keys() - set(FOUND_SEVS))]
-        if (nums := found.get(sev))
-    ]
+def reviewer_name(reviewer: dict) -> str:
+    """A round's reviewer (one of `entry["reviewers"]`) as its column in the rounds table names it: the
+    model it ran, marked when it ran `/code-review`."""
+    return f"{reviewer['model']}{CODE_REVIEW_MARK if reviewer['code_review'] else ''}"
 
 
-def _found_parts(entry: dict) -> list[str]:
-    if "found" in entry:
-        return _severity_parts(entry["found"])
-    # Rounds recorded before `--found` existed carry only their counts. Kept ON PURPOSE: those
-    # rounds are already written into feature issues of PRs in flight.
-    counts = (("blocking", entry["new_blocking"]), ("low", entry["new_low"]))
-    return [f"{n} {kind}" for kind, n in counts if n]
+def _tally(found: dict[str, list[int]], numbers: set[int], fixed: frozenset[int]) -> str:
+    """The problems of `found` (a round's, by severity) that are in `numbers`, as fixed/reported per
+    severity with the fixed ones' numbers, e.g. `3/4 med (#41, #42, #43)`: known severities worst
+    first, then any other `sev:*` label a problem was given by hand."""
+    parts = []
+    for sev in [*FOUND_SEVS, *sorted(found.keys() - set(FOUND_SEVS))]:
+        if reported := [n for n in found.get(sev, []) if n in numbers]:
+            done = [n for n in reported if n in fixed]
+            refs = f" ({', '.join(f'#{n}' for n in done)})" if done else ""
+            parts.append(f"{len(done)}/{len(reported)} {sev}{refs}")
+    return ", ".join(parts) or "none"
 
 
-def _found(entry: dict) -> str:
-    parts = _found_parts(entry)
-    if not parts:
-        return "none"
-    regressions = f", {entry['regressions']} of them back after a fix" if entry["regressions"] else ""
-    return ", ".join(parts) + regressions
+def _problems_cell(entry: dict, fixed: frozenset[int]) -> str:
+    if "found" not in entry:
+        # Rounds recorded before `--found` existed carry only their counts. Kept ON PURPOSE: those
+        # rounds are already written into feature issues of PRs in flight.
+        counts = (("blocking", entry["new_blocking"]), ("low", entry["new_low"]))
+        return ", ".join(f"{n} {kind}" for kind, n in counts if n) or "none"
+    if (tally := _tally(entry["found"], found_in([entry]), fixed)) == "none":
+        return tally
+    return tally + (f", {entry['regressions']} of them back after a fix" if entry["regressions"] else "")
 
 
 _NOT_RECORDED = "not recorded"
+# A reviewer's cell in a round it didn't run in.
+_DIDNT_RUN = "—"
 
 
-def _model(entry: dict, role: str) -> str | None:
-    """The model that ran as `role` in a round, if the round recorded it. Rounds recorded before
-    `reviewers` existed keep their models under `models`, and rounds from before that name none.
-    Kept ON PURPOSE: both are already written into feature issues of PRs in flight."""
+def _column_names(entry: dict) -> list[str]:
+    """The columns a round's reviewers fill. Rounds recorded before `reviewers` existed keep their two
+    models under `models`, and rounds from before that name none. Kept ON PURPOSE: both are already
+    written into feature issues of PRs in flight."""
     if "reviewers" in entry:
-        return entry["reviewers"][role]["model"]
-    return entry["models"][role] if "models" in entry else None
-
-
-def _among(found: dict[str, list[int]], numbers: set[int]) -> dict[str, list[int]]:
-    """`found`, a round's problems by severity, cut down to `numbers`."""
-    return {sev: kept for sev, nums in found.items() if (kept := [n for n in nums if n in numbers])}
-
-
-def _by_severity(found: dict[str, list[int]]) -> str:
-    return ", ".join(_severity_parts(found)) or "none"
-
-
-def _reviewer_cell(finds: dict, found: dict[str, list[int]]) -> str:
-    """What one reviewer brought to a round: how many findings it reported, how many of them held up
-    as the round's problems, and those problems by severity."""
-    if not finds["reported"]:
-        return "none reported"
-    confirmed = _among(found, set(finds["found"]))
-    tail = f": {_by_severity(confirmed)}" if confirmed else ""
-    return f"{finds['reported']} reported, {len(finds['found']) or 'none'} confirmed{tail}"
+        return [reviewer_name(r) for r in entry["reviewers"]]
+    if "models" in entry:
+        return [entry["models"]["reviewer"], f"{entry['models']['code_review']}{CODE_REVIEW_MARK}"]
+    return []
 
 
 def _cell(text: str) -> str:
@@ -133,34 +120,33 @@ def _cell(text: str) -> str:
     return text.replace("|", "\\|")
 
 
-def _rounds_table(shown: list[dict]) -> list[str]:
-    """One row per round: what it found, what each reviewer brought to it, and what both found. A
-    reviewer's column is named for the model that ran it; a column several models ran in names them
-    all, and each of its cells names its own."""
-    models = {role: list(dict.fromkeys(m for e in shown if (m := _model(e, role)))) for role, _ in REVIEWER_ROLES}
-    headers = [f"{', '.join(models[role])}{mark}".strip() or "Reviewer" for role, mark in REVIEWER_ROLES]
-    rows = [["Round", "Problems", *headers, "Found by both"], ["---"] * (len(headers) + 3)]
+def _rounds_table(shown: list[dict], fixed: frozenset[int]) -> list[str]:
+    """One row per round: its problems, then a column per reviewer with the problems its findings went
+    into, then the problems every reviewer of the round found, each as fixed/reported (`_tally`). The
+    `/code-review` columns come last; a reviewer's cell in a round it didn't run in is a dash."""
+    names = list(dict.fromkeys(name for e in shown for name in _column_names(e)))
+    columns = sorted(names, key=lambda name: name.endswith(CODE_REVIEW_MARK))
+    rows = [["Round", "Problems (fixed/reported)", *columns, "Found by all"], ["---"] * (len(columns) + 3)]
     for entry in shown:
         if entry.get("placeholder"):
-            rows.append([str(entry["run"]), *[_NOT_RECORDED] * (len(headers) + 2)])
+            rows.append([str(entry["run"]), *[_NOT_RECORDED] * (len(columns) + 2)])
             continue
-        cells = []
-        for role, _ in REVIEWER_ROLES:
-            cell = _reviewer_cell(entry["reviewers"][role], entry["found"]) if "reviewers" in entry else _NOT_RECORDED
-            several = len(models[role]) > 1 and _model(entry, role)
-            cells.append(f"{_model(entry, role)}: {cell}" if several else cell)
-        if "reviewers" in entry:
-            both = set.intersection(*(set(entry["reviewers"][role]["found"]) for role, _ in REVIEWER_ROLES))
-            overlap = _by_severity(_among(entry["found"], both))
-        else:
-            overlap = _NOT_RECORDED
-        rows.append([str(entry["run"]), _found(entry), *cells, overlap])
+        if "reviewers" not in entry:
+            rows.append([str(entry["run"]), _problems_cell(entry, fixed), *[_NOT_RECORDED] * (len(columns) + 1)])
+            continue
+        finds = {reviewer_name(r): set(r["found"]) for r in entry["reviewers"]}
+        cells = [_tally(entry["found"], finds[c], fixed) if c in finds else _DIDNT_RUN for c in columns]
+        by_all = _tally(entry["found"], set.intersection(*finds.values()), fixed)
+        rows.append([str(entry["run"]), _problems_cell(entry, fixed), *cells, by_all])
     return [f"| {' | '.join(_cell(c) for c in row)} |" for row in rows]
 
 
 @dataclass(frozen=True)
 class Review:
-    """What the PR body shows once a review has graded the PR."""
+    """What the PR body shows once a review has graded the PR: the problems still open hold back the
+    rounds that found them, and the fixed ones (closed, and not `wontfix`) are counted in the rounds
+    table. A problem unlinked at GitHub's sub-issue limit is in neither: ship no longer sees how it
+    closed, so the table counts it as reported and not fixed."""
 
     grade: dict
     size: str
@@ -168,6 +154,7 @@ class Review:
     changed_lines: int
     history: list[dict]
     open_problems: frozenset[int]
+    fixed_problems: frozenset[int]
 
 
 def _grade_lines(review: Review) -> list[str]:
@@ -208,5 +195,5 @@ def render(*, issue: int, review: Review | None, deployments: Sequence[tuple[str
     runs = [e for e in review.history if "run" in e]
     shown = [e for e in runs if not found_in([e]) & review.open_problems]
     # A table needs a blank line above it, or GitHub reads its header as the paragraph's last line.
-    table = ["", *_rounds_table(shown)] if shown else []
+    table = ["", *_rounds_table(shown, review.fixed_problems)] if shown else []
     return "\n".join(f"> {line}".rstrip() for line in [*_grade_lines(review), *head, *table])

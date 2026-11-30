@@ -54,6 +54,11 @@ def is_wontfix(sub: dict) -> bool:
     return WONTFIX in sub["labels"] or LEGACY_WONTFIX in sub["labels"]
 
 
+def fixed(subs: list[dict]) -> list[dict]:
+    """The problems closed as fixed: closed, and not as `wontfix`."""
+    return [s for s in subs if s["state"] == "CLOSED" and not is_wontfix(s)]
+
+
 def is_handed_off(sub: dict) -> bool:
     """Handed off after the merge, by this CLI or (as `follow-up`) the old one."""
     return HANDED_OFF in sub["labels"] or LEGACY_HANDED_OFF in sub["labels"]

@@ -519,30 +519,23 @@ def test_resolve_without_a_commit_records_no_fix(monkeypatch):
     assert did == ["Resolved."]
 
 
-_RECORD = [
-    *(
-        "review record --sha abc --found 8 --summary s --risk low --door two-way "
-        "--blast-radius b --complexity low --why w --branch add-oauth"
-    ).split(),
-    *("--reviewer-model", "Gemini 4 Neon", "--reviewer-reported", "3", "--reviewer-found", "8"),
-    *("--code-review-model", "Claude Opus 5.5", "--code-review-reported", "1", "--code-review-found"),
-]
-
-
-def _with(flag: str, *values: str) -> list[str]:
-    """`_RECORD` with `flag` taking `values` in place of its own."""
-    at = _RECORD.index(flag)
-    end = next((i for i in range(at + 1, len(_RECORD)) if _RECORD[i].startswith("--")), len(_RECORD))
-    return [*_RECORD[: at + 1], *values, *_RECORD[end:]]
+def _recording(found: tuple[str, ...], *reviewers: tuple[str, ...]) -> list[str]:
+    """`feature review record` of a round that found `found`, by `reviewers` (each a flag, a model and
+    the problems credited to it)."""
+    return [
+        *("review record --sha abc --found".split()),
+        *found,
+        *("--summary s --risk low --door two-way --blast-radius b --complexity low --why w --branch add-oauth").split(),
+        *(arg for reviewer in reviewers for arg in reviewer),
+    ]
 
 
 def _finding(*numbers: str) -> list[str]:
-    """`_RECORD` for a round that found `numbers`, all of them the reviewer's."""
-    argv = _with("--found", *numbers)
-    at = argv.index("--reviewer-found")
-    argv[at + 1 : at + 2] = numbers
-    argv[argv.index("--reviewer-reported") + 1] = str(len(numbers))
-    return argv
+    """`feature review record` of a round that found `numbers`, all of them the reviewer's."""
+    return _recording(numbers, ("--reviewer", "Gemini 4 Neon", *numbers), ("--code-review", "Claude Opus 5.5"))
+
+
+_RECORD = _finding("8")
 
 
 def _stub_review_record(monkeypatch, state: dict | None = None, subs: list[dict] | None = None) -> tuple[dict, list]:
@@ -596,80 +589,81 @@ def test_recording_a_review_holds_nobody(monkeypatch, tmp_path):
     assert parse_block(stored["body"])["review_runs"] == 1 and hold.held("s1") == []
 
 
-def test_review_record_stores_what_each_reviewer_brought_to_the_round(monkeypatch):
-    stored, _ = _stub_review_record(monkeypatch)
-    cli.main(_RECORD)
-    recorded = parse_block(stored["body"])["review_history"][-1]
-    assert recorded["reviewers"] == {
-        "reviewer": {"model": "Gemini 4 Neon", "reported": 3, "found": [8]},
-        "code_review": {"model": "Claude Opus 5.5", "reported": 1, "found": []},
-    }
+_SOL, _GEMINI, _OPUS = ("--reviewer", "Sol 6.1"), ("--reviewer", "Gemini 4 Neon"), ("--code-review", "Claude Opus 5.5")
 
 
-_REVIEWER_FLAGS = [
-    f"--{role}-{what}" for role in ("reviewer", "code-review") for what in ("model", "reported", "found")
-]
+def test_review_record_stores_each_reviewer_with_the_problems_its_findings_went_into(monkeypatch):
+    """The user added Gemini beside Sol for the run: each reviewer gets its own column in the PR body."""
+    stored, _ = _stub_review_record(monkeypatch, subs=[_problem(8, "sev:med"), _problem(9, "sev:low")])
+    cli.main(_recording(("8", "9"), (*_SOL, "8", "9"), (*_GEMINI, "8"), (*_OPUS, "9")))
+    assert parse_block(stored["body"])["review_history"][-1]["reviewers"] == [
+        {"model": "Sol 6.1", "code_review": False, "found": [8, 9]},
+        {"model": "Gemini 4 Neon", "code_review": False, "found": [8]},
+        {"model": "Claude Opus 5.5", "code_review": True, "found": [9]},
+    ]
 
 
-@pytest.mark.parametrize("flag", _REVIEWER_FLAGS)
-def test_review_record_requires_what_each_reviewer_brought(monkeypatch, capsys, flag):
+@pytest.mark.parametrize("flag", ["--reviewer", "--code-review"])
+def test_review_record_requires_a_reviewer_and_the_code_review_one(monkeypatch, capsys, flag):
     _, did = _stub_review_record(monkeypatch)
-    at, rest = _RECORD.index(flag), _with(flag)
+    reviewers = [r for r in [(*_GEMINI, "8"), (*_OPUS, "8")] if r[0] != flag]
     with pytest.raises(SystemExit):
-        cli.main([*rest[:at], *rest[at + 1 :]])
+        cli.main(_recording(("8",), *reviewers))
     assert f"the following arguments are required: {flag}" in capsys.readouterr().err
     assert did == []
 
 
-@pytest.mark.parametrize("value", ["-1", "two", "1.5", "²"])
-def test_review_record_refuses_a_count_of_findings_that_is_no_whole_number(monkeypatch, capsys, value):
-    stored, did = _stub_review_record(monkeypatch)
-    with pytest.raises(SystemExit):
-        cli.main(_with("--reviewer-reported", value))
-    assert "argument --reviewer-reported: a count of findings is a whole number" in capsys.readouterr().err
-    assert did == [] and parse_block(stored["body"])["review_runs"] == 0
-
-
 @pytest.mark.parametrize(
-    ("args", "refusal"),
+    ("reviewers", "refusal"),
     [
-        # A reviewer's problem that the round didn't file or bring back.
-        (["--code-review-found", "9"], "--code-review-found #9 is not in --found"),
-        # More problems credited to a reviewer than it reported findings.
-        (["--reviewer-reported", "0"], "--reviewer-found names 1 problems, but --reviewer-reported says it reported 0"),
-        # A problem of the round that neither reviewer found.
-        (["--reviewer-found"], "no reviewer found #8 in --found"),
+        # A reviewer credited with a problem the round didn't file or bring back.
+        ([(*_GEMINI, "8"), (*_OPUS, "9")], "Claude Opus 5.5 /code-review is credited with #9, which is not in --found"),
+        # A problem of the round no reviewer found.
+        ([_GEMINI, _OPUS], "no reviewer found #8 in --found"),
+        # One reviewer given twice, which would be two columns of one name.
+        ([(*_GEMINI, "8"), _GEMINI, _OPUS], "Gemini 4 Neon is given as more than one reviewer"),
+        # /code-review runs once a round.
+        ([(*_GEMINI, "8"), _OPUS, ("--code-review", "Claude Opus 5.6")], "--code-review is given 2 times"),
     ],
 )
-def test_review_record_refuses_reviewer_finds_that_dont_add_up_to_the_round(monkeypatch, args, refusal):
+def test_review_record_refuses_reviewers_that_dont_add_up_to_the_round(monkeypatch, reviewers, refusal):
     stored, did = _stub_review_record(monkeypatch, subs=[_problem(8, "sev:med"), _problem(9, "sev:low")])
     with pytest.raises(SystemExit, match=re.escape(refusal)):
-        cli.main(_with(*args))
+        cli.main(_recording(("8",), *reviewers))
     assert did == [] and parse_block(stored["body"])["review_runs"] == 0
 
 
 def test_review_record_credits_a_problem_both_reviewers_found_to_each(monkeypatch):
     stored, _ = _stub_review_record(monkeypatch)
-    cli.main(_with("--code-review-found", "8"))
+    cli.main(_recording(("8",), (*_GEMINI, "8"), (*_OPUS, "8")))
     finds = parse_block(stored["body"])["review_history"][-1]["reviewers"]
-    assert finds["reviewer"]["found"] == finds["code_review"]["found"] == [8]
+    assert [r["found"] for r in finds] == [[8], [8]]
 
 
-@pytest.mark.parametrize("flag", ["--reviewer-model", "--code-review-model"])
+@pytest.mark.parametrize("flag", ["--reviewer", "--code-review"])
 @pytest.mark.parametrize("value", ["", "   ", "Claude Opus 5.5\nx", "Claude Opus 5.5\rx"])
 def test_review_record_refuses_a_blank_or_multi_line_model(monkeypatch, capsys, flag, value):
     stored, did = _stub_review_record(monkeypatch)
-    at = _RECORD.index(flag)
+    reviewers = [(flag, value, "8") if r[0] == flag else (*r, "8") for r in [_GEMINI, _OPUS]]
     with pytest.raises(SystemExit):
-        cli.main([*_RECORD[: at + 1], value, *_RECORD[at + 2 :]])
+        cli.main(_recording(("8",), *reviewers))
     assert f"argument {flag}: a model name is one non-blank line" in capsys.readouterr().err
+    assert did == [] and parse_block(stored["body"])["review_runs"] == 0
+
+
+@pytest.mark.parametrize("value", ["#8", "-1", "eight", "²"])
+def test_review_record_refuses_a_reviewers_problem_that_is_no_issue_number(monkeypatch, capsys, value):
+    stored, did = _stub_review_record(monkeypatch)
+    with pytest.raises(SystemExit):
+        cli.main(_recording(("8",), (*_GEMINI, "8", value), _OPUS))
+    assert f"argument --reviewer: a problem is its issue number, not {value!r}" in capsys.readouterr().err
     assert did == [] and parse_block(stored["body"])["review_runs"] == 0
 
 
 def test_review_record_strips_a_model_name(monkeypatch):
     stored, _ = _stub_review_record(monkeypatch)
-    cli.main(_with("--reviewer-model", "  Gemini 4 Neon "))
-    assert parse_block(stored["body"])["review_history"][-1]["reviewers"]["reviewer"]["model"] == "Gemini 4 Neon"
+    cli.main(_recording(("8",), ("--reviewer", "  Gemini 4 Neon ", "8"), _OPUS))
+    assert parse_block(stored["body"])["review_history"][-1]["reviewers"][0]["model"] == "Gemini 4 Neon"
 
 
 def _add_args(repeats: int | None = None):
@@ -1343,7 +1337,7 @@ def test_reviewer_refuses_a_base_with_no_commit_in_common(pr_repo):
 
 
 # navari-stack #23 in small: round 1's #30 is fixed; round 2 filed #36 (med) and #38 (low).
-_ROUND_2 = "| 2 | 1 med (#36), 1 low (#38) |"
+_ROUND_2 = "| 2 | 1/1 med (#36), "
 
 
 def _graded_state() -> dict:
@@ -1409,14 +1403,15 @@ def test_closing_a_rounds_last_open_problem_shows_its_line(monkeypatch):
     subs = [_problem(30, "sev:med", state="CLOSED"), _problem(36, "sev:med", state="CLOSED"), _problem(38, "sev:low")]
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
     cli.main(["problem", "wontfix", "38", "--reason", "by design", "--branch", "add-oauth"])
-    assert _ROUND_2 in blocks[-1]
+    # #38 isn't relevant, so it counts as reported and not fixed.
+    assert "| 2 | 1/1 med (#36), 0/1 low |" in blocks[-1]
 
 
 def test_resolving_a_rounds_last_open_problem_shows_its_line(monkeypatch):
     subs = [_problem(30, "sev:med", state="CLOSED"), _problem(36, "sev:med"), _problem(38, "sev:low", state="CLOSED")]
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
     cli.main(["problem", "resolve", "36", "--commit", "c3", "--branch", "add-oauth"])
-    assert _ROUND_2 in blocks[-1]
+    assert "| 2 | 1/1 med (#36), 1/1 low (#38) |" in blocks[-1]
 
 
 def test_reopening_a_rounds_problem_takes_its_line_down(monkeypatch):

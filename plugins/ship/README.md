@@ -95,7 +95,7 @@ at high reasoning effort: a T3 provider instance and a model family, of which a 
 newest model the provider lists. **The reviewer** works from ship's own brief (defects, spec gaps,
 design smells, comments, and the grade); its default is of another model family than the author's
 (`reviewer.DEFAULT`), and the user picks another for one run by naming it: "ship it, review with
-Gemini". **The `/code-review` reviewer** is Claude running Claude Code's `/code-review high`
+Gemini", or adds one beside it: "also review with Gemini". **The `/code-review` reviewer** is Claude running Claude Code's `/code-review high`
 with every finding it has (`reviewer.CODE_REVIEW`), which brings its own finders; it runs every
 round, so naming Claude as the reviewer makes both reviewers Claude. `feature reviewer` prints both. Models name
 their effort option differently (`reasoningEffort`, `effort`, `variant`), so the round sets `high` on
@@ -121,8 +121,7 @@ feature review record --sha <head> --found 46 47 48 49 50 \
     --summary "Token refresh race + unchecked PKCE verifier; 3 nits filed as low" \
     --risk high --door one-way --blast-radius "every signed-in user" \
     --complexity med --why "Token handling; refresh has ordering" \
-    --reviewer-model "<model>" --reviewer-reported 6 --reviewer-found 46 47 48 49 \
-    --code-review-model "<model>" --code-review-reported 3 --code-review-found 47 50
+    --reviewer "<model>" 46 47 48 49 --code-review "<model>" 47 50
 feature problem list --open                    # every one holds the merge, low included
 # ... fix each, or close the ones that aren't relevant:
 feature problem resolve 46 --commit abc1234
@@ -132,8 +131,7 @@ feature review record --sha <head> --found 51 \
     --summary "Re-reviewed oauth.py; #46 fixed; one naming nit filed" \
     --risk high --door one-way --blast-radius "every signed-in user" \
     --complexity med --why "Token handling; refresh has ordering" \
-    --reviewer-model "<model>" --reviewer-reported 1 --reviewer-found 51 \
-    --code-review-model "<model>" --code-review-reported 0 --code-review-found
+    --reviewer "<model>" 51 --code-review "<model>"
 feature gate                                   # exit 0 = safe to merge, 20 = ask a human
 ```
 
@@ -149,7 +147,7 @@ feature gate                                   # exit 0 = safe to merge, 20 = as
 | `feature reviewer [--branch <b>]` | Pin a round of the branch's PR: its head and base branch from one `gh pr view`, the PR's worktree required at that head, the one `feature gate` judges, then the base's tip and the PR's branch fetched (a shallow clone deepened to their whole history, since its cut history hides the true merge base), and a merge base required. Refuses, changing nothing, a closed PR, a fork's PR, a PR whose head is another branch than the feature's, and a PR's worktree that has a change to a tracked file or isn't at that head; when GitHub hasn't moved the PR to the pushed head yet, asks again every five seconds for up to five minutes first. Prints the T3 provider and model family of both reviewers (the default, when the user names none, and the `/code-review` reviewer, with its command), the worktree both read, the head the round records (`feature review record --sha`), the base, and the range `<base sha>...<head sha>` both review: GitHub's three-dot diff of the PR, stacked or not, whatever its size. |
 | `feature prompt <text>` | Record the latest prompt. |
 | `feature pr <number>` | Link a PR to the feature. |
-| `feature review record --sha <s> --found [<problem#> ...] [--regressions <problem#> ...] --summary <t> --risk <r> --door <one-way\|two-way> --blast-radius <t> --complexity <c> --why <t> --reviewer-model <m> --reviewer-reported <n> --reviewer-found [<problem#> ...] --code-review-model <m> --code-review-reported <n> --code-review-found [<problem#> ...]` | Record a review run with the reviewer's grade and what each reviewer brought: the model it ran, as T3 lists it, how many findings it reported, and the problems of `--found` its findings went into (moves the gate, writes the grade and a table of the rounds into the PR body, each round's row shown once the problems it found are closed, with how many findings each reviewer reported, how many held up and what both found) and print the resulting verdict. |
+| `feature review record --sha <s> --found [<problem#> ...] [--regressions <problem#> ...] --summary <t> --risk <r> --door <one-way\|two-way> --blast-radius <t> --complexity <c> --why <t> --reviewer <model> [<problem#> ...] [--reviewer …] --code-review <model> [<problem#> ...]` | Record a review run with the reviewer's grade and each reviewer: the model it ran, as T3 lists it, and the problems of `--found` its findings went into (moves the gate, writes the grade and a table of the rounds into the PR body, a column per reviewer, each round's row shown once the problems it found are closed, with each count as fixed/reported) and print the resulting verdict. |
 | `feature problem add --title <t> --sev <high\|med\|low> [--repeats <number>]` | Add a problem sub-issue (it blocks the gate until closed, at any severity). `--repeats` names a fixed problem a root-cause fix of which would have prevented this one: a round that finds it recommends a redesign. |
 | `feature problem resolve <number> [--commit <sha> …]` | Close a problem sub-issue as fixed, recording its fix commits: one that fixed only low problems needs no review. Closing a round's last open problem shows its row in the PR body. |
 | `feature problem wontfix <number> --reason <why>` | Not relevant (false positive, by design, out of scope): label it `wontfix` (creating the label if the repo lacks it) and close it as not planned, with the reason. Like `resolve`, it can show a round's row in the PR body. |
