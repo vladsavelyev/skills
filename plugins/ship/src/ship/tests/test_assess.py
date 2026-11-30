@@ -199,6 +199,33 @@ def test_a_round_recorded_with_its_models_alone_heads_their_columns_without_coun
     ]
 
 
+def test_a_brief_reviewers_column_comes_before_the_code_review_ones_whatever_its_models_name():
+    grade = {"risk": "low", "complexity": "low", "why": "docs"}
+    history = [
+        {
+            "run": 1,
+            "found": {},
+            "regressions": 0,
+            "reviewers": [_reviewer("X /code-review"), _reviewer("Claude Opus 5.5", code_review=True)],
+        },
+        {
+            "run": 2,
+            "found": {},
+            "regressions": 0,
+            "reviewers": [_reviewer("Sol 6.1"), _reviewer("X", code_review=True)],
+        },
+    ]
+    out = assess.render(issue=39, review=_review(grade, history))
+    assert _table(out)[0] == (
+        "> | Round | Problems (fixed/reported) | X /code-review | Sol 6.1 | Claude Opus 5.5 /code-review "
+        "| X /code-review | Found by all |"
+    )
+    assert _table(out)[2:] == [
+        "> | 1 | none | none | — | none | — | none |",
+        "> | 2 | none | — | none | — | none | none |",
+    ]
+
+
 def test_a_pipe_in_a_models_name_stays_inside_its_cell():
     grade = {"risk": "low", "complexity": "low", "why": "docs"}
     reviewers = [_reviewer("Sol | fast"), _reviewer("Claude Opus 5.5", code_review=True)]

@@ -65,14 +65,24 @@ def last_grade(history: list[dict]) -> dict | None:
 FOUND_SEVS = ("high", "med", "low", "?")
 # How a grade level reads in the PR body.
 _SPELLED = {"low": "low", "med": "medium", "high": "high"}
-# What follows the model's name in the column of the reviewer that runs Claude Code's `/code-review`.
-CODE_REVIEW_MARK = " /code-review"
 
 
-def reviewer_name(reviewer: dict) -> str:
-    """A round's reviewer (one of `entry["reviewers"]`) as its column in the rounds table names it: the
-    model it ran, marked when it ran `/code-review`."""
-    return f"{reviewer['model']}{CODE_REVIEW_MARK if reviewer['code_review'] else ''}"
+@dataclass(frozen=True)
+class Reviewer:
+    """A reviewer of a round: the model it ran, and whether it ran Claude Code's `/code-review` rather
+    than ship's brief. Each one has its own column in the rounds table."""
+
+    model: str
+    code_review: bool
+
+    @classmethod
+    def of(cls, recorded: dict) -> "Reviewer":
+        """The reviewer of one of a round's `reviewers`, as `review record` stores them."""
+        return cls(recorded["model"], recorded["code_review"])
+
+    @property
+    def heading(self) -> str:
+        return f"{self.model} /code-review" if self.code_review else self.model
 
 
 def _tally(found: dict[str, list[int]], numbers: set[int], fixed: frozenset[int]) -> str:
@@ -104,14 +114,14 @@ _NOT_RECORDED = "not recorded"
 _DIDNT_RUN = "—"
 
 
-def _column_names(entry: dict) -> list[str]:
-    """The columns a round's reviewers fill. Rounds recorded before `reviewers` existed keep their two
-    models under `models`, and rounds from before that name none. Kept ON PURPOSE: both are already
-    written into feature issues of PRs in flight."""
+def _reviewers(entry: dict) -> list[Reviewer]:
+    """The reviewers of a round. Rounds recorded before `reviewers` existed keep their two models under
+    `models`, and rounds from before that name none. Kept ON PURPOSE: both are already written into
+    feature issues of PRs in flight."""
     if "reviewers" in entry:
-        return [reviewer_name(r) for r in entry["reviewers"]]
+        return [Reviewer.of(r) for r in entry["reviewers"]]
     if "models" in entry:
-        return [entry["models"]["reviewer"], f"{entry['models']['code_review']}{CODE_REVIEW_MARK}"]
+        return [Reviewer(entry["models"]["reviewer"], False), Reviewer(entry["models"]["code_review"], True)]
     return []
 
 
@@ -124,9 +134,9 @@ def _rounds_table(shown: list[dict], fixed: frozenset[int]) -> list[str]:
     """One row per round: its problems, then a column per reviewer with the problems its findings went
     into, then the problems every reviewer of the round found, each as fixed/reported (`_tally`). The
     `/code-review` columns come last; a reviewer's cell in a round it didn't run in is a dash."""
-    names = list(dict.fromkeys(name for e in shown for name in _column_names(e)))
-    columns = sorted(names, key=lambda name: name.endswith(CODE_REVIEW_MARK))
-    rows = [["Round", "Problems (fixed/reported)", *columns, "Found by all"], ["---"] * (len(columns) + 3)]
+    columns = sorted(dict.fromkeys(r for e in shown for r in _reviewers(e)), key=lambda r: r.code_review)
+    headings = [c.heading for c in columns]
+    rows = [["Round", "Problems (fixed/reported)", *headings, "Found by all"], ["---"] * (len(columns) + 3)]
     for entry in shown:
         if entry.get("placeholder"):
             rows.append([str(entry["run"]), *[_NOT_RECORDED] * (len(columns) + 2)])
@@ -134,7 +144,7 @@ def _rounds_table(shown: list[dict], fixed: frozenset[int]) -> list[str]:
         if "reviewers" not in entry:
             rows.append([str(entry["run"]), _problems_cell(entry, fixed), *[_NOT_RECORDED] * (len(columns) + 1)])
             continue
-        finds = {reviewer_name(r): set(r["found"]) for r in entry["reviewers"]}
+        finds = {Reviewer.of(r): set(r["found"]) for r in entry["reviewers"]}
         cells = [_tally(entry["found"], finds[c], fixed) if c in finds else _DIDNT_RUN for c in columns]
         by_all = _tally(entry["found"], set.intersection(*finds.values()), fixed)
         rows.append([str(entry["run"]), _problems_cell(entry, fixed), *cells, by_all])

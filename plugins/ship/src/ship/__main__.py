@@ -390,14 +390,14 @@ def _checked_reviewers(issue: int, reviewers: list[dict], found: list[int]) -> l
     refuse = f"Refusing to record a review for #{issue}:"
     if (runs := sum(r["code_review"] for r in reviewers)) != 1:
         sys.exit(f"{refuse} a round runs /code-review once, but --code-review is given {runs} times.")
-    names = [assess.reviewer_name(r) for r in reviewers]
-    if twice := sorted({n for n in names if names.count(n) > 1}):
+    keys = [assess.Reviewer.of(r) for r in reviewers]
+    if twice := sorted({k.heading for k in keys if keys.count(k) > 1}):
         sys.exit(f"{refuse} {', '.join(twice)} is given as more than one reviewer; name each reviewer once.")
     numbers = set(found)
-    for credited, name in zip(reviewers, names):
+    for credited, key in zip(reviewers, keys):
         if stray := [n for n in credited["found"] if n not in numbers]:
             sys.exit(
-                f"{refuse} {name} is credited with {', '.join(f'#{n}' for n in stray)}, which is not in --found, "
+                f"{refuse} {key.heading} is credited with {', '.join(f'#{n}' for n in stray)}, which is not in --found, "
                 f"the problems this round filed or brought back."
             )
     if orphans := sorted(numbers - {n for r in reviewers for n in r["found"]}):
@@ -1327,8 +1327,11 @@ def _model_name(value: str) -> str:
 
 class _Reviewer(argparse.Action):
     """`--reviewer MODEL [PROBLEM ...]` and `--code-review MODEL [PROBLEM ...]`: a reviewer of the round,
-    the model it ran and the problems of `--found` its findings went into, appended to `reviewers`.
-    `const` says whether it ran `/code-review`."""
+    the model it ran and the problems of `--found` its findings went into, appended to `reviewers`."""
+
+    def __init__(self, *args, code_review: bool, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.code_review = code_review
 
     def __call__(self, parser, namespace, values, option_string=None):
         model, *numbers = values
@@ -1338,7 +1341,7 @@ class _Reviewer(argparse.Action):
             raise argparse.ArgumentError(self, str(e)) from e
         if bad := [n for n in numbers if not (n.isascii() and n.isdigit())]:
             raise argparse.ArgumentError(self, f"a problem is its issue number, not {bad[0]!r}")
-        reviewer = {"model": name, "code_review": self.const, "found": sorted({int(n) for n in numbers})}
+        reviewer = {"model": name, "code_review": self.code_review, "found": sorted({int(n) for n in numbers})}
         setattr(namespace, self.dest, [*(getattr(namespace, self.dest) or []), reviewer])
 
 
@@ -1434,7 +1437,7 @@ def build_parser() -> argparse.ArgumentParser:
             flag,
             dest="reviewers",
             action=_Reviewer,
-            const=code_review,
+            code_review=code_review,
             nargs="+",
             required=True,
             metavar=("MODEL", "PROBLEM"),

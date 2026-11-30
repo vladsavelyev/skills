@@ -653,6 +653,13 @@ def test_review_record_refuses_reviewers_that_dont_add_up_to_the_round(monkeypat
     assert did == [] and parse_block(stored["body"])["review_runs"] == 0
 
 
+def test_review_record_tells_a_brief_reviewer_from_a_code_review_one_by_its_kind_not_its_name(monkeypatch):
+    stored, _ = _stub_review_record(monkeypatch)
+    cli.main(_recording(("8",), ("--reviewer", "X /code-review", "8"), ("--code-review", "X", "8")))
+    finds = parse_block(stored["body"])["review_history"][-1]["reviewers"]
+    assert [(r["model"], r["code_review"]) for r in finds] == [("X /code-review", False), ("X", True)]
+
+
 def test_review_record_credits_a_problem_both_reviewers_found_to_each(monkeypatch):
     stored, _ = _stub_review_record(monkeypatch)
     cli.main(_recording(("8",), (*_GEMINI, "8"), (*_OPUS, "8")))
