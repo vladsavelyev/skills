@@ -259,16 +259,18 @@ def cmd_describe(args: argparse.Namespace) -> None:
 def cmd_reviewer(args: argparse.Namespace) -> None:
     pinned = _pin_round(args.branch or current_branch())
     for brief in reviewer.BRIEF:
-        print(f"Default reviewer: provider {brief.provider}, model {brief.model}")
-    code = reviewer.CODE_REVIEW
+        print(f"Default reviewer: {_pin(brief)}")
     print(
-        f"/code-review reviewer: provider {code.provider}, model {code.model}, "
-        f"runs `{reviewer.code_review_command(str(pinned.diff_range))}`"
+        f"/code-review reviewer: {_pin(reviewer.CODE_REVIEW)}, runs `{reviewer.code_review_command(str(pinned.diff_range))}`"
     )
     print(f"All read code only in PR #{pinned.pr}'s worktree {pinned.worktree}")
     print(f"PR #{pinned.pr}'s head: {pinned.diff_range.head}, the round's to record")
     print(f"PR #{pinned.pr}'s base: {pinned.base_branch} at {pinned.diff_range.base}")
     print(f"PR #{pinned.pr}'s diff: `git diff {pinned.diff_range}`")
+
+
+def _pin(pin: reviewer.Reviewer) -> str:
+    return f"provider {pin.provider}, model {pin.model}, named {' or '.join(pin.names)}"
 
 
 @dataclass(frozen=True)
@@ -1405,7 +1407,7 @@ def build_parser() -> argparse.ArgumentParser:
         "reviewer",
         help="Pin a round of the branch's PR (which it needs): take its head and base as one `gh pr view` "
         "saw them, refuse unless the PR's worktree is at that head with no tracked changes, fetch the base, and "
-        "print the T3 provider and model of each default reviewer and of Claude's /code-review, the worktree "
+        "print the T3 provider, model and names of each default reviewer and of Claude's /code-review, the worktree "
         "all read, the head to record, the base, and the range `<base sha>...<head sha>` all review. Exits 75 when GitHub "
         "hasn't caught up with a push yet: run it again",
     )

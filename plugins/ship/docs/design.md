@@ -660,11 +660,11 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
    3. the brief reviewers and the `/code-review` one, and any the user adds for the run with the brief, started together; `feature reviewer --branch` pins the round's snapshot: the
       PR's head and base branch from one `gh pr view`, refuses, changing nothing, unless the PR's
       worktree is at the head with no tracked changes, then the base's tip fetched (a shallow clone
-      deepened first), and prints the provider + model id of each default, that worktree, the head to
+      deepened first), and prints the provider, model id and names of each default, that worktree, the head to
       record and the range `<base sha>...<head sha>` all review
       (the brief reviewers: the ones the user named, else the defaults, Sol and Gemini Neon; the
       `/code-review` reviewer: Claude)
-      orchestrator_capabilities ─▶ each one's model, by its id (a named one: its family's pinned id, else its family's newest), and that model's options
+      orchestrator_capabilities ─▶ each one's model, by its id (a named one: the pin it is a name of, else its family's newest), and that model's options
       ─▶ that model's effort option (whatever the listing names it) set to high
       delegate_task(<reviewer>, <options>,
                     "<the brief> for PR #<n> on `git diff <base sha>...<head sha>`, read only in <the worktree>")
@@ -744,9 +744,10 @@ id, not a family whose newest model the round would take: T3's short list of a p
 lags its catalog, and kept offering gpt-6.1-sol, alone, once gpt-6.2-sol was in it, while a search
 for "sol" returned 6.1 too. So a release is a one-line change to `reviewer.py`, and a pinned id T3
 doesn't list fails the round rather than falling back to an older model. A reviewer the user names
-is a name, not an id: of a pinned family (Sol, Gemini Neon, Claude) it takes that pin, so "review
-with Sol" runs the same model as the default and adding Sol is that default reviewer; only a
-family with no pin takes its newest model, from the short list and a search for the family both. T3 lists each model's options, and models differ in
+is a name, not an id: one of a pin's names (`Reviewer.names`, which `feature reviewer` prints:
+Gemini Neon's include a plain "Gemini") takes that pin, so "review with Sol" runs the same model as
+the default and adding Sol is that default reviewer; any other name is a family with no pin, and
+takes its newest model, from the short list and a search for the name both. T3 lists each model's options, and models differ in
 what they call their effort (`reasoningEffort`, `effort`, `variant`) and how far it runs, so the
 round sets `high` on the option the model's own listing gives for its effort. A table of each
 provider's spelling broke twice in review: a provider-wide entry gave one model a value it didn't

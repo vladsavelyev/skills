@@ -11,14 +11,17 @@ from dataclasses import dataclass
 class Reviewer:
     provider: str
     model: str
+    # The names a user gives this reviewer by ("review with Sol"), whatever their case: a reviewer the
+    # user names by one of them runs this pin, and any other name is a family with no pin.
+    names: tuple[str, ...]
 
 
 BRIEF = (
-    Reviewer(provider="codex", model="gpt-6.2-sol"),
+    Reviewer(provider="codex", model="gpt-6.2-sol", names=("Sol",)),
     # OpenCode, not Antigravity, which lists the same model with no reasoning-effort option.
-    Reviewer(provider="opencode", model="google/google/gemini-4-neon"),
+    Reviewer(provider="opencode", model="google/google/gemini-4-neon", names=("Gemini Neon", "Gemini")),
 )
-CODE_REVIEW = Reviewer(provider="claudeAgent", model="claude-opus-5-5")
+CODE_REVIEW = Reviewer(provider="claudeAgent", model="claude-opus-5-5", names=("Claude", "Opus"))
 
 # `/code-review`'s own level, on a scale of its own (low…max) that sets how many finders it runs.
 CODE_REVIEW_LEVEL = "high"
