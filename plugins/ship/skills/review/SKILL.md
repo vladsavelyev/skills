@@ -97,9 +97,11 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    A reviewer `feature reviewer` printed is that provider's model with that exact id, never
    another of its family, even a newer one: the short list lags what T3 can run. Only an id
    missing from the list gets a second call, with `search: "<the id>"`, which must return that
-   id. A reviewer your arguments name is a name, not an id: take the provider that offers its
-   family and the newest model of that family listed, and only when the family is missing from
-   the list, a second call with `search: "<the name or family>"`.
+   id. A reviewer your arguments name is a name, not an id. When a model `feature reviewer`
+   printed is of that family (an id that names Sol is Sol's; Claude's is the `/code-review` reviewer's),
+   the name is that provider and that id, taken as above. Only a family with none printed takes
+   its family's newest model, from the list and a second call with `search: "<the family>"`
+   both, since the list alone lags.
    Every round runs each reviewer at `high` reasoning effort, whatever the PR: among that model's
    options, as listed, set the one that is its reasoning effort to `high` (Codex calls it
    `reasoningEffort`, Claude `effort`, Gemini `variant`; take the name the listing gives, never one
