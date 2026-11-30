@@ -207,7 +207,7 @@ def test_a_brief_reviewers_column_comes_before_the_code_review_ones_whatever_its
             "run": 1,
             "found": {},
             "regressions": 0,
-            "reviewers": [_reviewer("X /code-review"), _reviewer("Claude Opus 5.5", code_review=True)],
+            "reviewers": [_reviewer("Zed 2"), _reviewer("Claude Opus 5.5", code_review=True)],
         },
         {
             "run": 2,
@@ -218,7 +218,7 @@ def test_a_brief_reviewers_column_comes_before_the_code_review_ones_whatever_its
     ]
     out = assess.render(issue=39, review=_review(grade, history))
     assert _table(out)[0] == (
-        "> | Round | Problems (fixed/reported) | X /code-review | Sol 6.1 | Claude Opus 5.5 /code-review "
+        "> | Round | Problems (fixed/reported) | Zed 2 | Sol 6.1 | Claude Opus 5.5 /code-review "
         "| X /code-review | Found by all |"
     )
     assert _table(out)[2:] == [

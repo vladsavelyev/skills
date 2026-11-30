@@ -382,26 +382,26 @@ def _round_finds(issue: int, subs: list[dict], numbers: list[int]) -> tuple[dict
     return found, len(set(numbers)) - new_low, new_low
 
 
-def _checked_reviewers(issue: int, reviewers: list[dict], found: list[int]) -> list[dict]:
+def _checked_reviewers(issue: int, credits: list[assess.Credit], found: list[int]) -> list[assess.Credit]:
     refuse = f"Refusing to record a review for #{issue}:"
-    if (runs := sum(r["code_review"] for r in reviewers)) != 1:
+    if (runs := sum(c.reviewer.code_review for c in credits)) != 1:
         sys.exit(f"{refuse} a round runs /code-review once, but --code-review is given {runs} times.")
-    keys = [assess.Reviewer.of(r) for r in reviewers]
+    keys = [c.reviewer for c in credits]
     if twice := sorted({k.heading for k in keys if keys.count(k) > 1}):
         sys.exit(f"{refuse} {', '.join(twice)} is given as more than one reviewer; name each reviewer once.")
     numbers = set(found)
-    for credited, key in zip(reviewers, keys):
-        if stray := [n for n in credited["found"] if n not in numbers]:
+    for credit in credits:
+        if stray := sorted(credit.found - numbers):
             sys.exit(
-                f"{refuse} {key.heading} is credited with {', '.join(f'#{n}' for n in stray)}, which is not in --found, "
-                f"the problems this round filed or brought back."
+                f"{refuse} {credit.reviewer.heading} is credited with {', '.join(f'#{n}' for n in stray)}, which is "
+                f"not in --found, the problems this round filed or brought back."
             )
-    if orphans := sorted(numbers - {n for r in reviewers for n in r["found"]}):
+    if orphans := sorted(numbers - {n for c in credits for n in c.found}):
         sys.exit(
             f"{refuse} no reviewer found {', '.join(f'#{n}' for n in orphans)} in --found. Name each problem "
             f"after the model of every reviewer whose finding went into it."
         )
-    return reviewers
+    return credits
 
 
 def cmd_review_record(args: argparse.Namespace) -> None:
@@ -453,7 +453,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
         summary=args.summary,
     )
     run_num = entry["run"]
-    entry["reviewers"] = reviewers
+    entry["reviewers"] = [c.stored() for c in reviewers]
     entry["found"] = found
     entry["regressed"] = regressed
     entry["repeats"] = problems.repeat_links(found, earlier=earlier, body=github.get_issue_body)
@@ -1342,8 +1342,8 @@ class _Reviewer(argparse.Action):
             raise argparse.ArgumentError(self, str(e)) from e
         if bad := [n for n in numbers if not (n.isascii() and n.isdigit())]:
             raise argparse.ArgumentError(self, f"a problem is its issue number, not {bad[0]!r}")
-        reviewer = {"model": name, "code_review": self.code_review, "found": sorted({int(n) for n in numbers})}
-        setattr(namespace, self.dest, [*(getattr(namespace, self.dest) or []), reviewer])
+        credit = assess.Credit(assess.Reviewer(name, self.code_review), frozenset(int(n) for n in numbers))
+        setattr(namespace, self.dest, [*(getattr(namespace, self.dest) or []), credit])
 
 
 def build_parser() -> argparse.ArgumentParser:

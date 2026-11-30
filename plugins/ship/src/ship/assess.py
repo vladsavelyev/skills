@@ -7,6 +7,7 @@ gate's question of whether a commit needs a review at all.
 """
 
 from collections.abc import Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from fnmatch import fnmatch
 
@@ -80,17 +81,28 @@ class Reviewer:
     model: str
     code_review: bool
 
-    @classmethod
-    def of(cls, recorded: dict) -> "Reviewer":
-        """The reviewer of one of a round's `reviewers`, as `review record` stores them."""
-        return cls(recorded["model"], recorded["code_review"])
-
     @property
     def heading(self) -> str:
         return f"{self.model}{CODE_REVIEW_MARK}" if self.code_review else self.model
 
 
-def _tally(found: dict[str, list[int]], numbers: set[int], fixed: frozenset[int]) -> str:
+@dataclass(frozen=True)
+class Credit:
+    """A reviewer of a round, and the problems of the round's `found` its findings went into."""
+
+    reviewer: Reviewer
+    found: frozenset[int]
+
+    @classmethod
+    def parse(cls, stored: dict) -> "Credit":
+        """One of a round's `reviewers`, as `review record` stores them (`stored`)."""
+        return cls(Reviewer(stored["model"], stored["code_review"]), frozenset(stored["found"]))
+
+    def stored(self) -> dict:
+        return {"model": self.reviewer.model, "code_review": self.reviewer.code_review, "found": sorted(self.found)}
+
+
+def _tally(found: dict[str, list[int]], numbers: AbstractSet[int], fixed: frozenset[int]) -> str:
     """The problems of `found` (a round's, by severity) that are in `numbers`, as fixed/reported per
     severity with every reported one's number, e.g. `3/4 med (#41, #42, #43, #45)`: known severities
     worst first, then any other `sev:*` label a problem was given by hand."""
@@ -118,12 +130,16 @@ _NOT_RECORDED = "not recorded"
 _DIDNT_RUN = "—"
 
 
+def _credits(entry: dict) -> list[Credit]:
+    return [Credit.parse(r) for r in entry["reviewers"]]
+
+
 def _reviewers(entry: dict) -> list[Reviewer]:
     """The reviewers of a round. Rounds recorded before `reviewers` existed keep their two models under
     `models`, and rounds from before that name none. Kept ON PURPOSE: both are already written into
     feature issues of PRs in flight."""
     if "reviewers" in entry:
-        return [Reviewer.of(r) for r in entry["reviewers"]]
+        return [c.reviewer for c in _credits(entry)]
     if "models" in entry:
         return [Reviewer(entry["models"]["reviewer"], False), Reviewer(entry["models"]["code_review"], True)]
     return []
@@ -152,9 +168,9 @@ def _rounds_table(shown: list[dict], fixed: frozenset[int]) -> list[str]:
             cells = [_NOT_RECORDED if c in ran else _DIDNT_RUN for c in columns]
             rows.append([str(entry["run"]), _problems_cell(entry, fixed), *cells, _NOT_RECORDED])
             continue
-        finds = {Reviewer.of(r): set(r["found"]) for r in entry["reviewers"]}
+        finds = {c.reviewer: c.found for c in _credits(entry)}
         cells = [_tally(entry["found"], finds[c], fixed) if c in finds else _DIDNT_RUN for c in columns]
-        by_all = _tally(entry["found"], set.intersection(*finds.values()), fixed)
+        by_all = _tally(entry["found"], frozenset.intersection(*finds.values()), fixed)
         rows.append([str(entry["run"]), _problems_cell(entry, fixed), *cells, by_all])
     return [f"| {' | '.join(_cell(c) for c in row)} |" for row in rows]
 
