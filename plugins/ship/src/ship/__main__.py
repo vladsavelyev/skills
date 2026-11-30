@@ -1331,8 +1331,6 @@ def _record_sync(change: feature.Draft, after: str) -> None:
 
 
 def _model_name(value: str) -> str:
-    """A reviewer's model as the rounds table names it: one line, not blank, so it stays in the block, and not
-    ending as a /code-review heading does (`assess.CODE_REVIEW_MARK`), so it names one column only."""
     name = value.strip()
     if len(name.splitlines()) != 1:
         raise argparse.ArgumentTypeError(f"a model name is one non-blank line, not {value!r}")

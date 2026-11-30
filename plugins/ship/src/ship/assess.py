@@ -69,8 +69,6 @@ FOUND_SEVS = ("high", "med", "low", "?")
 _SPELLED = {"low": "low", "med": "medium", "high": "high"}
 
 
-# What a /code-review reviewer's heading adds to its model's name, which no model's name ends in
-# (`review record` refuses one), so two reviewers' headings never read alike.
 CODE_REVIEW_MARK = " /code-review"
 
 
@@ -102,13 +100,10 @@ class Credit:
         return {"model": self.reviewer.model, "code_review": self.reviewer.code_review, "found": sorted(self.found)}
 
 
-# How a problem a round found reads when it isn't among the feature's problems (deleted, or moved to
-# another repo), so nothing says how it closed.
 _UNKNOWN = "unknown"
 
 
 def _grouped(reported: list[int], closes: Mapping[int, str | None]) -> str:
-    """`reported`, grouped by how each closed (`problems.CLOSE_ORDER` first), each group's label after its last number."""
     by_close: dict[str, list[int]] = {}
     for n in reported:
         by_close.setdefault(closes.get(n, _UNKNOWN), []).append(n)
