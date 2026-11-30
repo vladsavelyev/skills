@@ -161,7 +161,7 @@ author's description, not a section competing with it (a `## Risk` and `## Revie
 as overcomplicated). GitHub breaks a PR body's lines at single newlines, so each line stays a
 line, and the rounds table has a blank quote line above it, without which GitHub reads its header as
 the last line of the paragraph above. A body without the block gets it above the author's signature (a trailing one-line
-paragraph starting with `🤖`, the attribution line an agent harness asks for), or at the end. The grade is the reviewer's latest, its risk read as its two halves: the door (whether a revert
+paragraph starting with `🤖`, the attribution line an agent harness asks for), or at the end. The grade is the latest round's, its brief reviewers' grades combined field by field, its risk read as its two halves: the door (whether a revert
 undoes what a bug did) and the blast radius (who or what a bug reaches). The rounds table has a
 row per round: the problems it found (recorded with the round from `--found`), then a column per
 reviewer model, the `/code-review` ones marked as such and last, with the problems its findings went into,
@@ -468,7 +468,7 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature pr <number>` | Link an existing PR number to the current branch: record it in the state block and move status to `in-review`. (Open the PR yourself with `gh`/`git town propose`; `adopt` auto-links an already-open PR.) |
 | `feature status [--branch <b>] [--json]` | Print reconstructed state for a branch (used by the SessionStart hook). |
 | `feature prompt <text>` | Record the latest prompt into the state block. |
-| `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary <text> --risk <r> --door <one-way\|two-way> --blast-radius <text> --complexity <c> --why <text> --reviewer <model> [<problem#> ...] [--reviewer …] --code-review <model> [<problem#> ...]` | Record a review run with the reviewer's grade (written into the PR body) and each reviewer: its model as T3 lists it and the problems of `--found` credited to it (shown in the round's row in the PR body; see "The PR body"): append to `review_history`, set `last_review`, post a timeline comment, and print the resulting gate verdict + next step. Refuses if no PR is linked, or if the PR's base branch ≠ the feature's tracked parent (either means a wrongly-scoped review). See "The in-session review". |
+| `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary <text> --risk <r> --door <one-way\|two-way> --blast-radius <text> --complexity <c> --why <text> --reviewer <model> [<problem#> ...] [--reviewer …] --code-review <model> [<problem#> ...]` | Record a review run with the brief reviewers' combined grade (written into the PR body) and each reviewer: its model as T3 lists it and the problems of `--found` credited to it (shown in the round's row in the PR body; see "The PR body"): append to `review_history`, set `last_review`, post a timeline comment, and print the resulting gate verdict + next step. Refuses if no PR is linked, or if the PR's base branch ≠ the feature's tracked parent (either means a wrongly-scoped review). See "The in-session review". |
 | `feature problem add --title <t> --sev <high\|med\|low> [--body <b> \| --body-file <path\|->] [--repeats <number>]` | Create a problem sub-issue linked to the feature. It blocks the gate until closed, at any severity. `--body-file -` reads the detail from stdin (multi-line failure scenarios with code snippets survive intact); mutually exclusive with `--body`. `--repeats` names a fixed problem this one is the same kind of bug as: its body says so, and a round that finds it (high/med) tells the gate to recommend a redesign. Refuses a problem that is open or closed any other way than fixed, naming how it closed. |
 | `feature problem resolve <number> [--commit <sha> …]` | Close a problem sub-issue, recording its fix commits in `fixes`. If a review round found it, rewrite the PR's ship block, which shows that round's row once all its problems are closed. |
 | `feature problem wontfix <number> --reason <why>` | Not relevant (false positive, by design, out of this PR's scope): creates the workflow labels if the repo lacks them, labels it `wontfix` and closes it as not planned with the reason. The only way besides a fix to close a problem. Rewrites the PR's ship block like `resolve`; run again on a problem it already closed, it only rewrites the block. |
@@ -801,13 +801,13 @@ runs as a subagent, which has no clock to time a rerun loop by, and each would t
 (#330). Then it fetches the base's tip and the PR's branch into their remote refs, a shallow clone
 deepened to their whole history, and requires a merge base. The refspecs are explicit: a
 single-branch clone's configured one wouldn't cover them, and names a branch origin may have
-deleted since, which fails a plain `git fetch --unshallow origin`. Both reviewers review the
+deleted since, which fails a plain `git fetch --unshallow origin`. Every reviewer reviews the
 range `<base sha>...<head sha>`: with the base branch's tip, it is the three-dot diff GitHub shows,
 stacked PRs included, and on #272 it lists the same 415 files as GitHub's files listing. GitHub's
 diff endpoint is never asked, so there is nothing about it to predict. The round records the
 printed head, never `git rev-parse HEAD`: a commit after it shows at the gate as unreviewed.
 
-Both reviewers read the code around the diff from the PR's worktree, which ship already keeps.
+Every reviewer reads the code around the diff from the PR's worktree, which ship already keeps.
 `/code-review` also adds its checkout's uncommitted changes to its target (run on a range from a
 checkout with an uncommitted edit, it reported a finding in the edited file), so `feature reviewer`
 refuses, changing nothing, unless the worktree's `HEAD` is the pinned head and `git status
@@ -840,7 +840,7 @@ only after the review round, and a commit made mid-round is outside the recorded
 
 **Why every round runs at high.** Rounds used to be sized from `low` to `max` (`assess.py`): risk set
 the base effort, and a large or complex diff bought one or two steps more, first from the diff's
-stats and paths, then from the reviewer's grade. A PR the reviewer graded high risk, high
+stats and paths, then from the review's grade. A PR a review graded high risk, high
 complexity and large ran every round after the first at `max`, and so did the next round it
 announced (a navari PR in November 2026 ran rounds 2 and 3 there, with a fourth due). The user ruled that no review runs above
 `high`, and one effort for every round needs no sizing, so the sizing went: every round runs at

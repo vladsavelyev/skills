@@ -63,7 +63,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    them. It runs in this order, with no headers:
    - The motivation, in one to three informal sentences, from the original motivation in the PR
      body and the commit messages (`git log --format='%s%n%b' origin/<base>..HEAD`), not from the
-     diff: the reviewer's spec check reads the PR's intent from these sentences.
+     diff: the reviewers' spec check reads the PR's intent from these sentences.
    - The evidence that it works, carried over from the existing description or the commits, laid
      out as "Prove the PR works" in your instructions says. Keep its attachments' links as they
      are: they already point at GitHub.
@@ -71,7 +71,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    The title says what the PR does, in plain words. End the description with your signature
    line if your harness asks for one. `feature describe` takes the text with or without ship's
    block (editing the fetched body is fine) and writes exactly one, above that signature. The
-   reviewer and step 5 read this description to know the PR's intent, so it comes first.
+   reviewers and step 5 read this description to know the PR's intent, so it comes first.
 3. **Have the reviewers find, blind, side by side.** Every round runs three by default: the two
    default brief reviewers and the `/code-review` reviewer; a reviewer the user names replaces both
    brief defaults for the run, so a round runs at least two. `feature reviewer
@@ -303,10 +303,10 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    the CLI counts them by severity and lists them in the round's row of the PR body's rounds table, which shows
    once they're all closed. Write
    `--summary` as a real sentence about what was reviewed and found, never a bare "clean pass";
-   name any spec, design and comment findings in it. Pass the reviewer's grade as `--risk`,
+   name any spec, design and comment findings in it. Pass the brief reviewers' grade as `--risk`,
    `--door`, `--blast-radius`, `--complexity` and `--why`, never lowered. Raise complexity when
-   the findings show the change was harder to get right than the reviewer graded. Raise risk only
-   when a finding shows a bug costs more than it graded: it reaches further (widen the blast
+   the findings show the change was harder to get right than the reviewers graded. Raise risk only
+   when a finding shows a bug costs more than they graded: it reaches further (widen the blast
    radius) or is harder to undo (the door turns one-way). Many findings in a low-risk change still
    mean low risk. When several reviewers ran the brief, combine their grades field by field: the
    highest risk and the highest complexity, `one-way` if any of them says so, the widest blast
@@ -322,7 +322,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 
 ## Rules
 
-- Never lower a severity, or the reviewer's risk or complexity grade.
+- Never lower a severity, or the reviewers' risk or complexity grade.
 - Never ship debt. `wontfix` is only for a problem that isn't relevant (a false positive, by design,
   outside this PR's scope), never for a real problem nobody has fixed yet.
 - Never fix, commit, close a feature out or merge here.

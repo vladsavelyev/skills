@@ -211,7 +211,7 @@ def cmd_pr(args: argparse.Namespace) -> None:
 
 def _block_content(feat: feature.Snapshot) -> str:
     """The content of the PR body's ship block, rendered from `feat`: the reference to its issue, the link to each
-    environment the PR is deployed to now, and once a review has graded the PR, the reviewer's latest grade and every
+    environment the PR is deployed to now, and once a review has graded the PR, the latest review's grade and every
     round whose problems are all closed. Every command that writes the block renders it here, so the block always
     shows the current state."""
     state = feat.state
@@ -1437,10 +1437,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="The high/med problems in --found that were fixed and are back (`problem block`): a fix that didn't hold",
     )
     r.add_argument("--summary", required=True)
-    r.add_argument("--risk", required=True, choices=assess.LEVELS, help="The reviewer's grade of the PR's risk")
+    r.add_argument("--risk", required=True, choices=assess.LEVELS, help="The reviewers' grade of the PR's risk")
     r.add_argument("--door", required=True, choices=assess.DOORS, help="Whether reverting the PR undoes a bug in it")
     r.add_argument("--blast-radius", required=True, help="A few words: who or what a bug in the PR would reach")
-    r.add_argument("--complexity", required=True, choices=assess.LEVELS, help="The reviewer's grade of its complexity")
+    r.add_argument("--complexity", required=True, choices=assess.LEVELS, help="The reviewers' grade of its complexity")
     r.add_argument("--why", required=True, help="One or two sentences: what drives that risk and complexity")
     for flag, code_review, who in (
         ("--reviewer", False, "A reviewer with ship's brief (repeatable)"),

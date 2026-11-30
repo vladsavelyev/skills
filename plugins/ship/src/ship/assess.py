@@ -1,7 +1,7 @@
-"""The reviewer's grade of a PR, and the ship block that shows it in the PR body — pure logic.
+"""The review's grade of a PR, and the ship block that shows it in the PR body — pure logic.
 
-The reviewer, which reads every line, grades the PR's risk and complexity as part of its review;
-the grade is recorded with the round and shown to the human beside the PR's size from its diff
+The brief reviewers, which read every line, grade the PR's risk and complexity as part of their
+review, and the round combines their grades into one; the grade is recorded with the round and shown to the human beside the PR's size from its diff
 stats. Before anyone has read a change, `path_risk` judges it from the paths it touches, for the
 gate's question of whether a commit needs a review at all.
 """
@@ -59,7 +59,7 @@ def path_risk(paths: list[str], sensitive_hits: list[str]) -> str:
 
 
 def last_grade(history: list[dict]) -> dict | None:
-    """The reviewer's grade from the newest round that recorded one."""
+    """The grade from the newest round that recorded one."""
     return next((e["grade"] for e in reversed(history) if "grade" in e), None)
 
 
@@ -200,7 +200,7 @@ class Review:
 
 
 def _grade_lines(review: Review) -> list[str]:
-    """The reviewer's grade of the risk, read as its two halves (the door: whether a revert undoes what a bug
+    """The review's grade of the risk, read as its two halves (the door: whether a revert undoes what a bug
     did; the blast radius: who or what a bug reaches), then of the complexity, with the PR's size."""
     grade = review.grade
     risk, why = _SPELLED[grade["risk"]], grade["why"].strip()
@@ -218,7 +218,7 @@ def _grade_lines(review: Review) -> list[str]:
 
 def render(*, issue: int, review: Review | None, deployments: Sequence[tuple[str, str]] = ()) -> str:
     """The content of the PR body's ship block: one quote, with no header, so it reads as a footnote
-    to the author's description. Once a review has graded the PR, it opens with the reviewer's latest grade;
+    to the author's description. Once a review has graded the PR, it opens with the latest review's grade;
     then the URL of each environment the PR is deployed to now (`deployments`, `(environment, url)` pairs), named for
     its environment when there are several, the closing reference to the feature issue, and a table with a row per
     review round whose problems are all closed (`_rounds_table`). A round's row lists what it found and how each
