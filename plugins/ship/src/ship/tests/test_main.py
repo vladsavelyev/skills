@@ -716,9 +716,10 @@ def test_problem_add_without_repeats_files_the_body_as_given(monkeypatch):
     ("repeated", "refusal"),
     [
         (problem(10, "sev:high"), "#10 is still open"),
-        (problem(10, "sev:high", closed="wontfix"), "#10 was closed as not relevant"),
-        (problem(10, "sev:high", closed="rejected"), "#10 was closed as not relevant"),
-        (problem(10, "sev:high", closed="not planned"), "#10 was closed as not relevant"),
+        (problem(10, "sev:high", closed="wontfix"), "#10 was closed as wontfix, not fixed"),
+        (problem(10, "sev:high", closed="rejected"), "#10 was closed as wontfix, not fixed"),
+        (problem(10, "sev:high", closed="not planned"), "#10 was closed as not planned, not fixed"),
+        (problem(10, "sev:high", closed="duplicate"), "#10 was closed as duplicate, not fixed"),
     ],
 )
 def test_problem_add_refuses_to_repeat_a_problem_that_was_never_fixed(monkeypatch, repeated, refusal):

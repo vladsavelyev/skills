@@ -545,7 +545,7 @@ def _require_fixed(feat: feature.Snapshot, number: int) -> None:
         )
     if problems.is_dismissed(sub):
         sys.exit(
-            f"#{number} was closed as not relevant, not fixed. If the finding answers why, `feature "
+            f"#{number} was closed as {problems.closed_as(sub)}, not fixed. If the finding answers why, `feature "
             f"problem block {number} --reason '…'` instead; otherwise file it without --repeats."
         )
 
