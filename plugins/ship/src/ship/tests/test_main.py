@@ -524,8 +524,6 @@ def test_resolve_without_a_commit_records_no_fix(monkeypatch):
 
 
 def _recording(found: tuple[str, ...], *reviewers: tuple[str, ...]) -> list[str]:
-    """`feature review record` of a round that found `found`, by `reviewers` (each a flag, a model and
-    the problems credited to it)."""
     return [
         *("review record --sha abc --found".split()),
         *found,
@@ -535,7 +533,6 @@ def _recording(found: tuple[str, ...], *reviewers: tuple[str, ...]) -> list[str]
 
 
 def _finding(*numbers: str) -> list[str]:
-    """`feature review record` of a round that found `numbers`, all of them the reviewer's."""
     return _recording(numbers, ("--reviewer", "Gemini 4 Neon", *numbers), ("--code-review", "Claude Opus 5.5"))
 
 
@@ -1429,7 +1426,6 @@ def test_a_problem_closed_by_hand_as_not_planned_counts_as_reported_and_not_fixe
 
 
 def _unlinked(monkeypatch, closed: str | None) -> None:
-    """GitHub's problem issues by number, each a med one `closed` as given."""
     monkeypatch.setattr(
         github, "problems_by_number", lambda numbers: [problem(n, "sev:med", closed=closed) for n in numbers]
     )

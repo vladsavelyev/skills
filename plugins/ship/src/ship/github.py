@@ -497,7 +497,6 @@ def unlink_sub_issue(parent: int, child: int) -> None:
     )
 
 
-# The fields of an issue that `_problem` reads.
 _PROBLEM_FIELDS = "number title state stateReason labels(first:50){nodes{name}}"
 
 

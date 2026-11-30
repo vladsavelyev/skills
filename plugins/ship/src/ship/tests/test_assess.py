@@ -47,7 +47,6 @@ def test_last_grade_skips_ungraded_entries():
 
 
 def _review(grade: dict, history: list[dict], **kw) -> assess.Review:
-    """A review of `history`, every problem of which is fixed unless `kw` says otherwise."""
     open_problems = kw.pop("open_problems", frozenset())
     defaults = {
         "size": "M",
@@ -75,7 +74,6 @@ def test_render_before_any_review_is_the_reference_alone():
 
 
 def _table(out: str) -> list[str]:
-    """The rounds table of a rendered block, from its header on."""
     lines = out.splitlines()
     return lines[lines.index(">") + 1 :]
 
