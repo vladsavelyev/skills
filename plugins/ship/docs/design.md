@@ -182,7 +182,9 @@ turn out not to be real. How a problem closed is the part to trust, because a fi
 separate judgement: the review's own verification is one agent's call, and a problem it filed can
 still close as `wontfix`. What it dropped before filing isn't counted. A problem unlinked at
 GitHub's sub-issue limit stays the feature's: `_make_room` unlinks only a closed one, and records it
-in the state as it is then (its title, labels and how it closed), and every reader (the block, the
+in the state as it is then, keeping only what readers use (its number, severity, how it closed and
+title: the block's records count toward GitHub's limit on the issue body, which `feature.save`
+refuses to pass), and every reader (the block, the
 gate, the `problem` commands) reads that record and never asks GitHub about the issue again. So an
 issue deleted or moved to another repo after its unlink changes nothing, and reopening one by hand
 on GitHub isn't seen: `problem block` is the way to bring it back, and links it again first. A
