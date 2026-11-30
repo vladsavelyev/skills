@@ -108,13 +108,13 @@ def _refs(numbers: list[int]) -> str:
 
 
 def _severity_group(sev: str, reported: list[int], closes: Mapping[int, str | None]) -> str:
-    """`4/5 med (4 fixed: #41, #42, #43, #44, 1 wontfix: #45)`, or `5/5 med (#41, …)` when every one was fixed."""
+    """`4/5 med (4 fixed: #41, #42, #43, #44, 1 wontfix: #45)`, or `5 med (#41, …)` when every one was fixed."""
     by_close: dict[str, list[int]] = {}
     for n in reported:
         by_close.setdefault(closes.get(n, _UNKNOWN), []).append(n)
     fixed = by_close.get(problems.FIXED, [])
     if len(fixed) == len(reported):
-        return f"{len(fixed)}/{len(reported)} {sev} ({_refs(fixed)})"
+        return f"{len(reported)} {sev} ({_refs(fixed)})"
     order = [*problems.CLOSE_ORDER, *sorted(by_close.keys() - {*problems.CLOSE_ORDER, _UNKNOWN}), _UNKNOWN]
     groups = ", ".join(f"{len(by_close[c])} {c}: {_refs(by_close[c])}" for c in order if c in by_close)
     return f"{len(fixed)}/{len(reported)} {sev} ({groups})"
