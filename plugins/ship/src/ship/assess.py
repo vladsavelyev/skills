@@ -108,11 +108,11 @@ _UNKNOWN = "unknown"
 
 
 def _grouped(reported: list[int], closes: Mapping[int, str | None]) -> str:
-    """`reported`, grouped by how each closed (`problems.CLOSES` first), each group's label after its last number."""
+    """`reported`, grouped by how each closed (`problems.CLOSE_ORDER` first), each group's label after its last number."""
     by_close: dict[str, list[int]] = {}
     for n in reported:
         by_close.setdefault(closes.get(n, _UNKNOWN), []).append(n)
-    order = [*problems.CLOSES, *sorted(by_close.keys() - {*problems.CLOSES, _UNKNOWN}), _UNKNOWN]
+    order = [*problems.CLOSE_ORDER, *sorted(by_close.keys() - {*problems.CLOSE_ORDER, _UNKNOWN}), _UNKNOWN]
     return ", ".join(f"{', '.join(f'#{n}' for n in by_close[c])} {c}" for c in order if c in by_close)
 
 

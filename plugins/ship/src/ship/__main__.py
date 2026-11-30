@@ -1343,10 +1343,7 @@ def _model_name(value: str) -> str:
     return name
 
 
-class _Reviewer(argparse.Action):
-    """`--reviewer MODEL [PROBLEM ...]` and `--code-review MODEL [PROBLEM ...]`: a reviewer of the round,
-    the model it ran and the problems of `--found` its findings went into, appended to `reviewers`."""
-
+class _AppendCredit(argparse.Action):
     def __init__(self, *args, code_review: bool, **kwargs):
         super().__init__(*args, **kwargs)
         self.code_review = code_review
@@ -1454,7 +1451,7 @@ def build_parser() -> argparse.ArgumentParser:
         r.add_argument(
             flag,
             dest="reviewers",
-            action=_Reviewer,
+            action=_AppendCredit,
             code_review=code_review,
             nargs="+",
             required=True,

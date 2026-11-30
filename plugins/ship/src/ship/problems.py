@@ -51,9 +51,7 @@ def blocking(subs: list[dict]) -> list[dict]:
 
 FIXED = "fixed"
 NOT_PLANNED = "not planned"
-# How a problem can close, in the order the rounds table groups them. Any other reason GitHub gives
-# (`DUPLICATE`) reads as itself, after these.
-CLOSES = (FIXED, WONTFIX, NOT_PLANNED)
+CLOSE_ORDER = (FIXED, WONTFIX, NOT_PLANNED)
 
 
 def closed_as(sub: dict) -> str | None:
