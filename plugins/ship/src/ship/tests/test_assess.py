@@ -174,13 +174,13 @@ def test_render_shows_rounds_recorded_before_found_existed():
     grade = {"risk": "low", "complexity": "low", "why": "docs"}
     history = [
         {"run": 1, "placeholder": True},
-        {"run": 2, "new_blocking": 2, "new_low": 1, "regressions": 0},
+        {"run": 2, "new_blocking": 2, "new_low": 1, "regressions": 1},
         {"run": 3, "new_blocking": 0, "new_low": 0, "regressions": 0},
     ]
     out = assess.render(issue=39, review=_review(grade, history, {}))
     assert _table(out)[2:] == [
         "> | 1 | not recorded | not recorded |",
-        "> | 2 | 2 blocking, 1 low | not recorded |",
+        "> | 2 | 2 blocking, 1 low, 1 of them back after a fix | not recorded |",
         "> | 3 | none | not recorded |",
     ]
 

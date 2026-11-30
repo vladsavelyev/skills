@@ -120,12 +120,14 @@ def _tally(found: dict[str, list[int]], numbers: AbstractSet[int], closes: Mappi
 
 
 def _problems_cell(entry: dict, closes: Mapping[int, str | None]) -> str:
-    if "found" not in entry:
+    if "found" in entry:
+        tally = _tally(entry["found"], found_in([entry]), closes)
+    else:
         # Rounds recorded before `--found` existed carry only their counts. Kept ON PURPOSE: those
         # rounds are already written into feature issues of PRs in flight.
         counts = (("blocking", entry["new_blocking"]), ("low", entry["new_low"]))
-        return ", ".join(f"{n} {kind}" for kind, n in counts if n) or "none"
-    if (tally := _tally(entry["found"], found_in([entry]), closes)) == "none":
+        tally = ", ".join(f"{n} {kind}" for kind, n in counts if n) or "none"
+    if tally == "none":
         return tally
     return tally + (f", {entry['regressions']} of them back after a fix" if entry["regressions"] else "")
 
