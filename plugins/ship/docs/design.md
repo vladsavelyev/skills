@@ -176,7 +176,8 @@ problem it filed can still close as `wontfix`. What it dropped before filing isn
 problem unlinked at GitHub's sub-issue limit is read by its number, so it keeps its fix credit. The review skill credits each problem to every reviewer whose findings went into it, and
 `review record` refuses a credit outside `--found` and a problem no reviewer is credited with. A
 round recorded before that kept only the two models, which head their columns, and one from before
-`--reviewer-model` kept none; either shows `not recorded` in the reviewers' cells. A round's row never
+`--reviewer-model` kept none. The first shows `not recorded` under its two models' columns and a dash
+under the rest, the second `not recorded` under every reviewer's. A round's row never
 changes after the round, and it shows only once every problem it lists is closed, fixed or `wontfix`.
 Until then the table has no row for that round, and the block no table while no round has one: a round that found problems is reported once they're dealt with,
 never as a list of problems waiting for their fix (navari-stack #23 showed round 2's nine finds while

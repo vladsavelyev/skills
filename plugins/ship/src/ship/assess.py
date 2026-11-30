@@ -133,7 +133,9 @@ def _cell(text: str) -> str:
 def _rounds_table(shown: list[dict], fixed: frozenset[int]) -> list[str]:
     """One row per round: its problems, then a column per reviewer with the problems its findings went
     into, then the problems every reviewer of the round found, each as fixed/reported (`_tally`). The
-    `/code-review` columns come last; a reviewer's cell in a round it didn't run in is a dash."""
+    `/code-review` columns come last; a reviewer's cell in a round it didn't run in is a dash. A round
+    that kept its reviewers' models alone shows `not recorded` under theirs, and one that kept none under
+    every reviewer's."""
     columns = sorted(dict.fromkeys(r for e in shown for r in _reviewers(e)), key=lambda r: r.code_review)
     headings = [c.heading for c in columns]
     rows = [["Round", "Problems (fixed/reported)", *headings, "Found by all"], ["---"] * (len(columns) + 3)]
@@ -142,7 +144,9 @@ def _rounds_table(shown: list[dict], fixed: frozenset[int]) -> list[str]:
             rows.append([str(entry["run"]), *[_NOT_RECORDED] * (len(columns) + 2)])
             continue
         if "reviewers" not in entry:
-            rows.append([str(entry["run"]), _problems_cell(entry, fixed), *[_NOT_RECORDED] * (len(columns) + 1)])
+            ran = _reviewers(entry) or columns
+            cells = [_NOT_RECORDED if c in ran else _DIDNT_RUN for c in columns]
+            rows.append([str(entry["run"]), _problems_cell(entry, fixed), *cells, _NOT_RECORDED])
             continue
         finds = {Reviewer.of(r): set(r["found"]) for r in entry["reviewers"]}
         cells = [_tally(entry["found"], finds[c], fixed) if c in finds else _DIDNT_RUN for c in columns]

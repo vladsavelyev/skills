@@ -178,10 +178,11 @@ def test_render_shows_rounds_recorded_before_found_existed():
     ]
 
 
-def test_a_round_recorded_with_its_models_alone_heads_their_columns_without_counts():
+def test_a_round_recorded_with_its_models_alone_shows_not_recorded_under_theirs_and_a_dash_under_the_rest():
     grade = {"risk": "low", "complexity": "low", "why": "docs"}
     models = {"reviewer": "Gemini 4 Neon", "code_review": "Claude Opus 5.5"}
     history = [
+        {"run": 7, "new_blocking": 0, "new_low": 1, "regressions": 0},
         {"run": 8, "found": {"low": [329, 330, 331]}, "regressions": 0, "models": models},
         {
             "run": 9,
@@ -194,7 +195,8 @@ def test_a_round_recorded_with_its_models_alone_heads_their_columns_without_coun
     assert _table(out) == [
         "> | Round | Problems (fixed/reported) | Gemini 4 Neon | Sol 6.1 | Claude Opus 5.5 /code-review | Found by all |",
         "> | --- | --- | --- | --- | --- | --- |",
-        "> | 8 | 3/3 low (#329, #330, #331) | not recorded | not recorded | not recorded | not recorded |",
+        "> | 7 | 1 low | not recorded | not recorded | not recorded | not recorded |",
+        "> | 8 | 3/3 low (#329, #330, #331) | not recorded | — | not recorded | not recorded |",
         "> | 9 | none | — | none | none | none |",
     ]
 
