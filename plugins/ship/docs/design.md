@@ -736,8 +736,7 @@ and later runs in a session would be poisoned: the agent remembers the earlier r
 of rediscovering issues blind it drifts into "confirm #12 and #14 got fixed" — a verification
 mindset that misses bugs the fixes themselves introduced. Each round delegates to a new reviewer
 thread that is handed only the PR number and worktree path, so run 1 and run 5 find with equal
-rigor. The default brief reviewers are also of other model families than the agent that writes
-the code, so they don't share the author's blind spots. The defaults are a constant
+rigor. The defaults are a constant
 (`reviewer.BRIEF`); the user replaces both for one run by naming a reviewer when they ask to ship,
 so that run's rounds run the named one and `/code-review`, and the ship skill passes that name to
 every round of the run. Each default is pinned to a T3 model

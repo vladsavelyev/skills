@@ -94,7 +94,7 @@ Every round runs **three reviewers**, and any the user adds for the run, side by
 the PR's own worktree, at high reasoning effort: each a T3 provider instance and a model id, pinned in
 `reviewer.py` because T3's short list of models lags what it can run. **The brief reviewers** work from
 ship's own brief (defects, spec gaps, design smells, comments, and the grade); the defaults are Sol
-and Gemini Neon, of other model families than the author's (`reviewer.BRIEF`), and the user names
+and Gemini Neon (`reviewer.BRIEF`), and the user names
 another in place of both for one run, so its rounds run two reviewers: "ship it, review with
 Grok", which takes the pinned id when `reviewer.py` pins one of that family, else that family's
 newest model T3 finds, or adds one beside them, with the same brief and a column of its own in the
