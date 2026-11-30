@@ -162,7 +162,7 @@ def recurrences(history: list[dict], *, dismissed: frozenset[int]) -> dict[int, 
     """What the last round of `history` found again of a kind an earlier fix should have ruled out, each
     find with the problem it brings back: a fixed problem re-opened (a regression, `_regressed`, which brings
     back itself), or a new one filed as repeating a fixed one (`problem add --repeats`, kept as `repeats`). A
-    find since closed as `wontfix` (`dismissed`) is no recurrence: it wasn't a bug.
+    find since closed without a fix (`dismissed`, `problems.is_dismissed`) is no recurrence: it wasn't a bug.
 
     Like the trend, it reads high/med finds only (`problems.serious`): a nit back again is not evidence
     the design is wrong. A low find's link still counts in the chains it bridges (`chain_root`).
@@ -358,7 +358,7 @@ def evaluate(
     Then the round that reviews it is due whatever it touched. A chain back after its redesign is one
     the redesign didn't stop, which goes to a human; another chain gets its own redesign.
 
-    `dismissed` are the problems closed as `wontfix`: a recurrence among them is none.
+    `dismissed` are the problems closed without a fix (`problems.is_dismissed`): a recurrence among them is none.
 
     `pr_merged` short-circuits to MERGED but keeps the reasons: the loop is over either way, and the
     close-out record names what was still outstanding when the PR went in.

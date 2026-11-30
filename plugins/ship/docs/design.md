@@ -349,7 +349,7 @@ design is wrong.
   `feature redesign` records it and pins the budget at one round more than used, so a round
   reviews it. The gate stays at `REDESIGN` until `feature redesign` records it, even once every
   problem is closed and nothing waits for `needs_review` (a redesign may be all docs), and the round
-  that reviews it is due whatever it touched. A recurrence closed as `wontfix` is none. If a later
+  that reviews it is due whatever it touched. A recurrence closed without a fix (`wontfix`, or by hand as not planned or a duplicate) is none. If a later
   round brings back a kind the redesign covered (a find whose chain of `--repeats` links leads to
   it), the run's diagnosis missed: `NEEDS_DECISION`, and a human decides. A kind it didn't cover gets
   its own redesign. This outranks a spent budget, being the one signal that says what to do
@@ -363,8 +363,8 @@ the way titles were when dedup tried to match them by fingerprint. The fork alre
 finding against the closed problems by meaning to catch regressions; whether a root-cause fix of
 one would have prevented the other is the same question one step up, and its answer is a pointer
 anyone can check. `problem add --repeats` refuses a problem that was never fixed: a finding like an
-open one is more of the same before any fix, and one like a `wontfix` either answers its reason
-(`problem block`) or isn't a bug.
+open one is more of the same before any fix, and one like a problem closed without a fix (`wontfix`,
+or by hand as not planned or a duplicate) either answers why (`problem block`) or isn't a bug.
 
 When a merge of the base since the last review resolved code by hand, `feature sync` clears
 `last_review` and appends an invalidation marker to `review_history`: the gate reopens, and the
