@@ -613,7 +613,6 @@ _SOL, _GEMINI, _OPUS = ("--reviewer", "Sol 6.1"), ("--reviewer", "Gemini 4 Neon"
 
 
 def test_review_record_stores_each_reviewer_with_the_problems_its_findings_went_into(monkeypatch):
-    """The user added Gemini beside Sol for the run: each reviewer gets its own column in the PR body."""
     stored, _ = _stub_review_record(monkeypatch, subs=[_problem(8, "sev:med"), _problem(9, "sev:low")])
     cli.main(_recording(("8", "9"), (*_SOL, "8", "9"), (*_GEMINI, "8"), (*_OPUS, "9")))
     assert parse_block(stored["body"])["review_history"][-1]["reviewers"] == [
@@ -636,13 +635,9 @@ def test_review_record_requires_a_reviewer_and_the_code_review_one(monkeypatch, 
 @pytest.mark.parametrize(
     ("reviewers", "refusal"),
     [
-        # A reviewer credited with a problem the round didn't file or bring back.
         ([(*_GEMINI, "8"), (*_OPUS, "9")], "Claude Opus 5.5 /code-review is credited with #9, which is not in --found"),
-        # A problem of the round no reviewer found.
         ([_GEMINI, _OPUS], "no reviewer found #8 in --found"),
-        # One reviewer given twice, which would be two columns of one name.
         ([(*_GEMINI, "8"), _GEMINI, _OPUS], "Gemini 4 Neon is given as more than one reviewer"),
-        # /code-review runs once a round.
         ([(*_GEMINI, "8"), _OPUS, ("--code-review", "Claude Opus 5.6")], "--code-review is given 2 times"),
     ],
 )
@@ -1434,7 +1429,6 @@ def test_closing_a_rounds_last_open_problem_shows_its_line(monkeypatch):
     subs = [_problem(30, "sev:med", state="CLOSED"), _problem(36, "sev:med", state="CLOSED"), _problem(38, "sev:low")]
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
     cli.main(["problem", "wontfix", "38", "--reason", "by design", "--branch", "add-oauth"])
-    # #38 isn't relevant, so it counts as reported and not fixed.
     assert "| 2 | 1/1 med (#36), 0/1 low (#38) |" in blocks[-1]
 
 

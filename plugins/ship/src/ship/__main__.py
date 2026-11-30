@@ -383,10 +383,6 @@ def _round_finds(issue: int, subs: list[dict], numbers: list[int]) -> tuple[dict
 
 
 def _checked_reviewers(issue: int, reviewers: list[dict], found: list[int]) -> list[dict]:
-    """The round's reviewers (`--reviewer`, `--code-review`), each with the problems of `--found` its
-    findings went into. Aborts unless exactly one ran `/code-review`, no two share a column of the
-    rounds table, each one's problems are in `--found`, and together they are all of `--found`: the
-    review files only what its reviewers found."""
     refuse = f"Refusing to record a review for #{issue}:"
     if (runs := sum(r["code_review"] for r in reviewers)) != 1:
         sys.exit(f"{refuse} a round runs /code-review once, but --code-review is given {runs} times.")

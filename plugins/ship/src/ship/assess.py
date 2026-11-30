@@ -110,7 +110,6 @@ def _problems_cell(entry: dict, fixed: frozenset[int]) -> str:
 
 
 _NOT_RECORDED = "not recorded"
-# A reviewer's cell in a round it didn't run in.
 _DIDNT_RUN = "—"
 
 

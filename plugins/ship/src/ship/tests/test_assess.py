@@ -115,7 +115,6 @@ def test_render_quotes_the_grade_the_reference_and_a_table_of_the_rounds():
 
 
 def test_the_table_has_a_column_per_reviewer_with_what_it_found_fixed_of_reported():
-    """The user's example: Gemini added beside Sol in round 2, and #45 closed as `wontfix`."""
     grade = {"risk": "low", "complexity": "low", "why": "docs"}
     history = [
         {
@@ -250,7 +249,6 @@ _ROW_2 = "> | 2 | 1/1 med (#36), 1/1 low (#38) | not recorded |"
 
 
 def test_a_rounds_row_waits_until_every_problem_it_filed_is_closed():
-    """The user wants a round's problems fixed before its row appears."""
     out = assess.render(issue=35, review=_review(_GRADE, _ROUNDS, open_problems=frozenset({38, 99})))
     assert _table(out)[2:] == [_ROW_1]
     out = assess.render(issue=35, review=_review(_GRADE, _ROUNDS, open_problems=frozenset({99})))
