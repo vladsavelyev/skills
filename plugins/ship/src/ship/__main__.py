@@ -210,10 +210,6 @@ def cmd_pr(args: argparse.Namespace) -> None:
 
 
 def _block_content(feat: feature.Snapshot) -> str:
-    """The content of the PR body's ship block, rendered from `feat`: the reference to its issue, the link to each
-    environment the PR is deployed to now, and once a review has graded the PR, the latest review's grade and every
-    round whose problems are all closed. Every command that writes the block renders it here, so the block always
-    shows the current state."""
     state = feat.state
     # `feature reconcile` reads schema-1 states too; those predate grading, so they show the
     # reference alone.

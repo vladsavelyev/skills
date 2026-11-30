@@ -3,14 +3,8 @@
     <the author's description: the motivation and the evidence>
 
     <!-- ship -->
-    > **Risk: low**, two-way door: a bad write is visible and fixed by hand
-    > **Blast radius:** ship's own block in this repo's PR bodies
-    > **Complexity:** low, size M (8 files, 412 lines)
+    > <assess.render's content, among it the reference line:>
     > **Tracking issue:** closes #39
-    >
-    > | # | Problems (fixed/reported) | <model> | <model> /code-review | Found by all |
-    > | --- | --- | --- | --- | --- |
-    > | 1 | 1/2 low (1 fixed: #40, 1 wontfix: #41) | 1 low (#40) | 0/1 low (1 wontfix: #41) | none |
     <!-- /ship -->
 
     🤖 <model> in <harness>

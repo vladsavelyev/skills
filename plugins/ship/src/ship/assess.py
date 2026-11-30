@@ -200,8 +200,6 @@ class Review:
 
 
 def _grade_lines(review: Review) -> list[str]:
-    """The review's grade of the risk, read as its two halves (the door: whether a revert undoes what a bug
-    did; the blast radius: who or what a bug reaches), then of the complexity, with the PR's size."""
     grade = review.grade
     risk, why = _SPELLED[grade["risk"]], grade["why"].strip()
     complexity = (
