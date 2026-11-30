@@ -8,6 +8,7 @@ on the laptop has to be carried over, or remote sessions quietly work without it
 ```sh
 fleet            # report drift, change nothing; exit 1 if anything is out of sync
 fleet --apply    # fix it, then report what's left for a human
+fleet set KEY    # give one ~/.claude/settings.json key a new value everywhere (see below)
 ```
 
 The machine it runs on is the source of truth. The hosts it syncs, and what stays per machine, come
@@ -18,7 +19,17 @@ hosts = ["ubuntu@my-vm.example.com"]
 machine_settings = ["env.DISPLAY", "hooks.Stop", "statusLine"]  # settings keys each machine keeps
 machine_skills = ["dev-browser"]                                # ~/.claude/skills entries that stay here
 helpers = ["git-pr-context"]                                    # commands the hooks and statusline call
-agents_md = [".claude/plugins/marketplaces/vlad-skills/agents/AGENTS.md", "git/home/AGENTS.md"]  # optional
+agents_md = [".claude/plugins/marketplaces/vlad-skills/agents/AGENTS.md", "git/home/AGENTS.md"]  # optional, see below
+
+[[mirrors]]  # optional: another copy of a settings value, see `fleet set`
+setting = "env.AWS_BEARER_TOKEN_BEDROCK"
+file = ".codex/config.toml"
+key = "model_providers.azure.http_headers.api-key"
+
+[[mirrors]]  # a T3 Code provider's sensitive environment variable
+setting = "env.AWS_BEARER_TOKEN_BEDROCK"
+t3_provider = "antigravity"
+variable = "AGY_LLM_GATEWAY_API_KEY"
 ```
 
 What it covers:
@@ -55,6 +66,39 @@ What it covers:
 
 Every overwritten file keeps a `.bak-<timestamp>` copy next to it. Plugin updates apply from the next
 Claude Code session.
+
+## Rotating a secret: `fleet set`
+
+```sh
+fleet set env.AWS_BEARER_TOKEN_BEDROCK < "$file"   # from a file, e.g. one an agent was given
+fleet set env.NEW_RELIC_USER_API_KEY               # from a prompt that doesn't echo
+```
+
+`fleet set <key>` takes any key `fleet` syncs (`name` or `object.name`) whose value is a string or
+not set yet, and refuses `machine_settings`. It reads the value from stdin when stdin isn't a terminal
+and from a no-echo prompt otherwise, and never prints it. Then:
+
+1. **Validates** it, if the key has a validator (`VALIDATORS` in `src/fleet/validators.py`), before
+   writing anything, so a bad paste can't break every machine. `env.AWS_BEARER_TOKEN_BEDROCK` gets
+   one `max_tokens: 1` call to the gateway at `env.ANTHROPIC_BEDROCK_BASE_URL`, with the model in
+   `env.ANTHROPIC_DEFAULT_HAIKU_MODEL`. Keys without a validator are written unvalidated, and the
+   output says so.
+2. **Writes** it to this machine's `~/.claude/settings.json` (with a `.bak-<timestamp>` copy), then
+   pushes that key, and no other, to every host through the same settings sync `fleet --apply` uses.
+   It also updates the key's `mirrors`, the other copies of the same value. There are two kinds:
+   - **A file and a dotted key in it** that already holds a string, like the AI Gateway key Codex
+     sends from `~/.codex/config.toml`. In TOML only that string literal is replaced (the stdlib
+     can't write TOML), and the file is parsed back to check nothing else changed. A JSON file is
+     parsed and written back whole. A machine without the file is skipped.
+   - **A T3 Code provider's environment variable** (`t3_provider`, `variable`) that T3 keeps in its
+     secret store, like the gateway key T3's Antigravity provider gets. T3 has no API for it, so
+     `fleet` replaces the secret's file in `~/.t3/userdata/secrets/` and then replaces T3's settings
+     file unchanged, which makes the running server reload it and restart that provider with the new
+     value. It only replaces a secret file T3 already wrote, and refuses a variable T3 keeps in plain
+     text. A machine whose T3 doesn't have the variable is skipped.
+3. **Verifies** by reading the key and its mirrors back on every machine and comparing sha256
+   prefixes: `ok` or `FAILED` for each, exit 1 if any failed. Running it again with the same value
+   only writes where it's missing.
 
 Not covered, by hand:
 

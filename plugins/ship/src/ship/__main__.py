@@ -9,36 +9,53 @@ See docs/design.md for the design and full command reference.
 import argparse
 import json
 import sys
-from pathlib import Path
+from collections import Counter
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from enum import Enum, auto
+from pathlib import Path
+from time import monotonic, sleep
 
-from . import assess, budget, gate, github, problems
+from . import assess, feature, gate, github, hold, problems, reviewer, tidy
+from .errors import Refusal
+from .shell import run, try_run
 from .gitwiring import (
-    branch_head_sha,
+    CommitRange,
+    commits_since,
     create_branch_and_worktree,
     current_branch,
     feature_issue,
+    full_sha,
     git_town_sync,
     local_only_commits,
+    main_checkout_root,
+    merge_base,
     parent_branch,
     remote_ref,
+    remote_tip,
     run_head_sha,
-    sensitive_patterns,
     set_feature_issue,
     set_parent_branch,
     start_commit_and_push,
+    status,
+    fetch_with_history,
     worktree_for_branch,
 )
 from .state import (
     SCHEMA,
     TERMINAL_STATUS,
+    found_in,
     migrate,
     new_state,
-    parse_block,
     parse_block_raw,
     render_block,
-    replace_block,
+    record_fix,
+    record_redesign,
     record_review,
+    record_unlinked,
+    relink,
+    set_budget,
+    unlinked,
     set_status,
 )
 
@@ -49,83 +66,32 @@ def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _resolve_issue(branch: str) -> int:
-    issue = feature_issue(branch)
-    if issue is None:
-        sys.exit(
-            f"No feature issue wired for branch '{branch}'. "
-            f"Run `feature adopt` first, or set branch.{branch}.feature-issue."
-        )
-    return issue
+def _save(change: feature.Draft, *, published: str | None = None) -> None:
+    feature.save(change, updated=_now(), published=published)
 
 
-def _load_state(branch: str) -> tuple[int, dict, str]:
-    """Return (issue_number, state_dict, raw_body) for a branch's feature issue."""
-    issue = _resolve_issue(branch)
-    body = github.get_issue_body(issue)
-    return issue, parse_block(body), body
+def _blocking(issue: int, state: dict) -> list[dict]:
+    return problems.blocking(feature.problems_of(issue, state))
 
 
-def _save_state(issue: int, body: str, state: dict) -> None:
-    state["updated"] = _now()
-    github.set_issue_body(issue, replace_block(body, state))
-
-
-def _resolve_budget(state: dict) -> tuple[int, bool, list[str]]:
-    """The feature's review-round budget: an explicit override, else auto-sized from the PR diff.
-
-    Auto-sizing happens at query time rather than being frozen into the state block, so a branch
-    that grows from 20 to 900 lines earns its extra round without anyone re-running a command.
-    """
-    explicit = state["review_budget"]
-    if explicit is not None:
-        return explicit, True, [f"explicit override: {explicit} round(s)"]
-    if state["pr"] is None:
-        return budget.BASE_ROUNDS, False, ["no PR linked yet, so no diff to size — base budget for now"]
-    files, lines = github.pr_diff_stats(state["pr"])
-    hits = budget.sensitive_matches(github.pr_changed_paths(state["pr"], expected=files), sensitive_patterns())
-    rounds, why = budget.auto_rounds(changed_files=files, changed_lines=lines, sensitive_hits=hits)
-    return rounds, False, why
-
-
-def _pr_merged(state: dict) -> bool:
-    """Whether the feature's linked PR has merged — the one fact that ends the review loop."""
-    return state["pr"] is not None and github.pr_state(state["pr"]) == "MERGED"
-
-
-def _review_head(branch: str, state: dict, pr_merged: bool) -> str:
-    """The commit the last review has to cover. Once the PR has merged that is the PR's head — the code
-    that went in; the local branch may lag behind it (pushed from another checkout) or be gone."""
-    return github.pr_head_sha(state["pr"]) if pr_merged else branch_head_sha(branch)
-
-
-def _blocking(issue: int) -> list[dict]:
-    return problems.blocking(github.sub_issues(issue))
-
-
-def _require_problem(branch: str, number: int) -> dict:
-    """Return `number` as a problem sub-issue of this feature, aborting if it isn't one.
-
-    Resolving and disposing edit exactly the state the gate reads. Pointed at the wrong number —
-    a typo, a PR number, the feature issue itself — they would quietly change what blocks a merge
-    or close something unrelated. One API call to rule it out is worth it.
-    """
-    parent = _resolve_issue(branch)
-    sub = next((s for s in github.sub_issues(parent) if s["number"] == number), None)
-    if sub is None:
-        sys.exit(
-            f"#{number} is not a problem sub-issue of feature #{parent} — refusing to touch it. "
-            f"Run `feature problem list` to see this feature's problems."
-        )
-    return sub
+def _reconcile_block(branch: str, number: int, *, done: str | None) -> None:
+    """Re-render the PR's ship block from the feature as GitHub has it now, once a command has changed
+    problem `number` (`done` names how, for a refusal to say), if a review round found it: that round's
+    row shows only once every problem it found is closed (`assess.render`)."""
+    change = feature.draft(branch)
+    if change.state["pr"] is None or number not in found_in(change.state["review_history"]):
+        return
+    _publish_block(change, done=done)
 
 
 # ── commands ────────────────────────────────────────────────────────────────
 
 
-def _open_feature_issue(name: str, base: str, title: str | None) -> int:
-    """Create the tracking issue with an initial state block and wire it to the branch."""
+def _open_feature_issue(name: str, base: str, title: str | None, pr: int | None) -> feature.Draft:
     state = new_state(branch=name, base=base, updated=_now())
+    if pr is not None:
+        state["pr"] = pr
+        set_status(state, "in-review")
     resolved_title = title or name.replace("-", " ").capitalize()
     body = (
         f"## {resolved_title}\n\n"
@@ -134,7 +100,7 @@ def _open_feature_issue(name: str, base: str, title: str | None) -> int:
     )
     issue = github.create_issue(resolved_title, body, labels=["feature"])
     set_feature_issue(name, issue)
-    return issue
+    return feature.Draft(issue, state, body)
 
 
 def cmd_start(args: argparse.Namespace) -> None:
@@ -176,6 +142,11 @@ def cmd_start(args: argparse.Namespace) -> None:
 def cmd_adopt(args: argparse.Namespace) -> None:
     """Wire an already-existing branch into tracking (no new branch/worktree)."""
     name = args.branch or current_branch()
+    with feature.locked(name):
+        _adopt(args, name)
+
+
+def _adopt(args: argparse.Namespace, name: str) -> None:
     if feature_issue(name) is not None:
         sys.exit(f"Branch '{name}' is already tracked (issue #{feature_issue(name)}).")
 
@@ -203,118 +174,204 @@ def cmd_adopt(args: argparse.Namespace) -> None:
     # Adopting is the first thing that needs the labels, and creating them is idempotent, so make
     # sure of them every time instead of asking the agent to guess whether this repo has them.
     github.init_labels()
-    issue = _open_feature_issue(name, base, args.title)
-
+    feat = _open_feature_issue(name, base, args.title, pr)
     if pr is not None:
-        _, state, body = _load_state(name)
-        state["pr"] = pr
-        set_status(state, "in-review")
-        _save_state(issue, body, state)
-        _write_block(state, issue)
-        github.comment(issue, f"🔗 Linked PR #{pr}.")
+        _publish_block(feat, done=f"feature issue #{feat.issue}")
+        github.comment(feat.issue, f"🔗 Linked PR #{pr}.")
 
     print(f"Adopted existing branch '{name}'")
     print(f"  base branch : {base}")
-    print(f"  issue       : #{issue}")
+    print(f"  issue       : #{feat.issue}")
     if pr is not None:
         print(f"  linked PR   : #{pr}")
 
 
 def cmd_prompt(args: argparse.Namespace) -> None:
     branch = args.branch or current_branch()
-    issue, state, body = _load_state(branch)
-    state["last_prompt"] = args.text
-    if state["status"] == "planning":
-        set_status(state, "in-progress")
-    _save_state(issue, body, state)
-    print(f"Recorded prompt for #{issue}")
+    with feature.changing(branch) as change:
+        change.state["last_prompt"] = args.text
+        if change.state["status"] == "planning":
+            set_status(change.state, "in-progress")
+        _save(change)
+    print(f"Recorded prompt for #{change.issue}")
 
 
 def cmd_pr(args: argparse.Namespace) -> None:
     branch = args.branch or current_branch()
-    issue, state, body = _load_state(branch)
-    state["pr"] = args.number
-    set_status(state, "in-review")
-    _save_state(issue, body, state)
-    # Native link: `closes #<issue>` in the PR body so GitHub shows the connection in the PR
-    # sidebar and the issue timeline — not just a comment that no linked-issues view reads.
-    _write_block(state, issue)
-    github.comment(issue, f"🔗 Linked PR #{args.number}.")
-    print(f"Linked PR #{args.number} to feature #{issue}")
+    with feature.changing(branch) as change:
+        change.state["pr"] = args.number
+        set_status(change.state, "in-review")
+        _save(change)
+        # Native link: `closes #<issue>` in the PR body so GitHub shows the connection in the PR
+        # sidebar and the issue timeline — not just a comment that no linked-issues view reads.
+        _publish_block(change, done=f"the link to PR #{args.number}")
+    github.comment(change.issue, f"🔗 Linked PR #{args.number}.")
+    print(f"Linked PR #{args.number} to feature #{change.issue}")
 
 
-def _next_depth(state: dict) -> tuple[str, str, int, int, str]:
-    """(depth, size, files, lines, why) for the next review round of a linked PR."""
-    files, lines = github.pr_diff_stats(state["pr"])
-    size = assess.size_bucket(files, lines)
-    grade = assess.last_grade(state["review_history"])
-    if grade is not None:
-        depth = assess.review_depth(size=size, risk=grade["risk"], complexity=grade["complexity"])
-        why = f"the last review graded it risk {grade['risk']}, complexity {grade['complexity']}"
-        return depth, size, files, lines, why
-    paths = github.pr_changed_paths(state["pr"], expected=files)
-    hits = budget.sensitive_matches(paths, sensitive_patterns())
-    risk = assess.path_risk(paths, hits)
-    complexity = "low" if risk == "low" else "med"
-    depth = assess.review_depth(size=size, risk=risk, complexity=complexity)
-    why = f"no review yet; risk {risk} from the paths touched" + (f" ({', '.join(hits[:3])})" if hits else "")
-    return depth, size, files, lines, why
-
-
-def _block_quote(state: dict, issue: int) -> str:
-    """The quote for the PR body's ship block, rendered from `state`: the reference to `issue`, and
-    once a review has graded the PR, Sol's latest grade and every round so far. Every command that
-    writes the block renders it here, so the block always shows the current state."""
+def _block_content(feat: feature.Snapshot) -> str:
+    state = feat.state
     # `feature reconcile` reads schema-1 states too; those predate grading, so they show the
     # reference alone.
     history = state["review_history"] if state["schema"] == SCHEMA else []
     grade = assess.last_grade(history)
+    deployments = github.pr_deployments(state["pr"])
     if grade is None:
-        return assess.render(issue=issue, review=None)
-    next_depth, size, files, lines, _ = _next_depth(state)
+        return assess.render(issue=feat.issue, review=None, deployments=deployments)
+    files, lines = github.pr_diff_stats(state["pr"])
     review = assess.Review(
-        grade=grade, size=size, changed_files=files, changed_lines=lines, history=history, next_depth=next_depth
+        grade=grade,
+        size=assess.size_bucket(files, lines),
+        changed_files=files,
+        changed_lines=lines,
+        history=history,
+        closes={s["number"]: problems.closed_as(s) for s in feat.subs},
     )
-    return assess.render(issue=issue, review=review)
+    return assess.render(issue=feat.issue, review=review, deployments=deployments)
 
 
-def _write_block(state: dict, issue: int) -> bool:
-    """Set the linked PR's ship block from `state`; True if the body changed."""
-    return github.set_pr_block(state["pr"], _block_quote(state, issue), issue)
+def _checked_block(change: feature.Draft, *, done: str | None = None) -> str:
+    """The PR's ship block rendered from `change`, checked (`feature.check`) only after the render: rendering reads
+    GitHub, and a change to the feature made meanwhile would go out written over."""
+    content = _block_content(change.snapshot())
+    feature.check(change, done=done)
+    return content
+
+
+def _publish_block(change: feature.Draft, *, done: str | None = None) -> bool:
+    """Set the linked PR's ship block from `change`, the one way to; True if the body changed."""
+    return github.set_pr_block(change.state["pr"], _checked_block(change, done=done), change.issue)
 
 
 def cmd_describe(args: argparse.Namespace) -> None:
     branch = args.branch or current_branch()
-    issue, state, _ = _load_state(branch)
-    if state["pr"] is None:
-        sys.exit(f"No PR linked to '{branch}'. Run `feature pr <number>` first.")
     text = sys.stdin.read() if args.body_file == "-" else Path(args.body_file).read_text()
     if not text.strip():
         sys.exit("Refusing to set an empty PR description.")
-    github.set_pr_description(state["pr"], text, args.title, _block_quote(state, issue))
-    print(f"Updated the description of PR #{state['pr']}")
+    with feature.changing(branch) as change:
+        pr = change.state["pr"]
+        if pr is None:
+            sys.exit(f"No PR linked to '{branch}'. Run `feature pr <number>` first.")
+        github.set_pr_description(pr, text, args.title, _checked_block(change), args.attach)
+    print(f"Updated the description of PR #{pr}")
 
 
-def cmd_depth(args: argparse.Namespace) -> None:
-    branch = args.branch or current_branch()
-    _, state, _ = _load_state(branch)
-    if state["pr"] is None:
-        sys.exit(f"No PR linked to '{branch}'. Run `feature pr <number>` first.")
-    depth, size, files, lines, why = _next_depth(state)
-    print(f"Review depth: {depth}")
-    print(f"  size {size} ({files} files, {lines} lines); {why}")
+def cmd_reviewer(args: argparse.Namespace) -> None:
+    pinned = _pin_round(args.branch or current_branch())
+    for brief in reviewer.BRIEF:
+        print(f"Default reviewer: {_pin(brief)}")
+    print(
+        f"/code-review reviewer: {_pin(reviewer.CODE_REVIEW)}, runs `{reviewer.code_review_command(str(pinned.diff_range))}`"
+    )
+    print(f"All read code only in PR #{pinned.pr}'s worktree {pinned.worktree}")
+    print(f"PR #{pinned.pr}'s head: {pinned.diff_range.head}, the round's to record")
+    print(f"PR #{pinned.pr}'s base: {pinned.base_branch} at {pinned.diff_range.base}")
+    print(f"PR #{pinned.pr}'s diff: `git diff {pinned.diff_range}`")
 
 
-def _round_finds(issue: int, subs: list[dict], numbers: list[int]) -> tuple[dict[str, list[int]], int, int]:
+def _pin(pin: reviewer.Reviewer) -> str:
+    return f"provider {pin.provider}, model {pin.model}, named {' or '.join(pin.names)}"
+
+
+@dataclass(frozen=True)
+class PinnedRound:
+    pr: int
+    worktree: str
+    base_branch: str
+    diff_range: CommitRange
+
+
+def _pin_round(branch: str) -> PinnedRound:
+    _, state, _ = feature.load_state(branch)
+    pr = state["pr"]
+    if pr is None:
+        raise Refusal(f"No PR linked to '{branch}'. Run `feature pr <number>` first.")
+    worktree = worktree_for_branch(branch)
+    if worktree is None:
+        raise Refusal(f"No worktree has '{branch}' checked out, so PR #{pr}'s reviewers have no checkout to read.")
+    if changed := [path for _, path in status(worktree, "--untracked-files=no")]:
+        raise Refusal(
+            f"{worktree} has changes to tracked files, which the reviewers would read as PR #{pr}'s code: "
+            f"{', '.join(changed)}. Commit and push them, or move them out of the worktree."
+        )
+    view = _pr_view_at_worktree_head(pr, branch, worktree)
+    head, base = view["headRefOid"], view["baseRefName"]
+    if remote_tip(base) is None:
+        raise Refusal(f"origin has no branch '{base}', PR #{pr}'s base.")
+    # A shallow clone's merge base is whatever commit its cut-off happens to share, not the PR's.
+    base_sha = fetch_with_history(base, branch)[base]
+    if merge_base(base_sha, head) is None:
+        raise Refusal(f"PR #{pr}'s head has no commit in common with '{base}', its base, so its diff has no start.")
+    return PinnedRound(
+        pr=pr,
+        worktree=worktree,
+        base_branch=base,
+        diff_range=CommitRange(base=base_sha, head=head),
+    )
+
+
+# GitHub moves a PR's head within seconds of a push: how long `feature reviewer` waits for it, and how often it asks.
+PR_HEAD_WAIT_SECONDS = 300
+PR_HEAD_POLL_SECONDS = 5
+
+
+def _pr_view_at_worktree_head(pr: int, branch: str, worktree: str) -> dict:
+    """PR #`pr`'s `gh pr view` once its head is the worktree's `HEAD`, which the gate judges. Refuses at once a PR no
+    round reviews and a worktree that isn't at origin's branch. ship's fix round pushes just before the next review,
+    so while origin's branch is at the worktree's `HEAD` and only GitHub lags, it asks again every
+    PR_HEAD_POLL_SECONDS for up to PR_HEAD_WAIT_SECONDS: the policy is the command's, not each agent's to time."""
+    local = full_sha("HEAD", cwd=worktree)
+    deadline = monotonic() + PR_HEAD_WAIT_SECONDS
+    waiting = False
+    while True:
+        view = github.pr_view(str(pr), repo=None)
+        if view["state"] != "OPEN":
+            raise Refusal(
+                f"PR #{pr} is {view['state'].lower()}, so GitHub no longer moves its head: no round reviews it."
+            )
+        if view["isCrossRepository"]:
+            raise Refusal(
+                f"PR #{pr}'s head is in a fork, not on origin's '{branch}', which is all a round reviews from."
+            )
+        if view["headRefName"] != branch:
+            raise Refusal(
+                f"PR #{pr}'s head is origin's '{view['headRefName']}', not '{branch}', so pushing '{branch}' never "
+                "moves it: link the branch's own PR (`feature pr <number>`)."
+            )
+        if (head := view["headRefOid"]) == local:
+            return view
+        if remote_tip(branch) != local:
+            raise Refusal(
+                f"{worktree} is at {local[:7]}, but PR #{pr}'s head is {head[:7]}: push or pull it, "
+                "so the reviewers read the commit `feature gate` judges."
+            )
+        if monotonic() >= deadline:
+            raise Refusal(
+                f"origin's '{branch}' is at {local[:7]}, but GitHub still gives PR #{pr}'s head as {head[:7]} "
+                f"after {PR_HEAD_WAIT_SECONDS // 60} minutes of waiting for it to catch up with the push."
+            )
+        if not waiting:
+            print(
+                f"origin's '{branch}' is at {local[:7]}, but GitHub still gives PR #{pr}'s head as {head[:7]}: "
+                f"asking again every {PR_HEAD_POLL_SECONDS}s for up to {PR_HEAD_WAIT_SECONDS // 60} minutes…",
+                file=sys.stderr,
+                flush=True,
+            )
+            waiting = True
+        sleep(PR_HEAD_POLL_SECONDS)
+
+
+def _round_finds(issue: int, linked: list[dict], numbers: list[int]) -> tuple[dict[str, list[int]], int, int]:
     """A round's `--found` problems by severity (only the severities it found), and how many of
     them are high/med (or unlabelled) and how many low. Every one of them blocks the gate; the
     split feeds the convergence trend, where a rising count of nits is not a sign of a bad design.
-    Aborts on a number that isn't one of the feature's problems."""
-    by_number = {s["number"]: s for s in subs}
+    Aborts on a number that isn't one of the feature's `linked` problems: a round finds the ones it
+    files, and the ones it brings back, which `problem block` links again."""
+    by_number = {s["number"]: s for s in linked}
     if unknown := sorted(set(numbers) - by_number.keys()):
         sys.exit(
             f"Refusing to record a review for #{issue}: {', '.join(f'#{n}' for n in unknown)} is not "
-            f"one of its problem sub-issues. Pass --found the problems this round filed "
+            f"one of the problems it links. Pass --found the problems this round filed "
             f"(`feature problem add`) or brought back (`feature problem block`)."
         )
     found: dict[str, list[int]] = {}
@@ -324,9 +381,36 @@ def _round_finds(issue: int, subs: list[dict], numbers: list[int]) -> tuple[dict
     return found, len(set(numbers)) - new_low, new_low
 
 
+def _checked_reviewers(issue: int, credits: list[assess.Credit], found: list[int]) -> list[assess.Credit]:
+    refuse = f"Refusing to record a review for #{issue}:"
+    if (runs := sum(c.reviewer.code_review for c in credits)) != 1:
+        sys.exit(f"{refuse} a round runs /code-review once, but --code-review is given {runs} times.")
+    keys = [c.reviewer for c in credits]
+    if twice := sorted({k.heading for k in keys if keys.count(k) > 1}):
+        sys.exit(f"{refuse} {', '.join(twice)} is given as more than one reviewer; name each reviewer once.")
+    numbers = set(found)
+    for credit in credits:
+        if stray := sorted(credit.found - numbers):
+            sys.exit(
+                f"{refuse} {credit.reviewer.heading} is credited with {', '.join(f'#{n}' for n in stray)}, which is "
+                f"not in --found, the problems this round filed or brought back."
+            )
+    if orphans := sorted(numbers - {n for c in credits for n in c.found}):
+        sys.exit(
+            f"{refuse} no reviewer found {', '.join(f'#{n}' for n in orphans)} in --found. Name each problem "
+            f"after the model of every reviewer whose finding went into it."
+        )
+    return credits
+
+
 def cmd_review_record(args: argparse.Namespace) -> None:
     branch = args.branch or current_branch()
-    issue, state, body = _load_state(branch)
+    with feature.changing(branch) as change:
+        _record_review(args, branch, change)
+
+
+def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft) -> None:
+    issue, state = change.issue, change.state
     if state["pr"] is None:
         sys.exit(
             f"Refusing to record a review for #{issue}: no PR is linked. Push the branch and "
@@ -348,25 +432,38 @@ def cmd_review_record(args: argparse.Namespace) -> None:
         )
     # The round's finds by severity come from the problems themselves: the PR body lists them per
     # round, and the gate's counts can't disagree with the labels the gate reads.
-    subs = github.sub_issues(issue)
-    found, new_serious, new_low = _round_finds(issue, subs, args.found)
-    if args.regressions > new_serious:
+    linked = github.sub_issues(issue)
+    subs = feature.with_unlinked(linked, state)
+    found, new_serious, new_low = _round_finds(issue, linked, args.found)
+    reviewers = _checked_reviewers(issue, args.reviewers, args.found)
+    serious = problems.serious(found)
+    regressed = sorted(set(args.regressions))
+    if stray := [n for n in regressed if n not in serious]:
         sys.exit(
-            f"Refusing to record a review for #{issue}: --regressions {args.regressions} is more than "
-            f"the {new_serious} high/med problem(s) in --found, and a regression is one of those."
+            f"Refusing to record a review for #{issue}: --regressions {', '.join(f'#{n}' for n in stray)} is not "
+            f"a high/med problem in --found, and a regression is one of those."
         )
+    earlier = found_in(state["review_history"])
     entry = record_review(
         state,
         sha=args.sha,
         new_blocking=new_serious,
         new_low=new_low,
-        regressions=args.regressions,
+        regressions=len(regressed),
         summary=args.summary,
     )
     run_num = entry["run"]
+    entry["reviewers"] = [c.stored() for c in reviewers]
     entry["found"] = found
-    entry["depth"] = args.depth
-    entry["grade"] = {"risk": args.risk, "complexity": args.complexity, "why": args.why}
+    entry["regressed"] = regressed
+    entry["repeats"] = problems.repeat_links(found, earlier=earlier, body=github.get_issue_body)
+    entry["grade"] = {
+        "risk": args.risk,
+        "door": args.door,
+        "blast_radius": args.blast_radius,
+        "complexity": args.complexity,
+        "why": args.why,
+    }
 
     # ORDER IS THE RETRY STRATEGY: every fallible call happens BEFORE the single state write, so a
     # failure anywhere leaves the round unrecorded and re-running the command records it exactly
@@ -374,44 +471,87 @@ def cmd_review_record(args: argparse.Namespace) -> None:
     # half-recorded round is not.) Reporting the verdict here is the point of the command — it's when
     # the agent learns whether to fix and review again or to stop and escalate.
     blocking = problems.blocking(subs)
-    _write_block(state, issue)
-    rounds, pinned, _ = _resolve_budget(state)
-    merged = _pr_merged(state)
-    decision = gate.evaluate(
-        blocking_open=len(blocking),
-        last_review=state["last_review"],
-        history=state["review_history"],
-        budget=rounds,
-        head_sha=_review_head(branch, state, merged),
-        budget_is_explicit=pinned,
-        pr_merged=merged,
-    )
+    _publish_block(change)
+    decision = feature.decide(branch, state, subs, feature.pr_merged(state))
     github.comment(
         issue,
         f"🔍 Review run {run_num} ({args.sha}): {new_serious} new high/med, {new_low} new low, "
-        f"{args.regressions} regression(s). {len(blocking)} problem(s) open, every one blocking. "
+        f"{len(regressed)} regression(s). {len(blocking)} problem(s) open, every one blocking. "
         f"{args.summary}\n\n"
         f"Gate: {decision}",
     )
-    # Re-read the body: it was fetched before several seconds of network calls, and writing the stale
-    # copy back would silently revert any human edit to the prose around the state block.
-    _save_state(issue, github.get_issue_body(issue), state)
+    _save(change, published="the PR's ship block and the round's comment")
     print(f"Recorded review run {run_num} for #{issue}")
     print(f"GATE {decision}")
     print(f"  → {decision.next_step}")
 
 
-def _add_problem(parent: int, title: str, sev: str, detail: str) -> int:
+# GitHub refuses a 101st sub-issue on one parent.
+SUB_ISSUE_LIMIT = 100
+
+
+def _add_problem(change: feature.Draft, title: str, sev: str, detail: str) -> int:
     """Create a problem sub-issue linked to the feature. Dedup across runs is semantic (the
     reviewing agent judges by meaning), so no fingerprint is stamped in the body."""
+    _make_room(change)
     child = github.create_issue(title, detail, labels=["problem", SEV_LABELS[sev]])
-    github.link_sub_issue(parent, child)
+    github.link_sub_issue(change.issue, child)
     return child
+
+
+def _make_room(change: feature.Draft) -> None:
+    """Unlink the oldest closed problem while the feature is at GitHub's sub-issue limit.
+
+    An unlinked problem stays the feature's: its state records it as it is now (`unlinked`), and every
+    reader of the feature's problems (`feature.problems_of`) reads that record, never the issue, until
+    `problem block` links it again. The oldest goes first, as the least likely to come back (human call,
+    2026-11-26, over a continuation issue).
+    """
+    parent = change.issue
+    subs = github.sub_issues(parent)
+    if len(subs) < SUB_ISSUE_LIMIT:
+        return
+    closed = sorted((s for s in subs if s["state"] == "CLOSED"), key=lambda s: s["number"])
+    if not closed:
+        sys.exit(f"Feature #{parent} has {len(subs)} open problems, GitHub's limit: close some before adding more.")
+    oldest = closed[0]
+    record_unlinked(change.state, oldest, linked={s["number"] for s in subs})
+    _save(change)
+    github.unlink_sub_issue(parent, oldest["number"])
+    print(f"Unlinked closed problem #{oldest['number']} from #{parent}: GitHub allows {SUB_ISSUE_LIMIT} sub-issues.")
+
+
+def _link_again(branch: str, number: int) -> None:
+    """Link problem `number` to the feature again if it was unlinked at the sub-issue limit, so the
+    feature reads it from GitHub once it is reopened."""
+    change = feature.draft(branch)
+    if number not in {p["number"] for p in unlinked(change.state)}:
+        return
+    if number not in {s["number"] for s in github.sub_issues(change.issue)}:
+        _make_room(change)
+        github.link_sub_issue(change.issue, number)
+    relink(change.state, number)
+    _save(change)
+
+
+def _require_fixed(feat: feature.Snapshot, number: int) -> None:
+    """Abort unless `number` is a problem of the feature that was fixed, so a new one can repeat it."""
+    sub = feat.problem(number)
+    if sub["state"] == "OPEN":
+        sys.exit(
+            f"#{number} is still open, so nothing came back after a fix. If the finding means the same "
+            f"as #{number}, skip it; if it's only the same kind, file it without --repeats."
+        )
+    if problems.is_dismissed(sub):
+        sys.exit(
+            f"#{number} was closed as {problems.closed_as(sub)}, not fixed. If the finding answers why, `feature "
+            f"problem block {number} --reason '…'` instead; otherwise file it without --repeats."
+        )
 
 
 def cmd_problem_add(args: argparse.Namespace) -> None:
     branch = args.branch or current_branch()
-    parent = _resolve_issue(branch)
+    parent = feature.resolve_issue(branch)
     if args.body_file is not None:
         # Multi-line failure scenarios with code snippets are painful (and quoting-fragile) as a
         # `--body` argument; read the body from a file, or from stdin when `-`. No fallback: an
@@ -419,15 +559,32 @@ def cmd_problem_add(args: argparse.Namespace) -> None:
         detail = sys.stdin.read() if args.body_file == "-" else Path(args.body_file).read_text()
     else:
         detail = args.body or f"Found during review of feature #{parent}."
-    child = _add_problem(parent, args.title, args.sev, detail)
+    with feature.changing(branch) as change:
+        if args.repeats is not None:
+            _require_fixed(change.snapshot(), args.repeats)
+            detail = problems.with_repeat(detail, args.repeats)
+        child = _add_problem(change, args.title, args.sev, detail)
     print(f"Added problem #{child} ({args.sev}) under feature #{parent}")
 
 
 def cmd_problem_resolve(args: argparse.Namespace) -> None:
-    _require_problem(args.branch or current_branch(), args.number)
-    note = f"Fixed in {args.commit}." if args.commit else "Resolved."
-    github.close_issue(args.number, note)
-    print(f"Resolved problem #{args.number}")
+    """Close a fixed problem, recording its fix commits for the gate (`gate.needs_review`)."""
+    branch = args.branch or current_branch()
+    with feature.changing(branch) as change:
+        sub = change.snapshot().problem(args.number)
+        commits = [full_sha(c) for c in args.commit]
+        if commits:
+            # State first: if the close fails, the problem still blocks, and a re-run records nothing twice.
+            record_fix(change.state, args.number, commits)
+            _save(change)
+        note = f"Fixed in {', '.join(c[:9] for c in commits)}." if commits else "Resolved."
+        github.close_issue(args.number, note)
+        _reconcile_block(
+            branch,
+            args.number,
+            done=f"the record of the fix and #{args.number}'s close" if commits else f"#{args.number}'s close",
+        )
+    print(f"Resolved problem #{args.number} [{problems.severity(sub)}]")
 
 
 def cmd_problem_wontfix(args: argparse.Namespace) -> None:
@@ -437,15 +594,20 @@ def cmd_problem_wontfix(args: argparse.Namespace) -> None:
     without changing code. Nothing ships as debt: there is no "open but not blocking" disposition,
     so a problem that matters is fixed, and one that doesn't is closed here with the reason on it.
     """
-    sub = _require_problem(args.branch or current_branch(), args.number)
-    if sub["state"] != "OPEN":
-        sys.exit(f"#{args.number} is already closed.")
-    # The label may be missing from a repo onboarded on an older CLI; creating them is idempotent.
-    github.init_labels()
-    # Label first, close second: if the close fails, the problem is still open and still blocks,
-    # and a re-run finishes the job.
-    github.add_label(args.number, problems.WONTFIX)
-    github.close_issue(args.number, f"🙅 Won't fix — not relevant: {args.reason}", not_planned=True)
+    branch = args.branch or current_branch()
+    with feature.locked(branch):
+        sub = feature.snapshot(branch).problem(args.number)
+        closing = sub["state"] == "OPEN"
+        if closing:
+            # The label may be missing from a repo onboarded on an older CLI; creating them is idempotent.
+            github.init_labels()
+            # Label first, close second: if the close fails, the problem is still open and still blocks,
+            # and a re-run finishes the job.
+            github.add_label(args.number, problems.WONTFIX)
+            github.close_issue(args.number, f"🙅 Won't fix — not relevant: {args.reason}", not_planned=True)
+        elif problems.closed_as(sub) != problems.WONTFIX:
+            sys.exit(f"#{args.number} is already closed.")
+        _reconcile_block(branch, args.number, done=f"#{args.number}'s close" if closing else None)
     print(f"Problem #{args.number} [{problems.severity(sub)}] closed as wontfix")
 
 
@@ -457,10 +619,16 @@ def cmd_problem_hand_off(args: argparse.Namespace) -> None:
     shouldn't wait for one. A PR closed unmerged never landed its problems: those close as `wontfix`.
     """
     branch = args.branch or current_branch()
-    sub = _require_problem(branch, args.number)
+    with feature.locked(branch):
+        _hand_off(args, branch)
+
+
+def _hand_off(args: argparse.Namespace, branch: str) -> None:
+    feat = feature.snapshot(branch)
+    sub = feat.problem(args.number)
     if sub["state"] != "OPEN":
         sys.exit(f"#{args.number} is already closed.")
-    _, state, _ = _load_state(branch)
+    state = feat.state
     pr_state = github.pr_state(state["pr"]) if state["pr"] is not None else None
     if pr_state != "MERGED":
         sys.exit(
@@ -490,7 +658,7 @@ def _undecided_refusal(issue: int, undecided: list[dict]) -> str:
 def _handed_off_line(subs: list[dict]) -> str:
     """The close-out record's line for problems that stay open outside the feature, or ''."""
     handed = problems.handed_off(subs)
-    return f"\n\nHanded off, still open: {_blocking_refs(handed)}." if handed else ""
+    return f"\n\nHanded off, still open: {feature.blocking_refs(handed)}." if handed else ""
 
 
 def cmd_problem_block(args: argparse.Namespace) -> None:
@@ -500,17 +668,28 @@ def cmd_problem_block(args: argparse.Namespace) -> None:
     problem was closed as `wontfix` with a repro that changes the call. Reopening is all it takes to
     block again; the `wontfix` label goes too, so the record doesn't call a live problem irrelevant.
     """
-    sub = _require_problem(args.branch or current_branch(), args.number)
+    branch = args.branch or current_branch()
+    with feature.locked(branch):
+        _block_problem(args, branch)
+
+
+def _block_problem(args: argparse.Namespace, branch: str) -> None:
+    sub = feature.snapshot(branch).problem(args.number)
     stale = problems.WONTFIX in sub["labels"]
     # An open problem still labelled `wontfix` is a block whose label removal failed after the reopen;
     # the re-run finishes it rather than refusing.
     if sub["state"] == "OPEN" and not stale:
-        sys.exit(f"#{args.number} is open, so it already blocks the gate.")
+        _reconcile_block(branch, args.number, done=None)
+        print(f"#{args.number} is open, so it already blocks the gate.")
+        return
     # Reopen first: if removing the label fails afterwards, the problem is open and blocks with a
     # stale label, which a re-run fixes. The other order could leave it closed and unlabelled,
     # looking fixed.
-    if sub["state"] != "OPEN":
+    reopened = sub["state"] != "OPEN"
+    if reopened:
+        _link_again(branch, args.number)
         github.reopen_issue(args.number, f"↩️ Re-opened: {args.reason}")
+    _reconcile_block(branch, args.number, done=f"#{args.number}'s reopen" if reopened else None)
     if stale:
         github.remove_label(args.number, problems.WONTFIX)
     github.comment(args.number, f"⛔ Blocking again: {args.reason}")
@@ -518,17 +697,14 @@ def cmd_problem_block(args: argparse.Namespace) -> None:
 
 
 def _problem_line(sub: dict) -> str:
-    if problems.is_blocking(sub):
+    if (mark := problems.closed_as(sub)) is None:
         mark = "handed-off" if problems.is_handed_off(sub) else "BLOCKING"
-    else:
-        mark = "wontfix" if problems.is_wontfix(sub) else "fixed"
     return f"  #{sub['number']:>5}  {sub['state']:<6}  {problems.severity(sub):<9}  {mark:<12}  {sub['title']}"
 
 
 def cmd_problem_list(args: argparse.Namespace) -> None:
     branch = args.branch or current_branch()
-    parent = _resolve_issue(branch)
-    subs = github.sub_issues(parent)
+    subs = feature.snapshot(branch).subs
     if args.open:
         subs = problems.blocking(subs)
     if not subs:
@@ -545,23 +721,16 @@ def cmd_status(args: argparse.Namespace) -> None:
         # Not a tracked feature — report plainly rather than crash (bootstrap-friendly).
         print(f"Branch '{branch}' is not a tracked feature (no wired issue).")
         return
-    _, state, _ = _load_state(branch)
-    blocking = _blocking(issue)
+    _, state, _ = feature.load_state(branch)
+    subs = feature.problems_of(issue, state)
+    blocking = problems.blocking(subs)
     # The PR's real state, not just its number: a merged PR whose feature never reached `merged` is
     # the failure that left a repo full of open tracking issues for PRs merged weeks earlier, and
     # this is the one place an agent reliably looks (the SessionStart hook prints it).
     pr_state = github.pr_state(state["pr"]) if state["pr"] is not None else None
     needs_close_out = pr_state == "MERGED" and state["status"] != "merged"
-    rounds, pinned, rounds_why = _resolve_budget(state)
-    decision = gate.evaluate(
-        blocking_open=len(blocking),
-        last_review=state["last_review"],
-        history=state["review_history"],
-        budget=rounds,
-        head_sha=_review_head(branch, state, pr_state == "MERGED"),
-        budget_is_explicit=pinned,
-        pr_merged=pr_state == "MERGED",
-    )
+    rounds, _, rounds_why = feature.resolve_budget(state)
+    decision = feature.decide(branch, state, subs, pr_state == "MERGED")
 
     if args.json:
         print(
@@ -615,29 +784,12 @@ def cmd_status(args: argparse.Namespace) -> None:
         print(f"  #{s['number']} [{problems.severity(s)}] {s['title']}")
 
 
-def _gate_for(branch: str) -> tuple[int, dict, list[dict], gate.GateDecision]:
-    issue, state, _ = _load_state(branch)
-    blocking = _blocking(issue)
-    rounds, pinned, _ = _resolve_budget(state)
-    merged = _pr_merged(state)
-    decision = gate.evaluate(
-        blocking_open=len(blocking),
-        last_review=state["last_review"],
-        history=state["review_history"],
-        budget=rounds,
-        head_sha=_review_head(branch, state, merged),
-        budget_is_explicit=pinned,
-        pr_merged=merged,
-    )
-    return issue, state, blocking, decision
-
-
 def cmd_gate(args: argparse.Namespace) -> None:
     branch = args.branch or current_branch()
-    issue, _, blocking, decision = _gate_for(branch)
+    issue, _, blocking, decision = feature.gate_for(branch)
     print(f"GATE {decision} (#{issue})")
     print(f"  → {decision.next_step}")
-    print(f"  open problems: {_blocking_refs(blocking)}")
+    print(f"  open problems: {feature.blocking_refs(blocking)}")
     # Exit code is the machine interface: 0 ship, 10 review again, 20 human decision needed, 30 merged.
     # (1 and 2 mean the command itself failed — see gate.EXIT_CODES.)
     sys.exit(decision.exit_code)
@@ -646,7 +798,12 @@ def cmd_gate(args: argparse.Namespace) -> None:
 def cmd_budget(args: argparse.Namespace) -> None:
     """Show — or override — how many review rounds this feature gets before a human decides."""
     branch = args.branch or current_branch()
-    issue, state, body = _load_state(branch)
+    with feature.changing(branch) as change:
+        _set_budget(args, change)
+
+
+def _set_budget(args: argparse.Namespace, change: feature.Draft) -> None:
+    issue, state = change.issue, change.state
     used = len(gate.rounds_since_invalidation(state["review_history"]))
     if args.set is not None:
         # Below the rounds already spent, the budget can only ever read "spent" — which pins the gate
@@ -656,15 +813,15 @@ def cmd_budget(args: argparse.Namespace) -> None:
                 f"A budget of {args.set} is at or below the {used} round(s) already spent, which pins "
                 f"the gate at NEEDS_DECISION. Pass {used + 1} or more to buy another round."
             )
-        state["review_budget"] = args.set
-        _save_state(issue, body, state)
+        set_budget(state, args.set)
+        _save(change)
         github.comment(issue, f"🎚 Review budget set to {args.set} round(s).")
     elif args.auto:
-        state["review_budget"] = None
-        _save_state(issue, body, state)
+        set_budget(state, None)
+        _save(change)
         github.comment(issue, "🎚 Review budget back to auto-sizing from the PR diff.")
 
-    rounds, _, why = _resolve_budget(state)
+    rounds, _, why = feature.resolve_budget(state)
     print(f"Review budget: {rounds} round(s) — {'; '.join(why)}")
     print(f"Used         : {used} round(s) since the last base change")
 
@@ -677,18 +834,110 @@ def cmd_escalate(args: argparse.Namespace) -> None:
     and parks the feature at `needs-decision` (visible on the board).
     """
     branch = args.branch or current_branch()
-    issue, state, blocking, decision = _gate_for(branch)
-    body = github.get_issue_body(issue)
+    with feature.changing(branch) as change:
+        _escalate(args, branch, change)
+    if (session := hold.current_session()) is not None:
+        hold.release(session, branch=branch, checkout=main_checkout_root())
+    print(f"Escalated #{change.issue} for a human decision; status is now needs-decision.")
+
+
+def _escalate(args: argparse.Namespace, branch: str, change: feature.Draft) -> None:
+    issue, state = change.issue, change.state
+    blocking, decision = feature.judge(branch, issue, state)
+    if refusal := gate.escalation_refusal(decision, open_problems=[s["number"] for s in blocking], named=args.problem):
+        sys.exit(f"Refusing to escalate #{issue}: {refusal}")
+    # The questions first: the escalation is what ends a held ship run, so it must never land without
+    # each problem saying what the user is asked.
+    feature.check(change)
+    for number in args.problem:
+        github.comment(number, f"⏸ Waiting on the user's call: {args.reason}")
     set_status(state, "needs-decision")
-    _save_state(issue, body, state)
+    _save(change, published="the question on each problem" if args.problem else None)
+    asked = f"Needs the user's call: {', '.join(f'#{n}' for n in args.problem)}\n\n" if args.problem else ""
     github.comment(
         issue,
         f"🚧 **Escalated for a human decision.** {args.reason}\n\n"
+        f"{asked}"
         f"Gate: {decision}\n\n"
-        f"Open problems, every one blocking: {len(blocking)} — {_blocking_refs(blocking)}\n\n"
+        f"Open problems, every one blocking: {len(blocking)} — {feature.blocking_refs(blocking)}\n\n"
         f"Next: {decision.next_step}",
     )
-    print(f"Escalated #{issue} for a human decision; status is now needs-decision.")
+
+
+def cmd_redesign(args: argparse.Namespace) -> None:
+    """Record the pushed redesign a recurrence asked for, and buy the round that reviews it.
+
+    The run makes the redesign itself (`gate._NEXT_REDESIGN`); this is its record on the tracking
+    issue, and what tells the gate the recurrence is answered.
+    """
+    branch = args.branch or current_branch()
+    with feature.changing(branch) as change:
+        _record_redesign(args, branch, change)
+
+
+def _record_redesign(args: argparse.Namespace, branch: str, change: feature.Draft) -> None:
+    issue, state = change.issue, change.state
+    subs = feature.problems_of(issue, state)
+    decision = feature.decide(branch, state, subs, feature.pr_merged(state))
+    blocking = problems.blocking(subs)
+    head = feature.review_head(branch, state, False)
+    commits = (
+        [] if state["last_review"] is None else [sha for sha, _ in commits_since(state["last_review"]["sha"], head)]
+    )
+    if refusal := gate.redesign_refusal(decision, open_problems=[s["number"] for s in blocking], commits=commits):
+        sys.exit(f"Refusing to record a redesign on #{issue}: {refusal}")
+    if full_sha(branch) != (pr_head := github.pr_head_sha(state["pr"])):
+        sys.exit(
+            f"Refusing to record a redesign on #{issue}: '{branch}' is not PR #{state['pr']}'s head "
+            f"({pr_head[:9]}), and the round it buys reviews the PR. Push it first."
+        )
+    used = len(gate.rounds_since_invalidation(state["review_history"]))
+    rounds = max(decision.budget, used + 1)
+    chains = gate.redesign_chains(state["review_history"], dismissed=feature.dismissed(subs))
+    record_redesign(state, rounds=rounds, chains=chains, reason=args.reason)
+    feature.check(change)
+    github.comment(
+        issue,
+        f"🔁 **Redesigned** after run {state['review_runs']}. {args.reason}\n\n"
+        f"Why: {'; '.join(decision.reasons)}\n\n"
+        f"Review budget {rounds} round(s), so a review covers the redesign: "
+        f"{', '.join(sha[:9] for sha in commits)}.",
+    )
+    _save(change, published="the redesign's comment")
+    print(f"Recorded the redesign on #{issue}; review budget {rounds} round(s). Review it next.")
+
+
+def cmd_round(args: argparse.Namespace) -> None:
+    branch = args.branch or current_branch()
+    session = hold.current_session()
+    if session is None:
+        sys.exit("`feature round` holds the Claude session driving the ship run, and this command isn't in one.")
+    held = hold.hold(session, branch=branch, checkout=main_checkout_root())
+    print(f"Holding '{branch}'. Start the {args.kind} round as a background subagent with this description:")
+    print(f"  {held.round_description(args.kind)}")
+    print("While it runs you may end your turn: its completion wakes you.")
+
+
+def cmd_release(args: argparse.Namespace) -> None:
+    """Let this session end its turn with the gate still shut, on the record.
+
+    For a run that can't go on without the user: they told the agent to stop, or the review can't run
+    (the reviewer unavailable or failing). Not a way around fixing: the reason goes on the tracking issue, and
+    the merge guard still refuses the merge while the gate is shut.
+    """
+    branch = args.branch or current_branch()
+    session = hold.current_session()
+    if session is None or not hold.holds(session, branch=branch, checkout=main_checkout_root()):
+        sys.exit(f"Nothing to release: this session doesn't hold '{branch}'.")
+    issue, _, blocking, decision = feature.gate_for(branch)
+    github.comment(
+        issue,
+        f"⏏️ **Ship run stopped with the gate shut.** {args.reason}\n\n"
+        f"Gate: {decision}\n\n"
+        f"Open problems, every one blocking: {len(blocking)} — {feature.blocking_refs(blocking)}",
+    )
+    hold.release(session, branch=branch, checkout=main_checkout_root())
+    print(f"Released '{branch}': this session may end its turn. The gate is still {decision.verdict}.")
 
 
 def cmd_migrate(args: argparse.Namespace) -> None:
@@ -699,20 +948,15 @@ def cmd_migrate(args: argparse.Namespace) -> None:
     label the repo doesn't have. Labels first, then the state block.
     """
     branch = args.branch or current_branch()
-    issue = _resolve_issue(branch)
     github.init_labels()
-    body = github.get_issue_body(issue)
-    state = parse_block_raw(body)
-    if state.get("schema") == SCHEMA:
-        print(f"Workflow labels are up to date; #{issue} is already at schema {SCHEMA}.")
-        return
-    was = state.get("schema")
-    _save_state(issue, body, migrate(state))
-    print(f"Workflow labels are up to date; migrated #{issue} state from schema {was} to {SCHEMA}.")
-
-
-def _blocking_refs(blocking: list[dict]) -> str:
-    return ", ".join(f"#{s['number']} [{problems.severity(s)}]" for s in blocking) or "none"
+    with feature.changing(branch, raw=True) as change:
+        was = change.state.get("schema")
+        if was == SCHEMA:
+            print(f"Workflow labels are up to date; #{change.issue} is already at schema {SCHEMA}.")
+            return
+        change.state = migrate(change.state)
+        _save(change)
+    print(f"Workflow labels are up to date; migrated #{change.issue} state from schema {was} to {SCHEMA}.")
 
 
 def cmd_merge(args: argparse.Namespace) -> None:
@@ -727,7 +971,13 @@ def cmd_merge(args: argparse.Namespace) -> None:
     review a merged PR). What the gate still had outstanding goes into the record instead.
     """
     branch = args.branch or current_branch()
-    issue, state, blocking, decision = _gate_for(branch)
+    with feature.changing(branch) as change:
+        _merge(args, branch, change)
+
+
+def _merge(args: argparse.Namespace, branch: str, change: feature.Draft) -> None:
+    issue, state = change.issue, change.state
+    blocking, decision = feature.judge(branch, issue, state)
     # "Merged" is a claim about the world, and this command writes it into the permanent record.
     # Verify it instead of trusting the caller's timing: run too early and the feature reads as
     # shipped while the PR is still open — or was closed unmerged, in which case the work never
@@ -766,13 +1016,48 @@ def cmd_merge(args: argparse.Namespace) -> None:
     # The issue may already be closed: the PR's `Closes #<issue>` reference fires the moment it
     # merges into the default branch, which is usually seconds before anyone runs this. Comment
     # either way, close only if it's still open.
-    _record_outcome(issue, state, note, status="merged", already_closed=github.get_issue(issue)["state"] != "OPEN")
+    _record_outcome(change, note, status="merged", already_closed=github.get_issue(issue)["state"] != "OPEN")
     print(f"Marked feature #{issue} merged and closed it.")
     if decision.reasons:
         print(f"  shipped with: {'; '.join(decision.reasons)}")
 
 
-def _record_outcome(issue: int, state: dict, note: str, *, status: str, already_closed: bool) -> None:
+def cmd_tidy(args: argparse.Namespace) -> None:
+    """Remove a merged feature's checkout and local branch, once they hold nothing the PR doesn't (see tidy.py)."""
+    branch = args.branch or current_branch()
+    _, state, _, decision = feature.gate_for(branch)
+    if decision.verdict is not gate.Verdict.MERGED:
+        sys.exit(f"Refusing to tidy {branch}: its PR hasn't merged, so its checkout is still the work.")
+    main = main_checkout_root()
+    head = github.pr_head_sha(state["pr"])
+    checkout = worktree_for_branch(branch, cwd=main)
+    if checkout == main:
+        sys.exit(
+            f"{branch} is checked out in the main checkout, which stays: check out {state['base']} there and pull it, "
+            f"then run `feature tidy --branch {branch}` again to delete the branch."
+        )
+    if checkout:
+        found = tidy.check(checkout, main, head, set(args.accept))
+        if not found.clear:
+            sys.exit(f"Keeping {checkout}, which holds what the PR doesn't:\n{found}")
+        # Git's own refusal of a modified or untracked file stays the last guard, for an edit made since the check.
+        # Only a submodule, which git refuses outright however clean, takes --force: the check had the user accept it.
+        force = ["--force"] if tidy.holds_submodule(checkout) else []
+        run(["git", "worktree", "remove", *force, checkout], cwd=main)
+        print(f"Removed the checkout {checkout}")
+    if try_run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=main) is None:
+        return
+    tip = run(["git", "rev-parse", f"refs/heads/{branch}"], cwd=main)
+    if tip != head:
+        sys.exit(f"Keeping the branch {branch}: it is at {tip[:9]}, not the PR's head {head[:9]}.")
+    if stacked := tidy.stacked_on(branch, main):
+        print(f"Keeping the branch {branch}: {', '.join(stacked)} is stacked on it.")
+        return
+    tidy.delete_branch(branch, main)
+    print(f"Deleted the branch {branch}")
+
+
+def _record_outcome(change: feature.Draft, note: str, *, status: str, already_closed: bool) -> None:
     """Post the outcome, close the issue, then write the terminal `status` — in that order.
 
     ORDER IS THE RETRY STRATEGY, as in `review record`: the state write goes last, so a failure to
@@ -780,14 +1065,15 @@ def _record_outcome(issue: int, state: dict, note: str, *, status: str, already_
     thing again (a duplicated timeline comment is harmless; a feature marked merged whose issue is
     still open would be skipped by every future `feature reconcile` — permanently orphaned).
     """
+    feature.check(change)
     if already_closed:
-        github.comment(issue, note)
+        github.comment(change.issue, note)
     else:
-        github.close_issue(issue, note)
-    set_status(state, status)
-    # Re-read the body: it was fetched before several network calls, and writing a stale copy back
-    # would silently revert any human edit to the prose around the state block.
-    _save_state(issue, github.get_issue_body(issue), state)
+        github.close_issue(change.issue, note)
+    set_status(change.state, status)
+    _save(
+        change, published="the outcome's comment" if already_closed else "the outcome's comment and the issue's close"
+    )
 
 
 def _reconcile_note(pr: int, blocking: list[dict]) -> str:
@@ -833,116 +1119,44 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
     feature's branch and worktree are gone. It also repairs the link on still-open PRs, which is
     what stops tomorrow's merges from orphaning anything.
     """
-    rows = [github.get_issue(_resolve_issue(args.branch))] if args.branch else github.feature_issues()
+    rows = [github.get_issue(feature.resolve_issue(args.branch))] if args.branch else github.feature_issues()
 
     unreadable: list[tuple[int, str]] = []
     pending: list[tuple[dict, dict]] = []  # (issue row, state block)
     for row in rows:
-        try:
-            state = parse_block_raw(row["body"])
-        except ValueError as exc:
-            # Reported and non-zero at the end, never skipped silently: a `feature`-labelled issue
-            # whose state block is missing or hand-mangled is exactly the thing that would otherwise
-            # sit orphaned while the sweep claimed success.
-            unreadable.append((row["number"], str(exc)))
-            continue
-        # Read `pr` and `status` — the two fields every schema has carried — WITHOUT the usual
-        # schema check, because the features that need this sweep most are the oldest ones, whose
-        # branches are long deleted: `feature migrate` resolves its issue through the branch's git
-        # config, so it cannot reach them at all, and refusing to read them here would leave them
-        # permanently orphaned. A schema this CLI has never written is still refused (those fields
-        # could mean anything), and nothing is written back until the block has been migrated.
-        if state.get("schema") not in (1, SCHEMA):
-            unreadable.append((row["number"], f"state block has unknown schema {state.get('schema')!r}"))
-            continue
-        if state.get("pr") is not None and state.get("status") not in TERMINAL_STATUS:
+        state = _swept_state(row, unreadable)
+        if state is not None and state.get("pr") is not None and state.get("status") not in TERMINAL_STATUS:
             pending.append((row, state))
 
     states = github.pr_states([state["pr"] for _, state in pending])
-    closed_out, abandoned, repaired, needs_human = 0, 0, 0, 0
-    for row, state in pending:
-        issue, pr = row["number"], state["pr"]
-        pr_state = states[pr]
-        if pr_state == "OPEN":
-            # Still in flight. Repair its PR body's block if it is stale (a reference from before the
-            # closing link, or none, so this one closes itself on merge) or written more than once.
-            # Its state block is left alone even if stale: a live feature is reachable from its own
-            # branch, where `feature migrate` can upgrade it loudly and the gate can be re-derived.
-            stale = "" if state["schema"] == SCHEMA else f" (state is schema {state['schema']}; run `feature migrate`)"
-            if args.dry_run:
-                # Whether the body actually needs an edit is only knowable by reading it, which is
-                # what the real run does — don't claim a count here that a dry run can't know.
-                print(f"#{issue} ({row['title']}): PR #{pr} open → block repaired if stale{stale}")
-            elif _write_block(state, issue):
-                print(f"#{issue} ({row['title']}): block repaired — PR #{pr} closes it on merge{stale}")
-                repaired += 1
-            continue
-        if pr_state == "CLOSED":
-            # Closed unmerged: the work never landed, so this ends as `abandoned`, never `merged`.
-            # First rule out the one case where the feature is alive anyway — the branch was
-            # re-proposed under a new PR the state block doesn't know about. Closing that feature
-            # would bury work in flight, so hand it back with the number to link instead.
-            successor = github.open_pr_for_branch(state["branch"])
-            if successor is not None:
-                print(
-                    f"#{issue} ({row['title']}): PR #{pr} was closed unmerged, but branch "
-                    f"'{state['branch']}' has open PR #{successor} — run `feature pr {successor}`"
-                )
-                needs_human += 1
-                continue
-
-        # From here the feature reaches a terminal status, so the state block gets written — which
-        # means an old schema has to be upgraded first, right here: `feature migrate` resolves its
-        # issue through the branch's git config and these branches are gone.
-        blocking = _blocking(issue)
-        # Every open problem needs a decision first, merged or abandoned alike: once the feature is
-        # closed nothing would ever come back to an undecided one.
-        if undecided := problems.undecided(blocking):
-            print(
-                f"#{issue} ({row['title']}): PR #{pr} {pr_state}, but {len(undecided)} open problem(s) need a "
-                f"decision first: {_blocking_refs(undecided)} — `feature problem hand-off|wontfix <#> --reason …`"
-            )
-            needs_human += 1
-            continue
-        merged = pr_state == "MERGED"
-        upgrade = "" if state["schema"] == SCHEMA else f" + state upgraded from schema {state['schema']}"
+    tally: Counter[Outcome] = Counter()
+    for row, swept in pending:
+        pr_state = states[swept["pr"]]
         if args.dry_run:
-            outcome = f"would close out{upgrade}" if merged else f"would close as abandoned{upgrade}"
-            print(f"#{issue} ({row['title']}): PR #{pr} {pr_state}, status '{state['status']}' → {outcome}")
-            if merged:
-                closed_out += 1
-            else:
-                abandoned += 1
+            decision = _decide(row, swept, pr_state)
+            print(decision.line)
+            tally[decision.outcome] += 1
             continue
-        if state["schema"] != SCHEMA:
-            # The review budget and convergence trend the migration reconstructs no longer decide
-            # anything for a finished feature — but the block still has to be readable by every
-            # later command, and hand-editing 20 issue bodies is not a plan.
-            try:
-                state = migrate(state)
-            except ValueError as exc:
-                unreadable.append((issue, f"could not migrate its schema-{state['schema']} state block: {exc}"))
+        with feature.locked(swept["branch"]):
+            row = github.get_issue(row["number"])
+            if (now := _swept_state(row, unreadable)) is None:
                 continue
-        _record_outcome(
-            issue,
-            state,
-            _reconcile_note(pr, blocking) if merged else _abandoned_note(pr, blocking),
-            status="merged" if merged else "abandoned",
-            already_closed=row["state"] != "OPEN",
-        )
-        if merged:
-            print(f"#{issue} ({row['title']}): closed out — merged in PR #{pr}{upgrade}")
-            closed_out += 1
-        else:
-            print(f"#{issue} ({row['title']}): closed as abandoned — PR #{pr} never merged{upgrade}")
-            abandoned += 1
+            if (now["pr"], now["status"]) != (swept["pr"], swept["status"]):
+                print(
+                    f"#{row['number']} ({row['title']}): changed by another command meanwhile, now PR "
+                    f"#{now['pr']} and '{now['status']}', so left as it is"
+                )
+                continue
+            decision = _decide(row, now, pr_state)
+            if _carry_out(decision, row, feature.Draft(row["number"], now, row["body"]), unreadable):
+                tally[decision.outcome] += 1
 
     scope = f"feature for branch '{args.branch}'" if args.branch else f"{len(rows)} feature issue(s)"
     did = "would close" if args.dry_run else "closed"
-    tail = "" if args.dry_run else f", repaired {repaired}"
+    tail = "" if args.dry_run else f", repaired {tally[Outcome.REPAIRED]}"
     print(
-        f"Scanned {scope}: {did} out {closed_out} merged, {did} {abandoned} abandoned"
-        f"{tail}, {needs_human} needing a human decision."
+        f"Scanned {scope}: {did} out {tally[Outcome.MERGED]} merged, {did} {tally[Outcome.ABANDONED]} abandoned"
+        f"{tail}, {tally[Outcome.HUMAN]} needing a human decision."
     )
     if unreadable:
         print(f"\n{len(unreadable)} feature issue(s) could not be reconciled:")
@@ -951,42 +1165,195 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
         sys.exit("Fix those by hand (the state block is in the issue body) and re-run.")
 
 
-def cmd_sync(args: argparse.Namespace) -> None:
-    """Sync the branch with its base (recursively, via git-town), then invalidate the last
-    review so the gate reopens — the base moved, so the prior clean pass no longer covers
-    the code. Delegates the actual sync to git-town; does not auto-resolve conflicts."""
-    branch = args.branch or current_branch()
-    issue, state, _ = _load_state(branch)
+def _swept_state(row: dict, unreadable: list[tuple[int, str]]) -> dict | None:
+    """The state block of feature issue `row`, or None once `unreadable` says why it can't be read.
 
-    before = run_head_sha()
+    Reported and non-zero at the end, never skipped silently: a `feature`-labelled issue whose state block is
+    missing or hand-mangled is exactly the thing that would otherwise sit orphaned while the sweep claimed success.
+
+    Read `pr` and `status` — the two fields every schema has carried — WITHOUT the usual schema check, because the
+    features that need this sweep most are the oldest ones, whose branches are long deleted: `feature migrate`
+    resolves its issue through the branch's git config, so it cannot reach them at all, and refusing to read them
+    here would leave them permanently orphaned. A schema this CLI has never written is still refused (those fields
+    could mean anything), and nothing is written back until the block has been migrated.
+    """
+    try:
+        state = parse_block_raw(row["body"])
+    except ValueError as exc:
+        unreadable.append((row["number"], str(exc)))
+        return None
+    if state.get("schema") not in (1, SCHEMA):
+        unreadable.append((row["number"], f"state block has unknown schema {state.get('schema')!r}"))
+        return None
+    return state
+
+
+class Outcome(Enum):
+    REPAIRED = auto()
+    HUMAN = auto()
+    MERGED = auto()
+    ABANDONED = auto()
+
+
+@dataclass(frozen=True)
+class _Decision:
+    outcome: Outcome
+    line: str
+    blocking: list[dict] = field(default_factory=list)
+
+
+def _decide(row: dict, state: dict, pr_state: str) -> _Decision:
+    subject, pr = f"#{row['number']} ({row['title']})", state["pr"]
+    if pr_state == "OPEN":
+        # Still in flight. Repair its PR body's block if it is stale (a reference from before the
+        # closing link, or none, so this one closes itself on merge) or written more than once.
+        # Its state block is left alone even if stale: a live feature is reachable from its own
+        # branch, where `feature migrate` can upgrade it loudly and the gate can be re-derived.
+        # Whether the body actually needs an edit is only knowable by reading it, which is what
+        # the real run does — so a dry run doesn't claim a count it can't know.
+        return _Decision(Outcome.REPAIRED, f"{subject}: PR #{pr} open → block repaired if stale{_stale(state)}")
+    if pr_state == "CLOSED":
+        # Closed unmerged: the work never landed, so this ends as `abandoned`, never `merged`.
+        # First rule out the one case where the feature is alive anyway — the branch was
+        # re-proposed under a new PR the state block doesn't know about. Closing that feature
+        # would bury work in flight, so hand it back with the number to link instead.
+        successor = github.open_pr_for_branch(state["branch"])
+        if successor is not None:
+            return _Decision(
+                Outcome.HUMAN,
+                f"{subject}: PR #{pr} was closed unmerged, but branch '{state['branch']}' has open PR "
+                f"#{successor} — run `feature pr {successor}`",
+            )
+    blocking = _blocking(row["number"], state)
+    # Every open problem needs a decision first, merged or abandoned alike: once the feature is
+    # closed nothing would ever come back to an undecided one.
+    if undecided := problems.undecided(blocking):
+        return _Decision(
+            Outcome.HUMAN,
+            f"{subject}: PR #{pr} {pr_state}, but {len(undecided)} open problem(s) need a decision first: "
+            f"{feature.blocking_refs(undecided)} — `feature problem hand-off|wontfix <#> --reason …`",
+        )
+    merged = pr_state == "MERGED"
+    would = "would close out" if merged else "would close as abandoned"
+    return _Decision(
+        Outcome.MERGED if merged else Outcome.ABANDONED,
+        f"{subject}: PR #{pr} {pr_state}, status '{state['status']}' → {would}{_upgrade(state)}",
+        blocking,
+    )
+
+
+def _stale(state: dict) -> str:
+    return "" if state["schema"] == SCHEMA else f" (state is schema {state['schema']}; run `feature migrate`)"
+
+
+def _upgrade(state: dict) -> str:
+    return "" if state["schema"] == SCHEMA else f" + state upgraded from schema {state['schema']}"
+
+
+def _carry_out(decision: _Decision, row: dict, change: feature.Draft, unreadable: list[tuple[int, str]]) -> bool:
+    subject, state, pr = f"#{row['number']} ({row['title']})", change.state, change.state["pr"]
+    if decision.outcome is Outcome.HUMAN:
+        print(decision.line)
+        return True
+    if decision.outcome is Outcome.REPAIRED:
+        if not _publish_block(change):
+            return False
+        print(f"{subject}: block repaired — PR #{pr} closes it on merge{_stale(state)}")
+        return True
+    # The feature reaches a terminal status, so the state block gets written — which means an old
+    # schema has to be upgraded first, right here: `feature migrate` resolves its issue through the
+    # branch's git config and these branches are gone. The review budget and convergence trend the
+    # migration reconstructs no longer decide anything for a finished feature — but the block still
+    # has to be readable by every later command, and hand-editing 20 issue bodies is not a plan.
+    upgrade = _upgrade(state)
+    try:
+        change.state = migrate(state)
+    except ValueError as exc:
+        unreadable.append((row["number"], f"could not migrate its schema-{state['schema']} state block: {exc}"))
+        return False
+    merged = decision.outcome is Outcome.MERGED
+    _record_outcome(
+        change,
+        _reconcile_note(pr, decision.blocking) if merged else _abandoned_note(pr, decision.blocking),
+        status="merged" if merged else "abandoned",
+        already_closed=row["state"] != "OPEN",
+    )
+    if merged:
+        print(f"{subject}: closed out — merged in PR #{pr}{upgrade}")
+    else:
+        print(f"{subject}: closed as abandoned — PR #{pr} never merged{upgrade}")
+    return True
+
+
+def cmd_sync(args: argparse.Namespace) -> None:
+    """Sync the branch with its base (recursively, via git-town). If a merge of the base since the
+    last review resolved code by hand, invalidate that review, so the next round starts a fresh
+    budget. Delegates the actual sync to git-town; does not auto-resolve conflicts."""
+    branch = args.branch or current_branch()
+    # Refuse an unreadable state before the sync, which can't be taken back; it's read again under the lock once done.
+    feature.load_state(branch)
     print(f"Syncing {branch} via git-town{' (stack)' if args.stack else ''}…")
     git_town_sync(stack=args.stack)
     after = run_head_sha()
+    with feature.changing(branch) as change:
+        _record_sync(change, after)
 
-    if after == before:
-        # Base already up to date and nothing merged in — the prior review still holds.
-        print(f"Already up to date ({after}); review unchanged.")
+
+def _record_sync(change: feature.Draft, after: str) -> None:
+    issue, state = change.issue, change.state
+
+    last = state["last_review"]
+    if last is None:
+        print(f"Synced to {after}. No review to keep or invalidate.")
+        return
+    if not feature.base_merges_needing_review(commits_since(last["sha"], after), state):
+        print(f"Synced to {after}. No merge of the base since the last review resolved code by hand; review kept.")
         return
 
-    # The base advanced: any prior "clean" review predates the newly merged code, so drop it.
-    # The gate reopens and a fresh in-session review + `feature review record` is required first.
     # The marker in the history is load-bearing: the gate counts review rounds and reads the
-    # convergence trend only from runs AFTER it, so new base code buys a fresh round of budget
-    # instead of inheriting an exhausted one.
+    # convergence trend only from runs AFTER it, so a conflicted base change buys a fresh round of
+    # budget instead of inheriting an exhausted one.
     stale = bool(gate.rounds_since_invalidation(state["review_history"]))
     if stale:
         state["review_history"].append({"event": "base-advanced", "sha": after, "at": _now()})
     state["last_review"] = None
-    body = github.get_issue_body(issue)
-    _save_state(issue, body, state)
-    note = f"🔄 Synced with base — now at {after} (was {before})."
+    _save(change)
+    note = f"🔄 Synced with base — now at {after} (reviewed at {last['sha']}), resolving conflicts in a merge."
     if stale:
-        note += " Previous clean review invalidated; re-review and `feature review record` before merge."
+        note += " Previous review invalidated; re-review and `feature review record` before merge."
     github.comment(issue, note)
-    print(f"Synced to {after}." + (" Gate reopened (review invalidated)." if stale else ""))
+    print(f"Synced to {after}." + (" The merge resolved conflicts, so the review was invalidated." if stale else ""))
 
 
 # ── arg parsing ───────────────────────────────────────────────────────────────
+
+
+def _model_name(value: str) -> str:
+    name = value.strip()
+    if len(name.splitlines()) != 1:
+        raise argparse.ArgumentTypeError(f"a model name is one non-blank line, not {value!r}")
+    if name.endswith(assess.CODE_REVIEW_MARK):
+        raise argparse.ArgumentTypeError(
+            f"a model name doesn't end in {assess.CODE_REVIEW_MARK.strip()!r}, the mark of a /code-review column: {value!r}"
+        )
+    return name
+
+
+class _AppendCredit(argparse.Action):
+    def __init__(self, *args, code_review: bool, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.code_review = code_review
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        model, *numbers = values
+        try:
+            name = _model_name(model)
+        except argparse.ArgumentTypeError as e:
+            raise argparse.ArgumentError(self, str(e)) from e
+        if bad := [n for n in numbers if not (n.isascii() and n.isdigit())]:
+            raise argparse.ArgumentError(self, f"a problem is its issue number, not {bad[0]!r}")
+        credit = assess.Credit(assess.Reviewer(name, self.code_review), frozenset(int(n) for n in numbers))
+        setattr(namespace, self.dest, [*(getattr(namespace, self.dest) or []), credit])
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1026,17 +1393,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     c.add_argument("--body-file", required=True, help="File with the new description, or '-' for stdin")
     c.add_argument("--title", help="New PR title")
+    c.add_argument(
+        "--attach",
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="Upload a screencast or screenshot; `![](./<file>)` in the body becomes it (repeatable)",
+    )
     c.add_argument("--branch")
     c.set_defaults(func=cmd_describe)
 
-    c = sub.add_parser("depth", help="Reasoning effort for the next review round")
-    c.add_argument("--branch")
-    c.set_defaults(func=cmd_depth)
+    c = sub.add_parser(
+        "reviewer",
+        help="Pin a round of the branch's PR (which it needs): take its head and base as one `gh pr view` "
+        "saw them, refuse unless the PR's worktree is at that head with no tracked changes, fetch the base, and "
+        "print the T3 provider, model and names of each default reviewer and of Claude's /code-review, the worktree "
+        "all read, the head to record, the base, and the range `<base sha>...<head sha>` all review. Exits 75 when GitHub "
+        "hasn't caught up with a push yet: run it again",
+    )
+    c.add_argument("--branch", help="The branch whose PR is reviewed (default: current)")
+    c.set_defaults(func=cmd_reviewer)
 
-    # The `ship` skill has Sol (a T3 delegate) review the PR, dedups its findings against tracked
-    # problems, files new ones via `problem add`, and records the run here. There is no headless
-    # `review run` — spawning a second long-lived `claude` subprocess got reaped by the session
-    # manager.
     c = sub.add_parser("review", help="Review subcommands")
     rsub = c.add_subparsers(dest="review_command", required=True)
     r = rsub.add_parser("record", help="Record an in-session review run (moves the gate)")
@@ -1052,14 +1429,32 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument(
         "--regressions",
         type=int,
-        default=0,
-        help="Count of previously-closed BLOCKING (high/med) problems re-opened this run — a churn signal",
+        nargs="*",
+        default=[],
+        metavar="PROBLEM",
+        help="The high/med problems in --found that were fixed and are back (`problem block`): a fix that didn't hold",
     )
     r.add_argument("--summary", required=True)
-    r.add_argument("--depth", required=True, choices=assess.DEPTHS + ("ultra",), help="Effort Sol ran at")
-    r.add_argument("--risk", required=True, choices=assess.LEVELS, help="The reviewer's grade of the PR's risk")
-    r.add_argument("--complexity", required=True, choices=assess.LEVELS, help="The reviewer's grade of its complexity")
+    r.add_argument("--risk", required=True, choices=assess.LEVELS, help="The reviewers' grade of the PR's risk")
+    r.add_argument("--door", required=True, choices=assess.DOORS, help="Whether reverting the PR undoes a bug in it")
+    r.add_argument("--blast-radius", required=True, help="A few words: who or what a bug in the PR would reach")
+    r.add_argument("--complexity", required=True, choices=assess.LEVELS, help="The reviewers' grade of its complexity")
     r.add_argument("--why", required=True, help="One or two sentences: what drives that risk and complexity")
+    for flag, code_review, who in (
+        ("--reviewer", False, "A reviewer with ship's brief (repeatable)"),
+        ("--code-review", True, "The reviewer that ran /code-review"),
+    ):
+        r.add_argument(
+            flag,
+            dest="reviewers",
+            action=_AppendCredit,
+            code_review=code_review,
+            nargs="+",
+            required=True,
+            metavar=("MODEL", "PROBLEM"),
+            help=f"{who}: the model it ran, as T3 lists it (its label, else its id), which names its column in "
+            f"the PR body's rounds table, then the problems of --found its findings went into",
+        )
     r.add_argument("--branch")
     r.set_defaults(func=cmd_review_record)
 
@@ -1073,11 +1468,22 @@ def build_parser() -> argparse.ArgumentParser:
     body_src.add_argument(
         "--body-file", help="Read problem detail from a file, or '-' for stdin (for multi-line detail)"
     )
+    pa.add_argument(
+        "--repeats",
+        type=int,
+        metavar="PROBLEM",
+        help="A fixed problem this one repeats: a root-cause fix of it would have prevented this one too",
+    )
     pa.add_argument("--branch")
     pa.set_defaults(func=cmd_problem_add)
     pr = psub.add_parser("resolve", help="Close a problem sub-issue")
     pr.add_argument("number", type=int)
-    pr.add_argument("--commit")
+    pr.add_argument(
+        "--commit",
+        action="append",
+        default=[],
+        help="A commit that fixed it (repeat for several); one that fixed only low problems needs no review",
+    )
     pr.add_argument("--branch")
     pr.set_defaults(func=cmd_problem_resolve)
     pw = psub.add_parser(
@@ -1111,7 +1517,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     c = sub.add_parser(
         "gate",
-        help="Merge verdict. Exit 0 = OPEN (ship), 10 = REVIEW_AGAIN, 20 = NEEDS_DECISION (human), 30 = MERGED (close out)",
+        help=(
+            "Merge verdict. Exit 0 = OPEN (ship), 10 = REVIEW_AGAIN, 20 = NEEDS_DECISION (human), 30 = MERGED "
+            "(close out), 40 = REDESIGN"
+        ),
     )
     c.add_argument("--branch")
     c.set_defaults(func=cmd_gate)
@@ -1125,8 +1534,35 @@ def build_parser() -> argparse.ArgumentParser:
 
     c = sub.add_parser("escalate", help="Hand a non-converging review loop to a human decision")
     c.add_argument("--reason", required=True, help="What you found and what you recommend")
+    c.add_argument(
+        "--problem",
+        type=int,
+        nargs="*",
+        default=[],
+        metavar="NUMBER",
+        help="Open problems that need the user's call; every other open problem must be closed first",
+    )
     c.add_argument("--branch")
     c.set_defaults(func=cmd_escalate)
+
+    c = sub.add_parser(
+        "redesign", help="Record the redesign a recurring bug asked for, and buy the round that reviews it"
+    )
+    c.add_argument("--reason", required=True, help="The cause the recurring bugs share, and the design settled on")
+    c.add_argument("--branch")
+    c.set_defaults(func=cmd_redesign)
+
+    c = sub.add_parser("round", help="Hold the branch for this session, and name the round of its ship run it starts")
+    c.add_argument("kind", choices=hold.ROUND_KINDS, help="The round: a review or a batch of fixes")
+    c.add_argument("--branch")
+    c.set_defaults(func=cmd_round)
+
+    c = sub.add_parser("release", help="Let this session end its turn with the gate still shut, on the record")
+    c.add_argument(
+        "--reason", required=True, help="Why the run stops here: the user stopped it, or the review can't run"
+    )
+    c.add_argument("--branch")
+    c.set_defaults(func=cmd_release)
 
     c = sub.add_parser("migrate", help="Upgrade a repo's labels + a feature issue's state block for this CLI")
     c.add_argument("--branch")
@@ -1138,6 +1574,19 @@ def build_parser() -> argparse.ArgumentParser:
     c.set_defaults(func=cmd_merge)
 
     c = sub.add_parser(
+        "tidy", help="Remove a merged feature's checkout and branch, once they hold nothing the PR doesn't"
+    )
+    c.add_argument("--branch")
+    c.add_argument(
+        "--accept",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="An ignored path tidy can't explain, or a repository inside the checkout, that the user OKs deleting (repeatable)",
+    )
+    c.set_defaults(func=cmd_tidy)
+
+    c = sub.add_parser(
         "reconcile",
         help="Close out every feature whose PR already merged, and repair the link on still-open PRs",
     )
@@ -1145,7 +1594,9 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--dry-run", action="store_true", help="Report what would change; write nothing")
     c.set_defaults(func=cmd_reconcile)
 
-    c = sub.add_parser("sync", help="Sync branch with base via git-town; reopens the gate if base moved")
+    c = sub.add_parser(
+        "sync", help="Sync branch with base via git-town; a merge that resolved conflicts reopens the gate"
+    )
     c.add_argument("--branch")
     c.add_argument("--stack", action="store_true", help="Sync the whole stack, not just this branch")
     c.set_defaults(func=cmd_sync)
@@ -1156,8 +1607,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
-    github.use_owner_account()
-    args.func(args)
+    try:
+        github.use_owner_account()
+        args.func(args)
+    except Refusal as refusal:
+        sys.exit(str(refusal))
 
 
 if __name__ == "__main__":

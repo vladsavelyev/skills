@@ -1,0 +1,6 @@
+#!/bin/sh
+input=$(cat)
+case "$input" in
+# Runs before every Bash command of every session, so only input that mentions a merge pays for Python.
+*merge*) printf '%s' "$input" | exec uv run --quiet --frozen --no-dev --project "$(dirname "$0")/.." feature-merge-guard "$@" ;;
+esac

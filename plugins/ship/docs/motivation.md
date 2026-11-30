@@ -111,24 +111,26 @@ Two things we considered and did *not* do. We didn't make deferral close the pro
 duplicate follow-up issue — deferred problems stay open, keep their real severity, and get named in
 the merge comment, because debt you can't see isn't tracked and two issues for one bug drift.
 And we didn't add per-round scope narrowing (review only the fix commits on rounds 2+) even though
-it would roughly halve the tokens: it trades away the property that makes stacked reviews correct by
-construction — the finder gets a PR *number*, and the PR's base defines the diff. That one is still
-open, deliberately.
+it would roughly halve the tokens: then, it traded away the property that made stacked reviews
+correct by construction — the finder got a PR *number*, and the PR's base defined the diff (#22
+replaced that with a pinned range). That one is still open, deliberately (see Deliberately
+deferred).
 
 **6. One skill for everything → `start` and `ship`.** The original skill created the tracking
 issue with the branch, so every feature carried review machinery from its first minute, long before
 anyone thought about review. Starting a feature now needs only a branch, a worktree and a draft PR
 (`feature start`, the `start` skill); the tracking issue appears when the user asks to ship, via
-`feature adopt`. At the same time the finder moved from Claude's `/code-review` in the fork to
-**Sol** (Codex, delegated through T3), at a reasoning effort sized per round. A reviewer from
-another model family doesn't share the author's blind spots, and sizing the depth stops a docs fix
-and a migration from costing the same review. The fork still triages; Sol finds.
+`feature adopt`. At the same time the finder moved from Claude's `/code-review` in the fork to a
+**reviewer** from another provider, delegated through T3, at a reasoning effort sized per round. A
+reviewer from another model family doesn't share the author's blind spots, and sizing the depth
+stops a docs fix and a migration from costing the same review. The fork still triages; the
+reviewer finds.
 
 The first sizing had the fork read the whole diff to judge risk and complexity, then pick the
-effort. We dropped it within the same PR: it spent an Opus read of the full diff on choosing a
-number, right before Sol read it again, and broke on PRs over 300 files. Round one is now sized from
-diff stats and paths alone, and Sol grades risk and complexity as part of its review; that grade
-goes into the PR body and sizes the rounds after it.
+effort. We dropped it within the same PR: it spent a full read of the diff by the author's model
+on choosing a number, right before the reviewer read it again, and broke on PRs over 300 files.
+Round one is now sized from diff stats and paths alone, and the reviewer grades risk and
+complexity as part of its review; that grade goes into the PR body and sizes the rounds after it.
 
 The through-line of all three subprocess/reviewer corrections: **don't reimplement or spawn what the
 surrounding tools already provide.** Delegate stacking to git-town, reviewing to `/code-review`, and run the review in the
@@ -152,14 +154,14 @@ ship under the split skills left two open under a closed parent, with no owner a
 now refuses until each open problem is a `follow-up` (backlog, on purpose) or `wontfix` (closed as
 not planned), and the human makes that call.
 
-**8. Bugs only → bugs, plus spec gaps and design smells as debt.** Sol was told to find defects and
+**8. Bugs only → bugs, plus spec gaps and design smells as debt.** The reviewer was told to find defects and
 skip style and taste, so a PR that left out part of what was asked for, or bolted a feature on
-where it should have been built in, passed as long as nothing crashed. Sol now also reports, under
+where it should have been built in, passed as long as nothing crashed. The reviewer now also reports, under
 their own headings, what the intent asked for that the diff lacks or never asked for, and breaches
 of the repo's documented rules plus a fixed list of Fowler's code smells. Both axes come from
 Matt Pocock's [`code-review`](https://github.com/mattpocock/skills/tree/main/skills/engineering/code-review)
 skill (MIT, © 2026 Matt Pocock), whose smell list the brief adapts. His runs them as two separate
-reviewers and reports without triage; here they ride in the same Sol run, so a round costs no
+reviewers and reports without triage; here they ride in the same review run, so a round costs no
 extra review, and go through the same verify-and-dedup step. They're always filed `low`: a missing
 nice-to-have or a "possible Feature Envy" is a judgement call, and letting judgement calls hold the
 gate is the endless loop #5 got out of. Something asked for but built wrong stays a defect, at its
@@ -190,12 +192,192 @@ Severity still feeds the churn signal, which reads high/med counts only. A PR me
 anyway is the one exception: its fix needs a new PR regardless, so close-out lets the user hand each
 open problem to a separate fix PR or keep it as an issue (`problem hand-off`) instead of waiting.
 
+**12. Every commit re-reviewed → only code no review has seen.** Once lows blocked (#11), their
+fixes moved the head off the reviewed SHA, so a round that found only lows still bought another full
+round. navari #4890 ran three rounds at high effort over four low findings (two docs, a test name, a
+docstring), after fixes and parent merges that resolved a conflict in a decision doc, and each
+re-read of the whole PR found fresh nits. Now a round is due only for a commit that adds code a
+review must see: not a recorded fix of low problems, not a merge of the base git made by itself (a
+squash-merged parent's commits count as base), not a change to docs and tests alone. On #4890's
+commits that is one round, not three.
+
+**13. The smallest fix → the root-cause fix.** Asking the reviewer and the caller for "the smallest
+fix" steered both toward band-aids, which the next agent then copies. Findings now carry the
+root-cause fix.
+
+**14. A ship run that ended at the review → one that fixes until the gate settles.** `ship` ran as
+a forked subagent that reviewed one round and handed the fixes back as a `Next:` list. On navari PR
+#5355 the round filed #5400 (med) and returned `REVIEW_AGAIN` with "close every open problem, then
+call `Skill(ship:ship)` again". The calling session didn't fix it, and at the user's next message
+("admin-merge the PR") it merged the PR with #5400 open. Advice in a report is only as good as the
+caller's next turn. Now `ship` runs inline and drives the loop itself: each round is the forked
+`review` skill (the reviewer still finds blind, and a fresh fork still triages), and the fixes happen in the
+caller's session, where the user sees them and the agent knows the code. Fixing inside the fork was
+the other option, but it would have hidden the fixes from the user, handed them to an agent with
+none of the feature's context, and left triage of round 2 to the agent whose fixes it was judging.
+Two hooks make it hold: the session that records a round or closes a problem can't end its turn
+until the gate is `OPEN` (short of an escalation or a release, both on the record), and `gh pr
+merge` of a tracked PR is refused while the gate is shut unless the user's reason goes on the
+tracking issue. `feature escalate` refuses while a problem nobody asked the user about is open, so
+escalating isn't a way around fixing. Running inline had one side effect we missed at first: ship kept the fill-in report block it had written for its fork's caller, and that block now landed in the user's chat as the run's last message. The run now ends with a plain reply to the user; only the forked `review` round keeps a template, since an agent reads it.
+
+**15. A bug back after its fix → redesign, not another round.** On navari #5176 every
+one of five rounds filed new high/med problems, mostly graded right, and nearly all of them were one
+kind of bug in a new place: the page said "Checked by RIO, nothing found" about data the run hadn't
+checked. The PR made a blanket "checked" claim over an open-ended set of data setups, so each round
+looked at more setups and found the next gap. The gate escalated from round 2 on (findings rising,
+then a regression, then a spent budget), but its next step was always to fix every problem first,
+and its options put another round ahead of a redesign. So each escalation recommended fixing them
+all and one more round, and each redesign one agent built in between turned up the next gap.
+What settled it, by hand, was several competing designs, each critiqued blind by a separate agent,
+and one approach settled from the critiques. Now the review files a problem with `--repeats` when
+a root-cause fix of an already-fixed one would have prevented it, and a round with such a
+high/med find, or a regression, gets a next step that says to stop patching and recommends that
+arena over another round. On #5176 that is round 2, not after round 5.
+
+That first version escalated with the problems still open, on the theory that fixing them first is
+the work a redesign throws away. On navari-stack #23 round 2 filed a `--repeats` find, so
+the run escalated at once, fixing nothing, and nine problems sat open while the PR body already
+listed them. The user wants problems fixed as soon as they're found. So now the fixes come first at
+every verdict, and the recurrence only shapes the escalation that follows: the fixes' review is the
+round it recommends against, and a redesign the user picks can still replace the patches.
+
+That still stopped to ask. On navari-stack #23 the run fixed the nine problems, then escalated
+the redesign it recommended and waited, and the user's answer was that a redesign the run believes
+in is its to make, closing the problems it fixes. So a recurrence is now a verdict of its own,
+`REDESIGN`: the fix round builds the redesign (the arena above, inside the round), resolves the
+problems it fixes, and `feature redesign` records it and buys the round that reviews it. Fixing the
+problems one by one first is gone with the wait it filled: the redesign replaces those patches. A
+human is asked only when that round finds the kind again, since then the run's own diagnosis
+missed and redesigning again on its say-so would be a loop.
+
+The PR
+body's line for a round (`Findings: 2 med (#36, #37), 7 low (…)`) read as a done review, so it now
+waits until every problem it lists is closed, and the `problem` commands that close or reopen one
+rewrite the block.
+
+**16. Fixing in the caller's thread → in a fixer fork.** #14 kept the fixes inline, so the user saw
+them and the agent that knew the code made them. Measured on navari's first two inline runs (#5172
+and #5266, from the API's own token counts), a run grew the caller's context by 69k and 53k tokens,
+and ship's own text (the skill, the round reports, the Stop hook's reasons, `feature`'s output) was
+13–15% of it. The rest was fixing: reading code (a third), edits whose scripts stay in context,
+test runs, and thinking. Both threads were already long (339k and 771k) before the run began, and
+the fixes pushed them toward compaction. Now each round's fixes run in `Skill(ship:fix)`, a fork
+like the review's, and the caller keeps its report: a line per problem. That gives up two things
+#14 wanted. The user watches the reports, not the edits, and the fixer starts cold, so the caller
+hands it what the code and the issues don't say, and the fixer spends more tokens re-reading than
+the caller would have. #14's third reason doesn't apply: the fixer is a separate fork from the
+triager, so round 2's triage is still not the fixer's. The Stop hook's reason shrank with it: it
+restated the gate's next step and the skill's fixing steps on every block; now it gives the gate
+with its reasons, the open problems and a pointer back to the run.
+
+**17. Comments left to the author → a fourth check in the review.** Agents write most of the code
+ship reviews, and they narrate it: comments that restate the line below, record what the code used
+to do, or explain code that should have been clearer instead of making it clearer. The last kind
+matters most. A comment explaining a surprise in our own code, or justifying a workaround, is the
+author's admission of a design flaw, and deleting it hides the flaw again. Lint can't tell those
+from the few comments a reader needs. It catches commented-out code and bare suppressions, but not
+narration, and a blanket ban also hits the comments that explain a vendor's quirk. pstack's
+`no-comments` (MIT, © 2026 Lauren Tan) settles it with a reviewer that didn't write the comments,
+since an author defends its own, and that treats an explaining comment as a pointer to the code to
+redesign. ship's reviewer already reads the diff blind, so the check rides in the same run. It
+sorts each new comment: one that covers a flaw is filed as a design problem on the code it names,
+fixed by the redesign that makes it unnecessary; one that claims a constraint is enforced by a
+check; one that says nothing the code doesn't is deleted. What it keeps is `comment-sicko`'s keep
+list, adapted: license headers, external constraints, public API contracts, issue links, comments
+the repo's rules ask for, and text the code reads at runtime. ship doesn't spawn `comment-sicko`
+itself: that would tie ship to pstack, and `comment-sicko` deletes comments, which a review round
+must never do. Like spec and design findings, comment findings are filed `low`. The plain deletions
+go in one problem rather than one per comment, so the fixer closes them in one commit.
+
+**18. A separate babysit skill → babysitting is the end of the run.** `babysit-pr`, a plugin of its
+own, watched a PR through CI, review bots and its base until it was ready. On a branch ship tracked,
+each of its steps had a ship variant: call `Skill(ship:ship)` after every push, `feature sync`
+rather than `git town sync`, never merge. So a tracked PR had two loops, each deferring to the
+other, and a ship run ended at the gate whether CI was red or a colleague's comment unanswered.
+Now the ship run babysits the PR once the gate opens and ends at `READY`. A failed check or a
+reviewer's comment is filed as a problem, so the fixer fork fixes it like the reviewer's findings, the gate
+decides whether its fix needs a review (a `low` one's doesn't, which keeps a lint fix from buying a
+round: #12), and a later round dedups against it. The run watches only at `OPEN`, since a gate
+holding the turn would keep it from ending to wait. The three skills' copies of the gh account rule
+went too: `feature` applies it to its own calls, and the agent rules every session and fork read
+carry it for the agent's. So did what a model does unprompted (rerun a flake, act on the latest
+push, answer a question), and what the CLI already says: the ship skill leaves each
+`NEEDS_DECISION`'s options to the gate's next step, and the merge override to the guard's refusal.
+
+**19. Rounds as skills the caller calls → in background subagents.** Each round was a forked
+skill, `Skill(ship:review)` or `Skill(ship:fix)`, with `background: false` so the caller got its
+report in the same turn. A tool call holds its caller's turn until it returns, so the caller's
+thread was blocked for the whole round, and a review round runs for many minutes. On navari
+#4932 a user's two messages sat unread ("waiting to be read") through a 12-minute round: a question
+about a review comment, and a request to ship two other PRs in new threads, which waited for the
+round too. A forked skill can run in the background, but not under T3: Claude Code waits for every
+forked skill when it runs under the Agent SDK, as T3 runs it. A background subagent doesn't, under
+T3 too. So each round is an `Agent` call with `run_in_background: true` whose prompt calls the
+skill, and the caller ends its turn; the subagent's completion notification wakes it with the
+report. A first version ran each round in a T3 child thread instead (`delegate_task`), which
+worked but added a thread per round to the user's thread list.
+
+The caller now ends turns with the gate shut on purpose, while a round runs, so the hold (#14) has
+to tell a running round from a finished one. The Stop hook's input lists the session's in-flight
+background tasks: the caller names each round's subagent after the branch (`feature round` prints
+the description), and the hook lets a turn end while that subagent runs. The hook reads Claude
+Code's list rather than a flag the run sets and clears: a flag a crashed round never cleared would
+switch the hold off for good. The rounds' `review record` and `problem resolve` used to take the
+hold. A subagent's commands carry its caller's session id, so they'd still hold the right session,
+but they also held a review the user asked for alone, which needed a `--review-only` flag. Now only
+the run holds, as each round starts, and the flag is gone.
+
+**20. A review effort sized from low to max → high for every round.** The sizing (#6) let a PR
+graded high risk, high complexity and large climb to `max` and stay there: a navari PR in November
+2026 ran rounds 2 and 3 at `max` and announced a fourth. The user ruled that no review runs above
+`high`, and that every round runs at `high`. With one effort there is nothing to size, so
+`feature depth`, `--depth` and the `ultra` request went with it. The reviewer's grade of risk and
+complexity stays in the PR body, for the human.
+
+**21. One reviewer → two, side by side.** #6 swapped Claude's `/code-review` for a reviewer of another
+model family, so each round got that model's findings and no others. Asked whether the review should
+call `/code-review` again, the user chose to run both in every round: the reviewer with ship's
+brief, and Claude running `/code-review high`, each in its own T3 thread, with the fork merging
+their findings before it verifies and files them. Each round costs about twice as much, in exchange
+for a second set of finders. A round needs both reviewers, since a round recorded on one would read
+as the full sweep.
+
+**22. The finder handed a PR number → both reviewers on one pinned range, in the PR's worktree.**
+Each reviewer was given the PR (`/code-review` its URL) and read the diff, the head and the base
+from GitHub itself. On a big PR that broke: GitHub refuses the diff of a PR over 300 files or
+20,000 rendered lines, so `/code-review` stopped on #272 (415 files) and the round got no review,
+and a guess from the PR's counts at whether GitHub would serve it missed #281. The round also recorded the worktree's `HEAD`, so a commit made while the reviewers
+ran passed as reviewed (#289, #290). Now `feature reviewer` pins the round from one `gh pr view`:
+the head, and the base branch's tip, fetched. Both reviewers review `<base sha>...<head sha>`,
+the three-dot diff GitHub shows, whatever its size, and the round records that head. Stacked
+scope stays right by construction: the range's base is the tip of the PR's own base branch, as in
+GitHub's diff.
+
+On the way, each reviewer got a throwaway checkout of the pinned head, made, marked and deleted by
+the round. We backed that out within the PR: rounds 3 to 6 each found another git or T3 state,
+race or leftover file the lifecycle got wrong (#292, #295 to #297, #303, #304, #309 to #316), and
+a bug in a deletion loses work no revert brings back. Both reviewers now read the PR's own
+worktree, which ship already keeps, and `feature reviewer` refuses, changing nothing, unless it
+is at the pinned head with no change to a tracked file.
+
+**23. A family's newest model → a pinned model id, and Gemini Neon beside Sol.** The reviewer was a
+provider and a model family, and each round took the family's newest model T3 listed. When Sol 6.2
+came out, T3's short list kept offering gpt-6.1-sol alone, and a search for "sol" returned it too:
+only a search for "gpt-6.2-sol" found the new one, so every round would have gone on reviewing
+with 6.1. Each default reviewer is now a model id in `reviewer.py`, which a release changes, and a
+pinned id T3 doesn't list fails the round. In the same change the user made Gemini Neon a default
+reviewer of the brief beside Sol, on OpenCode, whose listing gives it a reasoning effort
+(Antigravity's gives none), so a round runs three reviewers by default (two when the user names
+one), and the rounds table's first column is headed `#`.
+
 ## Deliberately deferred
 
 - Mirroring problems to PR review threads (native resolved-thread UX).
 - Versioning state in git (an orphan `feature-state` branch) as a diffable backup — Issues +
   their API history cover the current need.
-- Scoping middle review rounds to the fix commits (`<last_review.sha>..HEAD`) instead of the whole
-  PR, with a full-scope final round. Roughly halves the tokens of a 3-round feature, but it breaks
-  the "hand the finder a PR number" invariant that makes stacked-branch scope correct by
-  construction. Worth revisiting if review cost becomes the binding constraint.
+- Scoping middle review rounds to the fix commits instead of the whole PR, with a full-scope final
+  round. Roughly halves the tokens of a 3-round feature. It is the pinned range (#22) with
+  another base, `<last_review.sha>`, but that range also holds whatever a merge of the PR's base
+  brought in since, which the round would have to tell apart from the fixes. Worth revisiting if
+  review cost becomes the binding constraint.

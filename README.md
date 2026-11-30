@@ -5,14 +5,13 @@ My Claude Code plugins, as a marketplace (`vlad-skills`). Every plugin lives her
 
 | Plugin | What it is |
 | --- | --- |
-| [ship](plugins/ship) | `start`: a feature's branch, worktree and draft PR. `ship`: have Sol review the PR at a depth sized from it, track the problems, gate the merge. `close`: once the PR merges, record what shipped and close the tracking issue. |
+| [ship](plugins/ship) | `start`: a feature's branch, worktree and draft PR. `ship`: have three reviewers (Sol and Gemini Neon with ship's brief, and Claude's `/code-review`; a reviewer the user names replaces the two brief ones), and any the user adds, review the PR at high reasoning effort, fix every problem the review files and review again until the gate opens, then babysit the PR through CI, reviewers' comments and its base moving on until it's ready to merge; a Stop hook keeps the session at it, and `gh pr merge` is refused while the gate is shut. `close`: once the PR merges, record what shipped and close the tracking issue. |
 | [sync](plugins/sync) | Keeps this marketplace and its installed plugins updated at every session start, and refuses edits to their installed copies (and to `~/.codex/AGENTS.md`), saying where to make the change instead. |
 | [pr-comments](plugins/pr-comments) | Attribution, tone and safety checks for comments an agent posts on GitHub for me. Adapted from [t3dotgg/tstack](https://github.com/t3dotgg/tstack)'s `leaving-pr-comments`. |
-| [babysit-pr](plugins/babysit-pr) | Watch a PR through CI and bot reviews in T3 Code, fix or dismiss findings, and keep it current with its (possibly stacked) base branch. Adapted from tstack's `babysit-pr`. |
-| [fleet](plugins/fleet) | Keep the per-user Claude Code setup (version, skill repos, plugins, `~/.claude/CLAUDE.md`, settings) the same on every machine I work from. Moved from navari-stack's `nstack fleet`. |
-| [bro](plugins/bro) | `/bro`: restate the last message in plain human language, with no jargon. From [cursor/plugins](https://github.com/cursor/plugins)' pstack (MIT, © Lauren Tan). |
+| [fleet](plugins/fleet) | Keep the per-user Claude Code setup (version, skill repos, plugins, `~/.claude/CLAUDE.md`, settings) the same on every machine I work from, and rotate a settings secret on all of them with `fleet set`. Moved from navari-stack's `nstack fleet`. |
+| [pstack](plugins/pstack) | Skills from [cursor/plugins](https://github.com/cursor/plugins)' pstack (MIT, © Lauren Tan), typed as `/pstack:<name>`. `how` explains a subsystem, `why` traces why code is shaped the way it is, `arena` races parallel candidates and grafts the best into one, `blast-radius` proves what a change could break, `bro` restates the last message in plain human language. `no-comments` sends the `comment-sicko` agent to delete comments in a diff, then fixes the code the deleted comments were excusing, sketching its shape with `architect` first when it needs one. Unlike upstream, it keeps the comments a project's own rules require and the docstrings code reads at runtime, records the traps a deleted comment explained in the project's decisions, and drafts issues for what it leaves open. `create-verification-skill` writes a project-local `verify-<app>` skill that launches the app, drives it the way a user does and captures evidence, with a map of its features; `maintain-verification-skill` re-reads each feature from source, drives every one live, and fixes the map where it drifted. `create-formal-verification-skill` picks the code where a bug costs most and tests reach least, verifies one property of it with the tool that fits (TLA+, a prover, a code-level verifier), and leaves a project skill that reruns the check; `maintain-formal-verification-skill` brings that check back in line after code moved under it, and says whether each failure is drift or a bug. `statechart` checks a TLA+ model with TLC and draws it as a Mermaid statechart, with the shortest path to each state that breaks a rule; a TLA+ verify skill reads every result with it. Its first run installs Java and TLC with [mise](https://mise.jdx.dev), so it needs `mise` on `PATH`. `unslop` cuts AI tells (filler, AI vocabulary, em dashes, jargon, passive voice) from any writing, and is the one the agent also picks up on its own when it writes prose for people. The principle skills they cite come along. |
 | [cdt](plugins/cdt) | The `cdt` MCP (chrome-devtools-mcp) in every project, on the shared profile `nstack login` signs in. |
-| [unslop](plugins/unslop) | `unslop`: cut AI tells (filler, AI vocabulary, em dashes, jargon, passive voice) from any writing, typed as `/unslop` or picked up by the agent when it writes prose for people. Adapted from pstack (MIT, © Lauren Tan). |
+| [mattpocock-skills](https://github.com/mattpocock/skills) | Matt Pocock's skills (MIT, © Matt Pocock), loaded from his repo, minus two. `pr`: its PR-body template, with `## Summary` and `## Merge Danger` headers, fights the description shape `agents/AGENTS.md` asks for, and the agent picked it up on its own whenever it wrote a PR body. `code-review`: ship's review already carries its Standards and Spec axes, and its description competes with ship and the built-in `/code-review` for "review this PR". His `implement` and `implement-spec` still end by calling `code-review`, which now resolves to Claude Code's built-in one, and his `ask-matt` guide still names both. A plugin's skills can't be switched off one by one, so the entry lists the rest itself. A skill he adds upstream shows up here only once it's added to the list. |
 
 ## Agent rules
 
@@ -20,7 +19,8 @@ My Claude Code plugins, as a marketplace (`vlad-skills`). Every plugin lives her
 project. `~/.claude/CLAUDE.md` imports it from the marketplace clone
 (`@~/.claude/plugins/marketplaces/vlad-skills/agents/AGENTS.md`), and `fleet` generates
 `~/.codex/AGENTS.md` from the same file plus the machine's own part of `~/.claude/CLAUDE.md`. The repo's own instructions are the root
-[AGENTS.md](AGENTS.md).
+[AGENTS.md](AGENTS.md). [agents/issue-tracker.md](agents/issue-tracker.md) is how Matt Pocock's skills use a
+project's GitHub Issues, the tracker the rules give every project.
 
 Change the rules here, with a PR. The marketplace clone and `~/.codex/AGENTS.md` are copies: the
 `sync` plugin refuses an agent's Edit or Write to them and says where the change goes, stops updating
@@ -51,3 +51,8 @@ plugin without a `version` is versioned by commit, so every push counts as an up
 To list a plugin that lives in another repo, use its HTTPS URL (`"source": "url"`), not the
 `github` shorthand: plugin updates clone the shorthand over SSH, which fails where there's no
 GitHub key.
+
+To list another repo's plugin with some of its skills left out, point `"source": "git-subdir"` at the
+directory holding its skills and list the ones to keep in the entry's `skills`, as
+`mattpocock-skills` does. The fetched directory then has no `plugin.json`, so the entry is the whole
+manifest; an entry's `skills` can only add to a `plugin.json`, never remove from it.

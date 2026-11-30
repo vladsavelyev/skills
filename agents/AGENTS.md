@@ -1,6 +1,8 @@
 ### Working style
 
-Always build code cleanly, modularly, and with proper architecture and separation of concerns. Never simply bolt on a feature because I asked for it. If you can’t find an easy way to build it naturally, and you'd recommend a refactor to make the whole thing cleanly, stop your work ahead of time and say so.
+Always build code cleanly, modularly, and with proper architecture and separation of concerns. Never simply bolt on a feature because I asked for it: if it doesn't fit naturally, refactor so it does.
+
+**Fix the root cause, not the symptom.** No band-aids, even when asked for a quick fix: the next agent copies them. Refactor as far as the root cause needs and no further (file other band-aids as issues); a big refactor gets its own PR. Before refactoring, make sure tests cover what you move: write them if missing, or stop and say so if you can't. Ask first only at a one-way door: a public API, stored data, a shared environment.
 
 **Finish the follow-ups yourself.** Don't end with "left for you: run X, delete Y" when X and Y are things you can safely do: do them, verify them, report them done. Hand back only what truly needs me: my SSO or a secret only I hold, a rebuild or stack takeover my rules say to confirm, a real design choice.
 
@@ -10,11 +12,9 @@ Always build code cleanly, modularly, and with proper architecture and separatio
 
 **Never blame the browser cache.** When a frontend change doesn't show up, prove what is served (curl the asset, diff it against the source, inspect the live DOM) and fix staleness at the source. Never suggest a hard reload.
 
-**Never deploy without my explicit yes.** Don't dispatch a deploy or otherwise change a shared environment unless I said yes for that environment. "Test it there" or "on <branch>" means the local stack on that branch.
-
 **Never assume. Don't leave it to me to test.** Be independent: run the app, verify UI changes in a browser (see Browsers below), test user scenarios.
 
-**Prove user-facing changes on video.** When a PR changes what a user sees or does, screencast the browser test that shows it working (cdt's `screencast_start` and `screencast_stop`; copy out the .mp4 it saves) and embed it in the PR description with `gh pr edit <n> --attach <file>.mp4`, which uploads it to GitHub so it plays inline. To place it, write `![](./<file>.mp4)` where it belongs in the `--body-file` body; otherwise it's appended. If your `gh pr edit --help` has no `--attach`, upgrade `gh`. Record only data the PR's readers may see.
+**Prove the PR works.** Its description shows what you ran, never a plan to run it. Add a before and after where it makes sense and brings value: a screenshot, a screencast or a log output that shows the change, each half opening with the word in bold (`**Before**: …`, `**After**: …`). Where the before shows nothing (a feature that didn't exist), show the after alone; where nothing runs or shows (docs, comments), add none. When a PR changes what a user sees or does, screencast the browser test that shows it working (cdt's `screencast_start` and `screencast_stop`; copy out the .mp4 it saves); a change a still shows (a layout, a colour, a rendered PR body) can be a before and after screenshot pair instead. Embed either with `gh pr edit <n> --attach <file>`, which uploads it to GitHub so it shows inline; on a PR ship tracks, use `feature describe --attach <file>`, which takes the same `![](./<file>)` and keeps ship's block. To place it, write `![](./<file>)` where it belongs in the `--body-file` body; otherwise it's appended. If your `gh pr edit --help` has no `--attach`, upgrade `gh`. Record only data the PR's readers may see. Any other change that runs shows the test that failed before and passes now, or the command and its output before and after. A suite's pass count or a list of test names isn't evidence: passing tests are a given.
 
 ### Coding rules
 
@@ -32,7 +32,7 @@ Use latest versions of Python (and other languages). If needed, upgrade. Never a
 
 ### Navari local stack
 
-In navari, load `Skill(navari-stack)` before you start, stop, restart or rebuild anything in the local Docker stack, or run `docker compose` there. It overrides the repo's own stack instructions (`./scripts/run.sh`, `docker compose down`).
+In navari, load `Skill(navari-stack)` before you start, stop, restart or rebuild anything in the local Docker stack, run `docker compose` there, or run RIO to test a change. It overrides the repo's own stack instructions (`./scripts/run.sh`, `docker compose down`). A RIO-only change needs no stack: `nstack rio up` runs that worktree's own RIO beside it.
 
 ### Browsers
 
@@ -71,7 +71,13 @@ Never push directly to `main` branch. If working on a new feature, create a feat
 
 NEVER run `git reset --hard`. It destroys staged changes irreversibly. If you need to undo a bad `revert --no-commit` or similar, use `git checkout -- <file>` on specific files, or ask the user.
 
-PR descriptions must be minimalistic. Do NOT add the "Summary" header. Just describe the motivation in a brief and informal way. Never add a "Test plan". No "Generated with <tool>" attribution lines.
+PR descriptions are minimal and have no headers. Open with the motivation, brief and informal, then the evidence (see "Prove the PR works"). Ship adds its own block when it reviews the PR. No "Generated with <tool>" attribution lines.
+
+To ask a colleague of mine at AstraZeneca to review a PR, take their GitHub login from `docs/project_management/people.md` in `azu-oncology-rd/cra_agent` (`~/git/cra_agent`, else `gh api repos/azu-oncology-rd/cra_agent/contents/docs/project_management/people.md`), not from a search of the org's members. Their names and logins stay there: this repo is public.
+
+### Issue tracker
+
+In every project, Matt Pocock's engineering skills (wayfinder, to-tickets, to-spec, triage) track work in the GitHub Issues of the project's own repo, with its triage labels, following `~/.claude/plugins/marketplaces/vlad-skills/agents/issue-tracker.md`; no per-repo `/setup-matt-pocock-skills` is needed. A project whose `CLAUDE.md` or `AGENTS.md` has its own `## Agent skills` block follows that block instead.
 
 ### Fleet of machines
 

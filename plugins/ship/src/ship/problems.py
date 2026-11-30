@@ -19,6 +19,9 @@ the merge there is no such option: that would be shipping debt. (A PR closed unm
 its problems, so those close as `wontfix`.)
 """
 
+import re
+from collections.abc import Callable
+
 UNKNOWN_SEV = "sev:?"
 LOW_SEV = "sev:low"
 WONTFIX = "wontfix"
@@ -46,9 +49,27 @@ def blocking(subs: list[dict]) -> list[dict]:
     return [s for s in subs if is_blocking(s)]
 
 
-def is_wontfix(sub: dict) -> bool:
-    """Closed as not relevant, by this CLI or (as `rejected`) the old one."""
-    return WONTFIX in sub["labels"] or LEGACY_WONTFIX in sub["labels"]
+FIXED = "fixed"
+NOT_PLANNED = "not planned"
+CLOSE_ORDER = (FIXED, WONTFIX, NOT_PLANNED)
+
+
+def closed_as(sub: dict) -> str | None:
+    """How a problem closed, or None while it is open: `wontfix` by `feature problem wontfix` (or, as
+    `rejected`, the old CLI), `fixed` as completed, `not planned` by hand on GitHub, and any other
+    reason GitHub gives (`stateReason`) in lower case."""
+    if sub["state"] == "OPEN":
+        return None
+    if WONTFIX in sub["labels"] or LEGACY_WONTFIX in sub["labels"]:
+        return WONTFIX
+    if (reason := sub["state_reason"]) is None:
+        raise ValueError(f"#{sub['number']} is closed, but GitHub gives no reason it closed.")
+    return FIXED if reason == "COMPLETED" else reason.lower().replace("_", " ")
+
+
+def is_dismissed(sub: dict) -> bool:
+    """Closed but not fixed: as `wontfix`, or by hand on GitHub as not planned or a duplicate."""
+    return closed_as(sub) not in (None, FIXED)
 
 
 def is_handed_off(sub: dict) -> bool:
@@ -64,3 +85,49 @@ def undecided(subs: list[dict]) -> list[dict]:
 def handed_off(subs: list[dict]) -> list[dict]:
     """Open problems of a merged PR, handed to a separate fix PR or kept as an issue."""
     return [s for s in blocking(subs) if is_handed_off(s)]
+
+
+def low_fix_commits(fixes: dict[str, list[int]], subs: list[dict]) -> set[str]:
+    """The fix commits (`state.fixes`) whose every problem is `low`.
+
+    A problem missing from `subs` (one unlinked at the sub-issue limit before the feature recorded its
+    unlinks) has no severity to read, so its commit isn't counted as low and a review still sees it.
+    """
+    sev = {s["number"]: severity(s) for s in subs}
+    return {sha for sha, fixed in fixes.items() if all(sev.get(n) == LOW_SEV for n in fixed)}
+
+
+# The link `feature problem add --repeats` writes into a problem's body, for a human (GitHub
+# cross-links the two) and for `recurring`. The issue is its one home: kept in the feature state too,
+# it took a second write after the issue was filed, and a failed one lost it for good.
+_REPEATS = "Repeats #{n}: the same kind of bug, back after its fix."
+_REPEATS_LINE = re.compile(r"^Repeats #(\d+): the same kind of bug, back after its fix\.$", re.MULTILINE)
+
+
+def with_repeat(body: str, repeated: int) -> str:
+    """`body` saying that its problem repeats `repeated`, a fixed one."""
+    return f"{body}\n\n{_REPEATS.format(n=repeated)}"
+
+
+def repeated(body: str) -> int | None:
+    """The fixed problem a problem's `body` says it repeats (`with_repeat`), if any."""
+    match = _REPEATS_LINE.search(body)
+    return int(match[1]) if match else None
+
+
+def serious(found: dict[str, list[int]]) -> set[int]:
+    """The high/med (and unlabelled) finds of a round's `found`, by severity: the ones whose coming
+    back is evidence that the design keeps producing the bug. A nit back again is not."""
+    return {n for sev, nums in found.items() if f"sev:{sev}" != LOW_SEV for n in nums}
+
+
+def repeat_links(found: dict[str, list[int]], *, earlier: set[int], body: Callable[[int], str]) -> dict[str, int]:
+    """A round's finds (`found`, by severity) filed as repeating a fixed problem, each with the problem
+    it repeats, in number order. `body` reads a problem's issue body.
+
+    Only the finds this round filed: one an `earlier` round found is back as a regression, which the
+    round counts apart. Every severity: the links are what a recurrence chain walks (`gate.chain_root`),
+    and a low find can be a link in one. Whether a link is a recurrence is the gate's call
+    (`gate.recurrences`), which reads the high/med ones only."""
+    filed = sorted(n for nums in found.values() for n in nums if n not in earlier)
+    return {str(n): r for n in filed if (r := repeated(body(n))) is not None}

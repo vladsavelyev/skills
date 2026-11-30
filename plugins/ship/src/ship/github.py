@@ -9,6 +9,7 @@ import os
 import re
 
 from . import prbody
+from .errors import Refusal
 from .shell import run
 
 LABELS = [
@@ -85,7 +86,7 @@ def personal_account(accounts: list[dict]) -> str:
     resolve, so it aborts instead of guessing which account a push should go out as."""
     others = [a["login"] for a in accounts if not a["active"] and a["state"] == "success"]
     if len(others) != 1:
-        raise SystemExit(
+        raise Refusal(
             f"This repo isn't owned by the active gh account or one of its orgs, so it needs the personal "
             f"account: the one other logged-in gh account. Found {len(others)}: {others}. "
             f"Fix it with `gh auth login`/`gh auth logout`, or export GH_TOKEN for this run."
@@ -144,8 +145,16 @@ def open_pr_for_branch(branch: str) -> int | None:
     return int(out) if out else None
 
 
-def set_pr_block(pr: int, quote: str, issue: int) -> bool:
-    """Set ship's block in the PR body to `quote` (from `assess.render`). The block carries a native
+def merged_pr_for_branch(branch: str) -> int | None:
+    """The number of the merged PR whose head was `branch`, or None if there is none."""
+    out = run(
+        ["gh", "pr", "list", "--head", branch, "--state", "merged", "--json", "number", "--jq", ".[0].number // empty"]
+    )
+    return int(out) if out else None
+
+
+def set_pr_block(pr: int, content: str, issue: int) -> bool:
+    """Set ship's block in the PR body to `content` (from `assess.render`). The block carries a native
     `closes #<issue>` reference, a real GitHub link that shows in the PR's sidebar and closes the
     tracking issue when the PR merges. Returns True if the body changed.
 
@@ -162,21 +171,66 @@ def set_pr_block(pr: int, quote: str, issue: int) -> bool:
     `in-review` and nothing names what shipped.
     """
     body = run(["gh", "pr", "view", str(pr), "--json", "body", "--jq", ".body"])
-    new_body = prbody.with_block(body, quote, issue)
+    new_body = prbody.with_block(body, content, issue)
     if new_body == body:
         return False
     run(["gh", "pr", "edit", str(pr), "--body-file", "-"], input_text=new_body)
     return True
 
 
-def set_pr_description(pr: int, text: str, title: str | None, quote: str) -> None:
+def pr_deployments(pr: int) -> list[tuple[str, str]]:
+    """`(environment, url)` for each environment the PR's commits are deployed to now: GitHub links a
+    deployment of a PR's commit to the PR's timeline, and for each environment the latest one counts,
+    if it is still active and its status gives a URL. A deleted deployment leaves its event with no
+    deployment, and is passed over. Fully paginated, so a long-lived PR's last deployment is seen."""
+    owner, name = _owner_repo()
+    q = (
+        "query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r)"
+        "{pullRequest(number:$n){timelineItems(itemTypes:[DEPLOYED_EVENT],first:100,after:$endCursor){"
+        "pageInfo{hasNextPage,endCursor} nodes{... on DeployedEvent{deployment{environment state "
+        "latestStatus{environmentUrl}}}}}}}}"
+    )
+    out = run(
+        [
+            "gh",
+            "api",
+            "graphql",
+            "--paginate",
+            "-f",
+            f"query={q}",
+            "-f",
+            f"o={owner}",
+            "-f",
+            f"r={name}",
+            "-F",
+            f"n={pr}",
+            "--jq",
+            "[.data.repository.pullRequest.timelineItems.nodes[].deployment | select(. != null)]",
+        ]
+    )
+    latest: dict[str, dict] = {}  # in timeline order, so the last one per environment wins
+    for page in out.splitlines():
+        if page.strip():
+            for deployment in json.loads(page):
+                latest[deployment["environment"]] = deployment
+    return [
+        (environment, d["latestStatus"]["environmentUrl"])
+        for environment, d in latest.items()
+        if d["state"] == "ACTIVE" and d["latestStatus"] and d["latestStatus"]["environmentUrl"]
+    ]
+
+
+def set_pr_description(pr: int, text: str, title: str | None, content: str, attach: list[str]) -> None:
     """Replace the PR's description with `text` (and its title with `title`), with ship's block
-    set to `quote` below it. `text` may carry the block already (the body fetched and edited): the
-    PR still ends up with exactly one (`prbody.with_description`)."""
+    set to `content` below it. `text` may carry the block already (the body fetched and edited): the
+    PR still ends up with exactly one (`prbody.with_description`). Each `attach` file (a screencast
+    or screenshot) is uploaded to GitHub, which rewrites a `![](./<file>)` in `text` to the asset."""
     cmd = ["gh", "pr", "edit", str(pr), "--body-file", "-"]
     if title:
         cmd += ["--title", title]
-    run(cmd, input_text=prbody.with_description(text, quote))
+    for path in attach:
+        cmd += ["--attach", path]
+    run(cmd, input_text=prbody.with_description(text, content))
 
 
 def create_draft_pr(*, branch: str, base: str, title: str, body: str, cwd: str) -> str:
@@ -232,6 +286,33 @@ def pr_states(numbers: list[int]) -> dict[int, str]:
 def pr_state(number: int) -> str:
     """`OPEN` | `MERGED` | `CLOSED` for a single PR."""
     return pr_states([number])[number]
+
+
+def pr_view(target: str | None, *, repo: str | None) -> dict:
+    """The PR `gh pr merge` would merge: `target` is its number, URL or branch, None for the current
+    branch's PR, in `repo` (`OWNER/NAME`) or the current one. Returns `number`, `url`, `body`,
+    `headRefName`, `headRefOid`, `baseRefName`, `state`, `isCrossRepository` (whether its head is in a fork), and
+    `repo` as `OWNER/NAME`, all of one moment of the PR."""
+    args = ["gh", "pr", "view", *([target] if target else []), *(["--repo", repo] if repo else [])]
+    pr = json.loads(
+        run([*args, "--json", "number,url,body,headRefName,headRefOid,baseRefName,state,isCrossRepository"])
+    )
+    owner, name = re.fullmatch(r"https://[^/]+/([^/]+)/([^/]+)/pull/\d+", pr["url"]).groups()
+    return {**pr, "repo": f"{owner}/{name}"}
+
+
+def merge_queue_enabled(number: int, repo: str) -> bool:
+    """Whether PR `number` of `repo` (`OWNER/NAME`) merges into a base that requires a merge queue."""
+    owner, name = repo.split("/")
+    q = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){isMergeQueueEnabled}}}"
+    query = ["-f", f"query={q}", "-f", f"o={owner}", "-f", f"r={name}", "-F", f"n={number}"]
+    out = run(["gh", "api", "graphql", *query, "--jq", ".data.repository.pullRequest.isMergeQueueEnabled"])
+    return {"true": True, "false": False}[out]
+
+
+def current_repo() -> str:
+    """`OWNER/NAME` of the repo the current directory is a checkout of."""
+    return "/".join(_owner_repo())
 
 
 def pr_head_sha(number: int) -> str:
@@ -304,6 +385,10 @@ def remove_label(number: int, label: str) -> None:
 
 def get_issue_body(number: int) -> str:
     return run(["gh", "issue", "view", str(number), "--json", "body", "--jq", ".body"])
+
+
+def issue_labels(number: int) -> list[str]:
+    return run(["gh", "issue", "view", str(number), "--json", "labels", "--jq", ".labels[].name"]).splitlines()
 
 
 def get_issue(number: int) -> dict:
@@ -387,8 +472,39 @@ def link_sub_issue(parent: int, child: int) -> None:
     )
 
 
+def unlink_sub_issue(parent: int, child: int) -> None:
+    parent_id = _node_id(parent)
+    child_id = _node_id(child)
+    mutation = "mutation($p:ID!,$c:ID!){removeSubIssue(input:{issueId:$p,subIssueId:$c}){issue{number}}}"
+    run(
+        [
+            "gh",
+            "api",
+            "graphql",
+            "-f",
+            f"query={mutation}",
+            "-f",
+            f"p={parent_id}",
+            "-f",
+            f"c={child_id}",
+        ]
+    )
+
+
+def _problem(node: dict) -> dict:
+    """A problem issue as ship reads it: {number, title, state, state_reason, labels:[...]}, where
+    `state_reason` is how GitHub says it was closed (`COMPLETED`, `NOT_PLANNED`, `DUPLICATE`) or reopened."""
+    return {
+        "number": node["number"],
+        "title": node["title"],
+        "state": node["state"],
+        "state_reason": node["stateReason"],
+        "labels": [label["name"] for label in node["labels"]["nodes"]],
+    }
+
+
 def sub_issues(parent: int) -> list[dict]:
-    """Return [{number, title, state, labels:[...]}] for ALL of a feature's sub-issues.
+    """Every one of a feature's sub-issues, as problems (`_problem`).
 
     Fully paginated — `gh api graphql --paginate` follows the cursor as long as the query
     exposes `pageInfo{hasNextPage,endCursor}` and an `$endCursor` variable. No arbitrary cap:
@@ -398,7 +514,7 @@ def sub_issues(parent: int) -> list[dict]:
     q = (
         "query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r)"
         "{issue(number:$n){subIssues(first:100,after:$endCursor){"
-        "pageInfo{hasNextPage,endCursor} nodes{number title state "
+        "pageInfo{hasNextPage,endCursor} nodes{number title state stateReason "
         "labels(first:50){nodes{name}}}}}}}"
     )
     # --paginate concatenates each page's JSON document; --jq runs per page, so we get one
@@ -426,12 +542,4 @@ def sub_issues(parent: int) -> list[dict]:
         page = page.strip()
         if page:
             nodes.extend(json.loads(page))
-    return [
-        {
-            "number": n["number"],
-            "title": n["title"],
-            "state": n["state"],
-            "labels": [label["name"] for label in n["labels"]["nodes"]],
-        }
-        for n in nodes
-    ]
+    return [_problem(n) for n in nodes]

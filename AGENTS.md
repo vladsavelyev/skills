@@ -8,18 +8,9 @@ README.md for the layout.
   `uv run pytest -q`, `uv run ruff check . && uv run ruff format --check .`.
   ship's design and history are in `plugins/ship/docs/`.
 - `plugins/sync` is POSIX sh with `jq`; its tests are `plugins/sync/tests/test.sh`.
-
-## Agent skills
-
-### Issue tracker
-
-GitHub Issues on `vladsavelyev/skills`, via `gh`. See `docs/agents/issue-tracker.md`.
-
-### Triage labels
-
-The five default roles, each label named after its role (`needs-triage`, `needs-info`,
-`ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
-
-### Domain docs
-
-Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+- `plugins/pstack/skills/statechart` is TypeScript run by Node. Run its suite from a scratch copy
+  (`cp -a` the skill into a `mktemp -d` folder), so `node_modules` stays out of the repo:
+  `npm install` in `scripts/`, then `npm test` there with `TLA2TOOLS` and `JAVA` set to the mise
+  install (`TLA2TOOLS=$(mise where 'http:tla2tools@1.7.4')/tla2tools.jar`,
+  `JAVA=$(mise which java --tool java@temurin-25)`). Any skipped test means the TLC tests
+  did not run.

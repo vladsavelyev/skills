@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "ship",
-      "description": "Start features (branch, worktree, draft PR); ship them with a sized Sol review, issue-tracked problems and a merge gate; close them out after the merge.",
+      "description": "Start features (branch, worktree, draft PR); ship them with three reviewers at high effort, problems fixed until the merge gate opens, then babysit them through CI, reviewers and their base, with a guard on the merge; close them out after the merge.",
       "source": "./plugins/ship"
     },
     {
@@ -23,19 +23,9 @@
       "source": "./plugins/pr-comments"
     },
     {
-      "name": "babysit-pr",
-      "description": "Watch a PR through CI and bot reviews in T3 Code, fix or dismiss findings, and keep it current with its base branch.",
-      "source": "./plugins/babysit-pr"
-    },
-    {
       "name": "fleet",
       "description": "Keep the per-user Claude Code setup the same on every machine you work from: version, skill repos, plugins, CLAUDE.md and settings.",
       "source": "./plugins/fleet"
-    },
-    {
-      "name": "bro",
-      "description": "/bro: restate the last message in plain human language, with no jargon.",
-      "source": "./plugins/bro"
     },
     {
       "name": "cdt",
@@ -43,9 +33,51 @@
       "source": "./plugins/cdt"
     },
     {
-      "name": "unslop",
-      "description": "/unslop: cut AI tells from any writing.",
-      "source": "./plugins/unslop"
+      "name": "pstack",
+      "description": "Skills from pstack: /how explains a subsystem, /why traces why code is shaped the way it is, /arena races parallel candidates and grafts the best, /blast-radius proves what a change could break, /bro restates the last message plainly, /no-comments deletes comments and fixes the code they excused, /architect sketches a shape before code, /create-verification-skill and /create-formal-verification-skill generate a project skill that drives the app or formally verifies a property (with maintain-* passes to keep each true to the code), /statechart checks a TLA+ model and draws it as a Mermaid statechart with the shortest path to each broken rule, unslop cuts AI tells from writing.",
+      "source": "./plugins/pstack"
+    },
+    {
+      "name": "mattpocock-skills",
+      "description": "Matt Pocock's skills (grilling, spec/ticket flows, TDD, domain modelling and more), from upstream, without pr and code-review: our PR-description rules set the body's shape, and ship's review covers code review.",
+      "author": {
+        "name": "Matt Pocock",
+        "url": "https://www.aihero.dev"
+      },
+      "homepage": "https://github.com/mattpocock/skills",
+      "license": "MIT",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/mattpocock/skills.git",
+        "path": "skills"
+      },
+      "skills": [
+        "./engineering/ask-matt",
+        "./engineering/diagnosing-bugs",
+        "./engineering/grill-with-docs",
+        "./engineering/triage",
+        "./engineering/improve-codebase-architecture",
+        "./engineering/setup-matt-pocock-skills",
+        "./engineering/tdd",
+        "./engineering/to-spec",
+        "./engineering/to-tickets",
+        "./engineering/wayfinder",
+        "./engineering/implement",
+        "./engineering/implement-spec",
+        "./engineering/prototype",
+        "./engineering/research",
+        "./engineering/domain-modeling",
+        "./engineering/codebase-design",
+        "./engineering/retro",
+        "./engineering/wizard",
+        "./productivity/grill-me",
+        "./productivity/grilling",
+        "./productivity/handoff",
+        "./productivity/teach",
+        "./productivity/to-questionnaire",
+        "./productivity/wait-what",
+        "./productivity/writing-for-agents"
+      ]
     }
   ]
 }

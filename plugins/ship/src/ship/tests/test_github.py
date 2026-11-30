@@ -1,8 +1,11 @@
 """Tests for the GitHub layer helpers that have branching logic worth pinning."""
 
+import json
+
 import pytest
 
 from ship import github
+from ship.errors import Refusal
 
 
 def test_open_pr_for_branch_returns_number_when_present(monkeypatch):
@@ -118,6 +121,21 @@ def test_feature_issues_flattens_paginated_pages(monkeypatch):
     assert [i["number"] for i in github.feature_issues()] == [1, 2]
 
 
+def test_sub_issues_say_how_each_problem_was_closed(monkeypatch):
+    node = {"number": 5, "title": "A", "state": "CLOSED", "stateReason": "NOT_PLANNED", "labels": {"nodes": []}}
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["gh", "repo", "view"]:
+            return "acme\tnavari"
+        assert "stateReason" in next(arg for arg in cmd if arg.startswith("query="))
+        return json.dumps([node])
+
+    monkeypatch.setattr(github, "run", fake_run)
+    assert github.sub_issues(1) == [
+        {"number": 5, "title": "A", "state": "CLOSED", "state_reason": "NOT_PLANNED", "labels": []}
+    ]
+
+
 def test_pr_changed_paths_pages_the_files_listing(monkeypatch):
     # `gh pr diff` 406s on any PR over 300 files; the REST listing must be paginated instead.
     def fake_run(cmd, **kwargs):
@@ -171,5 +189,57 @@ def test_personal_account_aborts_unless_exactly_one(others):
     accounts = [{"login": "work", "active": True, "state": "success"}] + [
         {"login": o, "active": False, "state": "success"} for o in others
     ]
-    with pytest.raises(SystemExit):
+    with pytest.raises(Refusal):
         github.personal_account(accounts)
+
+
+def _deployment(environment: str, state: str, url: str | None) -> dict:
+    return {"environment": environment, "state": state, "latestStatus": {"environmentUrl": url}}
+
+
+def _fake_timeline(monkeypatch, pages: list[list[dict]]) -> None:
+    """Stub github.run so the timeline query answers `pages`, one JSON document per page as
+    `gh api graphql --paginate --jq` prints them."""
+
+    def fake_run(cmd):
+        if cmd[:3] == ["gh", "repo", "view"]:
+            return "o\tr"
+        assert cmd[:4] == ["gh", "api", "graphql", "--paginate"] and "n=7" in cmd, cmd
+        return "\n".join(json.dumps(page) for page in pages)
+
+    monkeypatch.setattr(github, "run", fake_run)
+
+
+def test_pr_deployments_lists_each_environments_latest_deployment_while_it_is_active(monkeypatch):
+    # In timeline order, over two pages: the preview was redeployed, so its second deployment
+    # counts; the whole deploy's latest has no URL, so its earlier one with a URL is not shown.
+    _fake_timeline(
+        monkeypatch,
+        [
+            [_deployment("rio-preview", "INACTIVE", None), _deployment("verticals", "ACTIVE", "https://v.test/rio/")],
+            [_deployment("rio-preview", "ACTIVE", "https://v.test/pr-7/"), _deployment("verticals", "ACTIVE", None)],
+        ],
+    )
+    assert github.pr_deployments(7) == [("rio-preview", "https://v.test/pr-7/")]
+
+
+def test_pr_deployments_passes_over_a_removed_preview(monkeypatch):
+    _fake_timeline(
+        monkeypatch,
+        [
+            [_deployment("rio-preview", "ACTIVE", "https://v.test/pr-7/")],
+            [_deployment("rio-preview", "INACTIVE", None)],
+        ],
+    )
+    assert github.pr_deployments(7) == []
+
+
+def test_set_pr_description_uploads_each_attachment(monkeypatch):
+    # A screencast placed with `![](./demo.mp4)` reaches GitHub only through `gh pr edit --attach`;
+    # without it the body links a file on the agent's disk.
+    calls: list[tuple[list[str], str]] = []
+    monkeypatch.setattr(github, "run", lambda cmd, *, input_text=None: calls.append((cmd, input_text)) or "")
+    github.set_pr_description(7, "Why.\n\n**After**: ![](./demo.mp4)", None, QUOTE, ["./before.png", "./demo.mp4"])
+    [(cmd, body)] = calls
+    assert cmd == ["gh", "pr", "edit", "7", "--body-file", "-", "--attach", "./before.png", "--attach", "./demo.mp4"]
+    assert body.startswith("Why.\n\n**After**: ![](./demo.mp4)")

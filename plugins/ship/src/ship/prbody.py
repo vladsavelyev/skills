@@ -1,18 +1,16 @@
 """Ship's block in a PR body: one tagged region the CLI owns, and the only part of the body it edits.
 
-    <the author's description>
+    <the author's description: the motivation and the evidence>
 
     <!-- ship -->
-    > **Risk: low**: …
-    > Complexity: low, size: S (2 files, 30 lines)
-    > Feature tracking issue: closes #39
-    > **Review round 1** (medium). Findings: none. A re-review after new commits would run at low.
+    > <assess.render's content, among it the reference line:>
+    > **Tracking issue:** closes #39
     <!-- /ship -->
 
     🤖 <model> in <harness>
 
-The CLI renders the whole quote from the feature's state (`assess.render`) and sets it between
-the tags. Every body ship writes has exactly one block: written once, rewritten in place after
+The CLI renders the block's whole content from the feature's state and its problems (`assess.render`:
+a round's row in the rounds table waits until the problems it found are closed) and sets it between the tags. Every body ship writes has exactly one block: written once, rewritten in place after
 that. A body without one gets it above the author's signature (a trailing one-line paragraph
 starting with `🤖`), or at the end if there is none. A new description may come with or without
 the block (the natural round-trip fetches the body, edits it and passes it back): any block it
@@ -65,8 +63,8 @@ def _without(body: str, start: int, end: int) -> str:
     return f"{head}\n\n{tail}" if head and tail else head or tail
 
 
-def _wrap(quote: str) -> str:
-    return f"{_BEGIN}\n{quote.strip()}\n{_END}"
+def _wrap(content: str) -> str:
+    return f"{_BEGIN}\n{content.strip()}\n{_END}"
 
 
 def _place(text: str, block: str) -> str:
@@ -88,8 +86,34 @@ def _one_block(body: str, block: str) -> str:
     return body
 
 
-def with_block(body: str, quote: str, issue: int) -> str:
-    """`body` with ship's block set to `quote`, rewriting only what is between its tags.
+# The reference line in ship's block: `**Tracking issue:** closes #N` now, `Feature tracking issue:
+# closes #N` before. Both are read ON PURPOSE: PRs still open carry the old one until ship next
+# writes their block.
+_BLOCK_REF_RE = re.compile(r"(?:\*\*Tracking issue:\*\*|Feature tracking issue:) closes #(\d+)")
+_MARKED_REF_RE = re.compile(r"(?m)^Closes #(\d+) <!-- (?:ship|feature-workflow) -->[ \t]*\r?$")
+_PART_OF_RE = re.compile(r"(?m)^Part of #(\d+)[ \t]*\r?$")
+
+
+def tracking_issue(body: str) -> int | None:
+    """The feature issue ship's own text in a PR body names, or None for a PR ship hasn't linked: its
+    block's reference line, or, in a body ship wrote before the block carried it, the marked
+    reference line (`_legacy_ref_re`). Read from the PR alone, so it works on any machine, with or
+    without this clone's wiring. An older body's unmarked `Part of #N` could be the author's:
+    `part_of_references` lists those for the caller to check."""
+    for start, end in reversed(_blocks(body)):
+        if found := _BLOCK_REF_RE.search(body, start, end):
+            return int(found.group(1))
+    found = _MARKED_REF_RE.search(body)
+    return int(found.group(1)) if found else None
+
+
+def part_of_references(body: str) -> list[int]:
+    """The issues a body's `Part of #N` lines name: ship's first reference line, or the author's own."""
+    return [int(n) for n in _PART_OF_RE.findall(body)]
+
+
+def with_block(body: str, content: str, issue: int) -> str:
+    """`body` with ship's block set to `content`, rewriting only what is between its tags.
 
     A body that has no block under the current tags yet is one ship wrote before: its old
     reference lines for `issue` are dropped, since the block carries the reference now, and a
@@ -100,7 +124,7 @@ def with_block(body: str, quote: str, issue: int) -> str:
     if not blocks or not body.startswith(_BEGIN, blocks[-1][0]):
         body = _legacy_ref_re(issue).sub("", body)
         blocks = _blocks(body)
-    block = _wrap(quote)
+    block = _wrap(content)
     if not blocks:
         return _one_block(_place(body, block), block)
     *extra, (start, end) = blocks
@@ -110,11 +134,11 @@ def with_block(body: str, quote: str, issue: int) -> str:
     return _one_block(body, block)
 
 
-def with_description(text: str, quote: str) -> str:
+def with_description(text: str, content: str) -> str:
     """`text` as the new description, with ship's block placed below it. Any block `text` carries
     (it is often the PR body fetched, edited and passed back) is dropped first: nothing in it is
     the author's, since it is rendered from state."""
     for start, end in reversed(_blocks(text)):
         text = _without(text, start, end)
-    block = _wrap(quote)
+    block = _wrap(content)
     return _one_block(_place(text, block), block)

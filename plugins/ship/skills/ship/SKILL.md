@@ -1,261 +1,139 @@
 ---
 name: ship
-description: Use when the user asks to ship a PR.
-context: fork
-background: false
+description: Use when the user asks to ship a PR, or to babysit or watch one.
 ---
 
 # ship
 
-You run in a forked subagent. Do the one job the caller asked for (a review round, a gate check
-or a resume), then end with the **report** below. The caller never sees this file, so the report
-must tell it everything it needs.
+One call of this skill is a whole ship run: it takes the PR to ready to merge. It reviews the PR,
+fixes every problem the review files and reviews again until the gate settles, then babysits the
+PR through CI, its reviewers and its base. You drive the run; every review round is
+`Skill(ship:review)` and every batch of fixes `Skill(ship:fix)`, each in a background subagent
+(**Rounds** below), so this thread reviews and fixes nothing itself and the user can talk to you
+while a round runs.
 
-**Never ship debt.** Every problem a review files, at every severity including `low`, is closed
-before the PR ships: fixed (`feature problem resolve <#> --commit <sha>`), or, if it isn't relevant,
-closed as `wontfix` with the reason (`feature problem wontfix <#> --reason "…"`). The gate stays
-shut while any problem is open. "Ships as debt", "non-blocking" and "follow up later" are not
-outcomes.
+The run ends at one of these **end states**, and your reply names which. Before you end at any of
+them, `unwatch_pull_request` if you watched the PR.
 
-A merged PR is not yours: reviewing it can block nothing, and closing it out is
-`Skill(ship:close)`. If the PR has merged, or the gate says `MERGED`, do nothing else and report
-that the caller must call `Skill(ship:close)`.
+- `READY`: the gate is `OPEN` and the PR is ready to merge (step 5).
+- `NEEDS_DECISION`: the review budget is spent, the loop churns, or a redesign didn't hold,
+  escalated with your recommendation.
+- `YOUR CALL`: something only the user can decide, asked with its options and your recommendation.
+- `MERGED`: the PR is in; `Skill(ship:close)` closes it out.
+- `STOPPED`: a reviewer can't run, the fix waits on something only the user has, or the user
+  stopped the run; released on the record (`feature release --reason "…"`).
 
-The `feature` CLI (`plugins/ship` in the `vladsavelyev/skills` repo, design in its
-`docs/design.md`) keeps all state in GitHub + git config. A tracked feature is a branch, its
-worktree under the main checkout's `.claude/worktrees/<name>/`, its PR, and a tracking issue.
-Review findings become sub-issues. The merge gate opens when no problem is open and the last
-review covers HEAD. Features begin untracked (`Skill(ship:start)`: branch, worktree, draft PR);
-this skill adopts them on the first ship.
+**Never ship debt.** Every problem, at every severity including `low`, is fixed or, if it isn't
+relevant, closed as `wontfix` with the reason. A spent budget limits review rounds, never fixes.
 
-**Work in the feature worktree.** The main checkout has the same files on the base branch, so
-reading or running there gives wrong answers. Prefix every command with `cd <worktree> &&`
-(the shell's cwd resets between calls), and never read from the main checkout or another worktree.
+## Rounds
 
-`feature` picks the gh account by itself: the active one for a repo owned by it or one of its
-orgs, the other logged-in account for any other repo. Your own `gh` and `git push` calls follow
-the same rule, prefixing `GH_TOKEN=$(gh auth token --user <personal login>)` when it's personal.
+Start each round in a background subagent; never call `Skill(ship:review)` or `Skill(ship:fix)`
+yourself. Called here, a round would block this thread until it returned, and the user's messages
+would go unread until then. Use the `Agent` tool even under T3, whose instructions send background
+work to `delegate_task`: a child thread per round clutters the user's thread list.
 
-## Commands
+1. **Hold the branch.** `feature round review` (or `fix`) `--branch <the PR's head branch>`. It
+   prints the round's description.
+2. **Start it.** `Agent` with `run_in_background: true`, `description` exactly as printed, and
+   `prompt: "Run Skill(ship:review) with args: <args>. Reply with only its report, verbatim."`
+   (`ship:fix` for a fix round). The Stop hook knows the round runs by that description.
+3. **End your turn.** The round's completion notification hands you its report: go on from the
+   step that started the round. Until then, answer whatever the user sends and do what they ask.
+   Don't poll the round or read its output file.
 
-| Situation | Command |
-| --- | --- |
-| Track the branch | `feature adopt` (also creates the workflow labels if the repo lacks them) |
-| Resume | `feature status`. If the gate says `MERGED`, stop and hand back to `Skill(ship:close)`. |
-| Record the user's request | `feature prompt "<request>"` |
-| Link the PR | `feature pr <number>` |
-| Rewrite the PR description | `feature describe [--title "<t>"] --body-file - <<'EOF' … EOF` |
-| Depth for the next round | `feature depth` |
-| Record a review | `feature review record --sha <sha> --found [<problem#> ...] [--regressions <n>] --summary "<sentence>" --depth <effort Sol ran at> --risk <r> --complexity <c> --why "<sentence>"` |
-| Problems | `feature problem list [--open]`, `add`, `resolve <#> --commit <sha>`, `wontfix\|block <#> --reason "…"` |
-| Review budget | `feature budget [--set <n> \| --auto]` |
-| Stuck loop | `feature escalate --reason "<findings + recommendation>"` |
-| Sync with base | `feature sync [--stack]` |
-| Merge check | `feature gate`: exit 0 OPEN, 10 REVIEW_AGAIN, 20 NEEDS_DECISION, 30 MERGED; 1/2 mean the command failed |
-| Old repo/issue after a CLI upgrade | `feature migrate` |
+A round that ends without a report wakes you too: start it again, or end `STOPPED` if it fails
+the same way twice.
 
-## Review round
+## The run
 
-1. **Track the PR.** Take the PR the caller named, else the current branch's open PR
-   (`gh pr view --json number,headRefName,baseRefName,isDraft,state`). No PR → don't review;
-   report that the caller must open one against the parent branch. Merged → don't review; report
-   that the caller must call `Skill(ship:close)`. The **worktree** is the checkout that
-   has its branch (`git worktree list`). If none has it, run `gh pr checkout <PR#>` inside a new
-   `git worktree add --detach .claude/worktrees/<branch>` from the main checkout.
-   - Untracked branch (`feature status` says so): `feature adopt`. It links the open PR and takes the PR's base as the parent, or refuses if
-     the branch's git-town parent differs.
-   - Tracked branch with no PR linked: `feature pr <PR#>`.
-   - The PR's base isn't the tracked parent: don't review. Report the mismatch.
-   - Unpushed commits in the worktree: push them first. The review reads the PR, not the disk.
-2. **Describe the PR.** A branch from `feature start` got its title and description before any
-   code existed. When they no longer fit what the branch does (always on its first ship), rewrite
-   them from the original motivation in the PR body and the commit messages
-   (`git log --format='%s%n%b' origin/<base>..HEAD`); don't read the diff for this. The
-   description is the motivation in one to three informal sentences plus, if it isn't obvious,
-   what changed; no "Summary" header, no test plan. The title says what the PR does, in plain
-   words. End it with your signature line if your harness asks for one. `feature describe` takes the
-   text with or without ship's block (editing the fetched body is fine) and writes exactly one,
-   above that signature. Sol and step 6 read this
-   description to know the PR's intent, so it comes first.
-3. **Pick the depth**: `feature depth` prints the reasoning effort for this round. Before any
-   review it comes from the diff stats and the paths touched; after one, from the last review's
-   grade. Don't read the diff to second-guess it. Go higher only when the user asked for a deeper
-   review (`ultra` only on request), and say so in the report.
-4. **Have Sol find, blind.** Sol is the Codex provider's Sol model in T3. Load the T3 tools with
-   ToolSearch, call `orchestrator_capabilities` with `search: "sol"`, and take the newest Sol
-   model the `codex` provider lists. Then `delegate_task` with `mode: "wait"`, `role: "review"`,
-   `timeoutMs: 3600000`, and
-   `target: {providerInstanceId: "codex", model: <sol model>, options: {reasoningEffort: <depth>}}`.
-   The `task` is the brief below, with the user's request filled in from the `Last prompt` line
-   of `feature status`, and nothing about tracked problems or earlier rounds: Sol must find
-   without them. If the wait times out, keep
-   waiting (`t3_thread_wait` on the child thread) until it finishes; never cancel it or review
-   yourself instead. If Sol isn't listed, or its task comes back failed (an auth or gateway
-   error, a crash), stop: record no review, put Sol's error verbatim in the report, and don't
-   substitute another reviewer.
-   ```
-   Review PR #<n> in <owner/repo>: `gh pr view <n>` and `gh pr diff <n>` (over 300 files that
-   fails; then run `git fetch origin <base>` and use `git diff origin/<base>...HEAD` in the
-   checkout instead). The PR's branch is
-   checked out at <worktree abs path>; read code only there, never another checkout. Read-only:
-   no edits, commits, pushes or GitHub comments.
+1. **Review.** A review round, with `args` naming the PR and anything the user asked of the
+   review (a fresh one past an `OPEN` gate). If the user named a reviewer ("ship
+   it, review with Grok") or added one ("also review with Grok"), say so in every round's `args`
+   for the whole run; otherwise the
+   round takes the defaults. Then `EnterWorktree` with `path: <worktree>` from its report (never
+   `name:`), unless you're in it.
+   - `Blocked:` no PR, or its base isn't the tracked parent: open a draft against the parent (`gh
+     pr create --draft --base <parent>`) or retarget it (`gh pr edit <PR#> --base <parent>`), and
+     review again.
+   - `Blocked:` a reviewer unavailable or failed: end `STOPPED` with its error, releasing the
+     branch if this session holds it.
+   - `Gate: MERGED`: end `MERGED`.
+   - `Gate: REDESIGN`: step 3's fix round is a redesign.
+2. **Take in what the PR raised.**
+   - A check this PR fails: file it.
+   - A requested change or a finding in a review comment, from a person or a bot: file it, unless
+     a problem already covers it. A reply disputing a `wontfix` reopens it: `feature problem block
+     <#> --reason "<their point>"`.
+   - A base that moved on (`BEHIND`, `DIRTY`, or changes to the PR's files): `feature sync`. A
+     conflict it stops at goes to the fixer.
 
-   Find real defects this PR introduces: wrong results, crashes, data loss, security holes,
-   broken edge cases on realistic paths, races, missing error handling, and breakage outside
-   the diff. Callers are the easy part of that. Follow what a symbol search misses: a wire
-   format, a DB column or stored file another reader parses, a config key or feature flag,
-   another language reading the same bytes, code a few hops downstream, the source of a library
-   the change leans on. Check each against the code before reporting it. Skip style and taste.
+   File with `feature problem add --title "…" --sev <sev> --body-file -`, quoting the source with
+   its URL. `high`: data loss, a security hole, a crash or a silently wrong result on a realistic
+   path; `med`: a real bug on a narrower path; `low`: anything else.
+3. **Fix.** When a problem is open or a conflict waits, a fix round, with `args` naming the
+   worktree, the PR, the conflict if any, and what you know that the code and the issues don't
+   say: what the user asked of the change, a constraint they set, a fix they turned down.
+   - `Question:` a choice only the user can make: step 4 escalates it.
+   - `Not done:`, or a `Conflict:` it couldn't resolve: start another with what stopped it, or end
+     `STOPPED` if only the user can unblock it.
 
-   For each finding give: a title; severity (high = data loss, security hole, crash or silently
-   wrong result on a realistic path; med = a real bug on a narrower path; low = anything else);
-   file:line; a concrete failure scenario (inputs or state → wrong outcome); the evidence, as
-   far up this ladder as is cheap: cited (you read the line), traced (you walked the failure
-   step by step and it gets there), ran (a script or test calling the real code fails as
-   described; include it); the smallest fix. If you find nothing, say so plainly.
+   - At `Gate: REDESIGN`, a kind of bug came back after its fix, so the design keeps producing
+     it: the round redesigns instead of patching. Don't ask the user first; the redesign is yours
+     to make, unless it crosses a one-way door (a public API, stored data, a shared environment),
+     which the round reports as a `Question:` before building it. Put `redesign: <the cause the
+     recurring bugs share>` in its `args`. Once it reports the redesign built, `feature redesign
+     --reason "<the cause, and the design it settled on>"`, which buys the round that reviews it.
 
-   Then, separately from the defects, two more checks, each under its own heading. Give each
-   finding a title, file:line where there is one, and the smallest fix; no severity.
-   - Spec: what the PR's intent asks for that the diff leaves missing or partial, and behaviour
-     the diff adds that nothing asked for. The intent is the PR description, the issues it or its
-     commits reference, and the user's request: <recorded request, or "none recorded">. Don't
-     open issues labelled `feature` or `problem`: they're this review's own bookkeeping. Quote the
-     line of intent each finding rests on. Something asked for but built wrong is a defect: report
-     it with the defects above.
-   - Design: breaches of the repo's documented coding rules (AGENTS.md, CLAUDE.md,
-     CONTRIBUTING.md and the like, and your own instructions), citing the file and the rule; and
-     these smells in the PR's own code, each a judgement call ("possible Feature Envy"):
-     - Mysterious Name: a name that hides or misstates what the thing does or holds.
-     - Duplicated Code: the same logic shape in more than one place in the change.
-     - Feature Envy: a function that works on another object's data more than its own.
-     - Data Clumps: the same few fields or parameters travelling together, a type wanting to exist.
-     - Primitive Obsession: a string or number standing in for a domain concept.
-     - Repeated Switches: the same switch or if-cascade on the same type in several places.
-     - Shotgun Surgery: one logical change scattered as edits across many files.
-     - Divergent Change: one module edited for several unrelated reasons.
-     - Speculative Generality: abstractions, parameters or hooks for needs nothing has.
-     - Message Chains: callers walking `a.b().c().d()` they shouldn't depend on.
-     - Middle Man: a class or function that mostly just delegates onward.
-     - Refused Bequest: a subclass or implementer that ignores most of what it inherits.
-     A documented rule wins over a smell. Skip what a linter or formatter enforces.
+   Then answer each comment you filed or matched, once its problem is closed, and resolve the
+   thread. Done when every open problem is resolved, `wontfix`, or has its question.
+4. **Gate.** `feature gate`:
+   - `MERGED`: end `MERGED`.
+   - A problem left for the user: `feature escalate --problem <#>… --reason "<question, options,
+     recommendation>"`, and end `YOUR CALL`.
+   - `REVIEW_AGAIN`: step 1.
+   - `REDESIGN`: step 3, as a redesign.
+   - `NEEDS_DECISION`: once step 3 has closed every open problem, follow its next step and end
+     `NEEDS_DECISION`. After a redesign that didn't hold, say what it missed.
+   - `OPEN`: step 5.
+5. **Babysit.** If the description shows no proof the change works and it can be run or seen, run
+   it and add the evidence "Prove the PR works" in your instructions asks for, with `feature
+   describe`: place each screencast or screenshot as `![](./<file>)` in the body and
+   pass `--attach ./<file>` for it, which uploads it to GitHub. If the user asked to ship it and
+   it's a draft, `gh pr ready <PR#>`. The PR is **ready** when, at
+   its head:
+   - the required checks pass, and the review bots the repo uses have reviewed it;
+   - every review thread is resolved, and no requested review is pending: once you've answered a
+     person's comments, re-request their review;
+   - step 2 has nothing to take in.
 
-   Then grade the PR as a whole, each with low/med/high, plus one or two sentences on what
-   drives both:
-   - risk, what a bug left in this change would cost: who it would reach and how hard it would
-     be to undo. Judge the stakes from the repo (its README, what it ships and to whom): the same
-     bug costs far less in a personal tooling repo than in a service with users. high: lasting
-     harm to others that is hard to undo, like data lost or corrupted beyond easy restore,
-     security or auth, money, migrations of stored data, shared infra or deploys. med: wrong
-     behaviour that users or other systems hit on a main path, public APIs, error handling. low:
-     a mistake its author sees and fixes by hand: docs, tests, tooling only its author runs,
-     internal refactors with good coverage, and text written to GitHub (PR bodies, issues,
-     comments), which keeps every edit. Risk is the cost of a bug, not how likely one is (that
-     is complexity) or how serious the subject sounds.
-   - complexity, how hard the change is to get right. high: subtle state, ordering, caching, new
-     invariants, many interacting parts. med: real logic in a few places. low: mechanical or local.
-   ```
-5. **Now load state**: `feature problem list --open`, plus closed problems for regression checks.
-6. **Verify and dedup each finding** against the real code:
-   - Take its evidence at least to traced, and to ran when a script or test against the real
-     code is cheap. Stuck at cited → drop it.
-   - Outside the PR's intent (other paths, rare cases, small perf) → `low`. So is code, a test or
-     a guard the intent doesn't need.
-   - Same meaning as an OPEN problem → skip.
-   - Same as a CLOSED fixed problem → regression. `feature problem block <#> --reason
-     "rediscovered: <repro>"`, and pass it in `--found` (and, if high/med, count it in `--regressions`).
-     Never `gh issue reopen`.
-   - Same as a WONTFIX problem (closed as not relevant; older ones are labelled `rejected`) → skip,
-     unless the new repro answers the reason. Then `block` it. A problem disputed twice goes to the
-     human: escalate with both sides.
-   - Not caused by this PR → not a problem of this PR, so don't `problem add` it and it doesn't hold
-     the gate. If it survives the same verification, list it under `Pre-existing` in the report.
-   - Re-judge severity yourself, whatever Sol said: `high` = data loss, security hole, crash, or
-     silently wrong result on a realistic path; `med` = real bug on a narrower path; `low` =
-     everything else. Always pass `--sev`. Severity orders the work and feeds the churn trend; it
-     doesn't decide what blocks. Every filed problem blocks until it's closed.
-   - Spec and design findings go through the same dedup, then `--sev low`, always. They block like
-     any other problem. Their evidence is a citation, not a trace: drop a spec gap whose quoted
-     intent doesn't say what Sol claims, a rule breach the cited rule doesn't cover, and a smell
-     outside the PR's own code. Title them `Spec: …` or `Design: …`.
-7. **File new ones**: `feature problem add --title "…" --sev … --body-file - <<'EOF' … EOF`, with
-   the repro, its evidence (traced or ran, with the script if ran; for a spec gap, the quoted
-   intent; for a design finding, the rule or smell and the code), `file:line` and the suggested
-   smallest fix.
-8. **Record**: `feature review record --sha $(git rev-parse HEAD) --found <#> … …`, with
-   `--found` listing every problem steps 6–7 filed or blocked this round (bare `--found` if none);
-   the CLI counts them by severity and lists them on the round's line in the PR body. Write `--summary` as a real
-   sentence about what was reviewed and found, never a bare "clean pass"; name any spec and design
-   findings in it. Pass the effort Sol ran
-   at as `--depth`, and Sol's grade as `--risk`, `--complexity` and `--why`, never lowered. Raise
-   complexity when the findings show the change was harder to get right than Sol graded. Raise
-   risk only when a finding shows a bug costs more than Sol graded: it reaches further or is
-   harder to undo. Many findings in a low-risk change still mean low risk. The CLI writes the
-   grade into the PR body and sizes the next round's depth from it: low risk always reviews at
-   low.
-
-## Gate verdict
-
-**No problem ships open, at any severity.** The gate is `OPEN` only when every problem is closed,
-fixed or `wontfix`. Never tell the caller that problems "ship as debt", are "non-blocking", or can
-be followed up later: an open problem means the PR isn't ready.
-
-- `OPEN` (0): safe to merge. Every problem is closed. If the PR is still a draft, mark it ready
-  (`gh pr ready <PR#>`) only when the caller asked to ship; for a plain review, say in `Next`
-  that it's still a draft. The human merges.
-- `REVIEW_AGAIN` (10): the caller closes every open problem (fixes it, or `wontfix` if it isn't
-  relevant), then calls this skill again.
-- `MERGED` (30): the PR is in. Don't review; the caller closes it out with `Skill(ship:close)`.
-- `NEEDS_DECISION` (20): no more review rounds without a human. The budget limits reviews, not
-  fixes: every open problem still gets closed, exactly as for `REVIEW_AGAIN`. `feature escalate`
-  with one recommendation for after the fixes: review them in one more round (`feature budget
-  --set`), merge with them unreviewed (close-out records that), split the PR, or redesign it.
-  When the gate names churn (fixes re-opening old bugs, findings rising), say so: splitting or
-  redesigning may beat another fix.
+   Ready: end `READY`, or, if the user asked you to merge it, merge it and end `MERGED`. Not ready:
+   step 2 if it has something to take in, else `watch_pull_request` and end your turn. On each wake
+   go to step 4, and end a turn that needed nothing without a message. A watch that stops with
+   "could not read it" has usually spent the GraphQL rate limit (`gh api rate_limit --jq
+   .resources.graphql`): watch again once it resets.
 
 ## Rules
 
-- Never lower a severity, or Sol's risk or complexity grade, to buy a cheaper review.
-- Never ship debt. `wontfix` is only for a problem that isn't relevant (a false positive, by design,
-  outside this PR's scope), never for a real problem nobody has fixed yet.
-- Never close a feature out here, and never merge for the human.
-- Close fixed problems with `problem resolve`, not a `Closes #a, #b` PR line (GitHub links only the
-  first number).
-- Don't hand-edit the JSON block in a feature issue, or the assessment section in a PR body.
+- Never lower a severity, or the reviewers' grade, to buy a cheaper review.
+- Pre-existing bugs (ones the review lists, a check that fails on the base too) aren't this PR's
+  and don't hold its gate. Ask the user, for each, whether to fix it in a separate PR
+  (`Skill(ship:start)` off the base branch) or file an issue for it (`gh issue create`, with the
+  failure scenario, `file:line` and the root-cause fix).
 - The CLI fails fast. Report its errors, don't work around them.
 
-## Report
+## Reply
 
-End with only this, filled in:
+Your last message is what the user reads, so end the run with a plain reply to them, not a
+filled-in form. Open with the end state and, in a sentence, why the run ended there. Then, as
+each applies:
 
-```
-Feature: <name>  Branch: <branch>  PR: <url or none>  Worktree: <abs path>
-Did: <one line>
-Review: Sol <model> at <depth>; graded risk <…>, complexity <…>; next round at <depth>   (or not run)
-Gate: <verdict, or not run>
-Open: #<n> [sev] <title> — <file:line>, fix: <smallest fix>   (every open problem, low included, one per line; or none)
-Pre-existing: [sev] <title> — <file:line>, <failure scenario>, fix: <smallest fix>   (bugs this PR didn't cause, one per line; or none)
-Next:
-- <exact steps for the caller>
-```
+- what the run fixed or closed as won't-fix: each problem's number and title, with its commit or
+  the reason;
+- at `YOUR CALL`, each question with its options and your recommendation;
+- after a redesign, the cause it answered (which problems came back after their fix), the design
+  it settled on, and the problems it closed;
+- the pre-existing bugs, each with the choice the Rules give the user;
+- what the user does next.
 
-Always include these caller rules in `Next` when they apply:
-- If the caller may not be in the worktree: "Call `EnterWorktree` with `path: <worktree>` (never
-  `name:`) before editing. Editing from the main checkout edits the base branch."
-- With open problems: "Every one must be closed before the PR ships, low included; none ships as
-  debt. Fix each with the smallest change; prefer deleting or narrowing over new code, and don't
-  grow the diff to appease the reviewer. Commit and push, then `feature problem resolve <#>
-  --commit <sha>`. If a finding isn't relevant (wrong, by design, out of scope), `feature problem
-  wontfix <#> --reason "<evidence>"` instead of changing code. Then call `Skill(ship:ship)` for
-  the next round, without asking the user."
-- With `OPEN`: "Tell the user it's safe to merge: every problem is closed. After they merge, call
-  `Skill(ship:close)` to close out."
-- With `MERGED`: "Don't review. Call `Skill(ship:close)` to close the feature out."
-- With pre-existing bugs: "These aren't this PR's and don't hold its gate. Ask the user, for each,
-  whether to fix it in a separate PR (`Skill(ship:start)` off the base branch) or just file an
-  issue for it (`gh issue create`, with the failure scenario, `file:line` and the smallest fix).
-  Don't decide for them, and don't fix it in this PR."
-- With `NEEDS_DECISION`: "Close every open problem as for `REVIEW_AGAIN` (fix, commit, push,
-  `feature problem resolve`, or `wontfix` if it isn't relevant); the budget limits review rounds,
-  not fixes, and nothing ships as debt. Then stop and present the recommendation to the user:
-  another review round of the fixes (`feature budget --set <n>`, then `Skill(ship:ship)`), or
-  merge with them unreviewed."
+Link the PR. Leave out what the PR body and the tracking issue already show, like the grade.

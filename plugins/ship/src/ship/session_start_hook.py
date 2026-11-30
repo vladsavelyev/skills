@@ -61,10 +61,12 @@ def main() -> None:
     # the merge gate never moves. Naming the skill explicitly (not just its trigger phrases)
     # makes the routing deterministic regardless of skill auto-matching.
     print(
-        "This branch is a TRACKED FEATURE. Any request to review it, record a review, file a "
-        "problem, check the merge gate, or resume its status MUST go through "
-        "`Skill(ship:ship)`, NOT a standalone code reviewer. The skill runs in a "
-        "forked subagent and returns a report; follow its `Next` steps."
+        "This branch is a TRACKED FEATURE. A request to ship it, babysit it, or fix what its "
+        "review found, MUST go through `Skill(ship:ship)`: one run reviews in a fork, fixes every "
+        "problem it files in another, reviews again until the gate settles, and babysits the PR "
+        "through CI, its reviewers and its base until it's ready to merge. A request only to "
+        "review it, without fixing, is `Skill(ship:review)`, NOT a standalone code reviewer. "
+        "Checking its merge gate or its status is `feature gate` or `feature status`."
     )
     # A merged PR whose feature never closed out is the one state where reviewing is pointless, and
     # the branch you're on is the last place anyone will notice — after this session it gets deleted
@@ -78,7 +80,9 @@ def main() -> None:
     # mode this replaced was an agent reviewing round after round chasing a clean sweep.
     print(
         "Before the merge, the gate decides whether to review again: REVIEW_AGAIN means close "
-        "the open problems and run ONE more review round; NEEDS_DECISION means STOP "
+        "the open problems and run ONE more review round; REDESIGN means a kind of bug came back "
+        "after its fix: redesign in a fix round without asking, closing the problems the redesign "
+        "fixes, `feature redesign --reason '<cause>'`, then review it; NEEDS_DECISION means STOP "
         "reviewing, still close the open problems (the budget limits reviews, not fixes), and "
         "`feature escalate --reason '<recommendation>'` for a human. Nothing ships as debt: "
         "every open problem blocks, at every severity, until it is fixed (`feature problem "
