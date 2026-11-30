@@ -178,9 +178,13 @@ user, who compares the reviewers across PRs: which finds what the others miss, a
 turn out not to be real. How a problem closed is the part to trust, because a fix is a later,
 separate judgement: the review's own verification is one agent's call, and a problem it filed can
 still close as `wontfix`. What it dropped before filing isn't counted. A problem unlinked at
-GitHub's sub-issue limit stays the feature's: its state records the unlink, and the block, the gate
-and the `problem` commands read it by its number, so it still says how it closed. One the feature
-no longer has at all (deleted, or moved to another repo) reads `unknown`. The review skill credits each problem to every reviewer whose findings went into it, and
+GitHub's sub-issue limit stays the feature's: `_make_room` unlinks only a closed one, and records it
+in the state as it is then (its title, labels and how it closed), and every reader (the block, the
+gate, the `problem` commands) reads that record and never asks GitHub about the issue again. So an
+issue deleted or moved to another repo after its unlink changes nothing, and reopening one by hand
+on GitHub isn't seen: `problem block` is the way to bring it back, and links it again first. A
+round's problem the feature has no record of (unlinked before ship recorded unlinks, or deleted
+while linked) reads `unknown`. The review skill credits each problem to every reviewer whose findings went into it, and
 `review record` refuses a credit outside `--found` and a problem no reviewer is credited with. A
 round recorded before that kept only the two models, which head their columns, and one from before
 `--reviewer-model` kept none. The first shows `not recorded` under its two models' columns and a dash
@@ -464,8 +468,8 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature problem resolve <number> [--commit <sha> …]` | Close a problem sub-issue, recording its fix commits in `fixes`. If a review round found it, rewrite the PR's ship block, which shows that round's row once all its problems are closed. |
 | `feature problem wontfix <number> --reason <why>` | Not relevant (false positive, by design, out of this PR's scope): creates the workflow labels if the repo lacks them, labels it `wontfix` and closes it as not planned with the reason. The only way besides a fix to close a problem. Rewrites the PR's ship block like `resolve`; run again on a problem it already closed, it only rewrites the block. |
 | `feature problem hand-off <number> --reason <why>` | Only once the PR has merged: posts the reason (a separate fix PR, or kept as an issue), then labels the open problem `handed-off`, which releases the close-out. It stays open, outside the feature. Refuses until then: that would be shipping debt. Old `follow-up` labels count as `handed-off`, and old `rejected` ones as `wontfix`. |
-| `feature problem block <number> --reason <why>` | Reopen a closed problem, dropping `wontfix`, so it holds the merge again: a regression of a fixed problem, or a `wontfix` reason a new repro answers. If a round found it, then rewrites the PR's ship block, which takes that round's row out. Run on an open problem, which already blocks, it only rewrites the block. |
-| `feature problem list [--open]` | List problem sub-issues with severity and whether each is blocking (open), handed off, fixed or `wontfix`. |
+| `feature problem block <number> --reason <why>` | Reopen a closed problem, dropping `wontfix`, so it holds the merge again: a regression of a fixed problem, or a `wontfix` reason a new repro answers. A problem unlinked at the sub-issue limit is linked again first. If a round found it, then rewrites the PR's ship block, which takes that round's row out. Run on an open problem, which already blocks, it only rewrites the block. |
+| `feature problem list [--open]` | List the feature's problems, the ones unlinked at the sub-issue limit too, with severity and whether each is blocking (open), handed off, or how it closed (`problems.closed_as`): `fixed`, `wontfix`, or the reason GitHub gives for a close by hand (`not planned`, `duplicate`). |
 | `feature budget [--set <n> \| --auto] [--branch <b>]` | Show the review-round budget and how much of it is used; `--set` pins it, `--auto` returns to diff-sizing. |
 | `feature escalate --reason <text> [--problem <#> …] [--branch <b>]` | Park the feature at `needs-decision` and post the gate state + your recommendation for a human, and release this session's hold (see "Driving the loop to the end"). Refuses while an open problem isn't named with `--problem` (each named one gets the question posted on it), while the gate is `REVIEW_AGAIN` or `REDESIGN` and no problem is named; and at `OPEN` or `MERGED`. |
 | `feature redesign --reason <text> [--branch <b>]` | Record the redesign a `REDESIGN` gate asked for, on the tracking issue, and pin the budget at one round more than used so a review covers it. Refuses unless the gate is `REDESIGN`, every problem is closed, a commit since the last review is there to review, and the branch is pushed (the PR's head). |

@@ -242,23 +242,27 @@ def create_draft_pr(*, branch: str, base: str, title: str, body: str, cwd: str) 
     )
 
 
-# How many issues or PRs to ask about per aliased GraphQL query. Well under any complexity limit,
-# and it keeps a repo with hundreds of tracked features to a handful of round trips.
-_BATCH = 50
+# How many PRs to ask about per aliased GraphQL query. Well under any complexity limit, and it
+# keeps a repo with hundreds of tracked features to a handful of round trips.
+_PR_BATCH = 50
 
 
-def _by_number(kind: str, numbers: list[int], fields: str) -> list[dict]:
-    """The `fields` of each `kind` (`issue` or `pullRequest`) numbered in `numbers`, once each, batched into
-    aliased GraphQL queries. A number with no such issue or PR makes the whole query fail (GraphQL
-    reports it as an error) rather than reading as an absent one."""
+def pr_states(numbers: list[int]) -> dict[int, str]:
+    """Map PR number → `OPEN` | `MERGED` | `CLOSED`, batched into aliased GraphQL queries.
+
+    Batched because the reconcile sweep asks about every tracked feature at once, and a
+    `gh pr view` per PR turns a one-second command into a minute of round trips. A number with no
+    such PR makes the whole query fail (GraphQL reports it as an error) rather than reading as an
+    absent PR — a state block pointing at a PR that doesn't exist is corruption, not a normal case.
+    """
     unique = sorted({int(n) for n in numbers})
     if not unique:
-        return []  # nothing to ask about; don't even resolve the repo
+        return {}  # nothing to ask about; don't even resolve the repo
     owner, name = _owner_repo()
-    nodes: list[dict] = []
-    for start in range(0, len(unique), _BATCH):
-        aliases = " ".join(f"n{n}: {kind}(number:{n}){{{fields}}}" for n in unique[start : start + _BATCH])
-        q = f"query($o:String!,$r:String!){{repository(owner:$o,name:$r){{{aliases}}}}}"
+    states: dict[int, str] = {}
+    for start in range(0, len(unique), _PR_BATCH):
+        fields = " ".join(f"p{n}: pullRequest(number:{n}){{number state}}" for n in unique[start : start + _PR_BATCH])
+        q = f"query($o:String!,$r:String!){{repository(owner:$o,name:$r){{{fields}}}}}"
         out = run(
             [
                 "gh",
@@ -274,19 +278,9 @@ def _by_number(kind: str, numbers: list[int], fields: str) -> list[dict]:
                 ".data.repository",
             ]
         )
-        nodes.extend(json.loads(out).values())
-    return nodes
-
-
-def pr_states(numbers: list[int]) -> dict[int, str]:
-    """Map PR number → `OPEN` | `MERGED` | `CLOSED`, batched into aliased GraphQL queries.
-
-    Batched because the reconcile sweep asks about every tracked feature at once, and a
-    `gh pr view` per PR turns a one-second command into a minute of round trips. A number with no
-    such PR fails the command rather than reading as an absent PR: a state block pointing at a PR
-    that doesn't exist is corruption, not a normal case.
-    """
-    return {pr["number"]: pr["state"] for pr in _by_number("pullRequest", numbers, "number state")}
+        for pr in json.loads(out).values():
+            states[pr["number"]] = pr["state"]
+    return states
 
 
 def pr_state(number: int) -> str:
@@ -497,9 +491,6 @@ def unlink_sub_issue(parent: int, child: int) -> None:
     )
 
 
-_PROBLEM_FIELDS = "number title state stateReason labels(first:50){nodes{name}}"
-
-
 def _problem(node: dict) -> dict:
     """A problem issue as ship reads it: {number, title, state, state_reason, labels:[...]}, where
     `state_reason` is how GitHub says it was closed (`COMPLETED`, `NOT_PLANNED`, `DUPLICATE`) or reopened."""
@@ -510,11 +501,6 @@ def _problem(node: dict) -> dict:
         "state_reason": node["stateReason"],
         "labels": [label["name"] for label in node["labels"]["nodes"]],
     }
-
-
-def problems_by_number(numbers: list[int]) -> list[dict]:
-    """The problem issues numbered in `numbers` (`_problem`), whether a feature links them or not."""
-    return [_problem(node) for node in _by_number("issue", numbers, _PROBLEM_FIELDS)]
 
 
 def sub_issues(parent: int) -> list[dict]:
@@ -528,7 +514,8 @@ def sub_issues(parent: int) -> list[dict]:
     q = (
         "query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r)"
         "{issue(number:$n){subIssues(first:100,after:$endCursor){"
-        f"pageInfo{{hasNextPage,endCursor}} nodes{{{_PROBLEM_FIELDS}}}}}}}}}}}"
+        "pageInfo{hasNextPage,endCursor} nodes{number title state stateReason "
+        "labels(first:50){nodes{name}}}}}}}"
     )
     # --paginate concatenates each page's JSON document; --jq runs per page, so we get one
     # JSON array of nodes per page. Parse each line and flatten.

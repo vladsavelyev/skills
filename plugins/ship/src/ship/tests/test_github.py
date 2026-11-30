@@ -85,7 +85,7 @@ def test_pr_states_batches_into_one_aliased_query(monkeypatch):
         calls.append(cmd)
         if cmd[:3] == ["gh", "repo", "view"]:
             return "acme\tnavari"
-        return '{"n2494": {"number": 2494, "state": "MERGED"}, "n2506": {"number": 2506, "state": "OPEN"}}'
+        return '{"p2494": {"number": 2494, "state": "MERGED"}, "p2506": {"number": 2506, "state": "OPEN"}}'
 
     monkeypatch.setattr(github, "run", fake_run)
     assert github.pr_states([2506, 2494, 2506]) == {2494: "MERGED", 2506: "OPEN"}
@@ -93,8 +93,8 @@ def test_pr_states_batches_into_one_aliased_query(monkeypatch):
     # too slow to run from a hook).
     assert len(calls) == 2
     query = next(arg for arg in calls[1] if arg.startswith("query="))
-    assert "n2494: pullRequest(number:2494)" in query
-    assert "n2506: pullRequest(number:2506)" in query
+    assert "p2494: pullRequest(number:2494)" in query
+    assert "p2506: pullRequest(number:2506)" in query
 
 
 def test_pr_states_asks_nothing_when_given_nothing(monkeypatch):
@@ -134,21 +134,6 @@ def test_sub_issues_say_how_each_problem_was_closed(monkeypatch):
     assert github.sub_issues(1) == [
         {"number": 5, "title": "A", "state": "CLOSED", "state_reason": "NOT_PLANNED", "labels": []}
     ]
-
-
-def test_problems_by_number_reads_each_issue_once_in_one_aliased_query(monkeypatch):
-    node = {"number": 5, "title": "A", "state": "CLOSED", "stateReason": "COMPLETED", "labels": {"nodes": []}}
-    queries: list[str] = []
-
-    def fake_run(cmd, **kwargs):
-        if cmd[:3] == ["gh", "repo", "view"]:
-            return "acme\tnavari"
-        queries.append(next(arg for arg in cmd if arg.startswith("query=")))
-        return json.dumps({"n5": node})
-
-    monkeypatch.setattr(github, "run", fake_run)
-    assert [p["state_reason"] for p in github.problems_by_number([5, 5])] == ["COMPLETED"]
-    assert len(queries) == 1 and "n5: issue(number:5){number title state stateReason" in queries[0]
 
 
 def test_pr_changed_paths_pages_the_files_listing(monkeypatch):

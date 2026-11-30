@@ -53,7 +53,9 @@ from .state import (
     record_redesign,
     record_review,
     record_unlinked,
+    relink,
     set_budget,
+    unlinked,
     set_status,
 )
 
@@ -360,16 +362,17 @@ def _pr_view_at_worktree_head(pr: int, branch: str, worktree: str) -> dict:
         sleep(PR_HEAD_POLL_SECONDS)
 
 
-def _round_finds(issue: int, subs: list[dict], numbers: list[int]) -> tuple[dict[str, list[int]], int, int]:
+def _round_finds(issue: int, linked: list[dict], numbers: list[int]) -> tuple[dict[str, list[int]], int, int]:
     """A round's `--found` problems by severity (only the severities it found), and how many of
     them are high/med (or unlabelled) and how many low. Every one of them blocks the gate; the
     split feeds the convergence trend, where a rising count of nits is not a sign of a bad design.
-    Aborts on a number that isn't one of the feature's problems."""
-    by_number = {s["number"]: s for s in subs}
+    Aborts on a number that isn't one of the feature's `linked` problems: a round finds the ones it
+    files, and the ones it brings back, which `problem block` links again."""
+    by_number = {s["number"]: s for s in linked}
     if unknown := sorted(set(numbers) - by_number.keys()):
         sys.exit(
             f"Refusing to record a review for #{issue}: {', '.join(f'#{n}' for n in unknown)} is not "
-            f"one of its problem sub-issues. Pass --found the problems this round filed "
+            f"one of the problems it links. Pass --found the problems this round filed "
             f"(`feature problem add`) or brought back (`feature problem block`)."
         )
     found: dict[str, list[int]] = {}
@@ -430,8 +433,9 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
         )
     # The round's finds by severity come from the problems themselves: the PR body lists them per
     # round, and the gate's counts can't disagree with the labels the gate reads.
-    subs = feature.problems_of(issue, state)
-    found, new_serious, new_low = _round_finds(issue, subs, args.found)
+    linked = github.sub_issues(issue)
+    subs = feature.with_unlinked(linked, state)
+    found, new_serious, new_low = _round_finds(issue, linked, args.found)
     reviewers = _checked_reviewers(issue, args.reviewers, args.found)
     serious = problems.serious(found)
     regressed = sorted(set(args.regressions))
@@ -499,23 +503,36 @@ def _add_problem(change: feature.Draft, title: str, sev: str, detail: str) -> in
 def _make_room(change: feature.Draft) -> None:
     """Unlink the oldest closed problem while the feature is at GitHub's sub-issue limit.
 
-    An unlinked problem stays the feature's: its state records it (`unlinked`), and every reader of the
-    feature's problems (`feature.problems_of`) reads it by number. The oldest goes first, as the least
-    likely to come back (human call, 2026-11-26, over a continuation issue).
+    An unlinked problem stays the feature's: its state records it as it is now (`unlinked`), and every
+    reader of the feature's problems (`feature.problems_of`) reads that record, never the issue, until
+    `problem block` links it again. The oldest goes first, as the least likely to come back (human call,
+    2026-11-26, over a continuation issue).
     """
     parent = change.issue
     subs = github.sub_issues(parent)
     if len(subs) < SUB_ISSUE_LIMIT:
         return
-    closed = sorted(s["number"] for s in subs if s["state"] == "CLOSED")
+    closed = sorted((s for s in subs if s["state"] == "CLOSED"), key=lambda s: s["number"])
     if not closed:
-        sys.exit(f"Feature #{parent} has {len(subs)} open problems, GitHub's limit: close some before filing more.")
+        sys.exit(f"Feature #{parent} has {len(subs)} open problems, GitHub's limit: close some before adding more.")
     oldest = closed[0]
-    # State first: if the unlink fails, the problem is recorded and still linked, and `problems_of` reads it once.
-    record_unlinked(change.state, oldest)
+    record_unlinked(change.state, oldest, linked={s["number"] for s in subs})
     _save(change)
-    github.unlink_sub_issue(parent, oldest)
-    print(f"Unlinked closed problem #{oldest} from #{parent}: GitHub allows {SUB_ISSUE_LIMIT} sub-issues.")
+    github.unlink_sub_issue(parent, oldest["number"])
+    print(f"Unlinked closed problem #{oldest['number']} from #{parent}: GitHub allows {SUB_ISSUE_LIMIT} sub-issues.")
+
+
+def _link_again(branch: str, number: int) -> None:
+    """Link problem `number` to the feature again if it was unlinked at the sub-issue limit, so the
+    feature reads it from GitHub once it is reopened."""
+    change = feature.draft(branch)
+    if number not in {p["number"] for p in unlinked(change.state)}:
+        return
+    if number not in {s["number"] for s in github.sub_issues(change.issue)}:
+        _make_room(change)
+        github.link_sub_issue(change.issue, number)
+    relink(change.state, number)
+    _save(change)
 
 
 def _require_fixed(feat: feature.Snapshot, number: int) -> None:
@@ -671,6 +688,8 @@ def _block_problem(args: argparse.Namespace, branch: str) -> None:
     # looking fixed.
     reopened = sub["state"] != "OPEN"
     if reopened:
+        # Link first: if the reopen fails, the problem is linked and still closed, and a re-run reopens it.
+        _link_again(branch, args.number)
         github.reopen_issue(args.number, f"↩️ Re-opened: {args.reason}")
     _reconcile_block(branch, args.number, done=f"#{args.number}'s reopen" if reopened else None)
     if stale:

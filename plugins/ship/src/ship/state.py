@@ -114,7 +114,7 @@ def new_state(*, branch: str, base: str, updated: str) -> dict:
         "last_review": None,
         # Fix commit (full sha) -> the problems it fixed, from `feature problem resolve --commit`.
         "fixes": {},
-        # The problems unlinked at GitHub's sub-issue limit (`_make_room`): still the feature's.
+        # The problems unlinked at GitHub's sub-issue limit (`_make_room`), each as it was then: still the feature's.
         "unlinked": [],
         "updated": updated,
     }
@@ -161,16 +161,24 @@ def record_fix(state: dict, problem: int, commits: list[str]) -> None:
             recorded[sha].append(problem)
 
 
-def unlinked(state: dict) -> list[int]:
-    """The problems unlinked from the feature at GitHub's sub-issue limit. A block without the key unlinked none it
-    knows of: kept ON PURPOSE, as blocks from before `unlinked` are in the feature issues of PRs in flight."""
+def unlinked(state: dict) -> list[dict]:
+    """The problems unlinked from the feature at GitHub's sub-issue limit, each as `github.sub_issues` read it just
+    before: closed, and never read from GitHub again, so an issue deleted or moved since changes nothing. A block
+    without the key recorded none: kept ON PURPOSE, as blocks from before `unlinked` are in the feature issues of PRs
+    in flight, and the problems those unlinked are gone from the feature."""
     return state.get("unlinked", [])
 
 
-def record_unlinked(state: dict, problem: int) -> None:
-    """Record that `problem` is unlinked from the feature. Idempotent, so a retried unlink is safe."""
-    if problem not in (recorded := state.setdefault("unlinked", [])):
-        recorded.append(problem)
+def record_unlinked(state: dict, problem: dict, *, linked: set[int]) -> None:
+    """Record `problem` as unlinked, replacing an earlier record of it, and drop the records of the `linked` ones (an
+    unlink that failed after its record was saved, or one relinked): their sub-issue is what the feature reads."""
+    kept = [p for p in unlinked(state) if p["number"] not in linked | {problem["number"]}]
+    state["unlinked"] = [*kept, problem]
+
+
+def relink(state: dict, number: int) -> None:
+    """Drop the record of `number`, linked to the feature again."""
+    state["unlinked"] = [p for p in unlinked(state) if p["number"] != number]
 
 
 def found_in(history: list[dict]) -> set[int]:

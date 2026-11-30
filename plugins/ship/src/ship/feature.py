@@ -51,11 +51,15 @@ def load_state(branch: str, *, raw: bool = False) -> tuple[int, dict, str]:
 
 
 def problems_of(issue: int, state: dict) -> list[dict]:
-    """The problems of feature `issue`: its sub-issues, and the ones its `state` says were unlinked at GitHub's
-    sub-issue limit (`unlinked`), which are its problems still."""
-    linked = github.sub_issues(issue)
+    """The problems of feature `issue` (`with_unlinked`)."""
+    return with_unlinked(github.sub_issues(issue), state)
+
+
+def with_unlinked(linked: list[dict], state: dict) -> list[dict]:
+    """A feature's problems: its sub-issues (`linked`), and the ones unlinked at GitHub's sub-issue limit, as its
+    `state` recorded them (`unlinked`). A sub-issue wins over its record."""
     numbers = {s["number"] for s in linked}
-    return [*linked, *github.problems_by_number([n for n in unlinked(state) if n not in numbers])]
+    return [*linked, *(p for p in unlinked(state) if p["number"] not in numbers)]
 
 
 @dataclass(frozen=True)
