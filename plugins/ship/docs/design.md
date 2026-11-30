@@ -139,10 +139,10 @@ for GitHub to close the tracking issue:
 > **Deployed preview**: [https://example.com/previews/pr-40/](https://example.com/previews/pr-40/)
 > **Tracking issue:** closes #39
 >
-> | Round | Problems | <model> | <added model> | <model> /code-review | Found by all |
+> | Round | Problems (fixed/reported) | <model> | <added model> | <model> /code-review | Found by all |
 > | --- | --- | --- | --- | --- | --- |
-> | 1 | 1 low (#40 fixed) | 1 low (#40 fixed) | — | none | none |
-> | 2 | 5 med (#41, #42, #43, #44 fixed, #45 wontfix) | 4 med (#41, #42, #43 fixed, #45 wontfix) | 2 med (#43 fixed, #45 wontfix) | 3 med (#43, #44 fixed, #45 wontfix) | 2 med (#43 fixed, #45 wontfix) |
+> | 1 | 1/1 low (#40) | 1/1 low (#40) | — | none | none |
+> | 2 | 4/5 med (4 fixed: #41, #42, #43, #44, 1 wontfix: #45) | 3/4 med (3 fixed: #41, #42, #43, 1 wontfix: #45) | 1/2 med (1 fixed: #43, 1 wontfix: #45) | 2/3 med (2 fixed: #43, #44, 1 wontfix: #45) | 1/2 med (1 fixed: #43, 1 wontfix: #45) |
 > | 3 | none | none | — | none | none |
 <!-- /ship -->
 
@@ -167,9 +167,12 @@ row per round: the problems it found (recorded with the round from `--found`), t
 reviewer model, the `/code-review` ones marked as such and last, with the problems its findings went into,
 and last the problems every reviewer of the round found. A model's cell in a round it didn't run in
 is a dash: the user named another reviewer for one run ("review with Gemini"), or added one beside
-the default ("also review with Gemini"). Every cell gives, per severity, the count of problems
-reported, then their numbers grouped by how each closed, each group's label after its last number:
-`5 med (#41, #42, #43, #44 fixed, #45 wontfix)`. The groups come in the order `fixed` (closed as
+the default ("also review with Gemini"). Every cell gives, per severity, how many of the problems
+reported were fixed out of how many, then their numbers grouped by how each closed, each group
+counted and labelled before its numbers: `4/5 med (4 fixed: #41, #42, #43, #44, 1 wontfix: #45)`.
+When every one was fixed, the usual case, the numbers stand alone: `5/5 med (#41, #42, #43, #44,
+#45)`. Each severity is decided on its own: `1/1 high (#8), 1/2 low (1 fixed: #10, 1 wontfix:
+#9)`. The groups come in the order `fixed` (closed as
 completed, GitHub's `stateReason`), `wontfix` (closed by `problem wontfix`, which labels it), `not
 planned` (closed so by hand on GitHub, without the label), then any other reason GitHub gives, in
 lower case (`duplicate`). One function (`problems.closed_as`) says how a problem closed, for the

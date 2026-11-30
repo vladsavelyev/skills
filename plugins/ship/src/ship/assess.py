@@ -103,19 +103,28 @@ class Credit:
 _UNKNOWN = "unknown"
 
 
-def _grouped(reported: list[int], closes: Mapping[int, str | None]) -> str:
+def _refs(numbers: list[int]) -> str:
+    return ", ".join(f"#{n}" for n in numbers)
+
+
+def _severity_group(sev: str, reported: list[int], closes: Mapping[int, str | None]) -> str:
+    """`4/5 med (4 fixed: #41, #42, #43, #44, 1 wontfix: #45)`, or `5/5 med (#41, …)` when every one was fixed."""
     by_close: dict[str, list[int]] = {}
     for n in reported:
         by_close.setdefault(closes.get(n, _UNKNOWN), []).append(n)
+    fixed = by_close.get(problems.FIXED, [])
+    if len(fixed) == len(reported):
+        return f"{len(fixed)}/{len(reported)} {sev} ({_refs(fixed)})"
     order = [*problems.CLOSE_ORDER, *sorted(by_close.keys() - {*problems.CLOSE_ORDER, _UNKNOWN}), _UNKNOWN]
-    return ", ".join(f"{', '.join(f'#{n}' for n in by_close[c])} {c}" for c in order if c in by_close)
+    groups = ", ".join(f"{len(by_close[c])} {c}: {_refs(by_close[c])}" for c in order if c in by_close)
+    return f"{len(fixed)}/{len(reported)} {sev} ({groups})"
 
 
 def _tally(found: dict[str, list[int]], numbers: AbstractSet[int], closes: Mapping[int, str | None]) -> str:
     parts = []
     for sev in [*FOUND_SEVS, *sorted(found.keys() - set(FOUND_SEVS))]:
         if reported := [n for n in found.get(sev, []) if n in numbers]:
-            parts.append(f"{len(reported)} {sev} ({_grouped(reported, closes)})")
+            parts.append(_severity_group(sev, reported, closes))
     return ", ".join(parts) or "none"
 
 
@@ -159,7 +168,7 @@ def _cell(text: str) -> str:
 def _rounds_table(shown: list[dict], closes: Mapping[int, str | None]) -> list[str]:
     columns = sorted(dict.fromkeys(r for e in shown for r in _reviewers(e)), key=lambda r: r.code_review)
     headings = [c.heading for c in columns]
-    rows = [["Round", "Problems", *headings, "Found by all"], ["---"] * (len(columns) + 3)]
+    rows = [["Round", "Problems (fixed/reported)", *headings, "Found by all"], ["---"] * (len(columns) + 3)]
     for entry in shown:
         if entry.get("placeholder"):
             rows.append([str(entry["run"]), *[_NOT_RECORDED] * (len(columns) + 2)])
