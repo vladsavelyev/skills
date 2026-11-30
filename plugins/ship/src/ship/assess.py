@@ -168,7 +168,7 @@ def _cell(text: str) -> str:
 def _rounds_table(shown: list[dict], closes: Mapping[int, str | None]) -> list[str]:
     columns = sorted(dict.fromkeys(r for e in shown for r in _reviewers(e)), key=lambda r: r.code_review)
     headings = [c.heading for c in columns]
-    rows = [["Round", "Problems (fixed/reported)", *headings, "Found by all"], ["---"] * (len(columns) + 3)]
+    rows = [["#", "Problems (fixed/reported)", *headings, "Found by all"], ["---"] * (len(columns) + 3)]
     for entry in shown:
         if entry.get("placeholder"):
             rows.append([str(entry["run"]), *[_NOT_RECORDED] * (len(columns) + 2)])

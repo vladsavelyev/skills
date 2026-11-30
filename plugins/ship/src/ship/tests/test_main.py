@@ -999,14 +999,15 @@ def _printed_range(out: str) -> str:
     return re.search(r"^PR #9's diff: `git diff (\S+)`$", out, re.MULTILINE).group(1)
 
 
-def test_reviewer_pins_the_prs_head_and_base_for_both_reviewers_in_its_worktree(pr_repo, capsys):
+def test_reviewer_pins_the_prs_head_and_base_for_every_reviewer_in_its_worktree(pr_repo, capsys):
     cli.main(["reviewer", "--branch", "add-oauth"])
     head, base = pr_repo.shas["add-oauth"], pr_repo.shas["main"]
     assert capsys.readouterr().out == (
-        "Default reviewer: provider codex, model family sol\n"
-        "/code-review reviewer: provider claudeAgent, model family opus, "
+        "Default reviewer: provider codex, model gpt-6.2-sol\n"
+        "Default reviewer: provider opencode, model google/google/gemini-4-neon\n"
+        "/code-review reviewer: provider claudeAgent, model claude-opus-5-5, "
         f"runs `/code-review high {base}...{head} --max-findings all`\n"
-        f"Both read code only in PR #9's worktree {pr_repo.clone}\n"
+        f"All read code only in PR #9's worktree {pr_repo.clone}\n"
         f"PR #9's head: {head}, the round's to record\n"
         f"PR #9's base: main at {base}\n"
         f"PR #9's diff: `git diff {base}...{head}`\n"

@@ -7,7 +7,7 @@ background: false
 
 # review
 
-You run in a forked subagent and do one review round of a PR: two reviewers or more find, blind; you verify, dedup
+You run in a forked subagent and do one review round of a PR: three reviewers or more find, blind; you verify, dedup
 and file what they found, and record the round. Then end with the **report** below: the caller,
 usually `Skill(ship:ship)`, sees only that. Your arguments name the PR (else take the current
 branch's) and anything the user asked of this round (a fresh review past an OPEN
@@ -34,7 +34,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 | Record the user's request | `feature prompt "<request>"` |
 | Link the PR | `feature pr <number>` |
 | Rewrite the PR description | `feature describe [--title "<t>"] [--attach <file>]… --body-file - <<'EOF' … EOF` |
-| Pin the round: the two reviewers, the worktree they read, the head to record, the range they review | `feature reviewer --branch <branch>` |
+| Pin the round: the default reviewers, the worktree they read, the head to record, the range they review | `feature reviewer --branch <branch>` |
 | Record a review | `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer "<model>" [<problem#> ...] [--reviewer "<model>" [<problem#> ...] ...] --code-review "<model>" [<problem#> ...]` |
 | Problems | `feature problem list [--open]`, `add [--repeats <fixed #>]`, `block <#> --reason "…"` |
 | Merge check | `feature gate`: exit 0 OPEN, 10 REVIEW_AGAIN, 20 NEEDS_DECISION, 30 MERGED, 40 REDESIGN; 1/2 mean the command failed |
@@ -71,35 +71,39 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    line if your harness asks for one. `feature describe` takes the text with or without ship's
    block (editing the fetched body is fine) and writes exactly one, above that signature. The
    reviewer and step 5 read this description to know the PR's intent, so it comes first.
-3. **Have the reviewers find, blind, side by side.** Every round runs at least two. `feature reviewer
+3. **Have the reviewers find, blind, side by side.** Every round runs at least three. `feature reviewer
    --branch <branch>` pins what they review: the PR's head and base as one `gh pr view` saw them,
    the base fetched. It refuses, changing nothing, unless the PR's worktree is at that head with no
    changes to tracked files. When GitHub hasn't yet moved the PR's head to a push, it waits for it,
    for up to five minutes, so run it with a ten-minute timeout. It prints a T3 provider instance
-   and a model family for each reviewer, the worktree both read, the head, which step 7 records,
-   and the range `<base sha>...<head sha>` both review, the diff GitHub shows of the PR, stacked or
+   and a model id for each default reviewer, the worktree all read, the head, which step 7 records,
+   and the range `<base sha>...<head sha>` all review, the diff GitHub shows of the PR, stacked or
    not, whatever its size:
-   - **the reviewer**, with the brief below: the one your arguments name ("review with Gemini"),
-     else the default. A name replaces only this reviewer: the `/code-review` reviewer runs
-     every round, so naming Claude makes both reviewers Claude;
+   - **the brief reviewers**, with the brief below: the one your arguments name ("review with
+     Grok"), else each default reviewer `feature reviewer` printed. A name replaces only the
+     brief ones: the `/code-review` reviewer runs every round, so naming Claude makes every
+     reviewer Claude;
    - **the `/code-review` reviewer**, running the `/code-review` command `feature reviewer`
      printed, with the task after the brief;
-   - **each reviewer your arguments add** ("also review with Gemini"), beside those two, with the
-     brief, like the reviewer. One the arguments add runs every round of the run, and gets a
-     column of its own in the PR body's rounds table. An added model that already runs the brief
-     this round (adding Sol when Sol is the reviewer) is that reviewer: start it once, and record
-     it once in step 7.
+   - **each reviewer your arguments add** ("also review with Grok"), beside those, with the
+     brief. One the arguments add runs every round of the run, and gets a column of its own in
+     the PR body's rounds table. An added model that already runs the brief this round (adding
+     Sol when Sol is a default) is that reviewer: start it once, and record it once in step 7.
 
-   Load the T3 tools with ToolSearch and call `orchestrator_capabilities` once, for all of them: take
-   for each the provider that offers its family and the newest model of that family listed. Only
-   a family missing from that list gets a second call, with `search: "<the name or family>"`.
+   Load the T3 tools with ToolSearch and call `orchestrator_capabilities` once, for all of them.
+   A reviewer `feature reviewer` printed is that provider's model with that exact id, never
+   another of its family, even a newer one: the short list lags what T3 can run. Only an id
+   missing from the list gets a second call, with `search: "<the id>"`, which must return that
+   id. A reviewer your arguments name is a name, not an id: take the provider that offers its
+   family and the newest model of that family listed, and only when the family is missing from
+   the list, a second call with `search: "<the name or family>"`.
    Every round runs each reviewer at `high` reasoning effort, whatever the PR: among that model's
    options, as listed, set the one that is its reasoning effort to `high` (Codex calls it
    `reasoningEffort`, Claude `effort`, Gemini `variant`; take the name the listing gives, never one
    from memory). Pass that option alone: an option you don't pass isn't reset to the model's
    default, a child of this thread's provider inherits it from this thread. Start them all in one
    message:
-   - the reviewer and each one added, a `delegate_task` each with `mode: "wait"`, `role: "review"`, `timeoutMs: 45000`
+   - each brief reviewer and each one added, a `delegate_task` each with `mode: "wait"`, `role: "review"`, `timeoutMs: 45000`
      (the most the tool takes; a timeout doesn't cancel the child), and `target:
      {providerInstanceId: "<provider>", model: <model>, options: {"<that option's id>": "high"}}`;
    - the `/code-review` reviewer, a `t3_thread_launch` with `title: "Review PR #<n>
@@ -119,8 +123,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    `textOffset: <the nextTextOffset returned>`, until no `nextTextOffset` comes back. A page holds
    20,000 characters at most, and a big PR's findings run past it. You run as a subagent, so
    ending your turn ends the round without a review. Never cancel a running reviewer to review
-   yourself instead. The round fails, and you stop, when `feature reviewer` refuses the PR, no
-   model of a family is listed, none of its options is a reasoning effort that lists `high`, more
+   yourself instead. The round fails, and you stop, when `feature reviewer` refuses the PR, a
+   printed model id or a named family isn't listed even by its search, none of its options is a reasoning effort that lists `high`, more
    than one of them could be its reasoning effort, any reviewer comes back failed (an auth or
    gateway error, a crash, or the `/code-review` reviewer's "review failed"), or any waits on a
    question or an approval:

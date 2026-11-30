@@ -262,13 +262,14 @@ def cmd_describe(args: argparse.Namespace) -> None:
 
 def cmd_reviewer(args: argparse.Namespace) -> None:
     pinned = _pin_round(args.branch or current_branch())
-    default, code = reviewer.DEFAULT, reviewer.CODE_REVIEW
-    print(f"Default reviewer: provider {default.provider}, model family {default.family}")
+    for brief in reviewer.BRIEF:
+        print(f"Default reviewer: provider {brief.provider}, model {brief.model}")
+    code = reviewer.CODE_REVIEW
     print(
-        f"/code-review reviewer: provider {code.provider}, model family {code.family}, "
+        f"/code-review reviewer: provider {code.provider}, model {code.model}, "
         f"runs `{reviewer.code_review_command(str(pinned.diff_range))}`"
     )
-    print(f"Both read code only in PR #{pinned.pr}'s worktree {pinned.worktree}")
+    print(f"All read code only in PR #{pinned.pr}'s worktree {pinned.worktree}")
     print(f"PR #{pinned.pr}'s head: {pinned.diff_range.head}, the round's to record")
     print(f"PR #{pinned.pr}'s base: {pinned.base_branch} at {pinned.diff_range.base}")
     print(f"PR #{pinned.pr}'s diff: `git diff {pinned.diff_range}`")
@@ -1408,8 +1409,8 @@ def build_parser() -> argparse.ArgumentParser:
         "reviewer",
         help="Pin a round of the branch's PR (which it needs): take its head and base as one `gh pr view` "
         "saw them, refuse unless the PR's worktree is at that head with no tracked changes, fetch the base, and "
-        "print the T3 provider and model family of the default reviewer and of Claude's /code-review, the worktree "
-        "both read, the head to record, the base, and the range `<base sha>...<head sha>` both review. Exits 75 when GitHub "
+        "print the T3 provider and model of each default reviewer and of Claude's /code-review, the worktree "
+        "all read, the head to record, the base, and the range `<base sha>...<head sha>` all review. Exits 75 when GitHub "
         "hasn't caught up with a push yet: run it again",
     )
     c.add_argument("--branch", help="The branch whose PR is reviewed (default: current)")

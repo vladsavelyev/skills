@@ -139,7 +139,7 @@ for GitHub to close the tracking issue:
 > **Deployed preview**: [https://example.com/previews/pr-40/](https://example.com/previews/pr-40/)
 > **Tracking issue:** closes #39
 >
-> | Round | Problems (fixed/reported) | <model> | <added model> | <model> /code-review | Found by all |
+> | # | Problems (fixed/reported) | <model> | <added model> | <model> /code-review | Found by all |
 > | --- | --- | --- | --- | --- | --- |
 > | 1 | 1 low (#40) | 1 low (#40) | — | none | none |
 > | 2 | 4/5 med (4 fixed: #41, #42, #43, #44, 1 wontfix: #45) | 3/4 med (3 fixed: #41, #42, #43, 1 wontfix: #45) | 1/2 med (1 fixed: #43, 1 wontfix: #45) | 2/3 med (2 fixed: #43, #44, 1 wontfix: #45) | 1/2 med (1 fixed: #43, 1 wontfix: #45) |
@@ -166,8 +166,8 @@ undoes what a bug did) and the blast radius (who or what a bug reaches). The rou
 row per round: the problems it found (recorded with the round from `--found`), then a column per
 reviewer model, the `/code-review` ones marked as such and last, with the problems its findings went into,
 and last the problems every reviewer of the round found. A model's cell in a round it didn't run in
-is a dash: the user named another reviewer for one run ("review with Gemini"), or added one beside
-the default ("also review with Gemini"). Every cell gives, per severity, how many of the problems
+is a dash: the user named other reviewers for one run ("review with Grok"), or added one beside
+the defaults ("also review with Grok"). Every cell gives, per severity, how many of the problems
 reported were fixed out of how many, then their numbers grouped by how each closed, each group
 counted and labelled before its numbers: `4/5 med (4 fixed: #41, #42, #43, #44, 1 wontfix: #45)`.
 When every one was fixed, the usual case, the count and the numbers stand alone, with no fraction
@@ -524,7 +524,7 @@ It ends only at an end state: `READY`, `MERGED`, `NEEDS_DECISION` escalated, a q
 user's call, or a run released on the record (`feature release`: the user stopped it, or the
 reviewer can't run). The caller drives the loop and the forks do the heavy work, so the caller's
 thread keeps their reports, not their reading. The finders, the triager and the fixer are separate
-agents: the two reviewers, and any the user adds for the run, start each round, each in a new thread with the PR, a fresh fork merges,
+agents: the three reviewers, and any the user adds for the run, start each round, each in a new thread with the PR, a fresh fork merges,
 dedups and files their findings with no memory of the fixes, and another fork fixes them. The fixer starts with
 none of the caller's conversation, so the caller hands it what the code and the issues don't say
 (what the user asked of the change, a constraint they set, a fix they turned down). Why the fixes
@@ -657,13 +657,14 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
       takes the PR's base as the parent), `feature pr` if tracked but unlinked; stop if the
       PR's base isn't the tracked parent
    2. `feature describe` ─▶ title + description from the motivation and commit messages
-   3. two reviewers, and any the user adds for the run with the brief, started together; `feature reviewer --branch` pins the round's snapshot: the
+   3. the brief reviewers and the `/code-review` one, and any the user adds for the run with the brief, started together; `feature reviewer --branch` pins the round's snapshot: the
       PR's head and base branch from one `gh pr view`, refuses, changing nothing, unless the PR's
       worktree is at the head with no tracked changes, then the base's tip fetched (a shallow clone
-      deepened first), and prints the provider + model family of each, that worktree, the head to
-      record and the range `<base sha>...<head sha>` both review
-      (the reviewer: the one the user named, else the default; the `/code-review` reviewer: Claude)
-      orchestrator_capabilities ─▶ each one's newest model and that model's options
+      deepened first), and prints the provider + model id of each default, that worktree, the head to
+      record and the range `<base sha>...<head sha>` all review
+      (the brief reviewers: the ones the user named, else the defaults, Sol and Gemini Neon; the
+      `/code-review` reviewer: Claude)
+      orchestrator_capabilities ─▶ each one's model, by its id (a named one: its family's newest), and that model's options
       ─▶ that model's effort option (whatever the listing names it) set to high
       delegate_task(<reviewer>, <options>,
                     "<the brief> for PR #<n> on `git diff <base sha>...<head sha>`, read only in <the worktree>")
@@ -735,10 +736,15 @@ and later runs in a session would be poisoned: the agent remembers the earlier r
 of rediscovering issues blind it drifts into "confirm #12 and #14 got fixed" — a verification
 mindset that misses bugs the fixes themselves introduced. Each round delegates to a new reviewer
 thread that is handed only the PR number and worktree path, so run 1 and run 5 find with equal
-rigor. The default reviewer is also a different model family from the agent that writes the code,
-so it doesn't share the author's blind spots. The default is a constant (`reviewer.DEFAULT`);
-the user overrides it for one run by naming a reviewer when they ask to ship, and the ship skill
-passes that name to every round of the run. T3 lists each model's options, and models differ in
+rigor. The default brief reviewers are also of other model families than the agent that writes
+the code, so they don't share the author's blind spots. The defaults are a constant
+(`reviewer.BRIEF`); the user overrides them for one run by naming a reviewer when they ask to ship,
+and the ship skill passes that name to every round of the run. Each default is pinned to a T3 model
+id, not a family whose newest model the round would take: T3's short list of a provider's models
+lags its catalog, and kept offering gpt-6.1-sol, alone, once gpt-6.2-sol was in it, while a search
+for "sol" returned 6.1 too. So a release is a one-line change to `reviewer.py`, and a pinned id T3
+doesn't list fails the round rather than falling back to an older model. A reviewer the user names
+is a name, not an id, so for it the round still takes its family's newest listed model. T3 lists each model's options, and models differ in
 what they call their effort (`reasoningEffort`, `effort`, `variant`) and how far it runs, so the
 round sets `high` on the option the model's own listing gives for its effort. A table of each
 provider's spelling broke twice in review: a provider-wide entry gave one model a value it didn't
@@ -749,20 +755,21 @@ rather than guesses: it fails when none of the model's options is an effort that
 when more than one could be, and it passes that option alone, since a child inherits the options
 it isn't passed from the thread that starts it when both are of one provider.
 
-**Why two reviewers.** One reviewer finds what one model finds. So every round also runs Claude
-Code's `/code-review` (`reviewer.CODE_REVIEW`), in its own Claude thread beside the reviewer, and the fork
-merges what both found before it verifies and files anything. The two differ in more than the
-model. The reviewer works from ship's brief, which asks for spec gaps, design smells, comments and
+**Why several reviewers.** One reviewer finds what one model finds. So every round runs two
+models on ship's brief, Sol and Gemini Neon, and Claude Code's `/code-review`
+(`reviewer.CODE_REVIEW`) in its own Claude thread beside them, and the fork merges what all found
+before it verifies and files anything. They differ in more than the model. The brief reviewers work
+from ship's brief, which asks for spec gaps, design smells, comments and
 the grade. `/code-review` runs its own finders and is maintained with Claude Code, so ship doesn't
 hand-roll a second review prompt (motivation.md #2). `/code-review` runs with `--max-findings all`: without
 it, `/code-review` reports only up to its level's limit, or up to the limit the user last typed in
 their own sessions, so a round would drop findings past it. A Claude child returns the findings as text: run
 on PR #264, it ran read-only and listed its three findings, each with file, failure scenario and fix.
-A round needs both: if either reviewer fails, the round records no review, because a round recorded
-on half its finders would read as the full sweep. Each round costs about twice as much as with one
-reviewer, which was the trade chosen. The user can add more reviewers for a run ("also review with
-Gemini"): each runs ship's brief beside the two, every round of the run, and is needed like them, so
-the rounds table can compare what each model finds.
+A round needs them all: if any reviewer fails, the round records no review, because a round
+recorded on some of its finders would read as the full sweep. Each round costs about three times as
+much as with one reviewer, which was the trade chosen. The user can add more reviewers for a run
+("also review with Grok"): each runs ship's brief beside the defaults, every round of the run, and
+is needed like them, so the rounds table can compare what each model finds.
 
 **Why every reviewer reviews one pinned snapshot, in the PR's worktree.** A round used to
 predict or carry parts of what it reviewed: which head, whether GitHub serves the PR's diff (it

@@ -49,7 +49,7 @@ the same way twice.
 
 1. **Review.** A review round, with `args` naming the PR and anything the user asked of the
    review (a fresh one past an `OPEN` gate). If the user named a reviewer ("ship
-   it, review with Gemini") or added one ("also review with Gemini"), say so in every round's `args`
+   it, review with Grok") or added one ("also review with Grok"), say so in every round's `args`
    for the whole run; otherwise the
    round takes the default. Then `EnterWorktree` with `path: <worktree>` from its report (never
    `name:`), unless you're in it.

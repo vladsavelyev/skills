@@ -361,6 +361,16 @@ a bug in a deletion loses work no revert brings back. Both reviewers now read th
 worktree, which ship already keeps, and `feature reviewer` refuses, changing nothing, unless it
 is at the pinned head with no change to a tracked file.
 
+**23. A family's newest model → a pinned model id, and Gemini Neon beside Sol.** The reviewer was a
+provider and a model family, and each round took the family's newest model T3 listed. When Sol 6.2
+came out, T3's short list kept offering gpt-6.1-sol alone, and a search for "sol" returned it too:
+only a search for "gpt-6.2-sol" found the new one, so every round would have gone on reviewing
+with 6.1. Each default reviewer is now a model id in `reviewer.py`, which a release changes, and a
+pinned id T3 doesn't list fails the round. In the same change the user made Gemini Neon a default
+reviewer of the brief beside Sol, on OpenCode, whose listing gives it a reasoning effort
+(Antigravity's gives none), so every round runs three reviewers, and the rounds table's first
+column is headed `#`.
+
 ## Deliberately deferred
 
 - Mirroring problems to PR review threads (native resolved-thread UX).
