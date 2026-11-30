@@ -524,7 +524,7 @@ It ends only at an end state: `READY`, `MERGED`, `NEEDS_DECISION` escalated, a q
 user's call, or a run released on the record (`feature release`: the user stopped it, or the
 reviewer can't run). The caller drives the loop and the forks do the heavy work, so the caller's
 thread keeps their reports, not their reading. The finders, the triager and the fixer are separate
-agents: the three reviewers, and any the user adds for the run, start each round, each in a new thread with the PR, a fresh fork merges,
+agents: the reviewers (three by default, two when the user names one), and any the user adds for the run, start each round, each in a new thread with the PR, a fresh fork merges,
 dedups and files their findings with no memory of the fixes, and another fork fixes them. The fixer starts with
 none of the caller's conversation, so the caller hands it what the code and the issues don't say
 (what the user asked of the change, a constraint they set, a fix they turned down). Why the fixes
@@ -738,8 +738,9 @@ mindset that misses bugs the fixes themselves introduced. Each round delegates t
 thread that is handed only the PR number and worktree path, so run 1 and run 5 find with equal
 rigor. The default brief reviewers are also of other model families than the agent that writes
 the code, so they don't share the author's blind spots. The defaults are a constant
-(`reviewer.BRIEF`); the user overrides them for one run by naming a reviewer when they ask to ship,
-and the ship skill passes that name to every round of the run. Each default is pinned to a T3 model
+(`reviewer.BRIEF`); the user replaces both for one run by naming a reviewer when they ask to ship,
+so that run's rounds run the named one and `/code-review`, and the ship skill passes that name to
+every round of the run. Each default is pinned to a T3 model
 id, not a family whose newest model the round would take: T3's short list of a provider's models
 lags its catalog, and kept offering gpt-6.1-sol, alone, once gpt-6.2-sol was in it, while a search
 for "sol" returned 6.1 too. So a release is a one-line change to `reviewer.py`, and a pinned id T3
@@ -755,8 +756,8 @@ rather than guesses: it fails when none of the model's options is an effort that
 when more than one could be, and it passes that option alone, since a child inherits the options
 it isn't passed from the thread that starts it when both are of one provider.
 
-**Why several reviewers.** One reviewer finds what one model finds. So every round runs two
-models on ship's brief, Sol and Gemini Neon, and Claude Code's `/code-review`
+**Why several reviewers.** One reviewer finds what one model finds. So every round runs, by
+default, two models on ship's brief, Sol and Gemini Neon, and Claude Code's `/code-review`
 (`reviewer.CODE_REVIEW`) in its own Claude thread beside them, and the fork merges what all found
 before it verifies and files anything. They differ in more than the model. The brief reviewers work
 from ship's brief, which asks for spec gaps, design smells, comments and
@@ -767,7 +768,9 @@ their own sessions, so a round would drop findings past it. A Claude child retur
 on PR #264, it ran read-only and listed its three findings, each with file, failure scenario and fix.
 A round needs them all: if any reviewer fails, the round records no review, because a round
 recorded on some of its finders would read as the full sweep. Each round costs about three times as
-much as with one reviewer, which was the trade chosen. The user can add more reviewers for a run
+much as with one reviewer, which was the trade chosen. A reviewer the user names replaces both
+brief defaults, not one of them: which one it would replace is no rule, so a run with a named
+reviewer runs two, the named one and `/code-review`. The user can add more reviewers for a run
 ("also review with Grok"): each runs ship's brief beside the defaults, every round of the run, and
 is needed like them, so the rounds table can compare what each model finds.
 

@@ -7,9 +7,10 @@ background: false
 
 # review
 
-You run in a forked subagent and do one review round of a PR: three reviewers or more find, blind; you verify, dedup
-and file what they found, and record the round. Then end with the **report** below: the caller,
-usually `Skill(ship:ship)`, sees only that. Your arguments name the PR (else take the current
+You run in a forked subagent and do one review round of a PR: three reviewers find, blind (at
+least two when the user names one, and more when the user adds some); you verify, dedup and file
+what they found, and record the round. Then end with the **report** below: the caller, usually
+`Skill(ship:ship)`, sees only that. Your arguments name the PR (else take the current
 branch's) and anything the user asked of this round (a fresh review past an OPEN
 gate, another reviewer).
 
@@ -71,7 +72,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    line if your harness asks for one. `feature describe` takes the text with or without ship's
    block (editing the fetched body is fine) and writes exactly one, above that signature. The
    reviewer and step 5 read this description to know the PR's intent, so it comes first.
-3. **Have the reviewers find, blind, side by side.** Every round runs at least three. `feature reviewer
+3. **Have the reviewers find, blind, side by side.** Every round runs three by default: the two
+   default brief reviewers and the `/code-review` reviewer; a reviewer the user names replaces both
+   brief defaults for the run, so a round runs at least two. `feature reviewer
    --branch <branch>` pins what they review: the PR's head and base as one `gh pr view` saw them,
    the base fetched. It refuses, changing nothing, unless the PR's worktree is at that head with no
    changes to tracked files. When GitHub hasn't yet moved the PR's head to a push, it waits for it,
@@ -79,10 +82,10 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    and a model id for each default reviewer, the worktree all read, the head, which step 7 records,
    and the range `<base sha>...<head sha>` all review, the diff GitHub shows of the PR, stacked or
    not, whatever its size:
-   - **the brief reviewers**, with the brief below: the one your arguments name ("review with
-     Grok"), else each default reviewer `feature reviewer` printed. A name replaces only the
-     brief ones: the `/code-review` reviewer runs every round, so naming Claude makes every
-     reviewer Claude;
+   - **the brief reviewers**, with the brief below: the ones your arguments name ("review with
+     Grok"), which replace every default brief reviewer for the run, else each default reviewer
+     `feature reviewer` printed. A name replaces only the brief ones: the `/code-review` reviewer
+     runs every round, so naming Claude makes every reviewer Claude;
    - **the `/code-review` reviewer**, running the `/code-review` command `feature reviewer`
      printed, with the task after the brief;
    - **each reviewer your arguments add** ("also review with Grok"), beside those, with the
