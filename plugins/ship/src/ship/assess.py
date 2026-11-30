@@ -6,10 +6,12 @@ stats. Before anyone has read a change, `path_risk` judges it from the paths it 
 gate's question of whether a commit needs a review at all.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from fnmatch import fnmatch
 
+from . import problems
 from .state import found_in
 
 LEVELS = ("low", "med", "high")
@@ -67,57 +69,134 @@ FOUND_SEVS = ("high", "med", "low", "?")
 _SPELLED = {"low": "low", "med": "medium", "high": "high"}
 
 
-def _found_parts(entry: dict) -> list[str]:
+CODE_REVIEW_MARK = " /code-review"
+
+
+@dataclass(frozen=True)
+class Reviewer:
+    """A reviewer of a round: the model it ran, and whether it ran Claude Code's `/code-review` rather
+    than ship's brief. Each one has its own column in the rounds table."""
+
+    model: str
+    code_review: bool
+
+    @property
+    def heading(self) -> str:
+        return f"{self.model}{CODE_REVIEW_MARK}" if self.code_review else self.model
+
+
+@dataclass(frozen=True)
+class Credit:
+    """A reviewer of a round, and the problems of the round's `found` its findings went into."""
+
+    reviewer: Reviewer
+    found: frozenset[int]
+
+    @classmethod
+    def parse(cls, stored: dict) -> "Credit":
+        return cls(Reviewer(stored["model"], stored["code_review"]), frozenset(stored["found"]))
+
+    def stored(self) -> dict:
+        return {"model": self.reviewer.model, "code_review": self.reviewer.code_review, "found": sorted(self.found)}
+
+
+_UNKNOWN = "unknown"
+
+
+def _refs(numbers: list[int]) -> str:
+    return ", ".join(f"#{n}" for n in numbers)
+
+
+def _severity_group(sev: str, reported: list[int], closes: Mapping[int, str | None]) -> str:
+    """`4/5 med (4 fixed: #41, #42, #43, #44, 1 wontfix: #45)`, or `5 med (#41, …)` when every one was fixed."""
+    by_close: dict[str, list[int]] = {}
+    for n in reported:
+        by_close.setdefault(closes.get(n, _UNKNOWN), []).append(n)
+    fixed = by_close.get(problems.FIXED, [])
+    if len(fixed) == len(reported):
+        return f"{len(reported)} {sev} ({_refs(fixed)})"
+    order = [*problems.CLOSE_ORDER, *sorted(by_close.keys() - {*problems.CLOSE_ORDER, _UNKNOWN}), _UNKNOWN]
+    groups = ", ".join(f"{len(by_close[c])} {c}: {_refs(by_close[c])}" for c in order if c in by_close)
+    return f"{len(fixed)}/{len(reported)} {sev} ({groups})"
+
+
+def _tally(found: dict[str, list[int]], numbers: AbstractSet[int], closes: Mapping[int, str | None]) -> str:
+    parts = []
+    for sev in [*FOUND_SEVS, *sorted(found.keys() - set(FOUND_SEVS))]:
+        if reported := [n for n in found.get(sev, []) if n in numbers]:
+            parts.append(_severity_group(sev, reported, closes))
+    return ", ".join(parts) or "none"
+
+
+def _problems_cell(entry: dict, closes: Mapping[int, str | None]) -> str:
     if "found" in entry:
-        parts = [
-            f"{len(nums)} {sev} ({', '.join(f'#{n}' for n in nums)})"
-            # Known severities worst first, then any other `sev:*` label a problem was given by hand.
-            for sev in [*FOUND_SEVS, *sorted(entry["found"].keys() - set(FOUND_SEVS))]
-            if (nums := entry["found"].get(sev))
-        ]
+        tally = _tally(entry["found"], found_in([entry]), closes)
     else:
         # Rounds recorded before `--found` existed carry only their counts. Kept ON PURPOSE: those
         # rounds are already written into feature issues of PRs in flight.
         counts = (("blocking", entry["new_blocking"]), ("low", entry["new_low"]))
-        parts = [f"{n} {kind}" for kind, n in counts if n]
-    return parts
+        tally = ", ".join(f"{n} {kind}" for kind, n in counts if n) or "none"
+    if tally == "none":
+        return tally
+    return tally + (f", {entry['regressions']} of them back after a fix" if entry["regressions"] else "")
 
 
-def _found(entry: dict) -> str:
-    parts = _found_parts(entry)
-    if not parts:
-        return "none"
-    regressions = f", {entry['regressions']} of them back after a fix" if entry["regressions"] else ""
-    return ", ".join(parts) + regressions
+_NOT_RECORDED = "not recorded"
+_DIDNT_RUN = "—"
 
 
-def _round_title(entry: dict) -> str:
-    title = f"**Review round {entry['run']}**"
-    if "models" not in entry:
-        # Rounds recorded before `--reviewer-model` existed name no models. Kept ON PURPOSE: those
-        # rounds are already written into feature issues of PRs in flight.
-        return title
-    models = entry["models"]
-    return f"{title} ({models['reviewer']}, {models['code_review']} /code-review)"
+def _credits(entry: dict) -> list[Credit]:
+    return [Credit.parse(r) for r in entry["reviewers"]]
 
 
-def _round_line(entry: dict) -> str:
-    title = _round_title(entry)
-    if entry.get("placeholder"):
-        return f"{title}. Not recorded."
-    return f"{title}. Findings: {_found(entry)}."
+def _reviewers(entry: dict) -> list[Reviewer]:
+    """The reviewers of a round. Rounds recorded before `reviewers` existed keep their two models under
+    `models`, and rounds from before that name none. Kept ON PURPOSE: both are already written into
+    feature issues of PRs in flight."""
+    if "reviewers" in entry:
+        return [c.reviewer for c in _credits(entry)]
+    if "models" in entry:
+        return [Reviewer(entry["models"]["reviewer"], False), Reviewer(entry["models"]["code_review"], True)]
+    return []
+
+
+def _cell(text: str) -> str:
+    """`text` as a table cell: a `|` in it (a model's name) would end the cell."""
+    return text.replace("|", "\\|")
+
+
+def _rounds_table(shown: list[dict], closes: Mapping[int, str | None]) -> list[str]:
+    columns = sorted(dict.fromkeys(r for e in shown for r in _reviewers(e)), key=lambda r: r.code_review)
+    headings = [c.heading for c in columns]
+    rows = [["Round", "Problems (fixed/reported)", *headings, "Found by all"], ["---"] * (len(columns) + 3)]
+    for entry in shown:
+        if entry.get("placeholder"):
+            rows.append([str(entry["run"]), *[_NOT_RECORDED] * (len(columns) + 2)])
+            continue
+        if "reviewers" not in entry:
+            ran = _reviewers(entry) or columns
+            cells = [_NOT_RECORDED if c in ran else _DIDNT_RUN for c in columns]
+            rows.append([str(entry["run"]), _problems_cell(entry, closes), *cells, _NOT_RECORDED])
+            continue
+        finds = {c.reviewer: c.found for c in _credits(entry)}
+        cells = [_tally(entry["found"], finds[c], closes) if c in finds else _DIDNT_RUN for c in columns]
+        by_all = _tally(entry["found"], frozenset.intersection(*finds.values()), closes)
+        rows.append([str(entry["run"]), _problems_cell(entry, closes), *cells, by_all])
+    return [f"| {' | '.join(_cell(c) for c in row)} |" for row in rows]
 
 
 @dataclass(frozen=True)
 class Review:
-    """What the PR body shows once a review has graded the PR."""
+    """What the PR body shows once a review has graded the PR. `closes` maps each of the feature's problems to how it
+    closed (`problems.closed_as`), None while it is open: an open one holds back the rounds that found it, and the
+    rounds table says how each of the others closed."""
 
     grade: dict
     size: str
     changed_files: int
     changed_lines: int
     history: list[dict]
-    open_problems: frozenset[int]
+    closes: Mapping[int, str | None]
 
 
 def _grade_lines(review: Review) -> list[str]:
@@ -141,11 +220,11 @@ def render(*, issue: int, review: Review | None, deployments: Sequence[tuple[str
     """The content of the PR body's ship block: one quote, with no header, so it reads as a footnote
     to the author's description. Once a review has graded the PR, it opens with the reviewer's latest grade;
     then the URL of each environment the PR is deployed to now (`deployments`, `(environment, url)` pairs), named for
-    its environment when there are several, the closing reference to the feature issue, and one line per review round
-    whose problems are all closed. A round's line lists what it found, which never changes afterwards, and it waits
-    until every one of those problems is fixed or `wontfix`: the block reports a round once its findings are dealt
-    with, never a list of problems still waiting for their fix. GitHub breaks a PR body's lines where they break
-    here."""
+    its environment when there are several, the closing reference to the feature issue, and a table with a row per
+    review round whose problems are all closed (`_rounds_table`). A round's row lists what it found and how each
+    problem closed, and it waits until every one of those problems is closed: the block reports a round once its
+    findings are dealt with, never a list of problems still waiting for their fix. GitHub breaks a PR
+    body's lines where they break here."""
     several = len(deployments) > 1
     head = [
         f"**Deployed preview**{f' ({environment})' if several else ''}: [{url}]({url})"
@@ -156,6 +235,8 @@ def render(*, issue: int, review: Review | None, deployments: Sequence[tuple[str
     if review is None:
         return "\n".join(f"> {line}" for line in head)
     runs = [e for e in review.history if "run" in e]
-    shown = [e for e in runs if not found_in([e]) & review.open_problems]
-    rounds = [_round_line(e) for e in shown]
-    return "\n".join(f"> {line}" for line in [*_grade_lines(review), *head, *rounds])
+    still_open = {n for n, close in review.closes.items() if close is None}
+    shown = [e for e in runs if not found_in([e]) & still_open]
+    # A table needs a blank line above it, or GitHub reads its header as the paragraph's last line.
+    table = ["", *_rounds_table(shown, review.closes)] if shown else []
+    return "\n".join(f"> {line}".rstrip() for line in [*_grade_lines(review), *head, *table])

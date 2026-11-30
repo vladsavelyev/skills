@@ -7,7 +7,7 @@ background: false
 
 # review
 
-You run in a forked subagent and do one review round of a PR: two reviewers find, blind; you verify, dedup
+You run in a forked subagent and do one review round of a PR: two reviewers or more find, blind; you verify, dedup
 and file what they found, and record the round. Then end with the **report** below: the caller,
 usually `Skill(ship:ship)`, sees only that. Your arguments name the PR (else take the current
 branch's) and anything the user asked of this round (a fresh review past an OPEN
@@ -34,8 +34,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 | Record the user's request | `feature prompt "<request>"` |
 | Link the PR | `feature pr <number>` |
 | Rewrite the PR description | `feature describe [--title "<t>"] [--attach <file>]… --body-file - <<'EOF' … EOF` |
-| Pin the round: both reviewers, the worktree they read, the head to record, the range they review | `feature reviewer --branch <branch>` |
-| Record a review | `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer-model "<model>" --code-review-model "<model>"` |
+| Pin the round: the two reviewers, the worktree they read, the head to record, the range they review | `feature reviewer --branch <branch>` |
+| Record a review | `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer "<model>" [<problem#> ...] [--reviewer "<model>" [<problem#> ...] ...] --code-review "<model>" [<problem#> ...]` |
 | Problems | `feature problem list [--open]`, `add [--repeats <fixed #>]`, `block <#> --reason "…"` |
 | Merge check | `feature gate`: exit 0 OPEN, 10 REVIEW_AGAIN, 20 NEEDS_DECISION, 30 MERGED, 40 REDESIGN; 1/2 mean the command failed |
 | Old repo/issue after a CLI upgrade | `feature migrate` |
@@ -71,7 +71,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    line if your harness asks for one. `feature describe` takes the text with or without ship's
    block (editing the fetched body is fine) and writes exactly one, above that signature. The
    reviewer and step 5 read this description to know the PR's intent, so it comes first.
-3. **Have both reviewers find, blind, side by side.** Every round runs two. `feature reviewer
+3. **Have the reviewers find, blind, side by side.** Every round runs at least two. `feature reviewer
    --branch <branch>` pins what they review: the PR's head and base as one `gh pr view` saw them,
    the base fetched. It refuses, changing nothing, unless the PR's worktree is at that head with no
    changes to tracked files. When GitHub hasn't yet moved the PR's head to a push, it waits for it,
@@ -83,18 +83,23 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      else the default. A name replaces only this reviewer: the `/code-review` reviewer runs
      every round, so naming Claude makes both reviewers Claude;
    - **the `/code-review` reviewer**, running the `/code-review` command `feature reviewer`
-     printed, with the task after the brief.
+     printed, with the task after the brief;
+   - **each reviewer your arguments add** ("also review with Gemini"), beside those two, with the
+     brief, like the reviewer. One the arguments add runs every round of the run, and gets a
+     column of its own in the PR body's rounds table. An added model that already runs the brief
+     this round (adding Sol when Sol is the reviewer) is that reviewer: start it once, and record
+     it once in step 7.
 
-   Load the T3 tools with ToolSearch and call `orchestrator_capabilities` once, for both: take
+   Load the T3 tools with ToolSearch and call `orchestrator_capabilities` once, for all of them: take
    for each the provider that offers its family and the newest model of that family listed. Only
    a family missing from that list gets a second call, with `search: "<the name or family>"`.
    Every round runs each reviewer at `high` reasoning effort, whatever the PR: among that model's
    options, as listed, set the one that is its reasoning effort to `high` (Codex calls it
    `reasoningEffort`, Claude `effort`, Gemini `variant`; take the name the listing gives, never one
    from memory). Pass that option alone: an option you don't pass isn't reset to the model's
-   default, a child of this thread's provider inherits it from this thread. Start both in one
+   default, a child of this thread's provider inherits it from this thread. Start them all in one
    message:
-   - the reviewer, a `delegate_task` with `mode: "wait"`, `role: "review"`, `timeoutMs: 45000`
+   - the reviewer and each one added, a `delegate_task` each with `mode: "wait"`, `role: "review"`, `timeoutMs: 45000`
      (the most the tool takes; a timeout doesn't cancel the child), and `target:
      {providerInstanceId: "<provider>", model: <model>, options: {"<that option's id>": "high"}}`;
    - the `/code-review` reviewer, a `t3_thread_launch` with `title: "Review PR #<n>
@@ -104,11 +109,11 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      `projectId` from `t3_project_list` only if the call asks for one). `/code-review` reads the
      checkout it runs in, and a `delegate_task` child has no say in where it runs.
 
-   Keep the task id and the thread id. Neither reviewer gets anything about tracked problems or
+   Keep each task id and the thread id. No reviewer gets anything about tracked problems or
    earlier rounds: they must find without them. Fill the user's request in the brief from the
    `Last prompt` line of `feature status`. A review runs longer than a wait: call `t3_thread_wait`
-   on the task's child thread and on the `/code-review` thread, and again each time one returns
-   unfinished, until both runs finish, even where a result says to end your turn; then read the
+   on each task's child thread and on the `/code-review` thread, and again each time one returns
+   unfinished, until every run finishes, even where a result says to end your turn; then read the
    `/code-review` thread's final message to its end: `t3_thread_read` it with `maxCharsPerItem:
    20000`, and while the message comes back cut off, read it again with its `itemId` and
    `textOffset: <the nextTextOffset returned>`, until no `nextTextOffset` comes back. A page holds
@@ -116,16 +121,16 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    ending your turn ends the round without a review. Never cancel a running reviewer to review
    yourself instead. The round fails, and you stop, when `feature reviewer` refuses the PR, no
    model of a family is listed, none of its options is a reasoning effort that lists `high`, more
-   than one of them could be its reasoning effort, either reviewer comes back failed (an auth or
-   gateway error, a crash, or the `/code-review` reviewer's "review failed"), or either waits on a
+   than one of them could be its reasoning effort, any reviewer comes back failed (an auth or
+   gateway error, a crash, or the `/code-review` reviewer's "review failed"), or any waits on a
    question or an approval:
-   nobody here answers it. Then stop the other if it's still running (`task_cancel` the task,
+   nobody here answers it. Then stop the others still running (`task_cancel` each task,
    `t3_thread_interrupt` the thread with `stop: true`), record no review, put the failing
    reviewer's error or question verbatim in the report, and don't substitute another reviewer or
-   record the round on one reviewer's findings. Once the `/code-review` thread is launched,
+   record the round on some reviewers' findings. Once the `/code-review` thread is launched,
    `t3_thread_organize` it with `action: "archive"` on every way out of this step, a failed round
    included, after reading or stopping it: it is a top-level thread, and left alone it stays in
-   the user's sidebar. Leave the PR's worktree as it is until both have finished: the reviewers
+   the user's sidebar. Leave the PR's worktree as it is until all have finished: the reviewers
    read its code.
 
    The reviewer's brief:
@@ -235,9 +240,11 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    reviewed, report the review failed, quoting its sentence.
    ```
 4. **Now load state**: `feature problem list --open`, plus closed problems for regression checks.
-5. **Verify and dedup each finding** of both reviewers against the real code:
-   - The same defect from both reviewers is one finding: merge them, keeping the better evidence
-     and failure scenario.
+5. **Verify and dedup each finding** of every reviewer against the real code. Keep which reviewer
+   each finding came from, so each problem steps 5–6 file or block is credited to every reviewer
+   whose findings went into it:
+   - The same defect from several reviewers is one finding: merge them, keeping the better
+     evidence and failure scenario, and credit its problem to each of them.
    - Take its evidence at least to traced, and to ran when a script or test against the real
      code is cheap. Stuck at cited → drop it.
    - Never run `sudo`, not even `sudo -n`: it stops for the user's approval. To make a file owned by
@@ -282,9 +289,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    root-cause fix.
 7. **Record**: `feature review record --sha <the head feature reviewer printed> --found <#> … …`,
    never the worktree's `git rev-parse HEAD`: a commit that lands there mid-round was reviewed by
-   neither reviewer, and recording the printed head leaves it to the next round. Pass
+   no reviewer, and recording the printed head leaves it to the next round. Pass
    `--found` listing every problem steps 5–6 filed or blocked this round (bare `--found` if none);
-   the CLI counts them by severity and lists them on the round's line in the PR body, which shows
+   the CLI counts them by severity and lists them in the round's row of the PR body's rounds table, which shows
    once they're all closed. Write
    `--summary` as a real sentence about what was reviewed and found, never a bare "clean pass";
    name any spec, design and comment findings in it. Pass the reviewer's grade as `--risk`,
@@ -292,9 +299,17 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    the findings show the change was harder to get right than the reviewer graded. Raise risk only
    when a finding shows a bug costs more than it graded: it reaches further (widen the blast
    radius) or is harder to undo (the door turns one-way). Many findings in a low-risk change still
-   mean low risk. The CLI writes the grade into the PR body for the human. Pass the model each
-   reviewer ran as `--reviewer-model` and `--code-review-model`, as `orchestrator_capabilities`
-   listed it in step 3: its `label`, else its `id`. The round's line in the PR body names both.
+   mean low risk. When several reviewers ran the brief, combine their grades field by field: the
+   highest risk and the highest complexity, `one-way` if any of them says so, the widest blast
+   radius, and as `--why` the sentences of the reviewers whose grades these are. The CLI
+   writes the grade into the PR body for the human. Then every reviewer, each with what step 5
+   credited to it, which the PR body's rounds table shows in a column per model for the user to
+   compare the reviewers by: `--reviewer "<model>" <#> …` for each that ran the brief, and
+   `--code-review "<model>" <#> …` for the `/code-review` one. The model is as
+   `orchestrator_capabilities` listed it in step 3: its `label`, else its `id`. The numbers are the
+   problems of `--found` its findings went into, none if it had none. A problem several reviewers
+   found goes after each of them, and every problem of `--found` after at least one: the CLI
+   refuses a problem no reviewer found.
 
 ## Rules
 
@@ -312,7 +327,7 @@ End with only this, filled in:
 ```
 Feature: <name>  Branch: <branch>  PR: <url or none>  Worktree: <abs path>
 Did: <one line>
-Review: <provider> <model> and <provider> <model> (/code-review); graded risk <…> (<door> door, blast radius <…>), complexity <…>   (or not run: <why>, with the failing reviewer's error verbatim if it failed)
+Review: <provider> <model> for each reviewer, the /code-review one marked; graded risk <…> (<door> door, blast radius <…>), complexity <…>   (or not run: <why>, with the failing reviewer's error verbatim if it failed)
 Gate: <the gate line from `feature review record` or `feature gate`, its reasons included, or not run>
 Open: #<n> [sev] <title> — <file:line>, fix: <root-cause fix>   (every open problem, low included, one per line; or none)
 Pre-existing: [sev] <title> — <file:line>, <failure scenario>, fix: <root-cause fix>   (bugs this PR didn't cause, one per line; or none)

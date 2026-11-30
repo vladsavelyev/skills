@@ -2,7 +2,7 @@
 
 A CLI and hooks for running multiple Claude features in parallel. A feature starts as
 a branch, a worktree and a draft PR (the `start` skill); when it's shipped (the `ship` skill) it
-gets a GitHub tracking issue and a review by two reviewers, through T3, at high reasoning
+gets a GitHub tracking issue and a review by two reviewers, and any the user adds, through T3, at high reasoning
 effort: real defects, plus spec gaps, design smells and the flaws its new comments
 cover, and the reviewer's grade of the PR's risk and complexity goes into the PR body. Features can be **stacked** on each
 other (via git-town). Review-found problems are tracked as GitHub sub-issues, and a **merge
@@ -12,7 +12,7 @@ open problems) from GitHub. Once the PR merges, the `close` skill closes the fea
 records what shipped and closes the tracking issue, and never reviews.
 
 A ship run doesn't stop at the review. It fixes every problem the review files and reviews again
-until the gate settles. Each round runs in a background subagent, where two reviewers find blind, and each
+until the gate settles. Each round runs in a background subagent, where the reviewers find blind, and each
 round's fixes run in another, so the caller's thread keeps only their reports and stays free to
 talk to the user while a round runs. Then it babysits the PR
 until it's ready to merge: a failed check or a reviewer's comment becomes a problem like the
@@ -90,18 +90,18 @@ chmod +x ~/.local/bin/feature
   git config --add feature.sensitive-path 'migrations/*'
   ```
 
-Every round runs **two reviewers** side by side through T3 Code, in the PR's own worktree,
-at high reasoning effort: a T3 provider instance and a model family, of which a round takes the
+Every round runs **two reviewers**, and any the user adds for the run, side by side through T3 Code, in
+the PR's own worktree, at high reasoning effort: each a T3 provider instance and a model family, of which a round takes the
 newest model the provider lists. **The reviewer** works from ship's own brief (defects, spec gaps,
 design smells, comments, and the grade); its default is of another model family than the author's
 (`reviewer.DEFAULT`), and the user picks another for one run by naming it: "ship it, review with
-Gemini". **The `/code-review` reviewer** is Claude running Claude Code's `/code-review high`
+Gemini", or adds one beside it, with the same brief and a column of its own in the PR body: "also review with Gemini". **The `/code-review` reviewer** is Claude running Claude Code's `/code-review high`
 with every finding it has (`reviewer.CODE_REVIEW`), which brings its own finders; it runs every
-round, so naming Claude as the reviewer makes both reviewers Claude. `feature reviewer` prints both. Models name
+round, so naming Claude as the reviewer makes both reviewers Claude. `feature reviewer` prints the two. Models name
 their effort option differently (`reasoningEffort`, `effort`, `variant`), so the round sets `high` on
-the option the chosen model's T3 listing gives for it. Both get the **pinned range** and nothing
+the option the chosen model's T3 listing gives for it. Every reviewer gets the **pinned range** and nothing
 about earlier rounds, so each re-run finds
-blind; the `review` skill's forked subagent then merges the two reviewers' findings, dedups them
+blind; the `review` skill's forked subagent then merges the reviewers' findings, dedups them
 against tracked problems, files the new ones, and records the run
 via this CLI. A linked PR is required — the PR diff defines the review scope (correct even for
 stacked branches), and `feature review record` refuses to run without one. There is no headless
@@ -113,15 +113,15 @@ review subcommand.
 feature start add-oauth --body "Users want Google login."   # branch + worktree + draft PR
 # ... work, commit, push; then, to ship:
 feature adopt                                  # labels, tracking issue; links the open PR
-feature reviewer                               # pins the round: both reviewers, the head to record, the range
-# both reviewers review that range at high effort in the PR's worktree; the skill merges and dedups vs tracked
+feature reviewer                               # pins the round: the two reviewers, the head to record, the range
+# every reviewer reviews that range at high effort in the PR's worktree; the skill merges and dedups vs tracked
 # problems, then:
 feature problem add --title "…" --sev high    # file each genuinely-new problem
 feature review record --sha <head> --found 46 47 48 49 50 \
     --summary "Token refresh race + unchecked PKCE verifier; 3 nits filed as low" \
     --risk high --door one-way --blast-radius "every signed-in user" \
     --complexity med --why "Token handling; refresh has ordering" \
-    --reviewer-model "<model>" --code-review-model "<model>"
+    --reviewer "<model>" 46 47 48 49 --code-review "<model>" 47 50
 feature problem list --open                    # every one holds the merge, low included
 # ... fix each, or close the ones that aren't relevant:
 feature problem resolve 46 --commit abc1234
@@ -131,7 +131,7 @@ feature review record --sha <head> --found 51 \
     --summary "Re-reviewed oauth.py; #46 fixed; one naming nit filed" \
     --risk high --door one-way --blast-radius "every signed-in user" \
     --complexity med --why "Token handling; refresh has ordering" \
-    --reviewer-model "<model>" --code-review-model "<model>"
+    --reviewer "<model>" 51 --code-review "<model>"
 feature gate                                   # exit 0 = safe to merge, 20 = ask a human
 ```
 
@@ -147,13 +147,13 @@ feature gate                                   # exit 0 = safe to merge, 20 = as
 | `feature reviewer [--branch <b>]` | Pin a round of the branch's PR: its head and base branch from one `gh pr view`, the PR's worktree required at that head, the one `feature gate` judges, then the base's tip and the PR's branch fetched (a shallow clone deepened to their whole history, since its cut history hides the true merge base), and a merge base required. Refuses, changing nothing, a closed PR, a fork's PR, a PR whose head is another branch than the feature's, and a PR's worktree that has a change to a tracked file or isn't at that head; when GitHub hasn't moved the PR to the pushed head yet, asks again every five seconds for up to five minutes first. Prints the T3 provider and model family of both reviewers (the default, when the user names none, and the `/code-review` reviewer, with its command), the worktree both read, the head the round records (`feature review record --sha`), the base, and the range `<base sha>...<head sha>` both review: GitHub's three-dot diff of the PR, stacked or not, whatever its size. |
 | `feature prompt <text>` | Record the latest prompt. |
 | `feature pr <number>` | Link a PR to the feature. |
-| `feature review record --sha <s> --found [<problem#> ...] [--regressions <problem#> ...] --summary <t> --risk <r> --door <one-way\|two-way> --blast-radius <t> --complexity <c> --why <t> --reviewer-model <m> --code-review-model <m>` | Record a review run with the reviewer's grade and the model each reviewer ran, as T3 lists it (moves the gate, writes the grade and one line per round into the PR body, naming both models, each shown once the problems it found are closed) and print the resulting verdict. |
+| `feature review record --sha <s> --found [<problem#> ...] [--regressions <problem#> ...] --summary <t> --risk <r> --door <one-way\|two-way> --blast-radius <t> --complexity <c> --why <t> --reviewer <model> [<problem#> ...] [--reviewer …] --code-review <model> [<problem#> ...]` | Record a review run with the reviewer's grade and each reviewer: the model it ran, as T3 lists it, and the problems of `--found` its findings went into (moves the gate, writes the grade and a table of the rounds into the PR body, a column per reviewer, each round's row shown once the problems it found are closed, with per severity how many were fixed out of those reported and how each closed, e.g. `4/5 med (4 fixed: #41, #42, #43, #44, 1 wontfix: #45)`, or `5 med (#41, #42, #43, #44, #45)` when every one was) and print the resulting verdict. |
 | `feature problem add --title <t> --sev <high\|med\|low> [--repeats <number>]` | Add a problem sub-issue (it blocks the gate until closed, at any severity). `--repeats` names a fixed problem a root-cause fix of which would have prevented this one: a round that finds it recommends a redesign. |
-| `feature problem resolve <number> [--commit <sha> …]` | Close a problem sub-issue as fixed, recording its fix commits: one that fixed only low problems needs no review. Closing a round's last open problem shows its line in the PR body. |
-| `feature problem wontfix <number> --reason <why>` | Not relevant (false positive, by design, out of scope): label it `wontfix` (creating the label if the repo lacks it) and close it as not planned, with the reason. Like `resolve`, it can show a round's line in the PR body. |
+| `feature problem resolve <number> [--commit <sha> …]` | Close a problem sub-issue as fixed, recording its fix commits: one that fixed only low problems needs no review. Closing a round's last open problem shows its row in the PR body. |
+| `feature problem wontfix <number> --reason <why>` | Not relevant (false positive, by design, out of scope): label it `wontfix` (creating the label if the repo lacks it) and close it as not planned, with the reason. Like `resolve`, it can show a round's row in the PR body. |
 | `feature problem hand-off <number> --reason <why>` | Only once the PR has merged: hand an open problem to a separate fix PR, or keep it as an issue. Labels it `handed-off`; it stays open, outside the feature, and stops holding the close-out. |
-| `feature problem block <number> --reason <why>` | Reopen a closed problem (a regression, or a `wontfix` overturned) so it blocks again, taking the line of the round that found it out of the PR body until it closes again. |
-| `feature problem list [--open]` | List problem sub-issues with severity and whether each is blocking, handed off, fixed or `wontfix`. |
+| `feature problem block <number> --reason <why>` | Reopen a closed problem (a regression, or a `wontfix` overturned) so it blocks again, taking the row of the round that found it out of the PR body until it closes again. A problem unlinked at the sub-issue limit is linked again first. |
+| `feature problem list [--open]` | List the feature's problems, the ones unlinked at GitHub's 100 sub-issue limit too, with severity and whether each is blocking, handed off, or how it closed: `fixed`, `wontfix`, or the reason GitHub gives for a close by hand (`not planned`, `duplicate`). |
 | `feature budget [--set <n> \| --auto]` | Show or override the review-round budget. |
 | `feature escalate --reason <t> [--problem <#> …]` | Park at `needs-decision` with your recommendation for a human, ending the session's hold. Every open problem must be closed first, or named with `--problem` as needing the user's call, and never for a redesign, which is the run's to make. |
 | `feature redesign --reason <t>` | Record the redesign a `REDESIGN` gate asked for, once it's pushed and every problem is closed, and pin the budget so a round reviews it. A later round that brings the same kind back goes to a human. |
@@ -214,7 +214,7 @@ See "Driving the loop to the end" and "The merge guard" in [docs/design.md](docs
 ## Claude skills
 
 `skills/start/SKILL.md` starts a feature; `skills/ship/SKILL.md` ships it (review, fix, review
-again to the gate, then babysit it to ready); `skills/review/SKILL.md` is one round of that (both reviewers' review,
+again to the gate, then babysit it to ready); `skills/review/SKILL.md` is one round of that (the reviewers' review,
 triage, filing, in a fork); `skills/close/SKILL.md` closes it out after the merge. Keep them in sync with the
 CLI: when you add or change a command, update the SKILL.md files in the same commit.
 

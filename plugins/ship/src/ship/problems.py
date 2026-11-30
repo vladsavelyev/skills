@@ -49,9 +49,27 @@ def blocking(subs: list[dict]) -> list[dict]:
     return [s for s in subs if is_blocking(s)]
 
 
-def is_wontfix(sub: dict) -> bool:
-    """Closed as not relevant, by this CLI or (as `rejected`) the old one."""
-    return WONTFIX in sub["labels"] or LEGACY_WONTFIX in sub["labels"]
+FIXED = "fixed"
+NOT_PLANNED = "not planned"
+CLOSE_ORDER = (FIXED, WONTFIX, NOT_PLANNED)
+
+
+def closed_as(sub: dict) -> str | None:
+    """How a problem closed, or None while it is open: `wontfix` by `feature problem wontfix` (or, as
+    `rejected`, the old CLI), `fixed` as completed, `not planned` by hand on GitHub, and any other
+    reason GitHub gives (`stateReason`) in lower case."""
+    if sub["state"] == "OPEN":
+        return None
+    if WONTFIX in sub["labels"] or LEGACY_WONTFIX in sub["labels"]:
+        return WONTFIX
+    if (reason := sub["state_reason"]) is None:
+        raise ValueError(f"#{sub['number']} is closed, but GitHub gives no reason it closed.")
+    return FIXED if reason == "COMPLETED" else reason.lower().replace("_", " ")
+
+
+def is_dismissed(sub: dict) -> bool:
+    """Closed but not fixed: as `wontfix`, or by hand on GitHub as not planned or a duplicate."""
+    return closed_as(sub) not in (None, FIXED)
 
 
 def is_handed_off(sub: dict) -> bool:
@@ -72,8 +90,8 @@ def handed_off(subs: list[dict]) -> list[dict]:
 def low_fix_commits(fixes: dict[str, list[int]], subs: list[dict]) -> set[str]:
     """The fix commits (`state.fixes`) whose every problem is `low`.
 
-    A problem unlinked at the sub-issue limit (`_make_room`) is no longer in `subs`: its severity
-    is unknown, so its commit isn't counted as low and a review still sees it.
+    A problem missing from `subs` (one unlinked at the sub-issue limit before the feature recorded its
+    unlinks) has no severity to read, so its commit isn't counted as low and a review still sees it.
     """
     sev = {s["number"]: severity(s) for s in subs}
     return {sha for sha, fixed in fixes.items() if all(sev.get(n) == LOW_SEV for n in fixed)}

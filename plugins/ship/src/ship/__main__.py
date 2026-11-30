@@ -52,7 +52,10 @@ from .state import (
     record_fix,
     record_redesign,
     record_review,
+    record_unlinked,
+    relink,
     set_budget,
+    unlinked,
     set_status,
 )
 
@@ -67,14 +70,14 @@ def _save(change: feature.Draft, *, published: str | None = None) -> None:
     feature.save(change, updated=_now(), published=published)
 
 
-def _blocking(issue: int) -> list[dict]:
-    return problems.blocking(github.sub_issues(issue))
+def _blocking(issue: int, state: dict) -> list[dict]:
+    return problems.blocking(feature.problems_of(issue, state))
 
 
 def _reconcile_block(branch: str, number: int, *, done: str | None) -> None:
     """Re-render the PR's ship block from the feature as GitHub has it now, once a command has changed
     problem `number` (`done` names how, for a refusal to say), if a review round found it: that round's
-    line shows only once every problem it found is closed (`assess.render`)."""
+    row shows only once every problem it found is closed (`assess.render`)."""
     change = feature.draft(branch)
     if change.state["pr"] is None or number not in found_in(change.state["review_history"]):
         return
@@ -220,14 +223,13 @@ def _block_content(feat: feature.Snapshot) -> str:
     if grade is None:
         return assess.render(issue=feat.issue, review=None, deployments=deployments)
     files, lines = github.pr_diff_stats(state["pr"])
-    still_open = problems.blocking(feat.subs)
     review = assess.Review(
         grade=grade,
         size=assess.size_bucket(files, lines),
         changed_files=files,
         changed_lines=lines,
         history=history,
-        open_problems=frozenset(s["number"] for s in still_open),
+        closes={s["number"]: problems.closed_as(s) for s in feat.subs},
     )
     return assess.render(issue=feat.issue, review=review, deployments=deployments)
 
@@ -360,16 +362,17 @@ def _pr_view_at_worktree_head(pr: int, branch: str, worktree: str) -> dict:
         sleep(PR_HEAD_POLL_SECONDS)
 
 
-def _round_finds(issue: int, subs: list[dict], numbers: list[int]) -> tuple[dict[str, list[int]], int, int]:
+def _round_finds(issue: int, linked: list[dict], numbers: list[int]) -> tuple[dict[str, list[int]], int, int]:
     """A round's `--found` problems by severity (only the severities it found), and how many of
     them are high/med (or unlabelled) and how many low. Every one of them blocks the gate; the
     split feeds the convergence trend, where a rising count of nits is not a sign of a bad design.
-    Aborts on a number that isn't one of the feature's problems."""
-    by_number = {s["number"]: s for s in subs}
+    Aborts on a number that isn't one of the feature's `linked` problems: a round finds the ones it
+    files, and the ones it brings back, which `problem block` links again."""
+    by_number = {s["number"]: s for s in linked}
     if unknown := sorted(set(numbers) - by_number.keys()):
         sys.exit(
             f"Refusing to record a review for #{issue}: {', '.join(f'#{n}' for n in unknown)} is not "
-            f"one of its problem sub-issues. Pass --found the problems this round filed "
+            f"one of the problems it links. Pass --found the problems this round filed "
             f"(`feature problem add`) or brought back (`feature problem block`)."
         )
     found: dict[str, list[int]] = {}
@@ -377,6 +380,28 @@ def _round_finds(issue: int, subs: list[dict], numbers: list[int]) -> tuple[dict
         found.setdefault(problems.severity(by_number[number]).removeprefix("sev:"), []).append(number)
     new_low = len(found.get(problems.LOW_SEV.removeprefix("sev:"), []))
     return found, len(set(numbers)) - new_low, new_low
+
+
+def _checked_reviewers(issue: int, credits: list[assess.Credit], found: list[int]) -> list[assess.Credit]:
+    refuse = f"Refusing to record a review for #{issue}:"
+    if (runs := sum(c.reviewer.code_review for c in credits)) != 1:
+        sys.exit(f"{refuse} a round runs /code-review once, but --code-review is given {runs} times.")
+    keys = [c.reviewer for c in credits]
+    if twice := sorted({k.heading for k in keys if keys.count(k) > 1}):
+        sys.exit(f"{refuse} {', '.join(twice)} is given as more than one reviewer; name each reviewer once.")
+    numbers = set(found)
+    for credit in credits:
+        if stray := sorted(credit.found - numbers):
+            sys.exit(
+                f"{refuse} {credit.reviewer.heading} is credited with {', '.join(f'#{n}' for n in stray)}, which is "
+                f"not in --found, the problems this round filed or brought back."
+            )
+    if orphans := sorted(numbers - {n for c in credits for n in c.found}):
+        sys.exit(
+            f"{refuse} no reviewer found {', '.join(f'#{n}' for n in orphans)} in --found. Name each problem "
+            f"after the model of every reviewer whose finding went into it."
+        )
+    return credits
 
 
 def cmd_review_record(args: argparse.Namespace) -> None:
@@ -408,8 +433,10 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
         )
     # The round's finds by severity come from the problems themselves: the PR body lists them per
     # round, and the gate's counts can't disagree with the labels the gate reads.
-    subs = github.sub_issues(issue)
-    found, new_serious, new_low = _round_finds(issue, subs, args.found)
+    linked = github.sub_issues(issue)
+    subs = feature.with_unlinked(linked, state)
+    found, new_serious, new_low = _round_finds(issue, linked, args.found)
+    reviewers = _checked_reviewers(issue, args.reviewers, args.found)
     serious = problems.serious(found)
     regressed = sorted(set(args.regressions))
     if stray := [n for n in regressed if n not in serious]:
@@ -427,7 +454,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
         summary=args.summary,
     )
     run_num = entry["run"]
-    entry["models"] = {"reviewer": args.reviewer_model, "code_review": args.code_review_model}
+    entry["reviewers"] = [c.stored() for c in reviewers]
     entry["found"] = found
     entry["regressed"] = regressed
     entry["repeats"] = problems.repeat_links(found, earlier=earlier, body=github.get_issue_body)
@@ -464,31 +491,48 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
 SUB_ISSUE_LIMIT = 100
 
 
-def _add_problem(parent: int, title: str, sev: str, detail: str) -> int:
+def _add_problem(change: feature.Draft, title: str, sev: str, detail: str) -> int:
     """Create a problem sub-issue linked to the feature. Dedup across runs is semantic (the
     reviewing agent judges by meaning), so no fingerprint is stamped in the body."""
-    _make_room(parent)
+    _make_room(change)
     child = github.create_issue(title, detail, labels=["problem", SEV_LABELS[sev]])
-    github.link_sub_issue(parent, child)
+    github.link_sub_issue(change.issue, child)
     return child
 
 
-def _make_room(parent: int) -> None:
+def _make_room(change: feature.Draft) -> None:
     """Unlink the oldest closed problem while the feature is at GitHub's sub-issue limit.
 
-    An unlinked problem stays closed on GitHub, but ship no longer sees it: it can't be repeated
-    (`--repeats`) or reopened (`problem block`), and a review no longer dedups against it. The oldest
-    goes first, as the least likely to come back (human call, 2026-11-26, over a continuation issue).
+    An unlinked problem stays the feature's: its state records it as it is now (`unlinked`), and every
+    reader of the feature's problems (`feature.problems_of`) reads that record, never the issue, until
+    `problem block` links it again. The oldest goes first, as the least likely to come back (human call,
+    2026-11-26, over a continuation issue).
     """
+    parent = change.issue
     subs = github.sub_issues(parent)
     if len(subs) < SUB_ISSUE_LIMIT:
         return
-    closed = sorted(s["number"] for s in subs if s["state"] == "CLOSED")
+    closed = sorted((s for s in subs if s["state"] == "CLOSED"), key=lambda s: s["number"])
     if not closed:
-        sys.exit(f"Feature #{parent} has {len(subs)} open problems, GitHub's limit: close some before filing more.")
+        sys.exit(f"Feature #{parent} has {len(subs)} open problems, GitHub's limit: close some before adding more.")
     oldest = closed[0]
-    github.unlink_sub_issue(parent, oldest)
-    print(f"Unlinked closed problem #{oldest} from #{parent}: GitHub allows {SUB_ISSUE_LIMIT} sub-issues.")
+    record_unlinked(change.state, oldest, linked={s["number"] for s in subs})
+    _save(change)
+    github.unlink_sub_issue(parent, oldest["number"])
+    print(f"Unlinked closed problem #{oldest['number']} from #{parent}: GitHub allows {SUB_ISSUE_LIMIT} sub-issues.")
+
+
+def _link_again(branch: str, number: int) -> None:
+    """Link problem `number` to the feature again if it was unlinked at the sub-issue limit, so the
+    feature reads it from GitHub once it is reopened."""
+    change = feature.draft(branch)
+    if number not in {p["number"] for p in unlinked(change.state)}:
+        return
+    if number not in {s["number"] for s in github.sub_issues(change.issue)}:
+        _make_room(change)
+        github.link_sub_issue(change.issue, number)
+    relink(change.state, number)
+    _save(change)
 
 
 def _require_fixed(feat: feature.Snapshot, number: int) -> None:
@@ -499,9 +543,9 @@ def _require_fixed(feat: feature.Snapshot, number: int) -> None:
             f"#{number} is still open, so nothing came back after a fix. If the finding means the same "
             f"as #{number}, skip it; if it's only the same kind, file it without --repeats."
         )
-    if problems.is_wontfix(sub):
+    if problems.is_dismissed(sub):
         sys.exit(
-            f"#{number} was closed as wontfix, not fixed. If the finding answers its reason, `feature "
+            f"#{number} was closed as {problems.closed_as(sub)}, not fixed. If the finding answers why, `feature "
             f"problem block {number} --reason '…'` instead; otherwise file it without --repeats."
         )
 
@@ -516,11 +560,11 @@ def cmd_problem_add(args: argparse.Namespace) -> None:
         detail = sys.stdin.read() if args.body_file == "-" else Path(args.body_file).read_text()
     else:
         detail = args.body or f"Found during review of feature #{parent}."
-    with feature.locked(branch):
+    with feature.changing(branch) as change:
         if args.repeats is not None:
-            _require_fixed(feature.snapshot(branch), args.repeats)
+            _require_fixed(change.snapshot(), args.repeats)
             detail = problems.with_repeat(detail, args.repeats)
-        child = _add_problem(parent, args.title, args.sev, detail)
+        child = _add_problem(change, args.title, args.sev, detail)
     print(f"Added problem #{child} ({args.sev}) under feature #{parent}")
 
 
@@ -562,7 +606,7 @@ def cmd_problem_wontfix(args: argparse.Namespace) -> None:
             # and a re-run finishes the job.
             github.add_label(args.number, problems.WONTFIX)
             github.close_issue(args.number, f"🙅 Won't fix — not relevant: {args.reason}", not_planned=True)
-        elif not problems.is_wontfix(sub):
+        elif problems.closed_as(sub) != problems.WONTFIX:
             sys.exit(f"#{args.number} is already closed.")
         _reconcile_block(branch, args.number, done=f"#{args.number}'s close" if closing else None)
     print(f"Problem #{args.number} [{problems.severity(sub)}] closed as wontfix")
@@ -644,6 +688,7 @@ def _block_problem(args: argparse.Namespace, branch: str) -> None:
     # looking fixed.
     reopened = sub["state"] != "OPEN"
     if reopened:
+        _link_again(branch, args.number)
         github.reopen_issue(args.number, f"↩️ Re-opened: {args.reason}")
     _reconcile_block(branch, args.number, done=f"#{args.number}'s reopen" if reopened else None)
     if stale:
@@ -653,17 +698,14 @@ def _block_problem(args: argparse.Namespace, branch: str) -> None:
 
 
 def _problem_line(sub: dict) -> str:
-    if problems.is_blocking(sub):
+    if (mark := problems.closed_as(sub)) is None:
         mark = "handed-off" if problems.is_handed_off(sub) else "BLOCKING"
-    else:
-        mark = "wontfix" if problems.is_wontfix(sub) else "fixed"
     return f"  #{sub['number']:>5}  {sub['state']:<6}  {problems.severity(sub):<9}  {mark:<12}  {sub['title']}"
 
 
 def cmd_problem_list(args: argparse.Namespace) -> None:
     branch = args.branch or current_branch()
-    parent = feature.resolve_issue(branch)
-    subs = github.sub_issues(parent)
+    subs = feature.snapshot(branch).subs
     if args.open:
         subs = problems.blocking(subs)
     if not subs:
@@ -681,7 +723,7 @@ def cmd_status(args: argparse.Namespace) -> None:
         print(f"Branch '{branch}' is not a tracked feature (no wired issue).")
         return
     _, state, _ = feature.load_state(branch)
-    subs = github.sub_issues(issue)
+    subs = feature.problems_of(issue, state)
     blocking = problems.blocking(subs)
     # The PR's real state, not just its number: a merged PR whose feature never reached `merged` is
     # the failure that left a repo full of open tracking issues for PRs merged weeks earlier, and
@@ -836,7 +878,7 @@ def cmd_redesign(args: argparse.Namespace) -> None:
 
 def _record_redesign(args: argparse.Namespace, branch: str, change: feature.Draft) -> None:
     issue, state = change.issue, change.state
-    subs = github.sub_issues(issue)
+    subs = feature.problems_of(issue, state)
     decision = feature.decide(branch, state, subs, feature.pr_merged(state))
     blocking = problems.blocking(subs)
     head = feature.review_head(branch, state, False)
@@ -1183,7 +1225,7 @@ def _decide(row: dict, state: dict, pr_state: str) -> _Decision:
                 f"{subject}: PR #{pr} was closed unmerged, but branch '{state['branch']}' has open PR "
                 f"#{successor} — run `feature pr {successor}`",
             )
-    blocking = _blocking(row["number"])
+    blocking = _blocking(row["number"], state)
     # Every open problem needs a decision first, merged or abandoned alike: once the feature is
     # closed nothing would ever come back to an undecided one.
     if undecided := problems.undecided(blocking):
@@ -1288,11 +1330,31 @@ def _record_sync(change: feature.Draft, after: str) -> None:
 
 
 def _model_name(value: str) -> str:
-    """A reviewer's model as the round's line names it: one line, not blank, so it stays in the block."""
     name = value.strip()
     if len(name.splitlines()) != 1:
         raise argparse.ArgumentTypeError(f"a model name is one non-blank line, not {value!r}")
+    if name.endswith(assess.CODE_REVIEW_MARK):
+        raise argparse.ArgumentTypeError(
+            f"a model name doesn't end in {assess.CODE_REVIEW_MARK.strip()!r}, the mark of a /code-review column: {value!r}"
+        )
     return name
+
+
+class _AppendCredit(argparse.Action):
+    def __init__(self, *args, code_review: bool, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.code_review = code_review
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        model, *numbers = values
+        try:
+            name = _model_name(model)
+        except argparse.ArgumentTypeError as e:
+            raise argparse.ArgumentError(self, str(e)) from e
+        if bad := [n for n in numbers if not (n.isascii() and n.isdigit())]:
+            raise argparse.ArgumentError(self, f"a problem is its issue number, not {bad[0]!r}")
+        credit = assess.Credit(assess.Reviewer(name, self.code_review), frozenset(int(n) for n in numbers))
+        setattr(namespace, self.dest, [*(getattr(namespace, self.dest) or []), credit])
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1379,18 +1441,21 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--blast-radius", required=True, help="A few words: who or what a bug in the PR would reach")
     r.add_argument("--complexity", required=True, choices=assess.LEVELS, help="The reviewer's grade of its complexity")
     r.add_argument("--why", required=True, help="One or two sentences: what drives that risk and complexity")
-    r.add_argument(
-        "--reviewer-model",
-        required=True,
-        type=_model_name,
-        help="The model the reviewer ran, as T3 lists it (its label, else its id); the round's line names it",
-    )
-    r.add_argument(
-        "--code-review-model",
-        required=True,
-        type=_model_name,
-        help="The model the /code-review reviewer ran, as T3 lists it (its label, else its id); the round's line names it",
-    )
+    for flag, code_review, who in (
+        ("--reviewer", False, "A reviewer with ship's brief (repeatable)"),
+        ("--code-review", True, "The reviewer that ran /code-review"),
+    ):
+        r.add_argument(
+            flag,
+            dest="reviewers",
+            action=_AppendCredit,
+            code_review=code_review,
+            nargs="+",
+            required=True,
+            metavar=("MODEL", "PROBLEM"),
+            help=f"{who}: the model it ran, as T3 lists it (its label, else its id), which names its column in "
+            f"the PR body's rounds table, then the problems of --found its findings went into",
+        )
     r.add_argument("--branch")
     r.set_defaults(func=cmd_review_record)
 

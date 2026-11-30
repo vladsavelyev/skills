@@ -2,7 +2,8 @@
 
 Every round runs two reviewers side by side: the reviewer, of another model family than the
 author's, with ship's own brief (the user can name another for a run); and Claude running Claude
-Code's `/code-review`, which brings its own finders. Both review the same pinned range of commits.
+Code's `/code-review`, which brings its own finders. Any reviewer the user adds for a run runs the
+brief beside them. All review the same pinned range of commits.
 """
 
 from dataclasses import dataclass

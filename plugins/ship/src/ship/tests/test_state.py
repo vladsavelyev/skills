@@ -3,6 +3,7 @@
 import pytest
 
 from ship.gate import rounds_since_invalidation
+from ship.problems import closed_as, severity
 from ship.state import (
     BEGIN,
     END,
@@ -14,10 +15,14 @@ from ship.state import (
     parse_block,
     record_fix,
     record_review,
+    record_unlinked,
     render_block,
     replace_block,
     set_status,
+    unlinked,
 )
+
+from .factories import problem
 
 
 def test_round_trip():
@@ -193,3 +198,16 @@ def test_found_in_is_every_problem_a_recorded_round_found():
         {"run": 4, "found": {"med": [5, 7]}},
     ]
     assert found_in(history) == {5, 6, 7}
+
+
+@pytest.mark.parametrize("closed", ["fixed", "wontfix", "not planned", "duplicate", "rejected"])
+@pytest.mark.parametrize("labelled", [True, False])
+def test_an_unlinked_problem_reads_with_the_title_severity_and_close_it_had(closed, labelled):
+    sub = problem(30, "sev:low", closed=closed)
+    if not labelled:
+        sub["labels"].remove("sev:low")
+    state = new_state(branch="feat-x", base="main", updated="t0")
+    record_unlinked(state, sub, linked=set())
+    [read] = unlinked(state)
+    assert (read["number"], read["title"], read["state"]) == (30, "problem 30", "CLOSED")
+    assert (severity(read), closed_as(read)) == (severity(sub), closed_as(sub))

@@ -28,8 +28,11 @@ from .gitwiring import (
     remote_ref,
     sensitive_patterns,
 )
-from .state import budget_run, fixes, parse_block, parse_block_raw, redesigns, replace_block
+from .state import budget_run, fixes, parse_block, parse_block_raw, redesigns, render_block, replace_block, unlinked
 from .statedir import ship_state_dir
+
+# GitHub refuses an issue body longer than this many characters.
+ISSUE_BODY_LIMIT = 65_536
 
 
 def resolve_issue(branch: str) -> int:
@@ -50,9 +53,22 @@ def load_state(branch: str, *, raw: bool = False) -> tuple[int, dict, str]:
     return issue, (parse_block_raw if raw else parse_block)(body), body
 
 
+def problems_of(issue: int, state: dict) -> list[dict]:
+    """The problems of feature `issue` (`with_unlinked`)."""
+    return with_unlinked(github.sub_issues(issue), state)
+
+
+def with_unlinked(linked: list[dict], state: dict) -> list[dict]:
+    """A feature's problems: its sub-issues (`linked`), and the ones unlinked at GitHub's sub-issue limit, as its
+    `state` recorded them (`unlinked`). A sub-issue wins over its record."""
+    numbers = {s["number"] for s in linked}
+    return [*linked, *(p for p in unlinked(state) if p["number"] not in numbers)]
+
+
 @dataclass(frozen=True)
 class Snapshot:
-    """A feature as one command reads it: its tracking issue, the state in its body, and its problems."""
+    """A feature as one command reads it: its tracking issue, the state in its body, and its problems
+    (`problems_of`)."""
 
     issue: int
     state: dict
@@ -67,7 +83,7 @@ class Snapshot:
         sub = next((s for s in self.subs if s["number"] == number), None)
         if sub is None:
             raise Refusal(
-                f"#{number} is not a problem sub-issue of feature #{self.issue} — refusing to touch it. "
+                f"#{number} is not a problem of feature #{self.issue} — refusing to touch it. "
                 f"Run `feature problem list` to see this feature's problems."
             )
         return sub
@@ -75,7 +91,7 @@ class Snapshot:
 
 def snapshot(branch: str) -> Snapshot:
     issue, state, body = load_state(branch)
-    return Snapshot(issue, state, body, github.sub_issues(issue))
+    return Snapshot(issue, state, body, problems_of(issue, state))
 
 
 class StateChanged(Refusal):
@@ -113,7 +129,7 @@ class Draft:
         self.baseline_json = _canonical(self.state)
 
     def snapshot(self) -> Snapshot:
-        return Snapshot(self.issue, self.state, self.body, github.sub_issues(self.issue))
+        return Snapshot(self.issue, self.state, self.body, problems_of(self.issue, self.state))
 
 
 def _canonical(state: dict) -> str:
@@ -154,16 +170,21 @@ def check(change: Draft, *, done: str | None = None) -> None:
 def save(change: Draft, *, updated: str, published: str | None = None) -> None:
     """Write `change`'s state into its issue's body as it is now, so an edit to the prose around the block is kept.
     Refuses if the block changed since the read: a command on another machine, which the lock doesn't reach, or a
-    hand edit. Writing it back would undo that change. `published` names what the command published before, for the
+    hand edit. Writing it back would undo that change. Refuses too a body past GitHub's limit, which GitHub would
+    refuse after the command had done the rest. `published` names what the command published before, for the
     refusal to say."""
-    current = _unchanged_body(
-        change,
-        written="nothing was written"
-        if published is None
-        else f"the state wasn't written, though {published} went out",
-    )
+    written = "nothing was written" if published is None else f"the state wasn't written, though {published} went out"
+    current = _unchanged_body(change, written=written)
     change.state["updated"] = updated
-    change.body = replace_block(current, change.state)
+    body = replace_block(current, change.state)
+    if len(body) > ISSUE_BODY_LIMIT:
+        raise Refusal(
+            f"#{change.issue}'s body would be {len(body)} characters, past GitHub's limit of {ISSUE_BODY_LIMIT}, so "
+            f"{written}. Its state block is {len(render_block(change.state))} of them, holding "
+            f"{len(change.state['review_history'])} review rounds and {len(unlinked(change.state))} problems "
+            f"unlinked at the sub-issue limit."
+        )
+    change.body = body
     github.set_issue_body(change.issue, change.body)
     change.baseline_json = _canonical(change.state)
 
@@ -250,12 +271,12 @@ def unreviewed(state: dict, head: str, subs: list[dict]) -> list[str]:
 
 
 def dismissed(subs: list[dict]) -> frozenset[int]:
-    """The problems closed as not relevant (`wontfix`): no find among them recurs (`gate.recurrences`)."""
-    return frozenset(s["number"] for s in subs if s["state"] == "CLOSED" and problems.is_wontfix(s))
+    """The problems closed without a fix (`problems.is_dismissed`): no find among them recurs (`gate.recurrences`)."""
+    return frozenset(s["number"] for s in subs if problems.is_dismissed(s))
 
 
 def decide(branch: str, state: dict, subs: list[dict], merged: bool, *, head: str | None = None) -> gate.GateDecision:
-    """The merge gate for `branch`, from its state and its problems (`github.sub_issues`), judged at
+    """The merge gate for `branch`, from its state and its problems (`problems_of`), judged at
     `head` (default `review_head`)."""
     rounds, pinned, _ = resolve_budget(state)
     return gate.evaluate(
@@ -277,7 +298,7 @@ def gate_for(branch: str) -> tuple[int, dict, list[dict], gate.GateDecision]:
 
 
 def judge(branch: str, issue: int, state: dict) -> tuple[list[dict], gate.GateDecision]:
-    subs = github.sub_issues(issue)
+    subs = problems_of(issue, state)
     return problems.blocking(subs), decide(branch, state, subs, pr_merged(state))
 
 
