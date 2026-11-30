@@ -381,6 +381,12 @@ def test_problem_list_marks_old_rejected_problems_wontfix_and_old_follow_ups_han
     assert "handed-off" in cli._problem_line(problem(3, "sev:low", labels=("follow-up",)))
 
 
+def test_problem_list_and_the_gate_count_a_problem_closed_by_hand_as_not_planned_as_not_fixed():
+    by_hand = problem(38, "sev:low", closed="not planned")
+    assert "fixed" not in cli._problem_line(by_hand)
+    assert feature.dismissed([by_hand, problem(39, "sev:low", closed="fixed")]) == {38}
+
+
 def test_block_leaves_an_open_problem_which_already_blocks(monkeypatch, capsys):
     did = _stub_problem_edits(monkeypatch, problem(8, "sev:low"))
     cli.cmd_problem_block(cli.argparse.Namespace(branch="add-oauth", number=8, reason="rediscovered"))
@@ -721,8 +727,9 @@ def test_problem_add_without_repeats_files_the_body_as_given(monkeypatch):
     ("repeated", "refusal"),
     [
         (problem(10, "sev:high"), "#10 is still open"),
-        (problem(10, "sev:high", closed="wontfix"), "#10 was closed as wontfix"),
-        (problem(10, "sev:high", closed="rejected"), "#10 was closed as wontfix"),
+        (problem(10, "sev:high", closed="wontfix"), "#10 was closed as not relevant"),
+        (problem(10, "sev:high", closed="rejected"), "#10 was closed as not relevant"),
+        (problem(10, "sev:high", closed="not planned"), "#10 was closed as not relevant"),
     ],
 )
 def test_problem_add_refuses_to_repeat_a_problem_that_was_never_fixed(monkeypatch, repeated, refusal):

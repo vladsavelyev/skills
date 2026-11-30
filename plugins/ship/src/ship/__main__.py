@@ -525,9 +525,9 @@ def _require_fixed(feat: feature.Snapshot, number: int) -> None:
             f"#{number} is still open, so nothing came back after a fix. If the finding means the same "
             f"as #{number}, skip it; if it's only the same kind, file it without --repeats."
         )
-    if problems.is_wontfix(sub):
+    if problems.is_dismissed(sub):
         sys.exit(
-            f"#{number} was closed as wontfix, not fixed. If the finding answers its reason, `feature "
+            f"#{number} was closed as not relevant, not fixed. If the finding answers why, `feature "
             f"problem block {number} --reason '…'` instead; otherwise file it without --repeats."
         )
 
@@ -682,7 +682,7 @@ def _problem_line(sub: dict) -> str:
     if problems.is_blocking(sub):
         mark = "handed-off" if problems.is_handed_off(sub) else "BLOCKING"
     else:
-        mark = "wontfix" if problems.is_wontfix(sub) else "fixed"
+        mark = "fixed" if problems.is_fixed(sub) else "wontfix"
     return f"  #{sub['number']:>5}  {sub['state']:<6}  {problems.severity(sub):<9}  {mark:<12}  {sub['title']}"
 
 

@@ -54,10 +54,18 @@ def is_wontfix(sub: dict) -> bool:
     return WONTFIX in sub["labels"] or LEGACY_WONTFIX in sub["labels"]
 
 
+def is_fixed(sub: dict) -> bool:
+    """Closed as completed, and not as `wontfix`."""
+    return sub["state"] == "CLOSED" and sub["state_reason"] == "COMPLETED" and not is_wontfix(sub)
+
+
+def is_dismissed(sub: dict) -> bool:
+    """Closed but not fixed: as `wontfix`, or by hand on GitHub as not planned or a duplicate."""
+    return sub["state"] == "CLOSED" and not is_fixed(sub)
+
+
 def fixed(subs: list[dict]) -> list[dict]:
-    """The problems closed as fixed: closed as completed, and not as `wontfix`. One closed by hand on
-    GitHub as not planned wasn't fixed either."""
-    return [s for s in subs if s["state_reason"] == "COMPLETED" and not is_wontfix(s)]
+    return [s for s in subs if is_fixed(s)]
 
 
 def is_handed_off(sub: dict) -> bool:

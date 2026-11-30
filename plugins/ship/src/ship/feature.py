@@ -250,8 +250,8 @@ def unreviewed(state: dict, head: str, subs: list[dict]) -> list[str]:
 
 
 def dismissed(subs: list[dict]) -> frozenset[int]:
-    """The problems closed as not relevant (`wontfix`): no find among them recurs (`gate.recurrences`)."""
-    return frozenset(s["number"] for s in subs if s["state"] == "CLOSED" and problems.is_wontfix(s))
+    """The problems closed without a fix (`problems.is_dismissed`): no find among them recurs (`gate.recurrences`)."""
+    return frozenset(s["number"] for s in subs if problems.is_dismissed(s))
 
 
 def decide(branch: str, state: dict, subs: list[dict], merged: bool, *, head: str | None = None) -> gate.GateDecision:
