@@ -633,7 +633,6 @@ def test_review_record_refuses_reviewers_that_dont_add_up_to_the_round(monkeypat
 
 @pytest.mark.parametrize("flag", ["--reviewer", "--code-review"])
 def test_review_record_refuses_a_model_named_as_a_code_review_heading(monkeypatch, capsys, flag):
-    """`--reviewer 'X /code-review'` beside `--code-review X` would give the table two `X /code-review` columns."""
     stored, did = _stub_review_record(monkeypatch)
     reviewers = [(flag, "X /code-review ", "8") if r[0] == flag else (*r, "8") for r in [_GEMINI, _OPUS]]
     with pytest.raises(SystemExit):
@@ -1429,8 +1428,6 @@ def test_a_problem_closed_by_hand_as_not_planned_reads_as_not_planned(monkeypatc
 
 
 def _at_the_limit_unlinking_30(monkeypatch, state: dict) -> tuple[list[dict], list[str]]:
-    """`_stub_pr_block` at GitHub's sub-issue limit, where round 1's #30 is the oldest closed problem, so filing
-    one more unlinks it; returns the sub-issues and each block written."""
     filler = [problem(n, "sev:low") for n in range(1000, 1000 + cli.SUB_ISSUE_LIMIT - 3)]
     subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med"), problem(38, "sev:low", closed="fixed")]
     subs += filler
@@ -1446,7 +1443,6 @@ def _at_the_limit_unlinking_30(monkeypatch, state: dict) -> tuple[list[dict], li
 
 
 def test_a_problem_unlinked_at_the_limit_then_deleted_breaks_no_command_and_keeps_how_it_closed(monkeypatch):
-    """#368: once a problem is unlinked, nothing asks GitHub about it again, so its issue going doesn't matter."""
     _, blocks = _at_the_limit_unlinking_30(monkeypatch, _graded_state())
     cli.main(["problem", "add", "--title", "t", "--sev", "low", "--branch", "add-oauth"])
 
@@ -1466,7 +1462,6 @@ def test_a_problem_unlinked_at_the_limit_then_deleted_breaks_no_command_and_keep
 
 
 def test_a_found_problem_the_feature_has_no_record_of_reads_unknown(monkeypatch):
-    """#30, which round 1 found, was unlinked before the feature recorded its unlinks, or deleted while linked."""
     subs = [problem(36, "sev:med"), problem(38, "sev:low", closed="fixed")]
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
     cli.main(["problem", "resolve", "36", "--commit", "c3", "--branch", "add-oauth"])
@@ -1568,7 +1563,6 @@ def test_two_overlapping_closes_of_a_rounds_last_problems_show_its_row(monkeypat
 
 
 def test_a_block_rerun_after_its_block_write_failed_takes_the_row_down(monkeypatch):
-    """The reopen went through and the block write after it didn't, so the round's row still shows."""
     subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med", closed="fixed")]
     subs.append(problem(38, "sev:low", closed="fixed"))
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
@@ -1650,7 +1644,6 @@ def test_a_command_refuses_to_publish_the_block_over_a_change_made_while_it_rend
 
 
 def test_closing_a_problem_no_round_found_leaves_the_block_alone(monkeypatch):
-    """A failed check or a reviewer's comment, filed while babysitting: no round's row waits on it."""
     subs = [problem(30, "sev:med", closed="fixed"), problem(50, "sev:med")]
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
     cli.main(["problem", "resolve", "50", "--commit", "c4", "--branch", "add-oauth"])
