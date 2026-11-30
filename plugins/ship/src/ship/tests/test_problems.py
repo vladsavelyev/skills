@@ -9,7 +9,6 @@ from ship.problems import (
     handed_off,
     is_blocking,
     is_dismissed,
-    is_fixed,
     low_fix_commits,
     repeat_links,
     repeated,
@@ -25,7 +24,6 @@ from .factories import problem
 def test_a_problem_reads_as_closed_the_way_it_was():
     subs = [problem(1, closed=c) for c in (None, "fixed", "wontfix", "not planned", "duplicate", "rejected")]
     assert [closed_as(s) for s in subs] == [None, "fixed", "wontfix", "not planned", "duplicate", "wontfix"]
-    assert [is_fixed(s) for s in subs] == [False, True, False, False, False, False]
     assert [is_dismissed(s) for s in subs] == [False, False, True, True, True, True]
 
 
