@@ -28,8 +28,11 @@ from .gitwiring import (
     remote_ref,
     sensitive_patterns,
 )
-from .state import budget_run, fixes, parse_block, parse_block_raw, redesigns, replace_block, unlinked
+from .state import budget_run, fixes, parse_block, parse_block_raw, redesigns, render_block, replace_block, unlinked
 from .statedir import ship_state_dir
+
+# GitHub refuses an issue body longer than this many characters.
+ISSUE_BODY_LIMIT = 65_536
 
 
 def resolve_issue(branch: str) -> int:
@@ -167,16 +170,21 @@ def check(change: Draft, *, done: str | None = None) -> None:
 def save(change: Draft, *, updated: str, published: str | None = None) -> None:
     """Write `change`'s state into its issue's body as it is now, so an edit to the prose around the block is kept.
     Refuses if the block changed since the read: a command on another machine, which the lock doesn't reach, or a
-    hand edit. Writing it back would undo that change. `published` names what the command published before, for the
+    hand edit. Writing it back would undo that change. Refuses too a body past GitHub's limit, which GitHub would
+    refuse after the command had done the rest. `published` names what the command published before, for the
     refusal to say."""
-    current = _unchanged_body(
-        change,
-        written="nothing was written"
-        if published is None
-        else f"the state wasn't written, though {published} went out",
-    )
+    written = "nothing was written" if published is None else f"the state wasn't written, though {published} went out"
+    current = _unchanged_body(change, written=written)
     change.state["updated"] = updated
-    change.body = replace_block(current, change.state)
+    body = replace_block(current, change.state)
+    if len(body) > ISSUE_BODY_LIMIT:
+        raise Refusal(
+            f"#{change.issue}'s body would be {len(body)} characters, past GitHub's limit of {ISSUE_BODY_LIMIT}, so "
+            f"{written}. Its state block is {len(render_block(change.state))} of them, holding "
+            f"{len(change.state['review_history'])} review rounds and {len(unlinked(change.state))} problems "
+            f"unlinked at the sub-issue limit."
+        )
+    change.body = body
     github.set_issue_body(change.issue, change.body)
     change.baseline_json = _canonical(change.state)
 

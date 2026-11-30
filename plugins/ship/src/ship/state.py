@@ -7,6 +7,8 @@ idempotently regardless of what humans write around it. We never blind-string-re
 import json
 import re
 
+from . import problems
+
 BEGIN = "<!--FEATURE-STATE:BEGIN-->"
 END = "<!--FEATURE-STATE:END-->"
 SCHEMA = 2
@@ -114,7 +116,7 @@ def new_state(*, branch: str, base: str, updated: str) -> dict:
         "last_review": None,
         # Fix commit (full sha) -> the problems it fixed, from `feature problem resolve --commit`.
         "fixes": {},
-        # The problems unlinked at GitHub's sub-issue limit (`_make_room`), each as it was then: still the feature's.
+        # The problems unlinked at GitHub's sub-issue limit (`_make_room`), each as `record_unlinked` keeps it: still the feature's.
         "unlinked": [],
         "updated": updated,
     }
@@ -161,24 +163,42 @@ def record_fix(state: dict, problem: int, commits: list[str]) -> None:
             recorded[sha].append(problem)
 
 
-def unlinked(state: dict) -> list[dict]:
-    """The problems unlinked from the feature at GitHub's sub-issue limit, each as `github.sub_issues` read it just
-    before: closed, and never read from GitHub again, so an issue deleted or moved since changes nothing. A block
-    without the key recorded none: kept ON PURPOSE, as blocks from before `unlinked` are in the feature issues of PRs
-    in flight, and the problems those unlinked are gone from the feature."""
+def _records(state: dict) -> list[list]:
+    """The stored records of `unlinked`. A block without the key recorded none: kept ON PURPOSE, as blocks from
+    before `unlinked` are in the feature issues of PRs in flight, and the problems those unlinked are gone from the
+    feature."""
     return state.get("unlinked", [])
 
 
+def unlinked(state: dict) -> list[dict]:
+    """The problems unlinked from the feature at GitHub's sub-issue limit, each as `github.sub_issues` read it just
+    before, as far as the feature's readers look (`record_unlinked`): closed, and never read from GitHub again, so an
+    issue deleted or moved since changes nothing."""
+    return [
+        {
+            "number": number,
+            "title": title,
+            "state": "CLOSED",
+            "state_reason": "COMPLETED" if closed == problems.FIXED else closed.upper().replace(" ", "_"),
+            "labels": [sev, *([problems.WONTFIX] if closed == problems.WONTFIX else [])],
+        }
+        for number, sev, closed, title in _records(state)
+    ]
+
+
 def record_unlinked(state: dict, problem: dict, *, linked: set[int]) -> None:
-    """Record `problem` as unlinked, replacing an earlier record of it, and drop the records of the `linked` ones (an
-    unlink that failed after its record was saved, or one relinked): their sub-issue is what the feature reads."""
-    kept = [p for p in unlinked(state) if p["number"] not in linked | {problem["number"]}]
-    state["unlinked"] = [*kept, problem]
+    """Record closed `problem` as unlinked, replacing an earlier record of it, and drop the records of the `linked`
+    ones (an unlink that failed after its record was saved, or one relinked): their sub-issue is what the feature
+    reads. The record keeps only what readers use, as `[number, severity, how it closed, title]`: each one stays in
+    the feature issue's body, which GitHub caps in size (`feature.save`)."""
+    kept = [r for r in _records(state) if r[0] not in linked | {problem["number"]}]
+    record = [problem["number"], problems.severity(problem), problems.closed_as(problem), problem["title"]]
+    state["unlinked"] = [*kept, record]
 
 
 def relink(state: dict, number: int) -> None:
     """Drop the record of `number`, linked to the feature again."""
-    state["unlinked"] = [p for p in unlinked(state) if p["number"] != number]
+    state["unlinked"] = [r for r in _records(state) if r[0] != number]
 
 
 def found_in(history: list[dict]) -> set[int]:

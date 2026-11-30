@@ -12,6 +12,7 @@ import pytest
 
 from ship import __main__ as cli
 from ship import feature, github, hold, problems
+from ship.errors import Refusal
 from ship.shell import CommandFailed, run
 from ship.state import SCHEMA, StaleSchema, new_state, parse_block, record_review, render_block
 
@@ -1482,7 +1483,7 @@ def test_blocking_an_unlinked_problem_links_it_again_and_reopens_it(monkeypatch)
     assert 30 in [s["number"] for s in subs] and 38 not in [s["number"] for s in subs]
     assert reopened == [30]
     state = feature.load_state("add-oauth")[1]
-    assert [p["number"] for p in state["unlinked"]] == [38]
+    assert [number for number, *_ in state["unlinked"]] == [38]
 
 
 def test_resolving_a_rounds_last_open_problem_shows_its_row(monkeypatch):
@@ -1646,7 +1647,7 @@ def test_add_problem_at_the_sub_issue_limit_records_then_unlinks_the_oldest_clos
     subs = [problem(n, "sev:low", closed=None if n % 2 else "fixed") for n in range(101, 101 + cli.SUB_ISSUE_LIMIT)]
     change, calls = _stub_filing(monkeypatch, subs)
     assert cli._add_problem(change, "t", "low", "d") == 200
-    assert calls == [("save", [subs[1]]), ("unlink", 102), ("link", 200)]
+    assert calls == [("save", [[102, "sev:low", "fixed", "problem 102"]]), ("unlink", 102), ("link", 200)]
 
 
 def test_a_retried_unlink_records_its_problem_once(monkeypatch):
@@ -1662,7 +1663,8 @@ def test_a_retried_unlink_records_its_problem_once(monkeypatch):
     assert [s["number"] for s in feature.problems_of(7, change.state)].count(101) == 1
     monkeypatch.setattr(github, "unlink_sub_issue", lambda parent, child: calls.append(("unlink", child)))
     cli._add_problem(feature.draft("add-oauth"), "t", "low", "d")
-    assert calls == [("save", [subs[0]]), ("save", [subs[0]]), ("unlink", 101), ("link", 200)]
+    record = [101, "sev:low", "fixed", "problem 101"]
+    assert calls == [("save", [record]), ("save", [record]), ("unlink", 101), ("link", 200)]
 
 
 def test_add_problem_under_the_limit_unlinks_nothing(monkeypatch):
@@ -1711,6 +1713,21 @@ def test_a_change_made_elsewhere_between_the_read_and_the_write_is_refused_not_u
         with pytest.raises(feature.StateChanged, match="nothing was written"):
             cli._save(change)
     assert parse_block(stored["body"])["last_prompt"] == "from the laptop"
+
+
+def test_an_unlink_that_would_take_the_body_past_githubs_limit_is_refused_before_anything_goes_out(monkeypatch):
+    subs = [problem(n, "sev:low", closed="fixed") for n in range(101, 101 + cli.SUB_ISSUE_LIMIT)]
+    change, calls = _stub_filing(monkeypatch, subs)
+    prose = "n" * (feature.ISSUE_BODY_LIMIT - len(change.body) - 20)
+    github.set_issue_body(7, f"{prose}\n{change.body}")
+    calls.clear()
+    with pytest.raises(
+        Refusal,
+        match=r"^#7's body would be 65\d\d\d characters, past GitHub's limit of 65536, so nothing was written\. "
+        r"Its state block is \d+ of them, holding 0 review rounds and 1 problems unlinked at the sub-issue limit\.$",
+    ):
+        cli._add_problem(feature.draft("add-oauth"), "t", "low", "d")
+    assert calls == []
 
 
 def test_the_write_keeps_an_edit_to_the_prose_around_the_block(monkeypatch):
