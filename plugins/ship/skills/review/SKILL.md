@@ -86,7 +86,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      printed, with the task after the brief;
    - **each reviewer your arguments add** ("also review with Gemini"), beside those two, with the
      brief, like the reviewer. One the arguments add runs every round of the run, and gets a
-     column of its own in the PR body's rounds table.
+     column of its own in the PR body's rounds table. An added model that already runs the brief
+     this round (adding Sol when Sol is the reviewer) is that reviewer: start it once, and record
+     it once in step 7.
 
    Load the T3 tools with ToolSearch and call `orchestrator_capabilities` once, for all of them: take
    for each the provider that offers its family and the newest model of that family listed. Only
@@ -297,7 +299,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    the findings show the change was harder to get right than the reviewer graded. Raise risk only
    when a finding shows a bug costs more than it graded: it reaches further (widen the blast
    radius) or is harder to undo (the door turns one-way). Many findings in a low-risk change still
-   mean low risk. When several reviewers ran the brief, pass the highest of their grades. The CLI
+   mean low risk. When several reviewers ran the brief, combine their grades field by field: the
+   highest risk and the highest complexity, `one-way` if any of them says so, the widest blast
+   radius, and as `--why` the sentences of the reviewers whose grades these are. The CLI
    writes the grade into the PR body for the human. Then every reviewer, each with what step 5
    credited to it, which the PR body's rounds table shows in a column per model for the user to
    compare the reviewers by: `--reviewer "<model>" <#> …` for each that ran the brief, and
