@@ -49,23 +49,33 @@ def blocking(subs: list[dict]) -> list[dict]:
     return [s for s in subs if is_blocking(s)]
 
 
-def is_wontfix(sub: dict) -> bool:
-    """Closed as not relevant, by this CLI or (as `rejected`) the old one."""
-    return WONTFIX in sub["labels"] or LEGACY_WONTFIX in sub["labels"]
+FIXED = "fixed"
+NOT_PLANNED = "not planned"
+# How a problem can close, in the order the rounds table groups them. Any other reason GitHub gives
+# (`DUPLICATE`) reads as itself, after these.
+CLOSES = (FIXED, WONTFIX, NOT_PLANNED)
+
+
+def closed_as(sub: dict) -> str | None:
+    """How a problem closed, or None while it is open: `wontfix` by `feature problem wontfix` (or, as
+    `rejected`, the old CLI), `fixed` as completed, `not planned` by hand on GitHub, and any other
+    reason GitHub gives (`stateReason`) in lower case."""
+    if sub["state"] == "OPEN":
+        return None
+    if WONTFIX in sub["labels"] or LEGACY_WONTFIX in sub["labels"]:
+        return WONTFIX
+    if (reason := sub["state_reason"]) is None:
+        raise ValueError(f"#{sub['number']} is closed, but GitHub gives no reason it closed.")
+    return FIXED if reason == "COMPLETED" else reason.lower().replace("_", " ")
 
 
 def is_fixed(sub: dict) -> bool:
-    """Closed as completed, and not as `wontfix`."""
-    return sub["state"] == "CLOSED" and sub["state_reason"] == "COMPLETED" and not is_wontfix(sub)
+    return closed_as(sub) == FIXED
 
 
 def is_dismissed(sub: dict) -> bool:
     """Closed but not fixed: as `wontfix`, or by hand on GitHub as not planned or a duplicate."""
-    return sub["state"] == "CLOSED" and not is_fixed(sub)
-
-
-def fixed(subs: list[dict]) -> list[dict]:
-    return [s for s in subs if is_fixed(s)]
+    return closed_as(sub) not in (None, FIXED)
 
 
 def is_handed_off(sub: dict) -> bool:

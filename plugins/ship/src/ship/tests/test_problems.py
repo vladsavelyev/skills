@@ -1,11 +1,15 @@
 """Tests for problem classification — what does and doesn't hold the merge gate."""
 
+import pytest
+
 from ship.problems import (
     HANDED_OFF,
     blocking,
-    fixed,
+    closed_as,
     handed_off,
     is_blocking,
+    is_dismissed,
+    is_fixed,
     low_fix_commits,
     repeat_links,
     repeated,
@@ -18,9 +22,16 @@ from ship.problems import (
 from .factories import problem
 
 
-def test_a_problem_closed_as_not_planned_was_not_fixed():
-    subs = [problem(1, closed="fixed"), problem(2, closed="wontfix"), problem(3, closed="not planned"), problem(4)]
-    assert [s["number"] for s in fixed(subs)] == [1]
+def test_a_problem_reads_as_closed_the_way_it_was():
+    subs = [problem(1, closed=c) for c in (None, "fixed", "wontfix", "not planned", "duplicate", "rejected")]
+    assert [closed_as(s) for s in subs] == [None, "fixed", "wontfix", "not planned", "duplicate", "wontfix"]
+    assert [is_fixed(s) for s in subs] == [False, True, False, False, False, False]
+    assert [is_dismissed(s) for s in subs] == [False, False, True, True, True, True]
+
+
+def test_a_closed_problem_github_gives_no_reason_for_is_refused():
+    with pytest.raises(ValueError, match="#7 is closed, but GitHub gives no reason"):
+        closed_as({"number": 7, "state": "CLOSED", "state_reason": None, "labels": ["problem"]})
 
 
 def test_every_open_problem_blocks_at_every_severity():

@@ -46,16 +46,17 @@ def test_last_grade_skips_ungraded_entries():
     assert assess.last_grade([{"run": 1}]) is None
 
 
-def _review(grade: dict, history: list[dict], **kw) -> assess.Review:
-    open_problems = kw.pop("open_problems", frozenset())
-    defaults = {
-        "size": "M",
-        "changed_files": 8,
-        "changed_lines": 412,
-        "open_problems": open_problems,
-        "fixed_problems": frozenset(found_in(history) - open_problems),
-    }
-    return assess.Review(grade=grade, history=history, **(defaults | kw))
+def _review(
+    grade: dict,
+    history: list[dict],
+    *,
+    closes: dict[int, str | None] | None = None,
+    open_problems: frozenset = frozenset(),
+) -> assess.Review:
+    """A review whose problems closed as `closes` says, and the rest of its rounds' finds as fixed, except the
+    `open_problems`."""
+    every = {n: "fixed" for n in found_in(history)} | dict.fromkeys(open_problems) | (closes or {})
+    return assess.Review(grade=grade, size="M", changed_files=8, changed_lines=412, history=history, closes=every)
 
 
 def test_render_keeps_a_grade_recorded_before_the_door_and_blast_radius():
@@ -104,15 +105,15 @@ def test_render_quotes_the_grade_the_reference_and_a_table_of_the_rounds():
         "> **Tracking issue:** closes #39\n"
         # GitHub reads a table's header as a paragraph's last line without a blank line above it.
         ">\n"
-        "> | Round | Problems (fixed/reported) | Found by all |\n"
+        "> | Round | Problems | Found by all |\n"
         "> | --- | --- | --- |\n"
-        "> | 1 | 1/1 low (#40) | not recorded |\n"
-        "> | 2 | 1/1 high (#41), 2/2 med (#42, #44), 1 of them back after a fix | not recorded |\n"
+        "> | 1 | 1 low (#40 fixed) | not recorded |\n"
+        "> | 2 | 1 high (#41 fixed), 2 med (#42, #44 fixed), 1 of them back after a fix | not recorded |\n"
         "> | 3 | none | not recorded |"
     )
 
 
-def test_the_table_has_a_column_per_reviewer_with_what_it_found_fixed_of_reported():
+def test_the_table_has_a_column_per_reviewer_with_what_it_found_and_how_each_closed():
     grade = {"risk": "low", "complexity": "low", "why": "docs"}
     history = [
         {
@@ -132,32 +133,49 @@ def test_the_table_has_a_column_per_reviewer_with_what_it_found_fixed_of_reporte
             ],
         },
     ]
-    fixed = frozenset({40, 41, 42, 43, 44})
-    out = assess.render(issue=39, review=_review(grade, history, fixed_problems=fixed))
+    out = assess.render(issue=39, review=_review(grade, history, closes={45: "wontfix"}))
     assert _table(out) == [
-        "> | Round | Problems (fixed/reported) | Sol 6.1 | Gemini 4 Neon | Claude Opus 5.5 /code-review | Found by all |",
+        "> | Round | Problems | Sol 6.1 | Gemini 4 Neon | Claude Opus 5.5 /code-review | Found by all |",
         "> | --- | --- | --- | --- | --- | --- |",
-        "> | 1 | 1/1 low (#40) | 1/1 low (#40) | — | none | none |",
-        "> | 2 | 4/5 med (#41, #42, #43, #44, #45) | 3/4 med (#41, #42, #43, #45) | 1/2 med (#43, #45) "
-        "| 2/3 med (#43, #44, #45) | 1/2 med (#43, #45) |",
+        "> | 1 | 1 low (#40 fixed) | 1 low (#40 fixed) | — | none | none |",
+        "> | 2 | 5 med (#41, #42, #43, #44 fixed, #45 wontfix) | 4 med (#41, #42, #43 fixed, #45 wontfix) "
+        "| 2 med (#43 fixed, #45 wontfix) | 3 med (#43, #44 fixed, #45 wontfix) | 2 med (#43 fixed, #45 wontfix) |",
     ]
 
 
-def test_a_reviewer_cell_tallies_each_severity_and_names_every_reported_problem():
+def test_a_reviewer_cell_counts_each_severity_and_groups_its_problems_by_how_they_closed():
     grade = {"risk": "low", "complexity": "low", "why": "docs"}
     reviewers = [_reviewer("Sol 6.1", 8, 9, 10), _reviewer("Claude Opus 5.5", 9, code_review=True)]
     history = [{"run": 1, "found": {"low": [9, 10], "high": [8]}, "regressions": 0, "reviewers": reviewers}]
-    out = assess.render(issue=39, review=_review(grade, history, fixed_problems=frozenset({8, 10})))
+    out = assess.render(issue=39, review=_review(grade, history, closes={9: "wontfix"}))
     assert _table(out)[2] == (
-        "> | 1 | 1/1 high (#8), 1/2 low (#9, #10) | 1/1 high (#8), 1/2 low (#9, #10) | 0/1 low (#9) | 0/1 low (#9) |"
+        "> | 1 | 1 high (#8 fixed), 2 low (#10 fixed, #9 wontfix) | 1 high (#8 fixed), 2 low (#10 fixed, #9 wontfix) "
+        "| 1 low (#9 wontfix) | 1 low (#9 wontfix) |"
     )
+
+
+def test_a_problem_closed_another_way_reads_as_that_close_after_the_ones_ship_makes():
+    grade = {"risk": "low", "complexity": "low", "why": "docs"}
+    history = [{"run": 1, "found": {"med": [43, 44, 45, 46, 47]}, "regressions": 0}]
+    closes = {44: "duplicate", 45: "not planned", 46: "wontfix"}
+    out = assess.render(issue=39, review=_review(grade, history, closes=closes))
+    assert _table(out)[2].startswith("> | 1 | 5 med (#43, #47 fixed, #46 wontfix, #45 not planned, #44 duplicate) |")
+
+
+def test_a_found_problem_the_feature_no_longer_has_reads_as_unknown():
+    grade = {"risk": "low", "complexity": "low", "why": "docs"}
+    history = [{"run": 1, "found": {"med": [43, 44]}, "regressions": 0}]
+    review = assess.Review(
+        grade=grade, size="M", changed_files=8, changed_lines=412, history=history, closes={43: "fixed"}
+    )
+    assert _table(assess.render(issue=39, review=review))[2].startswith("> | 1 | 2 med (#43 fixed, #44 unknown) |")
 
 
 def test_render_lists_a_hand_given_severity_after_the_known_ones():
     grade = {"risk": "low", "complexity": "low", "why": "docs"}
     history = [{"run": 1, "found": {"critical": [9], "low": [8]}, "new_blocking": 1, "regressions": 0}]
     out = assess.render(issue=39, review=_review(grade, history))
-    assert out.splitlines()[-1].startswith("> | 1 | 1/1 low (#8), 1/1 critical (#9) |")
+    assert out.splitlines()[-1].startswith("> | 1 | 1 low (#8 fixed), 1 critical (#9 fixed) |")
 
 
 def test_render_shows_rounds_recorded_before_found_existed():
@@ -190,10 +208,10 @@ def test_a_round_recorded_with_its_models_alone_shows_not_recorded_under_theirs_
     ]
     out = assess.render(issue=39, review=_review(grade, history))
     assert _table(out) == [
-        "> | Round | Problems (fixed/reported) | Gemini 4 Neon | Sol 6.1 | Claude Opus 5.5 /code-review | Found by all |",
+        "> | Round | Problems | Gemini 4 Neon | Sol 6.1 | Claude Opus 5.5 /code-review | Found by all |",
         "> | --- | --- | --- | --- | --- | --- |",
         "> | 7 | 1 low | not recorded | not recorded | not recorded | not recorded |",
-        "> | 8 | 3/3 low (#329, #330, #331) | not recorded | — | not recorded | not recorded |",
+        "> | 8 | 3 low (#329, #330, #331 fixed) | not recorded | — | not recorded | not recorded |",
         "> | 9 | none | — | none | none | none |",
     ]
 
@@ -216,8 +234,7 @@ def test_a_brief_reviewers_column_comes_before_the_code_review_ones_whatever_its
     ]
     out = assess.render(issue=39, review=_review(grade, history))
     assert _table(out)[0] == (
-        "> | Round | Problems (fixed/reported) | Zed 2 | Sol 6.1 | Claude Opus 5.5 /code-review "
-        "| X /code-review | Found by all |"
+        "> | Round | Problems | Zed 2 | Sol 6.1 | Claude Opus 5.5 /code-review | X /code-review | Found by all |"
     )
     assert _table(out)[2:] == [
         "> | 1 | none | none | — | none | — | none |",
@@ -231,9 +248,7 @@ def test_a_pipe_in_a_models_name_stays_inside_its_cell():
     out = assess.render(
         issue=39, review=_review(grade, [{"run": 1, "found": {}, "regressions": 0, "reviewers": reviewers}])
     )
-    assert _table(out)[0] == (
-        r"> | Round | Problems (fixed/reported) | Sol \| fast | Claude Opus 5.5 /code-review | Found by all |"
-    )
+    assert _table(out)[0] == (r"> | Round | Problems | Sol \| fast | Claude Opus 5.5 /code-review | Found by all |")
 
 
 _GRADE = {"risk": "high", "door": "two-way", "blast_radius": "this repo", "complexity": "med", "why": "a parser"}
@@ -242,8 +257,8 @@ _ROUNDS = [
     {"run": 1, "found": {"med": [30]}, "new_blocking": 1, "regressions": 0},
     {"run": 2, "found": {"med": [36], "low": [38]}, "new_blocking": 1, "regressions": 0},
 ]
-_ROW_1 = "> | 1 | 1/1 med (#30) | not recorded |"
-_ROW_2 = "> | 2 | 1/1 med (#36), 1/1 low (#38) | not recorded |"
+_ROW_1 = "> | 1 | 1 med (#30 fixed) | not recorded |"
+_ROW_2 = "> | 2 | 1 med (#36 fixed), 1 low (#38 fixed) | not recorded |"
 
 
 def test_a_rounds_row_waits_until_every_problem_it_filed_is_closed():

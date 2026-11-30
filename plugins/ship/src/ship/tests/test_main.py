@@ -369,10 +369,11 @@ def test_problem_list_marks_old_rejected_problems_wontfix_and_old_follow_ups_han
     assert "handed-off" in cli._problem_line(problem(3, "sev:low", labels=("follow-up",)))
 
 
-def test_problem_list_and_the_gate_count_a_problem_closed_by_hand_as_not_planned_as_not_fixed():
-    by_hand = problem(38, "sev:low", closed="not planned")
-    assert "fixed" not in cli._problem_line(by_hand)
-    assert feature.dismissed([by_hand, problem(39, "sev:low", closed="fixed")]) == {38}
+def test_problem_list_and_the_gate_read_a_problem_closed_by_hand_as_closed_that_way_and_not_fixed():
+    by_hand, duplicate = problem(38, "sev:low", closed="not planned"), problem(40, "sev:low", closed="duplicate")
+    assert "  not planned   " in cli._problem_line(by_hand)
+    assert "  duplicate     " in cli._problem_line(duplicate)
+    assert feature.dismissed([by_hand, problem(39, "sev:low", closed="fixed"), duplicate]) == {38, 40}
 
 
 def test_block_leaves_an_open_problem_which_already_blocks(monkeypatch, capsys):
@@ -1344,7 +1345,7 @@ def test_reviewer_refuses_a_base_with_no_commit_in_common(pr_repo):
 
 
 # navari-stack #23 in small: round 1's #30 is fixed; round 2 filed #36 (med) and #38 (low).
-_ROUND_2 = "| 2 | 1/1 med (#36), "
+_ROUND_2 = "| 2 | 1 med (#36 fixed), "
 
 
 def _graded_state() -> dict:
@@ -1414,15 +1415,15 @@ def test_closing_a_rounds_last_open_problem_shows_its_row(monkeypatch):
     subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med", closed="fixed"), problem(38, "sev:low")]
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
     cli.main(["problem", "wontfix", "38", "--reason", "by design", "--branch", "add-oauth"])
-    assert "| 2 | 1/1 med (#36), 0/1 low (#38) |" in blocks[-1]
+    assert "| 2 | 1 med (#36 fixed), 1 low (#38 wontfix) |" in blocks[-1]
 
 
-def test_a_problem_closed_by_hand_as_not_planned_counts_as_reported_and_not_fixed(monkeypatch):
+def test_a_problem_closed_by_hand_as_not_planned_reads_as_not_planned(monkeypatch):
     by_hand = problem(38, "sev:low", closed="not planned")
     subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med"), by_hand]
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
     cli.main(["problem", "resolve", "36", "--commit", "c3", "--branch", "add-oauth"])
-    assert "| 2 | 1/1 med (#36), 0/1 low (#38) |" in blocks[-1]
+    assert "| 2 | 1 med (#36 fixed), 1 low (#38 not planned) |" in blocks[-1]
 
 
 def _unlinked(monkeypatch, closed: str | None) -> None:
@@ -1431,12 +1432,12 @@ def _unlinked(monkeypatch, closed: str | None) -> None:
     )
 
 
-def test_a_fixed_problem_unlinked_at_the_sub_issue_limit_keeps_its_fix_credit(monkeypatch):
+def test_a_fixed_problem_unlinked_at_the_sub_issue_limit_still_reads_as_fixed(monkeypatch):
     subs = [problem(36, "sev:med"), problem(38, "sev:low", closed="fixed")]
     blocks = _stub_pr_block(monkeypatch, _graded_state() | {"unlinked": [30]}, subs)
     _unlinked(monkeypatch, "fixed")
     cli.main(["problem", "resolve", "36", "--commit", "c3", "--branch", "add-oauth"])
-    assert "| 1 | 1/1 med (#30) |" in blocks[-1]
+    assert "| 1 | 1 med (#30 fixed) |" in blocks[-1]
 
 
 def test_the_block_asks_github_only_for_the_problems_the_feature_unlinked(monkeypatch):
@@ -1451,7 +1452,8 @@ def test_the_block_asks_github_only_for_the_problems_the_feature_unlinked(monkey
 
     monkeypatch.setattr(github, "problems_by_number", gone)
     cli.main(["problem", "resolve", "36", "--commit", "c3", "--branch", "add-oauth"])
-    assert "| 2 | 1/1 med (#36), 1/1 low (#38) |" in blocks[-1]
+    assert "| 1 | 1 med (#30 unknown) |" in blocks[-1]
+    assert "| 2 | 1 med (#36 fixed), 1 low (#38 fixed) |" in blocks[-1]
 
 
 def test_an_unlinked_problem_reopened_by_hand_holds_the_block_the_gate_and_the_problem_commands_alike(monkeypatch):
@@ -1468,7 +1470,7 @@ def test_resolving_a_rounds_last_open_problem_shows_its_row(monkeypatch):
     subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med"), problem(38, "sev:low", closed="fixed")]
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
     cli.main(["problem", "resolve", "36", "--commit", "c3", "--branch", "add-oauth"])
-    assert "| 2 | 1/1 med (#36), 1/1 low (#38) |" in blocks[-1]
+    assert "| 2 | 1 med (#36 fixed), 1 low (#38 fixed) |" in blocks[-1]
 
 
 def test_reopening_a_rounds_problem_takes_its_row_down(monkeypatch):

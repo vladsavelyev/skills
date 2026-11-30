@@ -227,8 +227,7 @@ def _block_content(feat: feature.Snapshot) -> str:
         changed_files=files,
         changed_lines=lines,
         history=history,
-        open_problems=frozenset(s["number"] for s in problems.blocking(feat.subs)),
-        fixed_problems=frozenset(s["number"] for s in problems.fixed(feat.subs)),
+        closes={s["number"]: problems.closed_as(s) for s in feat.subs},
     )
     return assess.render(issue=feat.issue, review=review, deployments=deployments)
 
@@ -590,7 +589,7 @@ def cmd_problem_wontfix(args: argparse.Namespace) -> None:
             # and a re-run finishes the job.
             github.add_label(args.number, problems.WONTFIX)
             github.close_issue(args.number, f"🙅 Won't fix — not relevant: {args.reason}", not_planned=True)
-        elif not problems.is_wontfix(sub):
+        elif problems.closed_as(sub) != problems.WONTFIX:
             sys.exit(f"#{args.number} is already closed.")
         _reconcile_block(branch, args.number, done=f"#{args.number}'s close" if closing else None)
     print(f"Problem #{args.number} [{problems.severity(sub)}] closed as wontfix")
@@ -681,10 +680,8 @@ def _block_problem(args: argparse.Namespace, branch: str) -> None:
 
 
 def _problem_line(sub: dict) -> str:
-    if problems.is_blocking(sub):
+    if (mark := problems.closed_as(sub)) is None:
         mark = "handed-off" if problems.is_handed_off(sub) else "BLOCKING"
-    else:
-        mark = "fixed" if problems.is_fixed(sub) else "wontfix"
     return f"  #{sub['number']:>5}  {sub['state']:<6}  {problems.severity(sub):<9}  {mark:<12}  {sub['title']}"
 
 

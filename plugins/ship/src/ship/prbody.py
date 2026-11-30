@@ -8,9 +8,9 @@
     > **Complexity:** low, size M (8 files, 412 lines)
     > **Tracking issue:** closes #39
     >
-    > | Round | Problems (fixed/reported) | <model> | <model> /code-review | Found by all |
+    > | Round | Problems | <model> | <model> /code-review | Found by all |
     > | --- | --- | --- | --- | --- |
-    > | 1 | 1/1 low (#40) | 1/1 low (#40) | none | none |
+    > | 1 | 1 low (#40 fixed) | 1 low (#40 fixed) | none | none |
     <!-- /ship -->
 
     🤖 <model> in <harness>

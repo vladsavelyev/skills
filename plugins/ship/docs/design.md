@@ -139,10 +139,10 @@ for GitHub to close the tracking issue:
 > **Deployed preview**: [https://example.com/previews/pr-40/](https://example.com/previews/pr-40/)
 > **Tracking issue:** closes #39
 >
-> | Round | Problems (fixed/reported) | <model> | <added model> | <model> /code-review | Found by all |
+> | Round | Problems | <model> | <added model> | <model> /code-review | Found by all |
 > | --- | --- | --- | --- | --- | --- |
-> | 1 | 1/1 low (#40) | 1/1 low (#40) | — | none | none |
-> | 2 | 4/5 med (#41, #42, #43, #44, #45) | 3/4 med (#41, #42, #43, #45) | 1/2 med (#43, #45) | 2/3 med (#43, #44, #45) | 1/2 med (#43, #45) |
+> | 1 | 1 low (#40 fixed) | 1 low (#40 fixed) | — | none | none |
+> | 2 | 5 med (#41, #42, #43, #44 fixed, #45 wontfix) | 4 med (#41, #42, #43 fixed, #45 wontfix) | 2 med (#43 fixed, #45 wontfix) | 3 med (#43, #44 fixed, #45 wontfix) | 2 med (#43 fixed, #45 wontfix) |
 > | 3 | none | none | — | none | none |
 <!-- /ship -->
 
@@ -167,19 +167,26 @@ row per round: the problems it found (recorded with the round from `--found`), t
 reviewer model, the `/code-review` ones marked as such and last, with the problems its findings went into,
 and last the problems every reviewer of the round found. A model's cell in a round it didn't run in
 is a dash: the user named another reviewer for one run ("review with Gemini"), or added one beside
-the default ("also review with Gemini"). Every count reads fixed/reported, per severity, with the
-numbers of every problem reported: reported counts the problems filed, and fixed those closed by a fix: as
-completed (GitHub's `stateReason`), not as `wontfix` or by hand as not planned. That is for the user, who compares the reviewers across PRs: which finds what the
-others miss, and whose problems turn out not to be real. Fixed is the count to trust, because a
-fix is a later, separate judgement: the review's own verification is one agent's call, and a
-problem it filed can still close as `wontfix`. What it dropped before filing isn't counted. A
-problem unlinked at GitHub's sub-issue limit stays the feature's: its state records the unlink, and the block, the gate and the `problem` commands read it by its number, so it keeps its fix credit. The review skill credits each problem to every reviewer whose findings went into it, and
+the default ("also review with Gemini"). Every cell gives, per severity, the count of problems
+reported, then their numbers grouped by how each closed, each group's label after its last number:
+`5 med (#41, #42, #43, #44 fixed, #45 wontfix)`. The groups come in the order `fixed` (closed as
+completed, GitHub's `stateReason`), `wontfix` (closed by `problem wontfix`, which labels it), `not
+planned` (closed so by hand on GitHub, without the label), then any other reason GitHub gives, in
+lower case (`duplicate`). One function (`problems.closed_as`) says how a problem closed, for the
+rounds table, `problem list`, `--repeats`, the gate and the recurrence check alike. That is for the
+user, who compares the reviewers across PRs: which finds what the others miss, and whose problems
+turn out not to be real. How a problem closed is the part to trust, because a fix is a later,
+separate judgement: the review's own verification is one agent's call, and a problem it filed can
+still close as `wontfix`. What it dropped before filing isn't counted. A problem unlinked at
+GitHub's sub-issue limit stays the feature's: its state records the unlink, and the block, the gate
+and the `problem` commands read it by its number, so it still says how it closed. One the feature
+no longer has at all (deleted, or moved to another repo) reads `unknown`. The review skill credits each problem to every reviewer whose findings went into it, and
 `review record` refuses a credit outside `--found` and a problem no reviewer is credited with. A
 round recorded before that kept only the two models, which head their columns, and one from before
 `--reviewer-model` kept none. The first shows `not recorded` under its two models' columns and a dash
 under the rest, the second `not recorded` under every reviewer's. The problems a
-round's row reports never change after the round, while its fixed counts follow how each problem is
-closed now. The row shows only once every problem it lists is closed, fixed or `wontfix`.
+round's row reports never change after the round, while their groups follow how each problem is
+closed now. The row shows only once every problem it lists is closed.
 Until then the table has no row for that round, and the block no table while no round has one: a round that found problems is reported once they're dealt with,
 never as a list of problems waiting for their fix (navari-stack #23 showed round 2's nine finds while
 all nine sat open; motivation.md #15). A round that found nothing shows at once, and a problem
