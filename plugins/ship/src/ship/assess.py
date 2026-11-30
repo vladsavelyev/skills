@@ -144,9 +144,8 @@ def _rounds_table(shown: list[dict], fixed: frozenset[int]) -> list[str]:
 @dataclass(frozen=True)
 class Review:
     """What the PR body shows once a review has graded the PR: the problems still open hold back the
-    rounds that found them, and the fixed ones (closed, and not `wontfix`) are counted in the rounds
-    table. A problem unlinked at GitHub's sub-issue limit is in neither: ship no longer sees how it
-    closed, so the table counts it as reported and not fixed."""
+    rounds that found them, and the fixed ones (closed as completed, and not `wontfix`) are counted in
+    the rounds table."""
 
     grade: dict
     size: str

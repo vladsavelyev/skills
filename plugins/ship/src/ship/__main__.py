@@ -220,15 +220,17 @@ def _block_content(feat: feature.Snapshot) -> str:
     if grade is None:
         return assess.render(issue=feat.issue, review=None, deployments=deployments)
     files, lines = github.pr_diff_stats(state["pr"])
-    still_open = problems.blocking(feat.subs)
+    # A problem unlinked at the sub-issue limit (`_make_room`) is still an issue that says how it closed.
+    unlinked = github.problems_by_number(sorted(found_in(history) - {s["number"] for s in feat.subs}))
+    listed = [*feat.subs, *unlinked]
     review = assess.Review(
         grade=grade,
         size=assess.size_bucket(files, lines),
         changed_files=files,
         changed_lines=lines,
         history=history,
-        open_problems=frozenset(s["number"] for s in still_open),
-        fixed_problems=frozenset(s["number"] for s in problems.fixed(feat.subs)),
+        open_problems=frozenset(s["number"] for s in problems.blocking(listed)),
+        fixed_problems=frozenset(s["number"] for s in problems.fixed(listed)),
     )
     return assess.render(issue=feat.issue, review=review, deployments=deployments)
 

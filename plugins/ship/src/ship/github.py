@@ -242,27 +242,23 @@ def create_draft_pr(*, branch: str, base: str, title: str, body: str, cwd: str) 
     )
 
 
-# How many PRs to ask about per aliased GraphQL query. Well under any complexity limit, and it
-# keeps a repo with hundreds of tracked features to a handful of round trips.
-_PR_BATCH = 50
+# How many issues or PRs to ask about per aliased GraphQL query. Well under any complexity limit,
+# and it keeps a repo with hundreds of tracked features to a handful of round trips.
+_BATCH = 50
 
 
-def pr_states(numbers: list[int]) -> dict[int, str]:
-    """Map PR number → `OPEN` | `MERGED` | `CLOSED`, batched into aliased GraphQL queries.
-
-    Batched because the reconcile sweep asks about every tracked feature at once, and a
-    `gh pr view` per PR turns a one-second command into a minute of round trips. A number with no
-    such PR makes the whole query fail (GraphQL reports it as an error) rather than reading as an
-    absent PR — a state block pointing at a PR that doesn't exist is corruption, not a normal case.
-    """
+def _by_number(kind: str, numbers: list[int], fields: str) -> list[dict]:
+    """The `fields` of each `kind` (`issue` or `pullRequest`) numbered in `numbers`, once each, batched into
+    aliased GraphQL queries. A number with no such issue or PR makes the whole query fail (GraphQL
+    reports it as an error) rather than reading as an absent one."""
     unique = sorted({int(n) for n in numbers})
     if not unique:
-        return {}  # nothing to ask about; don't even resolve the repo
+        return []  # nothing to ask about; don't even resolve the repo
     owner, name = _owner_repo()
-    states: dict[int, str] = {}
-    for start in range(0, len(unique), _PR_BATCH):
-        fields = " ".join(f"p{n}: pullRequest(number:{n}){{number state}}" for n in unique[start : start + _PR_BATCH])
-        q = f"query($o:String!,$r:String!){{repository(owner:$o,name:$r){{{fields}}}}}"
+    nodes: list[dict] = []
+    for start in range(0, len(unique), _BATCH):
+        aliases = " ".join(f"n{n}: {kind}(number:{n}){{{fields}}}" for n in unique[start : start + _BATCH])
+        q = f"query($o:String!,$r:String!){{repository(owner:$o,name:$r){{{aliases}}}}}"
         out = run(
             [
                 "gh",
@@ -278,9 +274,19 @@ def pr_states(numbers: list[int]) -> dict[int, str]:
                 ".data.repository",
             ]
         )
-        for pr in json.loads(out).values():
-            states[pr["number"]] = pr["state"]
-    return states
+        nodes.extend(json.loads(out).values())
+    return nodes
+
+
+def pr_states(numbers: list[int]) -> dict[int, str]:
+    """Map PR number → `OPEN` | `MERGED` | `CLOSED`, batched into aliased GraphQL queries.
+
+    Batched because the reconcile sweep asks about every tracked feature at once, and a
+    `gh pr view` per PR turns a one-second command into a minute of round trips. A number with no
+    such PR fails the command rather than reading as an absent PR: a state block pointing at a PR
+    that doesn't exist is corruption, not a normal case.
+    """
+    return {pr["number"]: pr["state"] for pr in _by_number("pullRequest", numbers, "number state")}
 
 
 def pr_state(number: int) -> str:
@@ -505,6 +511,11 @@ def _problem(node: dict) -> dict:
         "state_reason": node["stateReason"],
         "labels": [label["name"] for label in node["labels"]["nodes"]],
     }
+
+
+def problems_by_number(numbers: list[int]) -> list[dict]:
+    """The problem issues numbered in `numbers` (`_problem`), whether a feature links them or not."""
+    return [_problem(node) for node in _by_number("issue", numbers, _PROBLEM_FIELDS)]
 
 
 def sub_issues(parent: int) -> list[dict]:

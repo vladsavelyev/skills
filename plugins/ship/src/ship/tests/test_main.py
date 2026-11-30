@@ -22,6 +22,18 @@ def _no_deployments(monkeypatch):
     monkeypatch.setattr(github, "pr_deployments", lambda number: [])
 
 
+@pytest.fixture(autouse=True)
+def _every_problem_linked(monkeypatch):
+    """The block reads by number each problem of the review history its feature no longer links: here it links them
+    all."""
+
+    def unlinked(numbers):
+        assert not numbers, f"the test's feature doesn't link {numbers}"
+        return []
+
+    monkeypatch.setattr(github, "problems_by_number", unlinked)
+
+
 def _problem(number: int, sev: str, *, state: str = "OPEN", extra: tuple[str, ...] = ()) -> dict:
     """A problem as ship reads it, closed the way ship closes one: `wontfix` as not planned, else as completed."""
     reason = None if state == "OPEN" else "NOT_PLANNED" if problems.WONTFIX in extra else "COMPLETED"
@@ -1427,6 +1439,16 @@ def test_a_problem_closed_by_hand_as_not_planned_counts_as_reported_and_not_fixe
     assert "| 2 | 1/1 med (#36), 0/1 low (#38) |" in blocks[-1]
 
 
+def test_a_fixed_problem_unlinked_at_the_sub_issue_limit_keeps_its_fix_credit(monkeypatch):
+    subs = [_problem(36, "sev:med"), _problem(38, "sev:low", state="CLOSED")]
+    blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
+    asked: list[list[int]] = []
+    unlinked = [_problem(30, "sev:med", state="CLOSED")]
+    monkeypatch.setattr(github, "problems_by_number", lambda numbers: asked.append(numbers) or unlinked)
+    cli.main(["problem", "resolve", "36", "--commit", "c3", "--branch", "add-oauth"])
+    assert asked == [[30]] and "| 1 | 1/1 med (#30) |" in blocks[-1]
+
+
 def test_resolving_a_rounds_last_open_problem_shows_its_line(monkeypatch):
     subs = [_problem(30, "sev:med", state="CLOSED"), _problem(36, "sev:med"), _problem(38, "sev:low", state="CLOSED")]
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
@@ -1550,6 +1572,7 @@ def test_a_command_refuses_to_publish_the_block_over_a_change_made_while_it_rend
     monkeypatch, command, open_36, went_out
 ):
     subs = [_problem(30, "sev:med", state="CLOSED"), _problem(36, "sev:med", state="OPEN" if open_36 else "CLOSED")]
+    subs.append(_problem(38, "sev:low", state="CLOSED"))
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
     relinked = _graded_state() | {"pr": 124}
     monkeypatch.setattr(github, "pr_diff_stats", lambda pr: github.set_issue_body(7, render_block(relinked)) or (3, 40))

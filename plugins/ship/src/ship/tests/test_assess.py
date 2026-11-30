@@ -199,15 +199,6 @@ def test_a_round_recorded_with_its_models_alone_heads_their_columns_without_coun
     ]
 
 
-def test_a_problem_ship_no_longer_sees_counts_as_reported_and_not_fixed():
-    """#7 was unlinked at GitHub's sub-issue limit: it isn't open, and ship can't see how it closed."""
-    grade = {"risk": "low", "complexity": "low", "why": "docs"}
-    reviewers = [_reviewer("Sol 6.1", 7, 8), _reviewer("Claude Opus 5.5", code_review=True)]
-    history = [{"run": 1, "found": {"med": [7, 8]}, "regressions": 0, "reviewers": reviewers}]
-    out = assess.render(issue=39, review=_review(grade, history, fixed_problems=frozenset({8})))
-    assert _table(out)[2] == "> | 1 | 1/2 med (#7, #8) | 1/2 med (#7, #8) | none | none |"
-
-
 def test_a_pipe_in_a_models_name_stays_inside_its_cell():
     grade = {"risk": "low", "complexity": "low", "why": "docs"}
     reviewers = [_reviewer("Sol | fast"), _reviewer("Claude Opus 5.5", code_review=True)]
