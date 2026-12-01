@@ -8,7 +8,7 @@ description: Use when taking a before or after screenshot for a PR, to mark what
 A PR's screenshot pair reads at a glance when each change carries a red outline and a numbered
 tag ("1. New: the plan items it answers"), and the before marks the same spot with the same
 number. [annotate.js](annotate.js) draws them in the page itself, in cdt's browser, so they sit
-exactly on the element in the app's own font, above its modal dialogs too.
+exactly on the element, each tag in its element's font, above the app's modal dialogs too.
 
 1. **Frame both halves alike.** Same viewport (`resize_page`), same data, same scroll, same panel
    open: the before from the base branch's app, the after from the PR's, so the two line up side
@@ -29,14 +29,16 @@ exactly on the element in the app's own font, above its modal dialogs too.
    with what's new in a few words; on the before, mark the same spot with what was there ("Only
    the form code and field"). Tags number on by themselves; a third item sets the number
    (`[a, "Only the form code and field", 2]`), so a before whose first mark answers the after's
-   second keeps it at 2. A spot the before doesn't have stays unmarked there. It throws when an
-   element is off-screen or has no size: scroll it into view and mark again.
+   second keeps it at 2. A spot the before doesn't have stays unmarked there. It throws, and
+   draws none of that call's marks, when an element is off-screen or has no size (scroll it into
+   view and mark again) or when a tag finds no spot above, below or inside its outline that stays
+   on screen and covers no other mark (mark a tighter element, or fewer per screenshot).
 4. **Shoot and clear.** `take_screenshot` with a `filePath` and no `fullPage` (the marks sit
    where the elements are in the viewport), then `evaluate_script` with
    `() => annotate.clear()` before the page moves on.
 5. **Check** each PNG with Read: every mark sits on its change and covers nothing the reader
-   needs. If a tag hides something, mark a tighter element, or the marks one by one in another
-   order (a tag drops below its outline when the space above is an earlier mark's).
+   needs. A tag goes below its outline when the space above is off-screen or another mark's; if
+   one hides something, mark a tighter element.
 6. **Place** each scene in the PR body as a one-line caption of what it shows, then a table:
 
    ```markdown

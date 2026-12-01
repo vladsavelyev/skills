@@ -19,7 +19,7 @@ Needs Node 20.19+ and Chrome on the machine.
 ## annotate
 
 `Skill(cdt:annotate)` marks what changed on a PR screenshot before it's taken: a red outline
-around each changed element with a numbered tag above it, drawn in the page by
+around each changed element with a numbered tag beside it, drawn in the page by
 [annotate.js](skills/annotate/annotate.js) through cdt's `evaluate_script`. The marks go in a
-manual popover, so they show above the app's own modal dialogs, in the app's font. The skill also
-says how to frame the before and after alike and lay them side by side in the PR body.
+manual popover, so they show above the app's own modal dialogs, each tag in its element's font.
+The skill also says how to frame the before and after alike and lay them side by side in the PR body.

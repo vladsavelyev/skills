@@ -1,0 +1,226 @@
+// Runs annotate.js in headless Chrome over the DevTools protocol: `node --test` in this folder.
+// Needs Chrome (`google-chrome`, or the path in CHROME) and Node 22+.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { inflateSync } from "node:zlib";
+
+const SOURCE = readFileSync(new URL("../annotate.js", import.meta.url), "utf8");
+const CHROME = process.env.CHROME ?? "google-chrome";
+
+let chrome;
+let profile;
+let browserUrl;
+
+before(async () => {
+  profile = mkdtempSync(join(tmpdir(), "annotate-test."));
+  chrome = spawn(
+    CHROME,
+    ["--headless=new", "--no-sandbox", `--user-data-dir=${profile}`, "--remote-debugging-port=0"],
+    { stdio: ["ignore", "ignore", "pipe"] },
+  );
+  browserUrl = await new Promise((resolve, reject) => {
+    let err = "";
+    chrome.stderr.on("data", (chunk) => {
+      err += chunk;
+      const m = err.match(/DevTools listening on (ws:\S+)/);
+      if (m) resolve(m[1]);
+    });
+    chrome.on("exit", (code) => reject(new Error(`Chrome exited with ${code}:\n${err}`)));
+  });
+});
+
+after(async () => {
+  const exited = new Promise((resolve) => chrome.on("exit", resolve));
+  (await connect(browserUrl)).send("Browser.close");
+  await exited;
+  rmSync(profile, { recursive: true });
+});
+
+async function connect(url) {
+  const ws = new WebSocket(url);
+  await new Promise((resolve, reject) => {
+    ws.onopen = resolve;
+    ws.onerror = reject;
+  });
+  let id = 0;
+  const pending = new Map();
+  ws.onmessage = ({ data }) => {
+    const msg = JSON.parse(data);
+    const call = pending.get(msg.id);
+    if (!call) return;
+    pending.delete(msg.id);
+    if (msg.error) call.reject(new Error(msg.error.message));
+    else call.resolve(msg.result);
+  };
+  const send = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      pending.set(++id, { resolve, reject });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+  return { send, close: () => ws.close() };
+}
+
+// A fresh 800x600 tab showing `html`.
+async function page(html) {
+  const origin = `http://${new URL(browserUrl).host}`;
+  const target = await (await fetch(`${origin}/json/new`, { method: "PUT" })).json();
+  const { send, close } = await connect(target.webSocketDebuggerUrl);
+
+  async function run(expression) {
+    const { result, exceptionDetails } = await send("Runtime.evaluate", {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (exceptionDetails) {
+      throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    }
+    return result.value;
+  }
+
+  const metrics = { width: 800, height: 600, deviceScaleFactor: 1, mobile: false };
+  await send("Emulation.setDeviceMetricsOverride", metrics);
+  await send("Page.navigate", { url: `data:text/html,${encodeURIComponent(html)}` });
+  while ((await run("document.readyState")) !== "complete");
+
+  return {
+    run,
+    // Loads annotate.js the way the skill does, in `realm` (a window: the page's, or a frame's).
+    load: (realm = "window") => run(`${realm}.eval(${JSON.stringify(SOURCE)})`),
+    // The [r, g, b] Chrome paints at (x, y).
+    async pixel(x, y) {
+      const clip = { x, y, width: 1, height: 1, scale: 1 };
+      const { data } = await send("Page.captureScreenshot", { format: "png", clip });
+      return firstPixel(Buffer.from(data, "base64"));
+    },
+    async close() {
+      close();
+      await fetch(`${origin}/json/close/${target.id}`);
+    },
+  };
+}
+
+// A PNG's first pixel: the bytes after its first scanline's filter byte, which no filter changes.
+function firstPixel(png) {
+  const idat = [];
+  for (let at = 8; at < png.length; ) {
+    const length = png.readUInt32BE(at);
+    if (png.toString("latin1", at + 4, at + 8) === "IDAT") {
+      idat.push(png.subarray(at + 8, at + 8 + length));
+    }
+    at += 12 + length;
+  }
+  return [...inflateSync(Buffer.concat(idat)).subarray(1, 4)];
+}
+
+// Every drawn outline and tag, in the order drawn, with its viewport rect.
+const MARKS = `[...(document.querySelector("annotate-layer")?.shadowRoot.children ?? [])].map((e) => {
+  const { left, top, right, bottom } = e.getBoundingClientRect();
+  return { tag: !!e.textContent, text: e.textContent, left, top, right, bottom };
+})`;
+
+const overlap = (a, b) =>
+  a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+
+// Each tag lies inside the viewport and covers no mark but its own outline (drawn just before it).
+function assertReadable(marks) {
+  marks.forEach((m, i) => {
+    if (!m.tag) return;
+    const onScreen = m.left >= 0 && m.top >= 0 && m.right <= 800 && m.bottom <= 600;
+    assert.ok(onScreen, `${m.text} off-screen: ${JSON.stringify(m)}`);
+    marks.forEach((o, j) => {
+      if (j !== i && j !== i - 1) assert.ok(!overlap(m, o), `${m.text} covers ${JSON.stringify(o)}`);
+    });
+  });
+}
+
+test("a tag with no room above or below its outline goes inside its top", async (t) => {
+  const p = await page(`<div id=p style="position:fixed;top:0;bottom:0;left:100px;width:200px">`);
+  t.after(p.close);
+  await p.load();
+  assert.deepEqual(await p.run(`annotate([p, "Panel"])`), ["1. Panel"]);
+  assertReadable(await p.run(MARKS));
+});
+
+test("a tag that fits nowhere throws, and draws nothing", async (t) => {
+  const p = await page(`<style>button{position:fixed;left:10px;height:20px;margin:0}</style>
+    <button id=a style="top:550px">A</button><button id=b style="top:575px">B</button>`);
+  t.after(p.close);
+  await p.load();
+  await assert.rejects(p.run(`annotate([a, "Upper"], [b, "Lower"])`), /"Lower": .*tag/);
+  assert.deepEqual(await p.run(MARKS), []);
+});
+
+test("a call that throws on a later mark draws none of its marks", async (t) => {
+  const p = await page(`<button id=a>First</button><div style="height:2000px"></div>
+    <button id=b>Second</button>`);
+  t.after(p.close);
+  await p.load();
+  await assert.rejects(
+    p.run(`annotate([a, "First"], [b, "Second"])`),
+    /"Second": .*outside the viewport/,
+  );
+  assert.deepEqual(await p.run(MARKS), []);
+  assert.deepEqual(await p.run(`annotate([a, "First"])`), ["1. First"]);
+});
+
+test("a tag avoids earlier tags as well as outlines", async (t) => {
+  const p = await page(`<div style="margin-top:100px"><button id=a>A</button><button id=b>B</button>`);
+  t.after(p.close);
+  await p.load();
+  await p.run(`annotate([a, "A long label that runs past its button"], [b, "Second"])`);
+  assertReadable(await p.run(MARKS));
+});
+
+test("loading the script again keeps the drawn marks in the session", async (t) => {
+  const p = await page(`<button id=a style="margin:100px">A</button><button id=b>B</button>`);
+  t.after(p.close);
+  await p.load();
+  await p.run(`annotate([a, "x"])`);
+  await p.load();
+  assert.deepEqual(await p.run(`annotate([b, "y"])`), ["2. y"]);
+  await p.run(`annotate.clear()`);
+  assert.equal(await p.run(`document.querySelectorAll("annotate-layer").length`), 0);
+});
+
+test("marks drawn after the app opens a modal go above it", async (t) => {
+  const p = await page(`<button id=out>Out</button>
+    <dialog id=d style="inset:0;margin:0;width:100vw;height:100vh;max-width:none;max-height:none;
+      border:0;padding:0;background:blue"><button id=inside style="margin:100px">In</button>`);
+  t.after(p.close);
+  await p.load();
+  await p.run(`annotate([out, "Before modal"])`);
+  await p.run(`d.showModal()`);
+  await p.run(`annotate([inside, "Inside modal"])`);
+  const { left, top, bottom } = (await p.run(MARKS)).at(-1);
+  const [red, , blue] = await p.pixel(left + 1, (top + bottom) / 2);
+  assert.ok(red > 50 && blue < 200, `the tag's pixel is the dialog's blue: ${[red, blue]}`);
+});
+
+test("the app's CSS doesn't reach the marks", async (t) => {
+  const p = await page(`<style>[popover]{opacity:0;transform:scale(0)}div{display:none}</style>
+    <button id=a style="margin:100px">A</button>`);
+  t.after(p.close);
+  await p.load();
+  await p.run(`annotate([a, "x"])`);
+  const visible = await p.run(`[...document.querySelector("annotate-layer").shadowRoot.children]
+    .map((e) => e.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+      && e.getBoundingClientRect().width > 0)`);
+  assert.deepEqual(visible, [true, true]);
+});
+
+test("a tag takes the font of the element it marks", async (t) => {
+  const p = await page(`<main style="font-family:monospace">
+    <button id=a style="font:inherit;margin:100px">A</button>`);
+  t.after(p.close);
+  await p.load();
+  await p.run(`annotate([a, "x"])`);
+  const font = await p.run(
+    `getComputedStyle(document.querySelector("annotate-layer").shadowRoot.children[1]).fontFamily`,
+  );
+  assert.equal(font, "monospace");
+});
