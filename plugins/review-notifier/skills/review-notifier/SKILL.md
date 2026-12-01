@@ -22,7 +22,7 @@ says why it uses search and not notification threads.
   `log show --last 1h --predicate 'process == "usernoted"'` shows whether macOS displayed it. A
   request made while the Mac slept, and answered before it woke, never pops up.
 - **A test needs another person**: GitHub won't let the user request their own review. To see a
-  popup without one, delete a PR's entry from the `requests` in
+  popup without one, delete a PR's entry from the `announced` in
   `~/Library/Application Support/review-notifier/<login>.json` while search still lists it (the
   key is the PR's GraphQL id: `gh api repos/<owner>/<repo>/pulls/<n> --jq .node_id`); the next
   poll announces it.

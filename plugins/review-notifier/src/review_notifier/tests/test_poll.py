@@ -72,7 +72,15 @@ def test_first_run_records_waiting_requests_without_popups(state):
     github.request(1)
     github.request(2, MY_TEAM)
     assert github.poll(state) == []
-    assert json.loads(state.read_text()) == {"requests": {"PR_1": ["RR_1"], "PR_2": ["RR_2"]}, "unmatched": []}
+    assert json.loads(state.read_text()) == {"announced": {"PR_1": ["RR_1"], "PR_2": ["RR_2"]}, "unmatched": []}
+
+
+def test_an_empty_state_is_not_a_first_run(state):
+    state.parent.mkdir(parents=True)
+    state.write_text('{"announced": {}, "unmatched": []}')
+    github = GitHub()
+    github.request(1)
+    assert github.poll(state) == [1]
 
 
 def test_a_new_request_pops_up_once(github, state):
@@ -149,7 +157,7 @@ def test_a_closed_pr_is_forgotten(github, state):
     github.poll(state)
     github.closed.add(1)
     github.poll(state)
-    assert json.loads(state.read_text())["requests"] == {}
+    assert json.loads(state.read_text())["announced"] == {}
 
 
 def test_a_failed_popup_is_retried_and_earlier_ones_are_not_repeated(github, state):
@@ -178,7 +186,7 @@ def test_a_failed_popup_still_forgets_the_requests_no_longer_open(github, state)
 
     with pytest.raises(NotifierError):
         github.poll(state, fail)
-    assert json.loads(state.read_text())["requests"] == {}
+    assert json.loads(state.read_text())["announced"] == {}
 
 
 def test_two_polls_at_once_announce_a_request_once(github, state):
@@ -200,16 +208,16 @@ def test_two_polls_at_once_announce_a_request_once(github, state):
 
 def test_a_save_that_dies_partway_leaves_the_previous_state(state):
     state.parent.mkdir(parents=True)
-    poll._save(state, {"PR_0": ["RR_0"]}, [])
+    poll.State({"PR_0": frozenset({"RR_0"})}, frozenset()).save(state)
     writer = (
         "import resource, signal, sys; from pathlib import Path; from review_notifier import poll\n"
         "signal.signal(signal.SIGXFSZ, signal.SIG_IGN)\n"
         "resource.setrlimit(resource.RLIMIT_FSIZE, (1000, 1000))\n"
-        "poll._save(Path(sys.argv[1]), {f'PR_{n}': [f'RR_{n}'] for n in range(1000)}, [])\n"
+        "poll.State({f'PR_{n}': frozenset({f'RR_{n}'}) for n in range(1000)}, frozenset()).save(Path(sys.argv[1]))\n"
     )
     died = subprocess.run([sys.executable, "-c", writer, str(state)], check=False, capture_output=True, text=True)
     assert "File too large" in died.stderr
-    assert json.loads(state.read_text()) == {"requests": {"PR_0": ["RR_0"]}, "unmatched": []}
+    assert json.loads(state.read_text()) == {"announced": {"PR_0": ["RR_0"]}, "unmatched": []}
 
 
 @pytest.mark.parametrize("title", ["[WIP] Fix auth", "(draft) x", "{x}", '"quoted"', "- list", "-help", "-version"])

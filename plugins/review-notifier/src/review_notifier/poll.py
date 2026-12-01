@@ -22,6 +22,7 @@ import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Self
 
 from . import NotifierError, command
 
@@ -94,6 +95,35 @@ class PR:
     number: int
     title: str
     your_request_ids: frozenset[str]
+
+
+@dataclass
+class State:
+    """What the poll keeps between runs, in `<login>.json`: per PR, the ids of your requests it has
+    announced, and the PRs search listed with no request for you."""
+
+    announced: dict[str, frozenset[str]]
+    unmatched: frozenset[str]
+
+    @classmethod
+    def load(cls, path: Path) -> Self | None:
+        if not path.exists():
+            return None
+        saved = json.loads(path.read_text())
+        announced = {id: frozenset(requests) for id, requests in saved["announced"].items()}
+        return cls(announced=announced, unmatched=frozenset(saved["unmatched"]))
+
+    def save(self, path: Path) -> None:
+        saved = {
+            "announced": {id: sorted(requests) for id, requests in self.announced.items()},
+            "unmatched": sorted(self.unmatched),
+        }
+        new = path.with_name(f"{path.name}.new")
+        with new.open("w") as file:
+            json.dump(saved, file, indent=2, sort_keys=True)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(new, path)
 
 
 @dataclass(frozen=True)
@@ -256,47 +286,37 @@ def notify(pr: PR) -> None:
     )  # fmt: skip
 
 
-def poll(state: Path, fetch: Callable[[Iterable[str]], Snapshot], announce: Callable[[PR], None] = notify) -> None:
-    state.parent.mkdir(parents=True, exist_ok=True)
-    with state.with_name(f"{state.name}.lock").open("w") as lock:
+def poll(path: Path, fetch: Callable[[Iterable[str]], Snapshot], announce: Callable[[PR], None] = notify) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_name(f"{path.name}.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        _poll(state, fetch, announce)
+        _poll(path, fetch, announce)
 
 
-def _poll(state: Path, fetch: Callable[[Iterable[str]], Snapshot], announce: Callable[[PR], None]) -> None:
-    """The state holds, per PR, the ids of your requests already announced, and the PRs search
-    listed without a request for you. Search can list a PR a little after your review deleted the
-    request; a PR it lists that way two polls in a row means the poll can't see a request it should.
-    """
-    recorded = json.loads(state.read_text()) if state.exists() else None
-    current = fetch(recorded["requests"].keys() if recorded else ())
+def _poll(path: Path, fetch: Callable[[Iterable[str]], Snapshot], announce: Callable[[PR], None]) -> None:
+    recorded = State.load(path)
+    first_run = recorded is None
+    if first_run:
+        recorded = State(announced={}, unmatched=frozenset())
+    current = fetch(recorded.announced.keys())
     yours = {id: pr for id, pr in current.prs_read.items() if pr.your_request_ids}
-    unmatched = sorted(current.search_pr_ids - yours.keys())
-    if recorded is None:
-        log.info("first run: recording %d pending review requests without announcing them", len(yours))
-        _save(state, {id: sorted(pr.your_request_ids) for id, pr in yours.items()}, unmatched)
-        return
-    announced = {
-        id: sorted(set(requests) & yours[id].your_request_ids)
-        for id, requests in recorded["requests"].items()
-        if id in yours and set(requests) & yours[id].your_request_ids
-    }
-    _save(state, announced, unmatched)
+    state = State(announced={}, unmatched=frozenset(current.search_pr_ids - yours.keys()))
     for id, pr in yours.items():
-        if not pr.your_request_ids <= set(announced.get(id, ())):
+        kept = pr.your_request_ids if first_run else recorded.announced.get(id, frozenset()) & pr.your_request_ids
+        if kept:
+            state.announced[id] = kept
+    state.save(path)
+    if first_run:
+        log.info("first run: recording %d pending review requests without announcing them", len(yours))
+        return
+    for id, pr in yours.items():
+        if not pr.your_request_ids <= state.announced.get(id, frozenset()):
             announce(pr)
             log.info("announced %s", pr.url)
-            announced[id] = sorted(pr.your_request_ids)
-            _save(state, announced, unmatched)
-    stuck = [current.prs_read[id].url for id in unmatched if id in recorded["unmatched"]]
+            state.announced[id] = pr.your_request_ids
+            state.save(path)
+    # Search can list a PR a little after your review deleted the request; one it lists that way two
+    # polls in a row means the poll can't see a request it should.
+    stuck = [current.prs_read[id].url for id in sorted(state.unmatched & recorded.unmatched)]
     if stuck:
         raise NotifierError(f"search lists {', '.join(stuck)} on two polls in a row with no review request for you")
-
-
-def _save(state: Path, requests: dict[str, list[str]], unmatched: list[str]) -> None:
-    new = state.with_name(f"{state.name}.new")
-    with new.open("w") as file:
-        json.dump({"requests": requests, "unmatched": unmatched}, file, indent=2, sort_keys=True)
-        file.flush()
-        os.fsync(file.fileno())
-    os.replace(new, state)
