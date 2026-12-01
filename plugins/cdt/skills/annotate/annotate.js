@@ -15,12 +15,49 @@
 // They are drawn where each element sits in the viewport now, so scroll first and take a viewport
 // screenshot, not a full-page one.
 () => {
-  const LAYER = "annotate-layer";
-  const OUTLINE_COLOR = "rgb(220 38 38 / 0.6)";
-  const OUTLINE_GLOW = "rgb(220 38 38 / 0.1)";
-  const TAG_BACKGROUND = "rgb(220 38 38 / 0.5)";
+  const LAYER = Symbol.for("cdt annotate layer");
   const OUTLINE_PADDING = 6;
+  const OUTLINE_BORDER = 2;
+  const OUTLINE_GLOW = 3;
   const TAG_GAP = 4;
+  const STYLE = `
+    :host {
+      all: initial !important;
+      display: block !important;
+      position: fixed !important;
+      inset: 0 !important;
+      pointer-events: none !important;
+      direction: ltr !important;
+      unicode-bidi: isolate !important;
+    }
+    :host::backdrop {
+      display: none !important;
+    }
+    .mark {
+      display: contents;
+    }
+    .outline {
+      position: absolute;
+      box-sizing: border-box;
+      border: ${OUTLINE_BORDER}px solid rgb(220 38 38 / 0.6);
+      border-radius: 8px;
+      box-shadow: 0 0 0 ${OUTLINE_GLOW}px rgb(220 38 38 / 0.1);
+    }
+    .tag {
+      position: absolute;
+      background: rgb(220 38 38 / 0.5);
+      color: white;
+      -webkit-text-stroke: 2px black;
+      paint-order: stroke fill;
+      letter-spacing: 0.02em;
+      font-weight: 600;
+      font-size: 13px;
+      line-height: 1.2;
+      padding: 0 4px;
+      border-radius: 3px;
+      white-space: nowrap;
+    }
+  `;
 
   function check(mark) {
     if (!Array.isArray(mark)) throw new TypeError("annotate([element, label, number?], ...)");
@@ -49,22 +86,15 @@
   }
 
   function raiseLayer() {
-    let layer = document.querySelector(LAYER);
-    if (!layer) {
-      layer = document.createElement(LAYER);
+    let layer = window[LAYER];
+    if (!layer?.isConnected) {
+      layer = document.createElement("div");
       layer.popover = "manual";
-      const style = {
-        all: "initial",
-        display: "block",
-        position: "fixed",
-        inset: "0",
-        "pointer-events": "none",
-      };
-      for (const [property, value] of Object.entries(style)) {
-        layer.style.setProperty(property, value, "important");
-      }
-      layer.attachShadow({ mode: "open" });
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(STYLE);
+      layer.attachShadow({ mode: "open" }).adoptedStyleSheets = [sheet];
       document.body.append(layer);
+      window[LAYER] = layer;
     } else if (layer.matches(":popover-open")) {
       layer.hidePopover();
     }
@@ -72,28 +102,30 @@
     return layer;
   }
 
+  // Viewport rects as the layer's own CSS lengths, which a page's zoom scales.
+  function layerSpace(layer) {
+    const origin = layer.getBoundingClientRect();
+    const zoom = layer.currentCSSZoom;
+    return (rect) => ({
+      left: `${(rect.left - origin.left) / zoom}px`,
+      top: `${(rect.top - origin.top) / zoom}px`,
+      width: `${rect.width / zoom}px`,
+      height: `${rect.height / zoom}px`,
+    });
+  }
+
   function createMark(number, text, font, outline) {
     const mark = document.createElement("div");
+    mark.className = "mark";
     mark.dataset.number = number;
-    mark.style.display = "contents";
     mark.append(createOutline(outline), createTag(text, font));
     return mark;
   }
 
-  function createOutline(rect) {
+  function createOutline(box) {
     const outline = document.createElement("div");
     outline.className = "outline";
-    Object.assign(outline.style, {
-      position: "absolute",
-      left: `${rect.left}px`,
-      top: `${rect.top}px`,
-      width: `${rect.width}px`,
-      height: `${rect.height}px`,
-      boxSizing: "border-box",
-      border: `2px solid ${OUTLINE_COLOR}`,
-      borderRadius: "8px",
-      boxShadow: `0 0 0 3px ${OUTLINE_GLOW}`,
-    });
+    Object.assign(outline.style, box);
     return outline;
   }
 
@@ -101,23 +133,7 @@
     const tag = document.createElement("div");
     tag.className = "tag";
     tag.textContent = text;
-    Object.assign(tag.style, {
-      position: "absolute",
-      left: "0",
-      top: "0",
-      background: TAG_BACKGROUND,
-      color: "white",
-      webkitTextStroke: "2px black",
-      paintOrder: "stroke fill",
-      letterSpacing: "0.02em",
-      fontFamily: font,
-      fontWeight: "600",
-      fontSize: "13px",
-      lineHeight: "1.2",
-      padding: "0 4px",
-      borderRadius: "3px",
-      whiteSpace: "nowrap",
-    });
+    tag.style.fontFamily = font;
     return tag;
   }
 
@@ -150,6 +166,7 @@
     const checked = marks.map(check);
     const layer = raiseLayer();
     const root = layer.shadowRoot;
+    const toLayer = layerSpace(layer);
     const drawn = [...root.children];
     const occupied = drawn.flatMap((mark) =>
       [...mark.children].map((part) => part.getBoundingClientRect()),
@@ -160,7 +177,8 @@
       return checked.map(({ element, label, number, outline }) => {
         const n = number ?? highestNumber + 1;
         highestNumber = Math.max(highestNumber, n);
-        const mark = createMark(n, `${n}. ${label}`, getComputedStyle(element).fontFamily, outline);
+        const font = getComputedStyle(element).fontFamily;
+        const mark = createMark(n, `${n}. ${label}`, font, toLayer(outline));
         root.append(mark);
         added.push(mark);
         const tag = mark.querySelector(".tag");
@@ -171,19 +189,21 @@
               "mark; mark a tighter element, or fewer marks per screenshot",
           );
         }
-        Object.assign(tag.style, { left: `${spot.left}px`, top: `${spot.top}px` });
+        const { left, top } = toLayer(spot);
+        Object.assign(tag.style, { left, top });
         occupied.push(outline, spot);
         return tag.textContent;
       });
     } catch (error) {
       for (const mark of added) mark.remove();
-      if (!root.children.length) layer.remove();
+      if (!root.children.length) annotate.clear();
       throw error;
     }
   }
 
   annotate.clear = () => {
-    for (const layer of document.querySelectorAll(LAYER)) layer.remove();
+    window[LAYER]?.remove();
+    delete window[LAYER];
   };
 
   window.annotate = annotate;

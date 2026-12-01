@@ -11,7 +11,7 @@ const FUNCTION = readFileSync(new URL("../annotate.js", import.meta.url), "utf8"
   .replace(/;$/, "");
 const CHROME = process.env.CHROME ?? "google-chrome";
 const VIEWPORT = { width: 800, height: 600 };
-const layerIn = (realm = "window") => `${realm}.document.querySelector("annotate-layer")`;
+const layerIn = (realm = "window") => `${realm}[Symbol.for("cdt annotate layer")]`;
 
 let browser;
 before(async () => {
@@ -212,7 +212,7 @@ test("loading the script again keeps the drawn marks in the session", async (t) 
   await p.load();
   assert.deepEqual(await p.run(`annotate([b, "y"])`), ["2. y"]);
   await p.run(`annotate.clear()`);
-  assert.equal(await p.run(`document.querySelectorAll("annotate-layer").length`), 0);
+  assert.equal(await p.run(`${layerIn()}?.isConnected ?? "none"`), "none");
 });
 
 test("marks drawn after the app opens a modal go above it", async (t) => {
@@ -230,7 +230,8 @@ test("marks drawn after the app opens a modal go above it", async (t) => {
 });
 
 test("the app's CSS doesn't reach the marks", async (t) => {
-  const p = await page(`<style>[popover]{opacity:0;transform:scale(0)}div{display:none}</style>
+  const p =
+    await page(`<style>[popover]{opacity:0;transform:scale(0)}div{display:none !important}</style>
     <button id=a style="margin:100px">A</button>`);
   t.after(p.close);
   await p.load();
@@ -262,5 +263,52 @@ test("an element inside an iframe is marked in its frame", async (t) => {
     await p.run(`${frame}.annotate([${frame}.document.querySelector("button"), "Inside frame"])`),
     ["1. Inside frame"],
   );
-  assert.equal(await p.run(`${frame}.document.querySelectorAll("annotate-layer").length`), 1);
+  assert.equal(await p.run(`${layerIn(frame)}.ownerDocument === ${frame}.document`), true);
+});
+
+test("a page's own element of the layer's tag name is left alone", async (t) => {
+  const p = await page(`<annotate-layer id=own>The app's own</annotate-layer>
+    <button id=a style="margin:100px">A</button>`);
+  t.after(p.close);
+  await p.load();
+  assert.deepEqual(await p.run(`annotate([a, "x"])`), ["1. x"]);
+  await p.run(`annotate.clear()`);
+  assert.equal(await p.run(`own.isConnected && own.textContent`), "The app's own");
+});
+
+test("the page's ::backdrop rule doesn't shade the screenshot", async (t) => {
+  const p = await page(`<style>::backdrop{background:rgb(0 0 0 / 0.6)}</style>
+    <button id=a style="margin:100px">A</button>`);
+  t.after(p.close);
+  await p.load();
+  await p.run(`annotate([a, "x"])`);
+  assert.deepEqual(await p.paintedRgbAt(5, 5), [255, 255, 255]);
+});
+
+test("tags read left to right on a right-to-left page", async (t) => {
+  const p = await page(`<html dir=rtl><button id=a style="margin:100px">A</button>`);
+  t.after(p.close);
+  await p.load();
+  await p.run(`annotate([a, "New: label"])`);
+  const tag = `${layerIn()}.shadowRoot.querySelector(".tag")`;
+  assert.equal(await p.run(`getComputedStyle(${tag}).direction`), "ltr");
+});
+
+test("the outline sits on its element on a zoomed page", async (t) => {
+  const p = await page(`<body style="zoom:1.25">
+    <button id=a style="position:fixed;left:100px;top:100px;width:40px;height:20px">A</button>`);
+  t.after(p.close);
+  await p.load();
+  await p.run(`annotate([a, "x"])`);
+  const button = await p.run(`a.getBoundingClientRect().toJSON()`);
+  const [{ outline }] = await p.marks();
+  const padded = {
+    left: button.left - 6,
+    top: button.top - 6,
+    right: button.right + 6,
+    bottom: button.bottom + 6,
+  };
+  for (const side of Object.keys(padded)) {
+    assert.ok(Math.abs(outline[side] - padded[side]) < 0.5, `${side}: ${outline[side]}`);
+  }
 });
