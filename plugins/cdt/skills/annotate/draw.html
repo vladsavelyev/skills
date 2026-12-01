@@ -209,6 +209,15 @@ call that can't place every tag throws and draws none. Each call replaces what t
   }
 
   async function annotate(path, measured, ...args) {
+    try {
+      return await markShot(path, measured, args);
+    } catch (error) {
+      document.body.replaceChildren();
+      throw error;
+    }
+  }
+
+  async function markShot(path, measured, args) {
     const { viewport, rects } = measured ?? {};
     if (!viewport || !Array.isArray(rects)) throw new TypeError(USAGE);
     if (args.length !== rects.length) {
@@ -222,12 +231,7 @@ call that can't place every tag throws and draws none. Each call replaces what t
     Object.assign(frame.style, size(viewport));
     frame.append(shot, ...marks.flatMap(draw));
     document.body.replaceChildren(frame);
-    try {
-      planTags(marks, new DOMRect(0, 0, viewport.width, viewport.height));
-    } catch (error) {
-      document.body.replaceChildren();
-      throw error;
-    }
+    planTags(marks, new DOMRect(0, 0, viewport.width, viewport.height));
     for (const { tag, spot } of marks) Object.assign(tag.style, place(spot));
     return marks.map(({ tag }) => tag.textContent);
   }

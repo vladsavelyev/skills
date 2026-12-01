@@ -499,3 +499,21 @@ test("a screenshot shot again to the same path is drawn as it is now", async (t)
     assert.deepEqual(await d.paintedRgbAt(600, 500), away, `drawn on the ${background} shot`);
   }
 });
+
+test("a call that fails leaves the tab empty, whatever it failed on", async (t) => {
+  const d = await drawTab();
+  t.after(d.close);
+  const measured = {
+    viewport: { ...VIEWPORT, dpr: 1 },
+    rects: [{ x: 100, y: 100, width: 30, height: 20 }],
+  };
+  for (const failing of [
+    () => d.annotate(blank, measured, ["x", 0]),
+    () => d.annotate(join(shots, "missing.png"), measured, ["x"]),
+    () => d.annotate(blank, measured, ["wide ".repeat(40)]),
+  ]) {
+    await d.annotate(blank, measured, ["x"]);
+    await assert.rejects(failing());
+    assert.equal(await d.run(`document.body.childElementCount`), 0);
+  }
+});
