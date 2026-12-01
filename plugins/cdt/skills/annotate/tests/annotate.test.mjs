@@ -415,6 +415,25 @@ test("tags that can't all fit name only the marks that compete for their spots, 
   assert.deepEqual(await d.marks(), []);
 });
 
+test("an element filling the screenshot gets its outline on the screenshot's edges", async (t) => {
+  const { d, drawn } = await annotateBlank(t, [{ x: 0, y: 0, width: 800, height: 600 }], ["All"]);
+  await drawn;
+  const [{ outline }] = await assertReadable(d);
+  assert.deepEqual(
+    [outline.left, outline.top, outline.right, outline.bottom],
+    [0, 0, VIEWPORT.width, VIEWPORT.height],
+  );
+  for (const [x, y] of [
+    [0, 300],
+    [799, 300],
+    [400, 0],
+    [400, 599],
+  ]) {
+    const [red, green] = await d.paintedRgbAt(x, y);
+    assert.ok(red > green + 50, `the border shows at (${x}, ${y}): ${[red, green]}`);
+  }
+});
+
 test("a tag that fits nowhere, or is wider than the screenshot, says so", async (t) => {
   const crowded = await annotateBlank(
     t,

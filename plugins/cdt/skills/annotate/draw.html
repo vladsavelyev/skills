@@ -60,14 +60,15 @@ call that can't place every tag throws and draws none. Each call replaces what t
   `;
   document.head.append(style);
 
-  function parseMark(mark, rect) {
+  function parseMark(mark, rect, region) {
     if (!Array.isArray(mark)) throw new TypeError(USAGE);
     const [label, number] = mark;
     if (typeof label !== "string" || !label.trim()) throw new TypeError("each mark needs a label");
     if (number !== undefined && !(Number.isInteger(number) && number > 0)) {
       throw new TypeError(`"${label}": the number must be a positive integer, not ${number}`);
     }
-    return { label, number, outline: inflate(DOMRect.fromRect(rect), OUTLINE_PADDING) };
+    const outline = clip(inflate(DOMRect.fromRect(rect), OUTLINE_PADDING), region);
+    return { label, number, outline };
   }
 
   function numberMarks(marks) {
@@ -146,6 +147,14 @@ call that can't place every tag throws and draws none. Each call replaces what t
 
   const inflate = (rect, by) =>
     new DOMRect(rect.x - by, rect.y - by, rect.width + 2 * by, rect.height + 2 * by);
+
+  const clip = (rect, region) => {
+    const left = Math.max(rect.left, region.left);
+    const top = Math.max(rect.top, region.top);
+    const right = Math.min(rect.right, region.right);
+    const bottom = Math.min(rect.bottom, region.bottom);
+    return new DOMRect(left, top, right - left, bottom - top);
+  };
 
   const contains = (outer, inner) =>
     inner.left >= outer.left &&
@@ -233,7 +242,8 @@ call that can't place every tag throws and draws none. Each call replaces what t
     if (args.length !== rects.length) {
       throw new TypeError(`${rects.length} rects were measured, but ${args.length} marks given`);
     }
-    const marks = args.map((mark, i) => parseMark(mark, rects[i]));
+    const region = new DOMRect(0, 0, viewport.width, viewport.height);
+    const marks = args.map((mark, i) => parseMark(mark, rects[i], region));
     numberMarks(marks);
     assertViewportMatches(viewport);
     const shot = await loadShot(path, pixelSize(viewport));
@@ -242,7 +252,7 @@ call that can't place every tag throws and draws none. Each call replaces what t
     Object.assign(frame.style, size(viewport));
     frame.append(shot, ...marks.flatMap(draw));
     document.body.replaceChildren(frame);
-    planTags(marks, new DOMRect(0, 0, viewport.width, viewport.height));
+    planTags(marks, region);
     for (const { tag, spot } of marks) Object.assign(tag.style, place(spot));
     return marks.map(({ tag }) => tag.textContent);
   }
