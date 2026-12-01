@@ -301,8 +301,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    never the worktree's `git rev-parse HEAD`: a commit that lands there mid-round was reviewed by
    no reviewer, and recording the printed head leaves it to the next round. Pass
    `--found` listing every problem steps 5–6 filed or blocked this round (bare `--found` if none);
-   the CLI counts them by severity and lists them in the round's row of the PR body's rounds table, which shows
-   once they're all closed. Write
+   the CLI counts them by severity and lists them in the round's row of the rounds table, in the PR body (low ones
+   counted, not numbered) and in the tracking issue (all numbered), which shows once they're all closed. Write
    `--summary` as a real sentence about what was reviewed and found, never a bare "clean pass";
    name any spec, design and comment findings in it. Pass the brief reviewers' grade as `--risk`,
    `--door`, `--blast-radius`, `--complexity` and `--why`, never lowered. Raise complexity when

@@ -371,6 +371,12 @@ reviewer of the brief beside Sol, on OpenCode, whose listing gives it a reasonin
 (Antigravity's gives none), so a round runs three reviewers by default (two when the user names
 one), and the rounds table's first column is headed `#`.
 
+**24. The PR's rounds table numbers its serious problems, the issue's every one.** A round's row
+listed every problem's number, low ones too, so a round of many low finds filled its cells with
+numbers a reader of the PR doesn't follow, and buried the serious ones. The PR body's table now
+counts low problems without their numbers (`2 low`, `1/2 low (1 fixed, 1 wontfix)`), and the
+tracking issue's body carries the full table, every problem numbered, written with the PR's block.
+
 ## Deliberately deferred
 
 - Mirroring problems to PR review threads (native resolved-thread UX).
