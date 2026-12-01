@@ -33,16 +33,20 @@ exactly on the element, each tag in its element's font, above the app's modal di
    with what's new in a few words; on the before, mark the same spot with what was there ("Only
    the form code and field"). Tags number on by themselves; a third item sets the number
    (`[a, "Only the form code and field", 2]`), so a before whose first mark answers the after's
-   second keeps it at 2. A spot the before doesn't have stays unmarked there. It throws, and
-   draws none of that call's marks, when an element is off-screen or has no size (scroll it into
-   view and mark again) or when a tag finds no spot above, below or inside its outline that stays
-   on screen and covers no other mark (mark a tighter element, or fewer per screenshot).
+   second keeps it at 2, and a number already drawn is refused. A spot the before doesn't have
+   stays unmarked there. It throws, and draws none of that call's marks, when an element has no
+   size or is out of view, off-screen or scrolled away inside its container (scroll it into view
+   and mark again); when an outline would cross a tag an earlier call drew (mark both in one
+   call); or when the call's tags can't all find spots above, below or inside their outlines that
+   stay on screen and cover no other tag and no outline's border (mark a tighter element, or
+   fewer per screenshot).
 4. **Shoot and clear.** `take_screenshot` with a `filePath` and no `fullPage` (the marks sit
    where the elements are in the viewport), then `evaluate_script` with
    `() => annotate.clear()` before the page moves on.
 5. **Check** each PNG with Read: every mark sits on its change and covers nothing the reader
-   needs. A tag goes below its outline when the space above is off-screen or another mark's; if
-   one hides something, mark a tighter element.
+   needs. A tag goes below its outline, or inside its top, when the space above is off-screen or
+   taken, and may sit inside a larger outline, over its element; if one hides something, mark a
+   tighter element.
 6. **Place** each scene in the PR body as a one-line caption of what it shows, then a table:
 
    ```markdown

@@ -150,6 +150,23 @@ function firstPixel(png) {
 const overlap = (a, b) =>
   a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 
+const contains = (outer, inner) =>
+  inner.left >= outer.left &&
+  inner.top >= outer.top &&
+  inner.right <= outer.right &&
+  inner.bottom <= outer.bottom;
+
+const grow = ({ left, top, right, bottom }, by) => ({
+  left: left - by,
+  top: top - by,
+  right: right + by,
+  bottom: bottom + by,
+});
+
+// An outline's border is 2px inside its rect and its glow 3px outside.
+const crossesBorder = (tag, outline) =>
+  overlap(tag, grow(outline, 3)) && !contains(grow(outline, -2), tag);
+
 async function assertReadable(p) {
   const marks = await p.marks();
   const { clientWidth, clientHeight } = await p.run(
@@ -160,10 +177,10 @@ async function assertReadable(p) {
       tag.left >= 0 && tag.top >= 0 && tag.right <= clientWidth && tag.bottom <= clientHeight;
     assert.ok(onScreen, `${text} off-screen: ${JSON.stringify(tag)}`);
     for (const other of marks) {
-      if (other.tag === tag) continue;
-      for (const part of [other.outline, other.tag]) {
-        assert.ok(!overlap(tag, part), `${text} covers ${other.text}: ${JSON.stringify(part)}`);
-      }
+      const where = `${text} covers ${other.text}`;
+      assert.ok(!crossesBorder(tag, other.outline), `${where}'s outline: ${JSON.stringify(tag)}`);
+      if (other.tag !== tag)
+        assert.ok(!overlap(tag, other.tag), `${where}: ${JSON.stringify(tag)}`);
     }
   }
 }
@@ -364,4 +381,74 @@ test("a tag clamped to the right edge ends on it, though its width isn't whole",
   await p.load();
   await p.run(`annotate([a, "ABCD"])`);
   await assertReadable(p);
+});
+
+test("a later mark's outline doesn't cross an earlier mark's tag", async (t) => {
+  const p = await page(`<style>button{position:fixed;left:100px;width:30px;height:20px;margin:0}
+    </style><button id=b style="top:125px">B</button><button id=a style="top:150px">A</button>`);
+  t.after(p.close);
+  await p.load();
+  await p.run(`annotate([a, "Lower field"], [b, "Upper field"])`);
+  await assertReadable(p);
+});
+
+test("tags take the spots that fit them all, in either order", async (t) => {
+  const p = await page(`<style>#b,#a{position:fixed;left:100px;margin:0}</style>
+    <button id=b style="top:10px;height:20px">Header</button>
+    <div id=a style="top:66px;bottom:0;width:200px;background:#eee"></div>`);
+  t.after(p.close);
+  await p.load();
+  await p.run(`annotate([a, "Panel"], [b, "Header"])`);
+  await assertReadable(p);
+  await p.run(`annotate.clear()`);
+  await p.run(`annotate([b, "Header"], [a, "Panel"])`);
+  await assertReadable(p);
+});
+
+test("a mark inside a marked element gets its tag inside the outer outline", async (t) => {
+  const p = await page(`<div id=panel style="margin:100px;padding:40px;width:300px;background:#eee">
+    <button id=child>Child</button></div>`);
+  t.after(p.close);
+  await p.load();
+  assert.deepEqual(await p.run(`annotate([panel, "Panel"], [child, "Child"])`), [
+    "1. Panel",
+    "2. Child",
+  ]);
+  await assertReadable(p);
+});
+
+test("an outline that would cross a tag drawn earlier is refused", async (t) => {
+  const p = await page(`<style>button{position:fixed;height:20px;margin:0}</style>
+    <button id=a style="top:100px;left:100px">A</button>
+    <button id=b style="top:70px;left:120px">B</button>`);
+  t.after(p.close);
+  await p.load();
+  await p.run(`annotate([a, "First"])`);
+  await assert.rejects(p.run(`annotate([b, "Second"])`), /"Second": .*cross tag 1/);
+  assert.deepEqual(
+    (await p.marks()).map((m) => m.text),
+    ["1. First"],
+  );
+});
+
+test("a label wider than the screen says so", async (t) => {
+  const p = await page(`<button id=a style="margin:100px">A</button>`);
+  t.after(p.close);
+  await p.load();
+  await assert.rejects(p.run(`annotate([a, "wide ".repeat(40)])`), /wider than the screen/);
+});
+
+test("a number already drawn, or set twice in one call, is refused", async (t) => {
+  const p = await page(`<div style="margin:100px"><button id=a>A</button> <button id=b>B</button>
+    <p><button id=c>C</button></div>`);
+  t.after(p.close);
+  await p.load();
+  await p.run(`annotate([a, "x"], [b, "y"])`);
+  await assert.rejects(p.run(`annotate([c, "z", 2])`), /"z": number 2 is already drawn/);
+  await p.run(`annotate.clear()`);
+  await assert.rejects(
+    p.run(`annotate([a, "x", 3], [b, "y", 3])`),
+    /"y": number 3 is taken by an earlier mark in this call/,
+  );
+  assert.deepEqual(await p.marks(), []);
 });

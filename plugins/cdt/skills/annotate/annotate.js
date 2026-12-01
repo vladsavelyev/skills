@@ -7,12 +7,13 @@
 //   annotate([el, "Only the form code and field", 2])
 //
 // Tags number on from the highest number drawn so far, so calls can add marks one by one; a mark's
-// third item sets its number instead, to keep a before's mark on the number of its after's. A tag
-// goes in the first spot that stays in the viewport and covers no other mark: above its outline,
-// below it, or inside its top when the element fills the viewport's height. A call that can't place
-// every mark throws and draws none. The marks live in a manual popover, which puts them in the top layer,
-// above the page's own modal dialogs and popovers, and in its shadow root, out of the page's CSS.
-// They are drawn where each element sits in the viewport now, so scroll first and take a viewport
+// third item sets its number instead, to keep a before's mark on the number of its after's. A call
+// plans all its tags before it draws: each goes above its outline, below it or inside its top, on
+// the part of the page the screenshot shows, covering no other tag and no outline's border (a tag
+// may sit inside a larger outline). A call that can't place every mark throws and draws none. The
+// marks live in a manual popover, which puts them in the top layer, above the page's own modal
+// dialogs and popovers, and in its shadow root, whose own stylesheet keeps the page's CSS off them.
+// They are drawn where each element shows in the viewport now, so scroll first and take a viewport
 // screenshot, not a full-page one.
 () => {
   const LAYER = Symbol.for("cdt annotate layer");
@@ -35,6 +36,9 @@
     }
     .mark {
       display: contents;
+    }
+    .pending {
+      visibility: hidden;
     }
     .outline {
       position: absolute;
@@ -182,7 +186,7 @@
 
   function createMark(number, text, font, outline) {
     const mark = document.createElement("div");
-    mark.className = "mark";
+    mark.className = "mark pending";
     mark.dataset.number = number;
     mark.append(createOutline(outline), createTag(text, font));
     return mark;
@@ -203,69 +207,133 @@
     return tag;
   }
 
+  function readMark(mark) {
+    return {
+      number: Number(mark.dataset.number),
+      outline: mark.querySelector(".outline").getBoundingClientRect(),
+      tag: mark.querySelector(".tag").getBoundingClientRect(),
+    };
+  }
+
+  function numberMarks(requested, drawn) {
+    const drawnNumbers = new Set(drawn.map((mark) => mark.number));
+    const taken = new Set(drawnNumbers);
+    let highest = Math.max(0, ...taken);
+    return requested.map(({ label, number }) => {
+      const n = number ?? highest + 1;
+      if (taken.has(n)) {
+        const by = drawnNumbers.has(n) ? "already drawn" : "taken by an earlier mark in this call";
+        throw new Error(`"${label}": number ${n} is ${by}`);
+      }
+      taken.add(n);
+      highest = Math.max(highest, n);
+      return n;
+    });
+  }
+
   const overlaps = (a, b) =>
     a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 
-  function tagSpot(outline, width, height, occupied, region) {
-    const above = outline.top - TAG_GAP - height;
-    const below = outline.bottom + TAG_GAP;
-    const spots = [
-      new DOMRect(outline.left, above, width, height),
-      new DOMRect(outline.left, below, width, height),
-    ];
-    if (above < region.top && below + height > region.bottom) {
-      const inside = Math.max(outline.top, region.top) + TAG_GAP;
-      if (inside + height <= outline.bottom) {
-        spots.push(new DOMRect(outline.left + TAG_GAP, inside, width, height));
+  // A rect crosses an outline when it covers the outline's border or glow; inside it is free.
+  const crosses = (rect, outline) =>
+    overlaps(rect, inflate(outline, OUTLINE_GLOW)) &&
+    !contains(inflate(outline, -OUTLINE_BORDER), rect);
+
+  function candidateSpots(outline, width, height, region) {
+    const x = (left) => Math.max(region.left, Math.min(left, region.right - width));
+    const insideTop = Math.max(outline.top, region.top) + TAG_GAP;
+    return [
+      new DOMRect(x(outline.left), outline.top - TAG_GAP - height, width, height),
+      new DOMRect(x(outline.left), outline.bottom + TAG_GAP, width, height),
+      new DOMRect(x(outline.left + TAG_GAP), insideTop, width, height),
+    ].filter((spot) => contains(region, spot));
+  }
+
+  // One spot per tag, in the order requested: every outline of the call and every drawn mark is
+  // reserved first, then the call's tags are fitted together, trying each tag's spots in turn.
+  function planTags(requested, sizes, drawn, region) {
+    const outlines = [...drawn, ...requested].map((mark) => mark.outline);
+    const options = requested.map(({ label, outline }, i) => {
+      const { width, height } = sizes[i];
+      if (width > region.width) {
+        throw new Error(`"${label}": its tag is wider than the screen; shorten the label`);
       }
+      const free = candidateSpots(outline, width, height, region).filter(
+        (spot) =>
+          !outlines.some((other) => crosses(spot, other)) &&
+          !drawn.some(({ tag }) => overlaps(spot, tag)),
+      );
+      if (!free.length) {
+        throw new Error(
+          `"${label}": no spot above, below or inside its outline fits its tag on screen without ` +
+            "covering another mark; mark a tighter element, or fewer marks per screenshot",
+        );
+      }
+      return free;
+    });
+    const chosen = [];
+    const fit = (i) =>
+      i === options.length ||
+      options[i].some((spot) => {
+        if (chosen.some((other) => overlaps(spot, other))) return false;
+        chosen.push(spot);
+        if (fit(i + 1)) return true;
+        chosen.pop();
+        return false;
+      });
+    if (!fit(0)) {
+      const labels = requested.map(({ label }) => `"${label}"`).join(", ");
+      throw new Error(
+        `the tags of ${labels} don't all fit without covering each other; mark fewer per screenshot`,
+      );
     }
-    for (const spot of spots) {
-      spot.x = Math.max(region.left, Math.min(spot.x, region.right - width));
-      if (contains(region, spot) && !occupied.some((rect) => overlaps(spot, rect))) return spot;
-    }
-    return null;
+    return chosen;
   }
 
   function annotate(...marks) {
     if (!marks.length) throw new TypeError("annotate([element, label, number?], ...)");
-    const checked = marks.map(check);
+    const requested = marks.map(check);
+    const drawn = window[LAYER]?.isConnected
+      ? [...window[LAYER].shadowRoot.children].map(readMark)
+      : [];
+    const numbers = numberMarks(requested, drawn);
+    for (const { label, outline } of requested) {
+      const crossed = drawn.find(({ tag }) => crosses(tag, outline));
+      if (crossed) {
+        throw new Error(
+          `"${label}": its outline would cross tag ${crossed.number}, drawn earlier; mark a ` +
+            "tighter element, or clear and mark both in one call",
+        );
+      }
+    }
+
     const layer = raiseLayer();
     const root = layer.shadowRoot;
     const toLayer = layerSpace(layer);
-    const region = shownRegion(window);
-    const drawn = [...root.children];
-    const occupied = drawn.flatMap((mark) =>
-      [...mark.children].map((part) => part.getBoundingClientRect()),
+    const added = requested.map(({ element, label, outline }, i) =>
+      createMark(
+        numbers[i],
+        `${numbers[i]}. ${label}`,
+        getComputedStyle(element).fontFamily,
+        toLayer(outline),
+      ),
     );
-    let highestNumber = Math.max(0, ...drawn.map((mark) => Number(mark.dataset.number)));
-    const added = [];
+    root.append(...added);
+    const tags = added.map((mark) => mark.querySelector(".tag"));
     try {
-      return checked.map(({ element, label, number, outline }) => {
-        const n = number ?? highestNumber + 1;
-        highestNumber = Math.max(highestNumber, n);
-        const font = getComputedStyle(element).fontFamily;
-        const mark = createMark(n, `${n}. ${label}`, font, toLayer(outline));
-        root.append(mark);
-        added.push(mark);
-        const tag = mark.querySelector(".tag");
-        const { width, height } = tag.getBoundingClientRect();
-        const spot = tagSpot(outline, width, height, occupied, region);
-        if (!spot) {
-          throw new Error(
-            `"${label}": no spot by its outline fits its tag on screen without covering another ` +
-              "mark; mark a tighter element, or fewer marks per screenshot",
-          );
-        }
-        const { left, top } = toLayer(spot);
+      const sizes = tags.map((tag) => tag.getBoundingClientRect());
+      const spots = planTags(requested, sizes, drawn, shownRegion(window));
+      tags.forEach((tag, i) => {
+        const { left, top } = toLayer(spots[i]);
         Object.assign(tag.style, { left, top });
-        occupied.push(outline, spot);
-        return tag.textContent;
       });
     } catch (error) {
       for (const mark of added) mark.remove();
       if (!root.children.length) annotate.clear();
       throw error;
     }
+    for (const mark of added) mark.classList.remove("pending");
+    return tags.map((tag) => tag.textContent);
   }
 
   annotate.clear = () => {
