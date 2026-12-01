@@ -45,18 +45,19 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 
 1. **Track the PR.** Take the PR the caller named, else the current branch's open PR
    (`gh pr view --json number,headRefName,baseRefName,isDraft,state`). No PR → don't review;
-   report that one must be opened against the parent branch. The **worktree** is the checkout that
-   has its branch (`git worktree list`). If none has it, run `gh pr checkout <PR#>` inside a new
-   `git worktree add --detach .claude/worktrees/<branch>` from the main checkout.
+   report that one must be opened against the parent branch. **This thread's checkout** is the
+   folder every reviewer starts in: `t3_worktree_status` gives it, its `worktreePath` when
+   `attached`, else its `projectWorkspaceRoot`. The **worktree** is the checkout that has the PR's
+   branch (`git worktree list`). If none has it, run `gh pr checkout <PR#>` inside a new `git
+   worktree add --detach <this thread's checkout>/.claude/worktrees/<branch>`.
+   - The worktree isn't this thread's checkout or inside it, compared with `realpath` on both: don't
+     review, and change nothing first. Report it as blocked: the PR is to be shipped from a thread
+     on its worktree. A reviewer enters the worktree with a `cd`, which holds only inside the
+     folder it started in.
    - Untracked branch (`feature status` says so): `feature adopt`. It links the open PR and takes the PR's base as the parent, or refuses if
      the branch's git-town parent differs.
    - Tracked branch with no PR linked: `feature pr <PR#>`.
    - The PR's base isn't the tracked parent: don't review. Report the mismatch.
-   - The worktree isn't this thread's checkout or inside it: don't review. Report that the PR is
-     to be shipped from a thread on its worktree. This thread's checkout is the folder every
-     reviewer starts in: `t3_worktree_status` gives it, its `worktreePath` when `attached`, else
-     its `projectWorkspaceRoot`. A reviewer enters the worktree with a `cd`, which holds only
-     inside the folder it started in.
    - Unpushed commits in the worktree: push them first. The review reads the PR, not the disk.
    - Then `feature gate`. `OPEN`: don't review; report it, unless your arguments ask for a fresh
      review. `NEEDS_DECISION`: don't review either; the budget is spent or the loop churns, and only
@@ -238,10 +239,12 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    hence the PR's worktree, at the head with no tracked changes. The child starts in this
    thread's checkout, so it moves into the worktree first and checks the move held.
    ```
-   First, as two separate shell calls: `cd <the worktree feature reviewer printed>`, then `pwd`.
-   If the second doesn't print that path, stop and report the review failed, quoting both
-   outputs. Then run `<the /code-review command feature reviewer printed>`, exactly as written,
-   from there: PR #<n>'s worktree in <owner/repo>. If it fails, stop and report the
+   First, as two separate shell calls: `cd <the worktree feature reviewer printed>`, then `pwd -P`.
+   If the second doesn't print that path's `realpath`, stop and report the review failed, quoting
+   both outputs. Then run `<the /code-review command feature reviewer printed>`, exactly as
+   written, from there: PR #<n>'s worktree in <owner/repo>. The project instructions you started
+   with are the base branch's: where the worktree's own AGENTS.md, CLAUDE.md or the like differ,
+   the worktree's are the PR's rules. If it fails, stop and report the
    review failed, quoting its error. Read-only otherwise: no edits, commits, pushes or GitHub
    comments, and don't pass --comment or --fix. When /code-review finishes, write every finding
    it reported in your final message as plain text, one per finding: title, severity, file:line,
@@ -340,5 +343,5 @@ Review: <provider> <model> for each reviewer, the /code-review one marked; grade
 Gate: <the gate line from `feature review record` or `feature gate`, its reasons included, or not run>
 Open: #<n> [sev] <title> — <file:line>, fix: <root-cause fix>   (every open problem, low included, one per line; or none)
 Pre-existing: [sev] <title> — <file:line>, <failure scenario>, fix: <root-cause fix>   (bugs this PR didn't cause, one per line; or none)
-Blocked: <only when the round couldn't run: no PR, the PR's base isn't the tracked parent, a reviewer unavailable or failed; what it needs>
+Blocked: <only when the round couldn't run: no PR, the PR's base isn't the tracked parent, the worktree outside this thread's checkout, a reviewer unavailable or failed; what it needs>
 ```

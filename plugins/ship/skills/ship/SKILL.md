@@ -20,8 +20,9 @@ them, `unwatch_pull_request` if you watched the PR.
   escalated with your recommendation.
 - `YOUR CALL`: something only the user can decide, asked with its options and your recommendation.
 - `MERGED`: the PR is in; `Skill(ship:close)` closes it out.
-- `STOPPED`: a reviewer can't run, the fix waits on something only the user has, or the user
-  stopped the run; released on the record (`feature release --reason "…"`).
+- `STOPPED`: a reviewer can't run, the PR is to be shipped from another thread, the fix waits on
+  something only the user has, or the user stopped the run; released on the record (`feature
+  release --reason "…"`).
 
 **Never ship debt.** Every problem, at every severity including `low`, is fixed or, if it isn't
 relevant, closed as `wontfix` with the reason. A spent budget limits review rounds, never fixes.
@@ -58,6 +59,9 @@ the same way twice.
      review again.
    - `Blocked:` a reviewer unavailable or failed: end `STOPPED` with its error, releasing the
      branch if this session holds it.
+   - `Blocked:` the worktree outside this thread's checkout: end `STOPPED`, releasing the branch
+     if this session holds it, and tell the user to ship the PR from a thread on its worktree
+     (or on the project root, when the worktree is inside it).
    - `Gate: MERGED`: end `MERGED`.
    - `Gate: REDESIGN`: step 3's fix round is a redesign.
 2. **Take in what the PR raised.**

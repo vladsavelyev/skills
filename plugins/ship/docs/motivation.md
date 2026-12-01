@@ -378,8 +378,8 @@ counts low problems without their numbers (`2 low`, `1/2 low (1 fixed, 1 wontfix
 tracking issue's body carries the full table, every problem numbered, written with the PR's block.
 
 **25. The `/code-review` reviewer in a thread of its own → a subagent like the others.** Watching a
-round, the user saw Sol and Gemini Neon listed as the round's subagents and no Claude reviewer
-beside them: it ran in a top-level thread, since a `delegate_task` child starts in the shipping
+round, the user saw the brief reviewers listed as the round's subagents and no `/code-review`
+reviewer beside them: it ran in a top-level thread, since a `delegate_task` child starts in the shipping
 thread's checkout and `/code-review` reviews the folder it starts in. The user wanted every
 reviewer a subagent. A test showed a child that `cd`s into the PR's worktree has `/code-review`
 review that worktree, as long as the worktree is inside the thread's checkout, so the

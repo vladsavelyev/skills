@@ -839,10 +839,18 @@ thread on `~/skills` is back in `~/skills` at its next call, and `/code-review` 
 the base branch's checkout and find nothing wrong. Inside it the `cd` holds, and `/code-review`
 follows it: on a scratch worktree under `.claude/worktrees/` whose detached `HEAD` was one commit
 planting a bug, `/code-review low HEAD~1...HEAD` from a child that had `cd`'d there reported just
-that bug, where from the main checkout the same target is the last merged PR's ten files. So
-step 1 refuses a PR whose worktree is outside this thread's checkout (`t3_worktree_status`: its
-`worktreePath` when attached, else its `projectWorkspaceRoot`), and says to ship it from a thread
-on that worktree, the `pwd` check catching what that misses. It used to be a top-level thread
+that bug, where from the main checkout the same target is the last merged PR's ten files. At
+`high`, `/code-review`'s finders are subagents of the child, and they start where its `cd` left
+it: run so on #457, a finding cited the review skill's `Blocked:` line, outside the diff, at line
+343, its number in the PR's worktree (344 on `main`). So step 1, before it changes anything,
+refuses a PR whose worktree is outside this thread's checkout (`t3_worktree_status`: its
+`worktreePath` when attached, else its `projectWorkspaceRoot`; both sides through `realpath`),
+and says to ship it from a thread on that worktree; the `pwd -P` check catches what that misses.
+A worktree step 1 makes goes under this thread's checkout for the same reason. `feature start`
+puts a new feature's worktree under the main checkout, so a feature started from a thread
+attached to some other T3 worktree is shipped from a thread on the project root. The child's
+project instructions are the ones it started with, the base branch's, so its task says the
+worktree's own AGENTS.md and CLAUDE.md are the PR's rules where they differ. It used to be a top-level thread
 bound to the worktree (`t3_thread_launch` with `workspaceStrategy: {type: "existing_worktree"}`),
 which then had to be archived on every way out of the step, and which the user saw in the sidebar
 apart from the round's other reviewers. Every reviewer's final message is read to its end from its
