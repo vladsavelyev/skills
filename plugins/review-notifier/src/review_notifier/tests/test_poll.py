@@ -19,12 +19,15 @@ OTHER_TEAM = "T_other"
 
 class GitHub:
     """GitHub's review requests: each request is an object with its own id, which asking again
-    mints anew. Your review deletes a request to you and leaves the requests to your teams."""
+    mints anew. Your review deletes a request to you and leaves the requests to your teams. A closed
+    PR keeps its requests, and reopening it brings them back."""
 
     def __init__(self):
         self.ids = itertools.count(1)
         self.requests: dict[int, dict[str, str]] = {}
         self.closed: set[int] = set()
+        self.merged: set[int] = set()
+        self.reads: list[list[int]] = []
         self.search_lags: set[int] = set()
         self.search_misses: set[int] = set()
         self.shown: list[int] = []
@@ -39,15 +42,21 @@ class GitHub:
         self.remove(n, ME)
 
     def yours(self, n: int) -> frozenset[str]:
-        if n in self.closed:
-            return frozenset()
         return frozenset(id for id, who in self.requests.get(n, {}).items() if who in (ME, MY_TEAM))
 
+    def state(self, n: int) -> str:
+        return "MERGED" if n in self.merged else "CLOSED" if n in self.closed else "OPEN"
+
     def fetch(self, known) -> Snapshot:
-        listed = {n for n in self.requests if self.yours(n)} - self.search_misses | self.search_lags
+        waiting = {n for n in self.requests if self.yours(n) and self.state(n) == "OPEN"}
+        listed = waiting - self.search_misses | self.search_lags
         numbers = listed | {int(id.removeprefix("PR_")) for id in known}
-        prs = {f"PR_{n}": PR(f"PR_{n}", URL.format(n), "o/r", n, f"PR {n}", self.yours(n)) for n in numbers}
+        self.reads.append(sorted(numbers))
+        prs = {f"PR_{n}": self.pr(n) for n in numbers}
         return Snapshot(frozenset(f"PR_{n}" for n in listed), prs)
+
+    def pr(self, n: int) -> PR:
+        return PR(f"PR_{n}", URL.format(n), "o/r", n, f"PR {n}", state=self.state(n), your_request_ids=self.yours(n))
 
     def poll(self, state, announce=None) -> list[int]:
         before = len(self.shown)
@@ -72,12 +81,16 @@ def test_first_run_records_waiting_requests_without_popups(state):
     github.request(1)
     github.request(2, MY_TEAM)
     assert github.poll(state) == []
-    assert json.loads(state.read_text()) == {"announced": {"PR_1": ["RR_1"], "PR_2": ["RR_2"]}, "unmatched": []}
+    assert json.loads(state.read_text()) == {
+        "announced": {"PR_1": ["RR_1"], "PR_2": ["RR_2"]},
+        "closed": {},
+        "unmatched": [],
+    }
 
 
 def test_an_empty_state_is_not_a_first_run(state):
     state.parent.mkdir(parents=True)
-    state.write_text('{"announced": {}, "unmatched": []}')
+    state.write_text('{"announced": {}, "closed": {}, "unmatched": []}')
     github = GitHub()
     github.request(1)
     assert github.poll(state) == [1]
@@ -152,12 +165,46 @@ def test_a_pr_search_misses_for_a_poll_does_not_pop_up_again(github, state):
     assert github.poll(state) == []
 
 
-def test_a_closed_pr_is_forgotten(github, state):
+def test_a_merged_pr_is_forgotten(github, state):
+    github.request(1)
+    github.poll(state)
+    github.merged.add(1)
+    github.poll(state)
+    assert json.loads(state.read_text())["announced"] == {}
+    assert json.loads(state.read_text())["closed"] == {}
+
+
+def test_reopening_a_pr_stays_quiet_for_the_requests_announced_before_it_closed(github, state):
+    github.request(1)
+    assert github.poll(state) == [1]
+    github.closed.add(1)
+    assert github.poll(state) == []
+    github.closed.discard(1)
+    assert github.poll(state) == []
+    github.request(1)
+    assert github.poll(state) == [1]
+
+
+def test_a_closed_pr_is_read_again_only_when_search_lists_it(github, state):
     github.request(1)
     github.poll(state)
     github.closed.add(1)
     github.poll(state)
-    assert json.loads(state.read_text())["announced"] == {}
+    github.poll(state)
+    assert github.reads[-1] == []
+    github.closed.discard(1)
+    github.poll(state)
+    assert github.reads[-1] == [1]
+
+
+def test_a_request_made_and_closed_between_two_polls_pops_up_when_the_pr_reopens(github, state):
+    github.request(1)
+    github.closed.add(1)
+    github.search_lags.add(1)
+    assert github.poll(state) == []
+    github.closed.discard(1)
+    github.search_lags.clear()
+    assert github.poll(state) == [1]
 
 
 def test_a_failed_popup_is_retried_and_earlier_ones_are_not_repeated(github, state):
@@ -200,7 +247,7 @@ def test_two_polls_at_once_announce_a_request_once(github, state):
 
     first = threading.Thread(target=github.poll, args=(state, slow_announce))
     first.start()
-    first_announcing.wait()
+    assert first_announcing.wait(5)
     github.poll(state)
     first.join()
     assert github.shown == [1]
@@ -208,16 +255,16 @@ def test_two_polls_at_once_announce_a_request_once(github, state):
 
 def test_a_save_that_dies_partway_leaves_the_previous_state(state):
     state.parent.mkdir(parents=True)
-    poll.State({"PR_0": frozenset({"RR_0"})}, frozenset()).save(state)
+    poll.State({"PR_0": frozenset({"RR_0"})}, {}, frozenset()).save(state)
     writer = (
         "import resource, signal, sys; from pathlib import Path; from review_notifier import poll\n"
         "signal.signal(signal.SIGXFSZ, signal.SIG_IGN)\n"
         "resource.setrlimit(resource.RLIMIT_FSIZE, (1000, 1000))\n"
-        "poll.State({f'PR_{n}': frozenset({f'RR_{n}'}) for n in range(1000)}, frozenset()).save(Path(sys.argv[1]))\n"
+        "poll.State({f'PR_{n}': frozenset({f'RR_{n}'}) for n in range(1000)}, {}, frozenset()).save(Path(sys.argv[1]))\n"
     )
     died = subprocess.run([sys.executable, "-c", writer, str(state)], check=False, capture_output=True, text=True)
     assert "File too large" in died.stderr
-    assert json.loads(state.read_text()) == {"announced": {"PR_0": ["RR_0"]}, "unmatched": []}
+    assert json.loads(state.read_text()) == {"announced": {"PR_0": ["RR_0"]}, "closed": {}, "unmatched": []}
 
 
 @pytest.mark.parametrize("title", ["[WIP] Fix auth", "(draft) x", "{x}", '"quoted"', "- list", "-help", "-version"])
@@ -229,7 +276,7 @@ def test_a_title_never_reaches_terminal_notifiers_argv(monkeypatch, title):
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", run)
-    poll.notify(PR("PR_1", URL.format(1), "o/r", 1, title, frozenset()))
+    poll.notify(PR("PR_1", URL.format(1), "o/r", 1, title, "OPEN", frozenset()))
     [(argv, kwargs)] = runs
     assert title not in argv
     assert kwargs["input"] == title
@@ -274,11 +321,9 @@ def test_a_request_is_yours_when_it_names_you_or_a_team_you_are_in():
     assert {id for id, who in reviewers.items() if poll.is_yours(who, ME, {MY_TEAM})} == {"RR_1_0", "RR_1_2", "RR_1_4"}
 
 
-def test_a_closed_pr_has_no_requests_for_you():
-    assert (
-        poll.parse_pr("PR_1", pr_node(1, user(ME), state="CLOSED"), frozenset({"RR_1_0"})).your_request_ids
-        == frozenset()
-    )
+def test_a_closed_pr_keeps_its_requests_for_you():
+    pr = poll.parse_pr("PR_1", pr_node(1, user(ME), state="CLOSED"), frozenset({"RR_1_0"}))
+    assert (pr.state, pr.your_request_ids) == ("CLOSED", {"RR_1_0"})
 
 
 def test_an_unknown_kind_of_reviewer_fails_the_poll():

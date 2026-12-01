@@ -7,8 +7,9 @@ request to you; a request to your team can outlive your review, and stays quiet 
 
 GitHub search (`review-requested:@me`) finds the PRs to look at. Every decision comes from one
 read of those PRs, and of the PRs the last poll recorded, so what search lags behind on can't pop
-up or forget a request. A PR leaves the record only when that read shows none of its requests
-still open for you, or GitHub no longer shows the PR to you.
+up or forget a request. A PR leaves the record only when that read shows none of its announced
+requests still open for you, the PR merged, or GitHub no longer shows it to you. Closing a PR keeps
+its requests, and reopening it brings them back, so a closed PR keeps its record.
 
 Notification threads can't tell this: a thread's reason stays `review_requested` for every later
 event on the PR, so a push after your review looks like a new request.
@@ -94,15 +95,19 @@ class PR:
     repo: str
     number: int
     title: str
+    state: str
     your_request_ids: frozenset[str]
 
 
 @dataclass
 class State:
-    """What the poll keeps between runs, in `<login>.json`: per PR, the ids of your requests it has
-    announced, and the PRs search listed with no request for you."""
+    """What the poll keeps between runs, in `<login>.json`: per open PR, the ids of your requests it
+    has announced; the same for each PR closed without merging, which GitHub reopens with its
+    requests, and which the poll reads again only once search lists it; and the PRs search listed
+    with no request for you."""
 
     announced: dict[str, frozenset[str]]
+    closed: dict[str, frozenset[str]]
     unmatched: frozenset[str]
 
     @classmethod
@@ -110,12 +115,16 @@ class State:
         if not path.exists():
             return None
         saved = json.loads(path.read_text())
-        announced = {id: frozenset(requests) for id, requests in saved["announced"].items()}
-        return cls(announced=announced, unmatched=frozenset(saved["unmatched"]))
+        return cls(
+            announced={id: frozenset(requests) for id, requests in saved["announced"].items()},
+            closed={id: frozenset(requests) for id, requests in saved["closed"].items()},
+            unmatched=frozenset(saved["unmatched"]),
+        )
 
     def save(self, path: Path) -> None:
         saved = {
             "announced": {id: sorted(requests) for id, requests in self.announced.items()},
+            "closed": {id: sorted(requests) for id, requests in self.closed.items()},
             "unmatched": sorted(self.unmatched),
         }
         new = path.with_name(f"{path.name}.new")
@@ -246,7 +255,8 @@ def parse_pr(id: str, node: dict, your_request_ids: frozenset[str]) -> PR:
         repo=node["repository"]["nameWithOwner"],
         number=node["number"],
         title=node["title"],
-        your_request_ids=your_request_ids if node["state"] == "OPEN" else frozenset(),
+        state=node["state"],
+        your_request_ids=your_request_ids,
     )
 
 
@@ -297,14 +307,17 @@ def _poll(path: Path, fetch: Callable[[Iterable[str]], Snapshot], announce: Call
     recorded = State.load(path)
     first_run = recorded is None
     if first_run:
-        recorded = State(announced={}, unmatched=frozenset())
+        recorded = State(announced={}, closed={}, unmatched=frozenset())
     current = fetch(recorded.announced.keys())
-    yours = {id: pr for id, pr in current.prs_read.items() if pr.your_request_ids}
-    state = State(announced={}, unmatched=frozenset(current.search_pr_ids - yours.keys()))
-    for id, pr in yours.items():
-        kept = pr.your_request_ids if first_run else recorded.announced.get(id, frozenset()) & pr.your_request_ids
-        if kept:
+    yours = {id: pr for id, pr in current.prs_read.items() if pr.state == "OPEN" and pr.your_request_ids}
+    state = State(announced={}, closed=dict(recorded.closed), unmatched=frozenset(current.search_pr_ids - yours.keys()))
+    for id, pr in current.prs_read.items():
+        announced = recorded.announced.get(id, frozenset()) | state.closed.pop(id, frozenset())
+        kept = pr.your_request_ids if first_run else announced & pr.your_request_ids
+        if kept and pr.state == "OPEN":
             state.announced[id] = kept
+        elif kept and pr.state == "CLOSED":
+            state.closed[id] = kept
     state.save(path)
     if first_run:
         log.info("first run: recording %d pending review requests without announcing them", len(yours))
