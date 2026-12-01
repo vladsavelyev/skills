@@ -171,7 +171,7 @@ def _rounds_table(shown: list[dict], closes: Mapping[int, str | None]) -> list[s
     columns = sorted(dict.fromkeys(r for e in shown for r in _reviewers(e)), key=lambda r: r.code_review)
     headings = [c.heading for c in columns]
     rows = [
-        ["#", "Problems (fixed/reported)", *headings, f"Found by {_FOUND_BY_AT_LEAST}"],
+        ["#", "Problems (fixed/reported)", *headings, f"Found by ≥{_FOUND_BY_AT_LEAST}"],
         ["---"] * (len(columns) + 3),
     ]
     for entry in shown:
