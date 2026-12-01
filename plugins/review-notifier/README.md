@@ -1,0 +1,26 @@
+# review-notifier
+
+A macOS popup each time someone asks you to review a GitHub PR. Clicking it opens the PR. A PR
+you've already reviewed stays quiet whatever happens on it next, until someone asks you again.
+
+```sh
+~/.claude/plugins/marketplaces/vlad-skills/plugins/review-notifier/bin/review-notifier install
+```
+
+That writes `~/Library/LaunchAgents/com.github.vladsavelyev.review-notifier.plist` and loads it.
+The job runs `review-notifier poll` every minute from the marketplace clone, so a merged change
+reaches the Mac with the clone's next update. It needs `uv`, `gh` and `terminal-notifier`
+(`brew install terminal-notifier`), and macOS must allow terminal-notifier's notifications
+(System Settings → Notifications; style **Persistent** keeps a popup up until you close it).
+
+Each poll asks GitHub search for `is:pr is:open review-requested:@me` as gh's active account sees
+it, and shows a popup for each PR that wasn't in the list on the last poll. Its first run records
+what's already waiting without popups. The list it keeps is in
+`~/Library/Application Support/review-notifier/requested.json`; the log, with every popup and
+every failed poll, is `~/Library/Logs/review-notifier.log`.
+
+It doesn't read notification threads: a thread's reason stays `review_requested` for every later
+event on the PR, so a push after your review would pop up as a new request. Gitify and other OAuth
+apps also see nothing from an org that hasn't approved them; gh's token can.
+
+Tests: `uv run pytest -q` from this directory.

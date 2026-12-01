@@ -1,0 +1,87 @@
+import json
+
+import pytest
+
+from review_notifier import poll
+
+URL = "https://github.com/o/r/pull/{}"
+
+
+def pr(n: int) -> dict:
+    return {
+        "html_url": URL.format(n),
+        "number": n,
+        "title": f"PR {n}",
+        "repository_url": "https://api.github.com/repos/o/r",
+    }
+
+
+class GitHub:
+    """What search returns on each poll, and the popups shown."""
+
+    def __init__(self, *numbers: int):
+        self.waiting = {pr(n)["html_url"]: pr(n) for n in numbers}
+        self.shown: list[int] = []
+
+    def set(self, *numbers: int) -> None:
+        self.waiting = {pr(n)["html_url"]: pr(n) for n in numbers}
+
+    def poll(self, state) -> list[int]:
+        before = len(self.shown)
+        poll.poll(state, waiting=lambda: dict(self.waiting), announce=lambda p: self.shown.append(p["number"]))
+        return self.shown[before:]
+
+
+@pytest.fixture
+def state(tmp_path):
+    return tmp_path / "review-notifier" / "requested.json"
+
+
+def test_first_run_records_waiting_prs_without_popups(state):
+    github = GitHub(1, 2)
+    assert github.poll(state) == []
+    assert json.loads(state.read_text()) == [URL.format(1), URL.format(2)]
+
+
+def test_a_new_request_pops_up_once(state):
+    github = GitHub(1)
+    github.poll(state)
+    github.set(1, 2)
+    assert github.poll(state) == [2]
+    assert github.poll(state) == []
+
+
+def test_activity_after_your_review_stays_quiet_and_a_re_request_pops_up_again(state):
+    github = GitHub(1)
+    github.poll(state)
+    github.set()  # you reviewed it: search no longer lists it, whatever the author pushes next
+    assert github.poll(state) == []
+    github.set(1)  # the author asks you again
+    assert github.poll(state) == [1]
+
+
+def test_a_failed_popup_is_retried_and_earlier_ones_are_not_repeated(state):
+    github = GitHub()
+    github.poll(state)
+    github.set(1, 2)
+
+    def announce(p):
+        if p["number"] == 2:
+            raise RuntimeError("terminal-notifier failed")
+        github.shown.append(p["number"])
+
+    with pytest.raises(RuntimeError):
+        poll.poll(state, waiting=lambda: dict(github.waiting), announce=announce)
+    assert github.shown == [1]
+    assert github.poll(state) == [2]
+
+
+def test_incomplete_search_results_abort_the_poll():
+    page = {"incomplete_results": True, "items": [pr(1)]}
+    with pytest.raises(RuntimeError, match="incomplete"):
+        poll.parse_search([page])
+
+
+def test_search_pages_merge_by_url():
+    pages = [{"incomplete_results": False, "items": [pr(1)]}, {"incomplete_results": False, "items": [pr(2)]}]
+    assert list(poll.parse_search(pages)) == [URL.format(1), URL.format(2)]

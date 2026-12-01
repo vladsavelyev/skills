@@ -1,0 +1,8 @@
+{
+  "name": "review-notifier",
+  "description": "A macOS popup each time someone asks you to review a GitHub PR, and none for PRs you've already reviewed.",
+  "author": {
+    "name": "Vlad Savelyev"
+  },
+  "repository": "https://github.com/vladsavelyev/skills/tree/main/plugins/review-notifier"
+}
