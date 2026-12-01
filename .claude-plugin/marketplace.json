@@ -29,7 +29,7 @@
     },
     {
       "name": "cdt",
-      "description": "The cdt MCP (chrome-devtools-mcp) in every project: an agent's own Chrome with console, network and performance tools.",
+      "description": "The cdt MCP (chrome-devtools-mcp) in every project: an agent's own Chrome with console, network and performance tools; annotate marks what changed on a PR screenshot.",
       "source": "./plugins/cdt"
     },
     {

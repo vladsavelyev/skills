@@ -15,3 +15,12 @@ both are installed (checked in the navari checkout and a navari worktree), so th
 for the profile.
 
 Needs Node 20.19+ and Chrome on the machine.
+
+## annotate
+
+`Skill(cdt:annotate)` marks what changed on a PR screenshot: a red outline around each changed
+element with a numbered tag beside it. The app's page is only read, never drawn on:
+[measure.js](skills/annotate/measure.js), run through cdt's `evaluate_script`, asks the browser
+what of each element the screenshot shows, and [draw.html](skills/annotate/draw.html), opened in a
+tab of its own, draws the marks over the screenshot. The skill also says how to frame the before
+and after alike and lay them side by side in the PR body.

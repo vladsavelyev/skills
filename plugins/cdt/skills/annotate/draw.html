@@ -1,0 +1,255 @@
+<!doctype html>
+<!--
+annotate(screenshotPath, measured, [label, number?], ...) draws, over the viewport screenshot at
+screenshotPath, a red outline around each rect of measured (measure.js's result, as is) and a
+numbered tag beside it, in place of what the last call drew. Tags number on from the highest number
+so far; a mark's second item sets its number. Each tag goes above its outline, below it or inside
+its top, on the screenshot, covering no other tag and no outline's border. A call that fails throws
+and leaves the tab empty.
+-->
+<meta charset="utf-8" />
+<title>annotate</title>
+<script>
+  const OUTLINE_PADDING = 6;
+  const OUTLINE_BORDER = 2;
+  const OUTLINE_GLOW = 3;
+  const TAG_GAP = 4;
+  const USAGE = "annotate(screenshotPath, measured, [label, number?], ...)";
+
+  const style = document.createElement("style");
+  style.textContent = `
+    html, body {
+      margin: 0;
+      overflow: hidden;
+    }
+    .shot {
+      position: relative;
+      overflow: hidden;
+    }
+    .shot img {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    .outline {
+      position: absolute;
+      box-sizing: border-box;
+      border: ${OUTLINE_BORDER}px solid rgb(220 38 38 / 0.6);
+      border-radius: 8px;
+      box-shadow: 0 0 0 ${OUTLINE_GLOW}px rgb(220 38 38 / 0.1);
+    }
+    .tag {
+      position: absolute;
+      background: rgb(220 38 38 / 0.5);
+      color: white;
+      -webkit-text-stroke: 2px black;
+      paint-order: stroke fill;
+      letter-spacing: 0.02em;
+      font: 600 13px/1.2 system-ui, sans-serif;
+      padding: 0 4px;
+      border-radius: 3px;
+      white-space: nowrap;
+    }
+  `;
+  document.head.append(style);
+
+  function parseMark(mark, rect, region) {
+    if (!Array.isArray(mark)) throw new TypeError(USAGE);
+    const [label, number] = mark;
+    if (typeof label !== "string" || !label.trim()) throw new TypeError("each mark needs a label");
+    if (number !== undefined && !(Number.isInteger(number) && number > 0)) {
+      throw new TypeError(`"${label}": the number must be a positive integer, not ${number}`);
+    }
+    const outline = clip(inflate(DOMRect.fromRect(rect), OUTLINE_PADDING), region);
+    return { label, number, outline };
+  }
+
+  function numberMarks(marks) {
+    const taken = new Set();
+    let highest = 0;
+    for (const mark of marks) {
+      mark.number ??= highest + 1;
+      if (taken.has(mark.number)) {
+        throw new Error(`"${mark.label}": number ${mark.number} is taken by an earlier mark`);
+      }
+      taken.add(mark.number);
+      highest = Math.max(highest, mark.number);
+    }
+  }
+
+  function assertViewportMatches({ width, height, dpr }) {
+    const here = `${innerWidth}x${innerHeight}x${devicePixelRatio}`;
+    if (here !== `${width}x${height}x${dpr}`) {
+      throw new Error(
+        `this tab's viewport is ${here}, not the measured page's; emulate ${width}x${height}x${dpr}`,
+      );
+    }
+  }
+
+  // devicePixelRatio is a float32 read as a double: 1.1 reads 1.100000023841858, so 800 CSS px
+  // come to 880.0000190734863, where Chrome captures 880.
+  function pixelSize({ width, height, dpr }) {
+    const pixels = (css) => {
+      const whole = Math.round(css * dpr);
+      if (Math.abs(css * dpr - whole) > css * dpr * 2 ** -23) {
+        throw new Error(
+          `a ${width}x${height} viewport at ${dpr}x isn't whole pixels; resize_page the page so ` +
+            "it is, and measure and shoot it again",
+        );
+      }
+      return whole;
+    };
+    return { width: pixels(width), height: pixels(height) };
+  }
+
+  async function loadShot(path, pixels) {
+    if (!path.startsWith("/"))
+      throw new TypeError(`the screenshot's path must be absolute: ${path}`);
+    const shot = new Image();
+    const url = `file://${path.split("/").map(encodeURIComponent).join("/")}`;
+    // Chrome draws a URL it decoded before from its memory cache, though the file has changed since.
+    shot.src = `${url}?drawn=${Date.now()}`;
+    try {
+      await shot.decode();
+    } catch {
+      throw new Error(`can't load the screenshot ${path}`);
+    }
+    if (shot.naturalWidth !== pixels.width || shot.naturalHeight !== pixels.height) {
+      throw new Error(
+        `the screenshot is ${shot.naturalWidth}x${shot.naturalHeight} px, not the measured ` +
+          `viewport's ${pixels.width}x${pixels.height}: take a viewport shot (no fullPage, ` +
+          "no uid) of the page just measured",
+      );
+    }
+    return shot;
+  }
+
+  function createMarkElements({ number, label, outline }) {
+    const box = document.createElement("div");
+    box.className = "outline";
+    Object.assign(box.style, place(outline), size(outline));
+    const tag = document.createElement("div");
+    tag.className = "tag";
+    tag.textContent = `${number}. ${label}`;
+    return { outline: box, tag };
+  }
+
+  const place = ({ left, top }) => ({ left: `${left}px`, top: `${top}px` });
+  const size = ({ width, height }) => ({ width: `${width}px`, height: `${height}px` });
+
+  const inflate = (rect, by) =>
+    new DOMRect(rect.x - by, rect.y - by, rect.width + 2 * by, rect.height + 2 * by);
+
+  const clip = (rect, region) => {
+    const left = Math.max(rect.left, region.left);
+    const top = Math.max(rect.top, region.top);
+    const right = Math.min(rect.right, region.right);
+    const bottom = Math.min(rect.bottom, region.bottom);
+    return new DOMRect(left, top, right - left, bottom - top);
+  };
+
+  const contains = (outer, inner) =>
+    inner.left >= outer.left &&
+    inner.top >= outer.top &&
+    inner.right <= outer.right &&
+    inner.bottom <= outer.bottom;
+
+  const overlaps = (a, b) =>
+    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+
+  const crossesBorder = (rect, outline) =>
+    overlaps(rect, inflate(outline, OUTLINE_GLOW)) &&
+    !contains(inflate(outline, -OUTLINE_BORDER), rect);
+
+  function candidateSpots(outline, width, height, region) {
+    const x = (left) => Math.max(region.left, Math.min(left, region.right - width));
+    const insideTop = Math.max(outline.top, region.top) + TAG_GAP;
+    return [
+      new DOMRect(x(outline.left), outline.top - TAG_GAP - height, width, height),
+      new DOMRect(x(outline.left), outline.bottom + TAG_GAP, width, height),
+      new DOMRect(x(outline.left + TAG_GAP), insideTop, width, height),
+    ].filter((spot) => contains(region, spot));
+  }
+
+  function planTags(tags, region) {
+    const placing = tags.map(({ label, outline, width, height }) => {
+      if (width > region.width) {
+        throw new Error(`"${label}": its tag is wider than the screenshot; shorten the label`);
+      }
+      const spots = candidateSpots(outline, width, height, region).filter(
+        (spot) => !tags.some((other) => crossesBorder(spot, other.outline)),
+      );
+      if (!spots.length) {
+        throw new Error(
+          `"${label}": no spot above, below or inside its outline fits its tag on the ` +
+            "screenshot without covering an outline; mark a tighter element, or fewer per screenshot",
+        );
+      }
+      return { label, spots };
+    });
+    for (const group of groupsOfOverlappingSpots(placing)) fitTogether(group);
+    return placing.map(({ spot }) => spot);
+  }
+
+  function groupsOfOverlappingSpots(marks) {
+    let groups = [];
+    for (const mark of marks) {
+      const competes = (group) =>
+        group.some((other) => mark.spots.some((a) => other.spots.some((b) => overlaps(a, b))));
+      const joined = groups.filter(competes);
+      groups = [...groups.filter((group) => !joined.includes(group)), [...joined.flat(), mark]];
+    }
+    return groups.map((group) => group.sort((a, b) => marks.indexOf(a) - marks.indexOf(b)));
+  }
+
+  function fitTogether(group) {
+    const fit = (i) =>
+      i === group.length ||
+      group[i].spots.some((spot) => {
+        if (group.slice(0, i).some((other) => overlaps(spot, other.spot))) return false;
+        group[i].spot = spot;
+        return fit(i + 1);
+      });
+    if (!fit(0)) {
+      const labels = group.map(({ label }) => `"${label}"`).join(", ");
+      throw new Error(
+        `the tags of ${labels} don't all fit without covering each other; mark fewer per screenshot`,
+      );
+    }
+  }
+
+  async function annotate(path, measured, ...args) {
+    try {
+      return await markShot(path, measured, args);
+    } catch (error) {
+      document.body.replaceChildren();
+      throw error;
+    }
+  }
+
+  async function markShot(path, measured, args) {
+    const { viewport, rects } = measured ?? {};
+    if (!viewport || !Array.isArray(rects)) throw new TypeError(USAGE);
+    if (args.length !== rects.length) {
+      throw new TypeError(`${rects.length} rects were measured, but ${args.length} marks given`);
+    }
+    const region = new DOMRect(0, 0, viewport.width, viewport.height);
+    const marks = args.map((mark, i) => parseMark(mark, rects[i], region));
+    numberMarks(marks);
+    assertViewportMatches(viewport);
+    const shot = await loadShot(path, pixelSize(viewport));
+    const frame = document.createElement("div");
+    frame.className = "shot";
+    Object.assign(frame.style, size(viewport));
+    const elements = marks.map(createMarkElements);
+    frame.append(shot, ...elements.flatMap(({ outline, tag }) => [outline, tag]));
+    document.body.replaceChildren(frame);
+    const tags = marks.map(({ label, outline }, i) => {
+      const { width, height } = elements[i].tag.getBoundingClientRect();
+      return { label, outline, width, height };
+    });
+    const spots = planTags(tags, region);
+    elements.forEach(({ tag }, i) => Object.assign(tag.style, place(spots[i])));
+    return elements.map(({ tag }) => tag.textContent);
+  }
+</script>
