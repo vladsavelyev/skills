@@ -1,4 +1,6 @@
 import json
+import re
+import shlex
 import subprocess
 
 import pytest
@@ -28,6 +30,14 @@ def test_the_held_text_names_the_ways_out_and_leaves_what_to_do_to_the_gate():
     assert "`feature escalate --branch add-oauth " in text and "`feature release --branch add-oauth " in text
     assert "`Skill(ship:ship)`" in text
     assert "fix" not in text.lower()
+
+
+def test_the_held_texts_ways_out_quote_the_branch_so_they_run_as_written():
+    commands = re.findall(r"`(feature [^`]*)`", hold.work("fix/o'neill"))
+    assert [shlex.split(c)[:4] for c in commands] == [
+        ["feature", "escalate", "--branch", "fix/o'neill"],
+        ["feature", "release", "--branch", "fix/o'neill"],
+    ]
 
 
 @pytest.mark.parametrize(

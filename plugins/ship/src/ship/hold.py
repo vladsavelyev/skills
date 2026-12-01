@@ -21,6 +21,7 @@ finds it from whatever directory the session ends in, with one file check when n
 
 import json
 import os
+import shlex
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -133,9 +134,10 @@ def work(branch: str) -> str:
     record. What this gate asks for is the skill's loop and the gate's next
     step to say: a gate-specific text here drifted from them once (#153: a redesign round was told to
     fix every open problem), and restated the skill's loop each time the hook fired."""
+    escalate = shlex.join(["feature", "escalate", "--branch", branch, "--reason", "<…>"])
+    release = shlex.join(["feature", "release", "--branch", branch, "--reason", "<…>"])
     return (
         "Go on with the ship run (`Skill(ship:ship)`): its loop says what this gate asks for. Short of OPEN, leave "
-        f"only on the record: `feature escalate --branch {branch} --reason '<…>' [--problem <#> …]` when the user "
-        f"must decide, `feature release --branch {branch} --reason '<…>'` when they stopped the run or the review "
-        "can't run."
+        f"only on the record: `{escalate} [--problem <#> …]` when the user must decide, `{release}` when they "
+        "stopped the run or the review can't run."
     )
