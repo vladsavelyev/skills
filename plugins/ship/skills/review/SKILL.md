@@ -45,15 +45,23 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 
 1. **Track the PR.** Take the PR the caller named, else the current branch's open PR
    (`gh pr view --json number,headRefName,baseRefName,isDraft,state`). No PR → don't review;
-   report that one must be opened against the parent branch. **This thread's checkout** is the
-   folder every reviewer starts in: `t3_worktree_status` gives it, its `worktreePath` when
-   `attached`, else its `projectWorkspaceRoot`. The **worktree** is the checkout that has the PR's
-   branch (`git worktree list`). If none has it, run `gh pr checkout <PR#>` inside a new `git
-   worktree add --detach <this thread's checkout>/.claude/worktrees/<branch>`.
-   - The worktree isn't this thread's checkout or inside it, compared with `realpath` on both: don't
-     review, and change nothing first. Report it as blocked: the PR is to be shipped from a thread
-     on its worktree. A reviewer enters the worktree with a `cd`, which holds only inside the
-     folder it started in.
+   report that one must be opened against the parent branch. Load the T3 tools the round uses
+   with ToolSearch now: `t3_worktree_status` here, and step 3's `orchestrator_capabilities`,
+   `delegate_task`, `t3_thread_wait`, `t3_thread_read` and `task_cancel`.
+   **This thread's checkout** is the folder every reviewer starts in: `t3_worktree_status` gives
+   it, its `worktreePath` when `attached`, else its `projectWorkspaceRoot`. The **worktree** is
+   the checkout that has the PR's branch (`git worktree list`); if none has it, the one to make,
+   `<main checkout>/.claude/worktrees/<branch>`, where the main checkout is the parent of `git
+   rev-parse --path-format=absolute --git-common-dir`, so every worktree sits flat under it as
+   `feature start`'s do.
+   - The worktree isn't this thread's checkout or inside it: don't review, and change nothing
+     first. Inside means its `realpath` (for one to make, the main checkout's with
+     `/.claude/worktrees/<branch>` after it) is the checkout's `realpath`, or starts with it
+     followed by `/` (`~/skills-old/x` isn't inside `~/skills`). Report it as blocked: the PR is to be shipped
+     from a thread on its worktree, or on the project root when the worktree is under it. A
+     reviewer enters the worktree with a `cd`, which holds only inside the folder it started in.
+   - No checkout has the branch: `git worktree add --detach <the worktree>`, then `gh pr checkout
+     <PR#>` inside it.
    - Untracked branch (`feature status` says so): `feature adopt`. It links the open PR and takes the PR's base as the parent, or refuses if
      the branch's git-town parent differs.
    - Tracked branch with no PR linked: `feature pr <PR#>`.
@@ -100,7 +108,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      Sol when Sol is a default) is that reviewer: start it once, and record it once in step 7.
 
    Those are the round's reviewers: look up and check only them, never a default it doesn't run.
-   Load the T3 tools with ToolSearch and call `orchestrator_capabilities` once, for all of them.
+   Call `orchestrator_capabilities` once, for all of them.
    A reviewer `feature reviewer` printed is that provider's model with that exact id, never
    another of its family, even a newer one: the short list lags what T3 can run. Only an id
    missing from the list gets a second call, with `search: "<the id>"`, which must return that

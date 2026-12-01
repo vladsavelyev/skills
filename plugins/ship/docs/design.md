@@ -844,11 +844,15 @@ that bug, where from the main checkout the same target is the last merged PR's t
 it: run so on #457, a finding cited the review skill's `Blocked:` line, outside the diff, at line
 343, its number in the PR's worktree (344 on `main`). So step 1, before it changes anything,
 refuses a PR whose worktree is outside this thread's checkout (`t3_worktree_status`: its
-`worktreePath` when attached, else its `projectWorkspaceRoot`; both sides through `realpath`),
-and says to ship it from a thread on that worktree; the `pwd -P` check catches what that misses.
-A worktree step 1 makes goes under this thread's checkout for the same reason. `feature start`
-puts a new feature's worktree under the main checkout, so a feature started from a thread
-attached to some other T3 worktree is shipped from a thread on the project root. The child's
+`worktreePath` when attached, else its `projectWorkspaceRoot`; both sides through `realpath`,
+and inside means equal or under it past a `/`, so `~/skills-old` isn't inside `~/skills`), and
+says to ship it from a thread on that worktree; the `pwd -P` check catches what that misses. A
+worktree step 1 makes goes under the main checkout, `.claude/worktrees/<branch>`, as `feature
+start`'s do (`main_checkout_root`): made under a thread attached to another T3 worktree, it would
+nest inside that feature's checkout, where `feature tidy` refuses to remove the outer one once it
+merges and T3's cleanup of it takes the inner one along. The same check runs on that path before
+anything is made, so a PR with no checkout, shipped from a thread attached to some other T3
+worktree, is blocked and shipped from a thread on the project root. The child's
 project instructions are the ones it started with, the base branch's, so its task says the
 worktree's own AGENTS.md and CLAUDE.md are the PR's rules where they differ. It used to be a top-level thread
 bound to the worktree (`t3_thread_launch` with `workspaceStrategy: {type: "existing_worktree"}`),
