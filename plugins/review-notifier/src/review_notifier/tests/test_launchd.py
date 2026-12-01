@@ -10,16 +10,14 @@ from review_notifier import NotifierError, launchd
 
 
 def test_job_polls_every_minute_with_the_tools_on_path():
-    job = launchd.job(
-        Path("/clone/bin/review-notifier"),
-        "me",
-        ["/opt/homebrew/bin", "/Users/me/.local/bin", "/opt/homebrew/bin"],
-        Path("/log"),
-    )
+    environment = launchd.job_environment(["/opt/homebrew/bin", "/Users/me/.local/bin", "/opt/homebrew/bin"])
+    job = launchd.job(Path("/clone/bin/review-notifier"), "me", environment, Path("/log"))
     assert job["ProgramArguments"] == ["/clone/bin/review-notifier", "poll", "--login", "me"]
     assert job["StartInterval"] == 60
     assert job["RunAtLoad"] is True
-    assert job["EnvironmentVariables"]["PATH"] == "/opt/homebrew/bin:/Users/me/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    assert job["EnvironmentVariables"] == {
+        "PATH": "/opt/homebrew/bin:/Users/me/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    }
     assert job["StandardOutPath"] == job["StandardErrorPath"] == "/log"
 
 
@@ -44,6 +42,7 @@ class Launchd:
         self.lingering = 0
         self.print_failure: tuple[int, str] | None = None
         self.bootout_result = (0, "")
+        self.gh_environments: list[dict[str, str]] = []
 
     def run(self, argv: list[str]) -> tuple[int, str]:
         self.calls.append(argv)
@@ -67,11 +66,29 @@ class Launchd:
         return 0, ""
 
 
+GH_VARIABLES = {
+    "GH_TOKEN": "a-token-of-token-user",
+    "GITHUB_TOKEN": "a-token-of-token-user",
+    "GH_CONFIG_DIR": "/Users/me/.config/gh-other",
+    "XDG_CONFIG_HOME": "/Users/me/.xdg",
+    "GH_HOST": "github.example.com",
+}
+
+
+def gh_login(environ: dict[str, str]) -> str:
+    if {"GH_TOKEN", "GITHUB_TOKEN"} & environ.keys():
+        return "token-user"
+    config = environ.get("GH_CONFIG_DIR") or f"{environ.get('XDG_CONFIG_HOME') or environ['HOME'] + '/.config'}/gh"
+    return {(f"{environ['HOME']}/.config/gh", "github.com"): "me"}.get(
+        (config, environ.get("GH_HOST", "github.com")), "other-user"
+    )
+
+
 @pytest.fixture
 def mac(tmp_path, monkeypatch):
     """A Mac with the tools on PATH, gh's stored account `me`, and a fake launchd."""
     monkeypatch.setenv("HOME", str(tmp_path))
-    for variable in ("CLAUDE_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN"):
+    for variable in ("CLAUDE_CONFIG_DIR", *GH_VARIABLES):
         monkeypatch.delenv(variable, raising=False)
     monkeypatch.setattr(launchd.sys, "platform", "darwin")
     monkeypatch.setattr(launchd.shutil, "which", lambda tool: f"/opt/homebrew/bin/{tool}")
@@ -80,8 +97,8 @@ def mac(tmp_path, monkeypatch):
     def run(argv, **kwargs):
         if argv[0] == "gh":
             environ = os.environ if kwargs.get("env") is None else kwargs["env"]
-            login = "token-user" if {"GH_TOKEN", "GITHUB_TOKEN"} & environ.keys() else "me"
-            return subprocess.CompletedProcess(argv, 0, stdout=f"{login}\n", stderr="")
+            launchctl.gh_environments.append(dict(environ))
+            return subprocess.CompletedProcess(argv, 0, stdout=f"{gh_login(environ)}\n", stderr="")
         code, stderr = launchctl.run(argv)
         return subprocess.CompletedProcess(argv, code, stdout="", stderr=stderr)
 
@@ -115,13 +132,14 @@ def test_install_without_the_marketplace_registered_fails(tmp_path, mac):
         launchd.install()
 
 
-@pytest.mark.parametrize("variable", ["GH_TOKEN", "GITHUB_TOKEN"])
-def test_install_watches_gh_s_stored_account_not_a_token_in_the_environment(tmp_path, mac, monkeypatch, variable):
-    monkeypatch.setenv(variable, "a-token-of-token-user")
+@pytest.mark.parametrize("variable", GH_VARIABLES)
+def test_install_watches_the_account_gh_finds_in_the_job_s_environment(tmp_path, mac, monkeypatch, variable):
+    monkeypatch.setenv(variable, GH_VARIABLES[variable])
     clone(tmp_path, tmp_path / ".claude")
     launchd.install()
     job = plistlib.loads((tmp_path / f"Library/LaunchAgents/{launchd.LABEL}.plist").read_bytes())
     assert job["ProgramArguments"][-1] == "me"
+    assert mac.gh_environments == [{**job["EnvironmentVariables"], "HOME": str(tmp_path)}]
 
 
 def test_reinstalling_waits_for_the_old_job_to_go_before_loading_the_new_one(tmp_path, mac):

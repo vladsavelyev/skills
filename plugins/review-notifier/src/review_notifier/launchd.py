@@ -25,15 +25,13 @@ UNLOAD_TIMEOUT = 30
 """Seconds to wait for the old job to go: launchd gives a running poll 20 s to exit (ExitTimeOut)."""
 
 
-def job(program: Path, login: str, tool_dirs: list[str], log: Path) -> dict:
-    """The launchd job. launchd starts jobs with a bare PATH, so it carries the dirs the tools are in."""
-    path = list(dict.fromkeys([*tool_dirs, *SYSTEM_PATH]))
+def job(program: Path, login: str, environment: dict[str, str], log: Path) -> dict:
     return {
         "Label": LABEL,
         "ProgramArguments": [str(program), "poll", "--login", login],
         "StartInterval": INTERVAL,
         "RunAtLoad": True,
-        "EnvironmentVariables": {"PATH": ":".join(path)},
+        "EnvironmentVariables": environment,
         "StandardOutPath": str(log),
         "StandardErrorPath": str(log),
     }
@@ -52,11 +50,17 @@ def marketplace_program() -> Path:
     return program
 
 
-def stored_login() -> str:
-    """gh's active stored account. The job takes its token with `gh auth token --user`, which reads
-    only the stored accounts, so a GH_TOKEN or GITHUB_TOKEN in this shell mustn't pick the login."""
-    stored = {name: value for name, value in os.environ.items() if name not in ("GH_TOKEN", "GITHUB_TOKEN")}
-    return command.run(["gh", "api", "user", "--jq", ".login"], env=stored).stdout.strip()
+def job_environment(tool_dirs: list[str]) -> dict[str, str]:
+    """launchd starts jobs with a bare PATH, so the job's carries the dirs the tools are in."""
+    return {"PATH": ":".join(dict.fromkeys([*tool_dirs, *SYSTEM_PATH]))}
+
+
+def stored_login(environment: dict[str, str]) -> str:
+    """The account gh has active as the job sees it: in the job's environment, plus the HOME launchd
+    gives every job, so no GH_TOKEN, GH_CONFIG_DIR or GH_HOST of this shell picks the login."""
+    return command.run(
+        ["gh", "api", "user", "--jq", ".login"], env={**environment, "HOME": str(Path.home())}
+    ).stdout.strip()
 
 
 def unload(service: str) -> None:
@@ -92,12 +96,13 @@ def install() -> None:
         if found is None:
             raise NotifierError(f"{tool} is not on PATH (terminal-notifier: `brew install terminal-notifier`)")
         tool_dirs.append(str(Path(found).parent))
-    login = stored_login()
+    environment = job_environment(tool_dirs)
+    login = stored_login(environment)
     plist = Path.home() / f"Library/LaunchAgents/{LABEL}.plist"
     log = Path.home() / "Library/Logs/review-notifier.log"
     plist.parent.mkdir(parents=True, exist_ok=True)
     log.parent.mkdir(parents=True, exist_ok=True)
-    plist.write_bytes(plistlib.dumps(job(program, login, tool_dirs, log)))
+    plist.write_bytes(plistlib.dumps(job(program, login, environment, log)))
     domain = f"gui/{os.getuid()}"
     unload(f"{domain}/{LABEL}")
     command.run(["launchctl", "bootstrap", domain, str(plist)])
