@@ -16,18 +16,20 @@ from collections.abc import Callable
 from pathlib import Path
 
 QUERY = "is:pr is:open archived:false review-requested:@me"
-STATE = Path.home() / "Library/Application Support/review-notifier/requested.json"
+STATE_DIR = Path.home() / "Library/Application Support/review-notifier"
 
 type PR = dict  # an item of GitHub's search/issues response
 
 
-def waiting_prs() -> dict[str, PR]:
-    """The open PRs waiting on your review, by URL, as gh's active account sees them."""
+def waiting_prs(login: str) -> dict[str, PR]:
+    """The open PRs waiting on your review, by URL, as gh's account `login` sees them."""
+    token = subprocess.run(["gh", "auth", "token", "--user", login], check=True, stdout=subprocess.PIPE, text=True)
     out = subprocess.run(
         ["gh", "api", "--paginate", "--slurp", "-X", "GET", "search/issues", "-f", f"q={QUERY}", "-f", "per_page=100"],
         check=True,
         stdout=subprocess.PIPE,
         text=True,
+        env={**os.environ, "GH_TOKEN": token.stdout.strip()},
     ).stdout
     return parse_search(json.loads(out))
 
@@ -56,11 +58,7 @@ def notify(pr: PR) -> None:
     )  # fmt: skip
 
 
-def poll(
-    state: Path = STATE,
-    waiting: Callable[[], dict[str, PR]] = waiting_prs,
-    announce: Callable[[PR], None] = notify,
-) -> None:
+def poll(state: Path, waiting: Callable[[], dict[str, PR]], announce: Callable[[PR], None] = notify) -> None:
     current = waiting()
     if not state.exists():
         print(f"first run: recording {len(current)} pending review requests without announcing them", flush=True)

@@ -106,6 +106,23 @@ def test_a_save_that_dies_partway_leaves_the_previous_state(state):
     assert json.loads(state.read_text()) == [URL.format(0)]
 
 
+def test_the_search_runs_as_the_watched_account_whatever_gh_has_active(monkeypatch):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs.get("env")))
+        if argv[:3] == ["gh", "auth", "token"]:
+            return subprocess.CompletedProcess(argv, 0, stdout="token-of-me\n")
+        return subprocess.CompletedProcess(
+            argv, 0, stdout=json.dumps([{"incomplete_results": False, "items": [pr(1)]}])
+        )
+
+    monkeypatch.setattr(poll.subprocess, "run", run)
+    assert list(poll.waiting_prs("me")) == [URL.format(1)]
+    assert calls[0][0] == ["gh", "auth", "token", "--user", "me"]
+    assert calls[1][1]["GH_TOKEN"] == "token-of-me"
+
+
 def test_incomplete_search_results_abort_the_poll():
     page = {"incomplete_results": True, "items": [pr(1)]}
     with pytest.raises(RuntimeError, match="incomplete"):

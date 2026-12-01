@@ -8,15 +8,16 @@ you've already reviewed stays quiet whatever happens on it next, until someone a
 ```
 
 That writes `~/Library/LaunchAgents/com.github.vladsavelyev.review-notifier.plist` and loads it.
-The job runs `review-notifier poll` every minute from the marketplace clone, so a merged change
+The job runs `review-notifier poll --login <login>` every minute from the marketplace clone, for
+the account gh had active at install, whatever gh has active later; so a merged change
 reaches the Mac with the clone's next update. It needs `uv`, `gh` and `terminal-notifier`
 (`brew install terminal-notifier`), and macOS must allow terminal-notifier's notifications
 (System Settings → Notifications; style **Persistent** keeps a popup up until you close it).
 
-Each poll asks GitHub search for `is:pr is:open review-requested:@me` as gh's active account sees
-it, and shows a popup for each PR that wasn't in the list on the last poll. Its first run records
-what's already waiting without popups. The list it keeps is in
-`~/Library/Application Support/review-notifier/requested.json`; the log, with every popup and
+Each poll asks GitHub search for `is:pr is:open review-requested:@me` with that account's token
+(`gh auth token --user <login>`), and shows a popup for each PR that wasn't in the list on the
+last poll. Its first run records what's already waiting without popups. The list it keeps is in
+`~/Library/Application Support/review-notifier/<login>.json`; the log, with every popup and
 every failed poll, is `~/Library/Logs/review-notifier.log`.
 
 It doesn't read notification threads: a thread's reason stays `review_requested` for every later

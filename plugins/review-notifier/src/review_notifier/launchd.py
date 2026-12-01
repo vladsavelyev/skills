@@ -17,12 +17,12 @@ TOOLS = ("uv", "gh", "terminal-notifier")
 SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 
 
-def job(program: Path, tool_dirs: list[str], log: Path) -> dict:
+def job(program: Path, login: str, tool_dirs: list[str], log: Path) -> dict:
     """The launchd job. launchd starts jobs with a bare PATH, so it carries the dirs the tools are in."""
     path = list(dict.fromkeys([*tool_dirs, *SYSTEM_PATH]))
     return {
         "Label": LABEL,
-        "ProgramArguments": [str(program), "poll"],
+        "ProgramArguments": [str(program), "poll", "--login", login],
         "StartInterval": 60,
         "RunAtLoad": True,
         "EnvironmentVariables": {"PATH": ":".join(path)},
@@ -43,11 +43,13 @@ def install() -> None:
         if found is None:
             raise RuntimeError(f"{tool} is not on PATH (terminal-notifier: `brew install terminal-notifier`)")
         tool_dirs.append(str(Path(found).parent))
+    gh_user = ["gh", "api", "user", "--jq", ".login"]
+    login = subprocess.run(gh_user, check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
     plist = Path.home() / f"Library/LaunchAgents/{LABEL}.plist"
     log = Path.home() / "Library/Logs/review-notifier.log"
     plist.parent.mkdir(parents=True, exist_ok=True)
     log.parent.mkdir(parents=True, exist_ok=True)
-    plist.write_bytes(plistlib.dumps(job(program, tool_dirs, log)))
+    plist.write_bytes(plistlib.dumps(job(program, login, tool_dirs, log)))
     domain = f"gui/{os.getuid()}"
     # A nonzero exit means the job isn't loaded yet.
     probe = subprocess.run(["launchctl", "print", f"{domain}/{LABEL}"], check=False, capture_output=True)
@@ -55,4 +57,4 @@ def install() -> None:
     if loaded:
         subprocess.run(["launchctl", "bootout", f"{domain}/{LABEL}"], check=True)
     subprocess.run(["launchctl", "bootstrap", domain, str(plist)], check=True)
-    print(f"installed {plist}; it polls every minute and logs to {log}")
+    print(f"installed {plist}; it polls every minute for {login}'s review requests and logs to {log}")
