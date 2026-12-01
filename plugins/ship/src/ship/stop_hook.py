@@ -15,7 +15,6 @@ import sys
 from pathlib import Path
 
 from . import feature, github, hold, problems
-from .gitwiring import feature_issue
 
 
 def _why(branch: str, issue: int, state: dict, blocking: list[dict], decision) -> str:
@@ -26,7 +25,7 @@ def _why(branch: str, issue: int, state: dict, blocking: list[dict], decision) -
         f"ship: this session is shipping `{branch}` (PR #{state['pr']}, feature #{issue}), no round of it is "
         f"running, and its gate is {decision}. Don't end the turn here.\n"
         f"Open problems:\n{listed}\n"
-        f"{hold.work()}"
+        f"{hold.work(branch)}"
     )
 
 
@@ -57,8 +56,7 @@ def main() -> None:
         if not own_token:
             # Holds may be in repos of different accounts; each picks its own (`use_owner_account`).
             os.environ.pop("GH_TOKEN", None)
-        if feature_issue(branch) is None:
-            # Proof the hold is obsolete: the branch isn't a tracked feature (any more).
+        if held.untracked():
             hold.release(session, branch=branch, checkout=checkout)
             gone.append(f"ship: stopped holding `{branch}`: it isn't a tracked feature in {checkout}.")
             continue

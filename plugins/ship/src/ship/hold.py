@@ -21,9 +21,11 @@ finds it from whatever directory the session ends in, with one file check when n
 
 import json
 import os
+import shlex
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from .gitwiring import feature_issue
 from .statedir import ship_state_dir
 
 # The id Claude Code gives every Bash command of a session, subagents and forked skills included;
@@ -68,6 +70,9 @@ class Hold:
         wakes it."""
         rounds = {self.round_description(kind) for kind in ROUND_KINDS}
         return any(t["type"] == "subagent" and t["description"] in rounds for t in tasks)
+
+    def untracked(self) -> bool:
+        return feature_issue(self.branch, cwd=self.checkout) is None
 
 
 def _decode(entry: object, path: Path) -> Hold:
@@ -122,14 +127,15 @@ def release(session: str, *, branch: str, checkout: str) -> bool:
     return len(kept) != len(before)
 
 
-def work() -> str:
+def work(branch: str) -> str:
     """What keeps a held session going, for the Stop hook: the ship run, and its two ways out on the
     record. What this gate asks for is the skill's loop and the gate's next
     step to say: a gate-specific text here drifted from them once (#153: a redesign round was told to
     fix every open problem), and restated the skill's loop each time the hook fired."""
+    escalate = shlex.join(["feature", "escalate", "--branch", branch, "--reason", "<…>"])
+    release = shlex.join(["feature", "release", "--branch", branch, "--reason", "<…>"])
     return (
-        "Go on with the ship run (`Skill(ship:ship)`): its loop says what this gate asks for. Short of OPEN, "
-        "leave only on the record: `feature escalate "
-        "--reason '<…>' [--problem <#> …]` when the user must decide, `feature release --reason '<…>'` when they "
+        "Go on with the ship run (`Skill(ship:ship)`): its loop says what this gate asks for. Short of OPEN, leave "
+        f"only on the record: `{escalate} [--problem <#> …]` when the user must decide, `{release}` when they "
         "stopped the run or the review can't run."
     )

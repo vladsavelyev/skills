@@ -412,6 +412,7 @@ def _stub_escalate(
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setenv(hold.SESSION_ENV, "s1")
     monkeypatch.setattr(cli, "main_checkout_root", lambda: "/repo")
+    monkeypatch.setattr(hold, "feature_issue", lambda branch, cwd: 7)
     hold.hold("s1", branch="add-oauth", checkout="/repo")
     return posted
 
@@ -445,6 +446,29 @@ def test_release_puts_the_reason_on_the_tracking_issue_and_drops_the_hold(monkey
     posted = _stub_escalate(monkeypatch, tmp_path, cli.gate.Verdict.REVIEW_AGAIN, [problem(5400, "sev:med")])
     cli.cmd_release(cli.argparse.Namespace(branch="add-oauth", reason="the reviewer is down"))
     assert posted[0][0] == 7 and "the reviewer is down" in posted[0][1] and "#5400 [sev:med]" in posted[0][1]
+    assert hold.held("s1") == []
+
+
+def test_release_drops_the_hold_on_an_untracked_branch_with_nothing_posted(monkeypatch, tmp_path, capsys):
+    posted = _stub_escalate(monkeypatch, tmp_path, cli.gate.Verdict.REVIEW_AGAIN, [])
+    monkeypatch.setattr(hold, "feature_issue", lambda branch, cwd: None)
+    monkeypatch.setattr(
+        feature, "load_state", lambda branch, raw=False: pytest.fail("an untracked branch has no state")
+    )
+    cli.cmd_release(cli.argparse.Namespace(branch="add-oauth", reason="the worktree is outside this thread"))
+    assert posted == []
+    assert hold.held("s1") == []
+    assert "isn't a tracked feature" in capsys.readouterr().out
+
+
+def test_release_takes_the_held_branch_it_names_not_the_checkouts(monkeypatch, tmp_path):
+    _stub_escalate(monkeypatch, tmp_path, cli.gate.Verdict.REVIEW_AGAIN, [])
+    monkeypatch.setattr(cli, "current_branch", lambda: "main")
+    monkeypatch.setattr(github, "use_owner_account", lambda: None)
+    with pytest.raises(SystemExit, match="2"):
+        cli.main(["release", "--reason", "the worktree is outside this thread"])
+    assert hold.held("s1") == [hold.Hold(branch="add-oauth", checkout="/repo")]
+    cli.main(["release", "--branch", "add-oauth", "--reason", "the worktree is outside this thread"])
     assert hold.held("s1") == []
 
 
@@ -931,6 +955,63 @@ def _commit(repo, name: str) -> str:
     _git(repo, "add", ".")
     _git(repo, "commit", "--quiet", "-m", name)
     return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def project(tmp_path):
+    root = tmp_path / "skills"
+    root.mkdir()
+    _git(root, "init", "--quiet", "-b", "main")
+    _commit(root, "init")
+    _git(root, "branch", "pr")
+    _git(root, "worktree", "add", "--quiet", "-b", "feat", str(root / ".claude" / "worktrees" / "feat"))
+    return root
+
+
+def _worktree(branch: str, inside) -> None:
+    cli.cmd_worktree(cli.argparse.Namespace(branch=branch, inside=str(inside)))
+
+
+@pytest.mark.parametrize("thread", ["skills", "skills/.claude/worktrees/feat"])
+def test_worktree_prints_the_one_that_has_the_branch_when_the_threads_checkout_holds_it(
+    project, capsys, tmp_path, thread
+):
+    _worktree("feat", tmp_path / thread)
+    assert capsys.readouterr().out == f"Worktree: {project / '.claude/worktrees/feat'}\n"
+
+
+def test_worktree_names_the_one_to_make_flat_under_the_project_root(project, capsys):
+    _worktree("pr", project)
+    assert capsys.readouterr().out == f"Worktree to make: {project / '.claude/worktrees/pr'} (no checkout has 'pr')\n"
+
+
+def test_worktree_refuses_one_to_make_from_a_thread_on_another_worktree(project):
+    with pytest.raises(Refusal, match="Ship the PR from a thread on the project root"):
+        _worktree("pr", project / ".claude/worktrees/feat")
+
+
+def test_worktree_refuses_the_project_root_naming_it_once_from_a_thread_on_another_worktree(project):
+    _git(project, "checkout", "--quiet", "pr")
+    with pytest.raises(
+        Refusal, match=rf"\. Ship the PR from a thread on the project root {re.escape(str(project))}\.$"
+    ):
+        _worktree("pr", project / ".claude/worktrees/feat")
+
+
+def test_worktree_refuses_one_whose_path_only_starts_with_the_checkouts(project, tmp_path):
+    _git(project, "worktree", "add", "--quiet", str(tmp_path / "skills-old" / "pr"), "pr")
+    with pytest.raises(Refusal, match=r"Ship the PR from a thread on its worktree \S+/skills-old/pr\.$"):
+        _worktree("pr", project)
+
+
+def test_worktree_refuses_one_to_make_under_a_symlinked_claude_dir_that_leaves_the_checkout(project, tmp_path):
+    volume = tmp_path / "volume"
+    (project / ".claude").rename(volume)
+    (project / ".claude").symlink_to(volume)
+    _git(project, "worktree", "repair")
+    with pytest.raises(Refusal, match=rf"on disk {volume / 'worktrees/pr'}\).*isn't inside the project root"):
+        _worktree("pr", project)
+    assert not (volume / "worktrees" / "pr").exists()
 
 
 def _push_pr_head(seed) -> str:

@@ -35,7 +35,7 @@ def _run(monkeypatch, capsys, tmp_path, verdict: Verdict, *, checkout: str | Non
     monkeypatch.setattr(stop_hook.os, "chdir", lambda path: None)
     monkeypatch.setattr(github, "use_owner_account", lambda: None)
     monkeypatch.setattr(stop_hook.feature, "gate_for", lambda branch: (39, {"pr": 5355}, blocking, decision))
-    monkeypatch.setattr(stop_hook, "feature_issue", lambda branch: 39)
+    monkeypatch.setattr(hold, "feature_issue", lambda branch, cwd: 39)
     monkeypatch.setattr("sys.stdin", _payload("s1"))
     stop_hook.main()
     return capsys.readouterr().out
@@ -100,7 +100,7 @@ def _two_holds(
 
     monkeypatch.setattr(stop_hook.os, "chdir", lambda path: None)
     monkeypatch.setattr(github, "use_owner_account", lambda: None)
-    monkeypatch.setattr(stop_hook, "feature_issue", lambda branch: None if branch == "untracked" else 39)
+    monkeypatch.setattr(hold, "feature_issue", lambda branch, cwd: None if branch == "untracked" else 39)
     monkeypatch.setattr(stop_hook.feature, "gate_for", gate_for)
     monkeypatch.setattr("sys.stdin", _payload("s1", stop_hook_active=stop_hook_active, rounds=rounds))
 
@@ -161,7 +161,7 @@ def test_a_round_of_one_repos_branch_leaves_the_same_branch_of_another_repo_judg
     judged = []
     monkeypatch.setattr(stop_hook.os, "chdir", judged.append)
     monkeypatch.setattr(github, "use_owner_account", lambda: None)
-    monkeypatch.setattr(stop_hook, "feature_issue", lambda branch: 39)
+    monkeypatch.setattr(hold, "feature_issue", lambda branch, cwd: 39)
     monkeypatch.setattr(stop_hook.feature, "gate_for", lambda branch: (39, {"pr": 5355}, [], decision))
     monkeypatch.setattr("sys.stdin", _payload("s1", rounds=(_round(tmp_path / "a", "review", "fix-tests"),)))
     stop_hook.main()

@@ -1,4 +1,7 @@
 import json
+import re
+import shlex
+import subprocess
 
 import pytest
 
@@ -23,9 +26,18 @@ def test_releasing_the_last_hold_leaves_no_file_for_the_stop_hook_to_find():
 def test_the_held_text_names_the_ways_out_and_leaves_what_to_do_to_the_gate():
     """#153: a gate-specific text here told a redesign round to fix every open problem, against the
     gate's own next step. What this gate asks for is the gate's to say."""
-    text = hold.work()
-    assert "`feature escalate" in text and "`feature release" in text and "`Skill(ship:ship)`" in text
+    text = hold.work("add-oauth")
+    assert "`feature escalate --branch add-oauth " in text and "`feature release --branch add-oauth " in text
+    assert "`Skill(ship:ship)`" in text
     assert "fix" not in text.lower()
+
+
+def test_the_held_texts_ways_out_quote_the_branch_so_they_run_as_written():
+    commands = re.findall(r"`(feature [^`]*)`", hold.work("fix/o'neill"))
+    assert [shlex.split(c)[:4] for c in commands] == [
+        ["feature", "escalate", "--branch", "fix/o'neill"],
+        ["feature", "release", "--branch", "fix/o'neill"],
+    ]
 
 
 @pytest.mark.parametrize(
@@ -68,3 +80,10 @@ def test_a_round_of_the_hold_runs_while_its_subagent_is_in_flight(kind):
 )
 def test_no_round_of_the_hold_runs_without_its_subagent(tasks):
     assert not _FIX_IT.round_running(tasks)
+
+
+def test_a_hold_is_untracked_once_its_branch_has_no_tracking_issue_in_its_repo(tmp_path):
+    subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
+    subprocess.run(["git", "config", "branch.feat.feature-issue", "39"], cwd=tmp_path, check=True)
+    assert not hold.Hold(branch="feat", checkout=str(tmp_path)).untracked()
+    assert hold.Hold(branch="other", checkout=str(tmp_path)).untracked()
