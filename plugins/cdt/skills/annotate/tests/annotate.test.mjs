@@ -116,7 +116,6 @@ async function connect(url) {
   return { send, next, close: () => ws.close() };
 }
 
-// A tab of its own at `url`, its viewport emulated as cdt's `emulate` does.
 async function tab(url, { dpr = 1, ...viewport } = VIEWPORT) {
   const origin = `http://${new URL(browser.url).host}`;
   const target = await within(
@@ -152,7 +151,6 @@ async function tab(url, { dpr = 1, ...viewport } = VIEWPORT) {
   return {
     run,
     send,
-    // A viewport screenshot, as take_screenshot with a filePath and no fullPage takes it.
     async shoot(name) {
       const path = join(shots, name);
       writeFileSync(path, await capture());
@@ -173,7 +171,6 @@ async function page(html, viewport) {
   return { ...p, measure };
 }
 
-// draw.html in a tab of its own, emulated to the measured viewport.
 async function drawTab(viewport) {
   const d = await tab(DRAW, viewport);
   return {
@@ -238,7 +235,6 @@ const grow = ({ left, top, right, bottom }, by) => ({
 const crossesBorder = (tag, outline) =>
   overlap(tag, grow(outline, outline.glow)) && !contains(grow(outline, -outline.border), tag);
 
-// Every tag is on the screenshot, and covers no other tag and no outline's border or glow.
 async function assertReadable(d) {
   const marks = await d.marks();
   const shot = { left: 0, top: 0, right: VIEWPORT.width, bottom: VIEWPORT.height };

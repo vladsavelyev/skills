@@ -1,18 +1,11 @@
 <!doctype html>
 <!--
-Marks what changed on a screenshot: a red outline around each rect measure.js measured, with a
-numbered tag beside it, drawn over the screenshot in this page of its own, so the page that was
-shot is never touched. Open it with cdt's new_page as a file: URL, emulate the viewport measure.js
-returned, and call, through evaluate_script,
-
-  () => annotate("/abs/path/02-after.raw.png", <measure.js's result>, ["New: …"], ["Was …", 2])
-
-then take_screenshot of this tab: the marked screenshot, pixel for pixel the same outside the marks.
-Marks pair with the measured rects in order. Tags number on from the highest number so far; a mark's
-second item sets its number instead, to keep a before's mark on the number of its after's. A call
-plans all its tags before it draws: each goes above its outline, below it or inside its top, on the
-screenshot, covering no other tag and no outline's border (a tag may sit inside a larger outline). A
-call that can't place every tag throws and draws none. Each call replaces what the last one drew.
+annotate(screenshotPath, measured, [label, number?], ...) draws, over the viewport screenshot at
+screenshotPath, a red outline around each rect of measured (measure.js's result, as is) and a
+numbered tag beside it, in place of what the last call drew. Tags number on from the highest number
+so far; a mark's second item sets its number. Each tag goes above its outline, below it or inside
+its top, on the screenshot, covering no other tag and no outline's border. A call that fails throws
+and leaves the tab empty.
 -->
 <meta charset="utf-8" />
 <title>annotate</title>
@@ -194,13 +187,11 @@ call that can't place every tag throws and draws none. Each call replaces what t
       }
       return { label, spots };
     });
-    for (const group of competingGroups(placing)) fitTogether(group);
+    for (const group of groupsOfOverlappingSpots(placing)) fitTogether(group);
     return placing.map(({ spot }) => spot);
   }
 
-  // Tags whose spots overlap, transitively, in request order. Fitted apart, a group that can't fit
-  // fails without retrying every spot of the tags outside it.
-  function competingGroups(marks) {
+  function groupsOfOverlappingSpots(marks) {
     let groups = [];
     for (const mark of marks) {
       const competes = (group) =>
