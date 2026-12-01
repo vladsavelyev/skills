@@ -450,8 +450,6 @@ def test_release_puts_the_reason_on_the_tracking_issue_and_drops_the_hold(monkey
 
 
 def test_release_drops_the_hold_on_an_untracked_branch_with_nothing_posted(monkeypatch, tmp_path, capsys):
-    """A round blocked before `feature adopt` (the worktree outside the thread's checkout) leaves the run's hold on
-    a branch with no tracking issue: there is no record to post to, and the Stop hook would drop it as obsolete."""
     posted = _stub_escalate(monkeypatch, tmp_path, cli.gate.Verdict.REVIEW_AGAIN, [])
     monkeypatch.setattr(cli, "feature_issue", lambda branch: None)
     monkeypatch.setattr(
