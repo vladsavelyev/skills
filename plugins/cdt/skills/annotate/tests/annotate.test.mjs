@@ -145,11 +145,18 @@ async function page(html) {
           const { left, top, right, bottom } = e.getBoundingClientRect();
           return { left, top, right, bottom };
         };
+        const painted = (length) => parseFloat(length) * outline.currentCSSZoom;
+        const outline = mark.querySelector(".outline");
+        const { borderTopWidth, boxShadow } = getComputedStyle(outline);
         const tag = mark.querySelector(".tag");
         return {
           number: Number(mark.dataset.number),
           text: tag.textContent,
-          outline: rect(mark.querySelector(".outline")),
+          outline: {
+            ...rect(outline),
+            border: painted(borderTopWidth),
+            glow: painted(boxShadow.match(/(\\S+)px$/)[1]),
+          },
           tag: rect(tag),
         };
       })`),
@@ -194,9 +201,8 @@ const grow = ({ left, top, right, bottom }, by) => ({
   bottom: bottom + by,
 });
 
-// An outline's border is 2px inside its rect and its glow 3px outside.
 const crossesBorder = (tag, outline) =>
-  overlap(tag, grow(outline, 3)) && !contains(grow(outline, -2), tag);
+  overlap(tag, grow(outline, outline.glow)) && !contains(grow(outline, -outline.border), tag);
 
 async function assertReadable(p) {
   const marks = await p.marks();
