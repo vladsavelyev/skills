@@ -85,8 +85,12 @@ class EnterpriseTeam:
     viewer_is_member: bool
 
 
-type Reviewer = User | Team | EnterpriseTeam | None
-"""None is a reviewer that can't be you: a bot, a mannequin, or a team you can't see."""
+@dataclass(frozen=True)
+class NotYou:
+    pass
+
+
+type Reviewer = User | Team | EnterpriseTeam | NotYou
 
 
 @dataclass(frozen=True)
@@ -224,7 +228,7 @@ def parse_reviewers(requests: list[dict]) -> dict[str, Reviewer]:
 def _parse_reviewer(reviewer: dict | None) -> Reviewer:
     match reviewer:
         case None | {"__typename": "Bot" | "Mannequin"}:
-            return None
+            return NotYou()
         case {"__typename": "User", "login": login}:
             return User(login)
         case {"__typename": "Team", "id": id}:
@@ -242,7 +246,8 @@ def is_yours(reviewer: Reviewer, login: str, your_teams: set[str]) -> bool:
             return team in your_teams
         case EnterpriseTeam(member):
             return member
-    return False
+        case NotYou():
+            return False
 
 
 def parse_pr(id: str, node: dict, your_request_ids: frozenset[str]) -> PR:
