@@ -327,7 +327,8 @@ def _poll(path: Path, fetch: Callable[[Iterable[str]], Snapshot], announce: Call
         recorded = State(announced={}, unmatched=frozenset())
     current = fetch(recorded.announced.keys())
     yours = {id: pr for id, pr in current.prs_read.items() if pr.open and pr.your_request_ids}
-    state = State(announced={}, unmatched=frozenset(current.search_pr_ids - yours.keys()))
+    listed = [current.prs_read[id] for id in current.search_pr_ids]
+    state = State(announced={}, unmatched=frozenset(pr.id for pr in listed if pr.open and not pr.your_request_ids))
     for id, pr in current.prs_read.items():
         kept = pr.your_request_ids if first_run else recorded.announced.get(id, frozenset()) & pr.your_request_ids
         if kept and pr.state != "MERGED":

@@ -166,6 +166,16 @@ def test_search_listing_a_pr_after_your_review_stays_quiet_for_one_poll_and_fail
         github.poll(state)
 
 
+@pytest.mark.parametrize("inactive", ["closed", "archived"])
+def test_search_listing_a_closed_or_archived_pr_with_your_request_does_not_fail_the_poll(github, state, inactive):
+    github.request(1)
+    github.poll(state)
+    getattr(github, inactive).add(1)
+    github.search_lags.add(1)
+    assert github.poll(state) == []
+    assert github.poll(state) == []
+
+
 def test_a_pr_search_misses_for_a_poll_does_not_pop_up_again(github, state):
     github.request(1)
     github.poll(state)
