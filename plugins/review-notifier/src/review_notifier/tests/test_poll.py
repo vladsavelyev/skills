@@ -1,5 +1,6 @@
 import itertools
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -244,6 +245,23 @@ def test_a_failed_popup_is_retried_and_earlier_ones_are_not_repeated(github, sta
         github.poll(state, announce)
     assert github.shown == [1]
     assert github.poll(state) == [2]
+
+
+def test_a_failed_popup_does_not_hold_back_the_next_ones(github, state):
+    github.request(1)
+    github.request(2)
+    github.request(3)
+
+    def announce(pr):
+        if pr.number in (1, 2):
+            raise NotifierError(f"terminal-notifier failed on {pr.number}")
+        github.shown.append(pr.number)
+
+    failed = "popup for https://github.com/o/r/pull/1 failed: terminal-notifier failed on 1; popup for https://github.com/o/r/pull/2 failed: terminal-notifier failed on 2"
+    with pytest.raises(NotifierError, match=f"^{re.escape(failed)}$"):
+        github.poll(state, announce)
+    assert github.shown == [3]
+    assert github.poll(state) == [1, 2]
 
 
 def test_a_failed_popup_still_forgets_the_requests_no_longer_open(github, state):

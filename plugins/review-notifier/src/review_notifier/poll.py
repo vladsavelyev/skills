@@ -329,14 +329,22 @@ def _poll(path: Path, fetch: Callable[[Iterable[str]], Snapshot], announce: Call
     if first_run:
         log.info("first run: recording %d pending review requests without announcing them", len(yours))
         return
+    failures = []
     for id, pr in yours.items():
-        if not pr.your_request_ids <= state.announced.get(id, frozenset()):
+        if pr.your_request_ids <= state.announced.get(id, frozenset()):
+            continue
+        try:
             announce(pr)
-            log.info("announced %s", pr.url)
-            state.announced[id] = pr.your_request_ids
-            state.save(path)
+        except NotifierError as exc:
+            failures.append(f"popup for {pr.url} failed: {exc}")
+            continue
+        log.info("announced %s", pr.url)
+        state.announced[id] = pr.your_request_ids
+        state.save(path)
     # Search can list a PR a little after your review deleted the request; one it lists that way two
     # polls in a row means the poll can't see a request it should.
     stuck = [current.prs_read[id].url for id in sorted(state.unmatched & recorded.unmatched)]
     if stuck:
-        raise NotifierError(f"search lists {', '.join(stuck)} on two polls in a row with no review request for you")
+        failures.append(f"search lists {', '.join(stuck)} on two polls in a row with no review request for you")
+    if failures:
+        raise NotifierError("; ".join(failures))
