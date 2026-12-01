@@ -247,6 +247,19 @@ def test_a_failed_popup_is_retried_and_earlier_ones_are_not_repeated(github, sta
     assert github.poll(state) == [2]
 
 
+def test_a_poll_stopped_right_after_a_popup_does_not_show_it_again(github, state):
+    github.request(1)
+
+    def shown_then_stopped(pr):
+        github.shown.append(pr.number)
+        raise KeyboardInterrupt  # nothing after the popup runs, as with a SIGTERM from bootout
+
+    with pytest.raises(KeyboardInterrupt):
+        github.poll(state, shown_then_stopped)
+    assert github.shown == [1]
+    assert github.poll(state) == []
+
+
 def test_a_failed_popup_does_not_hold_back_the_next_ones(github, state):
     github.request(1)
     github.request(2)
