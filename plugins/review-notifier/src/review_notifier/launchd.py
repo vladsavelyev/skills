@@ -46,6 +46,13 @@ def marketplace_program() -> Path:
     return program
 
 
+def stored_login() -> str:
+    """gh's active stored account. The job takes its token with `gh auth token --user`, which reads
+    only the stored accounts, so a GH_TOKEN or GITHUB_TOKEN in this shell mustn't pick the login."""
+    stored = {name: value for name, value in os.environ.items() if name not in ("GH_TOKEN", "GITHUB_TOKEN")}
+    return command.run(["gh", "api", "user", "--jq", ".login"], env=stored).stdout.strip()
+
+
 def install() -> None:
     if sys.platform != "darwin":
         raise RuntimeError("review-notifier runs on macOS only (launchd and terminal-notifier)")
@@ -56,8 +63,7 @@ def install() -> None:
         if found is None:
             raise RuntimeError(f"{tool} is not on PATH (terminal-notifier: `brew install terminal-notifier`)")
         tool_dirs.append(str(Path(found).parent))
-    gh_user = ["gh", "api", "user", "--jq", ".login"]
-    login = command.run(gh_user).stdout.strip()
+    login = stored_login()
     plist = Path.home() / f"Library/LaunchAgents/{LABEL}.plist"
     log = Path.home() / "Library/Logs/review-notifier.log"
     plist.parent.mkdir(parents=True, exist_ok=True)

@@ -37,16 +37,19 @@ def clone(tmp_path: Path, claude_home: Path) -> Path:
 
 @pytest.fixture
 def mac(tmp_path, monkeypatch):
-    """A Mac with the tools on PATH, gh signed in as `me`, and the launchctl calls recorded."""
+    """A Mac with the tools on PATH, gh's stored account `me`, and the launchctl calls recorded."""
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    for variable in ("CLAUDE_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN"):
+        monkeypatch.delenv(variable, raising=False)
     monkeypatch.setattr(launchd.sys, "platform", "darwin")
     monkeypatch.setattr(launchd.shutil, "which", lambda tool: f"/opt/homebrew/bin/{tool}")
     launchctl = []
 
     def run(argv, **kwargs):
         if argv[0] == "gh":
-            return subprocess.CompletedProcess(argv, 0, stdout="me\n", stderr="")
+            environ = os.environ if kwargs.get("env") is None else kwargs["env"]
+            login = "token-user" if {"GH_TOKEN", "GITHUB_TOKEN"} & environ.keys() else "me"
+            return subprocess.CompletedProcess(argv, 0, stdout=f"{login}\n", stderr="")
         launchctl.append(argv)
         return subprocess.CompletedProcess(argv, 1 if argv[1] == "print" else 0, stdout="", stderr="")
 
@@ -78,3 +81,12 @@ def test_install_without_the_marketplace_registered_fails(tmp_path, mac):
     (tmp_path / ".claude/plugins/known_marketplaces.json").write_text("{}")
     with pytest.raises(RuntimeError, match="has no vlad-skills marketplace"):
         launchd.install()
+
+
+@pytest.mark.parametrize("variable", ["GH_TOKEN", "GITHUB_TOKEN"])
+def test_install_watches_gh_s_stored_account_not_a_token_in_the_environment(tmp_path, mac, monkeypatch, variable):
+    monkeypatch.setenv(variable, "a-token-of-token-user")
+    clone(tmp_path, tmp_path / ".claude")
+    launchd.install()
+    job = plistlib.loads((tmp_path / f"Library/LaunchAgents/{launchd.LABEL}.plist").read_bytes())
+    assert job["ProgramArguments"][-1] == "me"
