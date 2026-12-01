@@ -251,6 +251,11 @@ def sensitive_patterns(cwd: str | None = None) -> list[str]:
     return raw.splitlines() if raw else []
 
 
+def new_worktree_path(name: str, cwd: str | None = None) -> Path:
+    """Where branch `name`'s worktree goes when ship makes one: flat under the main checkout."""
+    return Path(main_checkout_root(cwd=cwd)) / WORKTREE_ROOT / name
+
+
 def create_branch_and_worktree(name: str, base: str, start_point: str, cwd: str | None = None) -> str:
     """Create branch `name` at `start_point` in a worktree under WORKTREE_ROOT/<name>, with `base`
     as its git-town parent.
@@ -258,8 +263,7 @@ def create_branch_and_worktree(name: str, base: str, start_point: str, cwd: str 
     Registers the parent pointer with git-town so the stack is tracked. Returns the
     worktree path. Aborts if the worktree path already exists.
     """
-    root = main_checkout_root(cwd=cwd)
-    worktree_path = Path(root) / WORKTREE_ROOT / name
+    worktree_path = new_worktree_path(name, cwd=cwd)
     if worktree_path.exists():
         raise FileExistsError(f"Worktree path already exists: {worktree_path}")
 
