@@ -107,13 +107,10 @@ class PR:
 
 @dataclass
 class State:
-    """What the poll keeps between runs, in `<login>.json`: per open PR, the ids of your requests it
-    has announced; the same for each PR closed without merging or in an archived repo, which can come
-    back with its requests, and which the poll reads again only once search lists it; and the PRs
-    search listed with no request for you."""
+    """What the poll keeps between runs, in `<login>.json`: per PR, the ids of your requests it has
+    announced, and the PRs search listed with no request for you."""
 
     announced: dict[str, frozenset[str]]
-    closed: dict[str, frozenset[str]]
     unmatched: frozenset[str]
 
     @classmethod
@@ -123,14 +120,12 @@ class State:
         saved = json.loads(path.read_text())
         return cls(
             announced={id: frozenset(requests) for id, requests in saved["announced"].items()},
-            closed={id: frozenset(requests) for id, requests in saved["closed"].items()},
             unmatched=frozenset(saved["unmatched"]),
         )
 
     def save(self, path: Path) -> None:
         saved = {
             "announced": {id: sorted(requests) for id, requests in self.announced.items()},
-            "closed": {id: sorted(requests) for id, requests in self.closed.items()},
             "unmatched": sorted(self.unmatched),
         }
         new = path.with_name(f"{path.name}.new")
@@ -318,10 +313,9 @@ def poll(
 
 def _forget(path: Path, pr_id: str) -> None:
     state = State.load(path)
-    if state is None or pr_id not in state.announced | state.closed:
+    if state is None or pr_id not in state.announced:
         raise NotifierError(f"{path} records no {pr_id}")
-    state.announced.pop(pr_id, None)
-    state.closed.pop(pr_id, None)
+    del state.announced[pr_id]
     state.save(path)
     log.info("forgot %s", pr_id)
 
@@ -330,17 +324,14 @@ def _poll(path: Path, fetch: Callable[[Iterable[str]], Snapshot], announce: Call
     recorded = State.load(path)
     first_run = recorded is None
     if first_run:
-        recorded = State(announced={}, closed={}, unmatched=frozenset())
+        recorded = State(announced={}, unmatched=frozenset())
     current = fetch(recorded.announced.keys())
     yours = {id: pr for id, pr in current.prs_read.items() if pr.open and pr.your_request_ids}
-    state = State(announced={}, closed=dict(recorded.closed), unmatched=frozenset(current.search_pr_ids - yours.keys()))
+    state = State(announced={}, unmatched=frozenset(current.search_pr_ids - yours.keys()))
     for id, pr in current.prs_read.items():
-        announced = recorded.announced.get(id, frozenset()) | state.closed.pop(id, frozenset())
-        kept = pr.your_request_ids if first_run else announced & pr.your_request_ids
-        if kept and pr.open:
+        kept = pr.your_request_ids if first_run else recorded.announced.get(id, frozenset()) & pr.your_request_ids
+        if kept and pr.state != "MERGED":
             state.announced[id] = kept
-        elif kept and pr.state != "MERGED":
-            state.closed[id] = kept
     state.save(path)
     if first_run:
         log.info("first run: recording %d pending review requests without announcing them", len(yours))

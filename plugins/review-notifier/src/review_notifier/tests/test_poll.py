@@ -31,7 +31,6 @@ class GitHub:
         self.closed: set[int] = set()
         self.merged: set[int] = set()
         self.archived: set[int] = set()
-        self.reads: list[list[int]] = []
         self.search_lags: set[int] = set()
         self.search_misses: set[int] = set()
         self.shown: list[int] = []
@@ -55,7 +54,6 @@ class GitHub:
         waiting = {n for n in self.requests if self.yours(n) and self.state(n) == "OPEN"} - self.archived
         listed = waiting - self.search_misses | self.search_lags
         numbers = listed | {int(id.removeprefix("PR_")) for id in known}
-        self.reads.append(sorted(numbers))
         prs = {f"PR_{n}": self.pr(n) for n in numbers}
         return Snapshot(frozenset(f"PR_{n}" for n in listed), prs)
 
@@ -96,14 +94,13 @@ def test_first_run_records_waiting_requests_without_popups(state):
     assert github.poll(state) == []
     assert json.loads(state.read_text()) == {
         "announced": {"PR_1": ["RR_1"], "PR_2": ["RR_2"]},
-        "closed": {},
         "unmatched": [],
     }
 
 
 def test_an_empty_state_is_not_a_first_run(state):
     state.parent.mkdir(parents=True)
-    state.write_text('{"announced": {}, "closed": {}, "unmatched": []}')
+    state.write_text('{"announced": {}, "unmatched": []}')
     github = GitHub()
     github.request(1)
     assert github.poll(state) == [1]
@@ -184,7 +181,6 @@ def test_a_merged_pr_is_forgotten(github, state):
     github.merged.add(1)
     github.poll(state)
     assert json.loads(state.read_text())["announced"] == {}
-    assert json.loads(state.read_text())["closed"] == {}
 
 
 def test_reopening_a_pr_stays_quiet_for_the_requests_announced_before_it_closed(github, state):
@@ -198,29 +194,25 @@ def test_reopening_a_pr_stays_quiet_for_the_requests_announced_before_it_closed(
     assert github.poll(state) == [1]
 
 
-def test_a_closed_pr_is_read_again_only_when_search_lists_it(github, state):
+def test_a_closed_pr_is_forgotten_once_its_requests_for_you_are_gone(github, state):
     github.request(1)
     github.poll(state)
     github.closed.add(1)
     github.poll(state)
+    assert "PR_1" in state.read_text()
+    del github.requests[1]
     github.poll(state)
-    assert github.reads[-1] == []
-    github.closed.discard(1)
-    github.poll(state)
-    assert github.reads[-1] == [1]
+    assert "PR_1" not in state.read_text()
 
 
-def test_an_archived_pr_stays_quiet_and_is_not_read_until_search_lists_it_again(github, state):
+def test_an_archived_pr_stays_quiet_until_its_repo_is_unarchived(github, state):
     github.request(1)
     github.poll(state)
     github.request(1, MY_TEAM)
     github.archived.add(1)
     assert github.poll(state) == []
-    github.poll(state)
-    assert github.reads[-1] == []
     github.archived.discard(1)
     assert github.poll(state) == [1]
-    assert github.reads[-1] == [1]
     assert github.poll(state) == []
 
 
@@ -364,16 +356,16 @@ def test_forgetting_a_pr_the_state_does_not_record_fails(github, state):
 
 def test_a_save_that_dies_partway_leaves_the_previous_state(state):
     state.parent.mkdir(parents=True)
-    poll.State({"PR_0": frozenset({"RR_0"})}, {}, frozenset()).save(state)
+    poll.State({"PR_0": frozenset({"RR_0"})}, frozenset()).save(state)
     writer = (
         "import resource, signal, sys; from pathlib import Path; from review_notifier import poll\n"
         "signal.signal(signal.SIGXFSZ, signal.SIG_IGN)\n"
         "resource.setrlimit(resource.RLIMIT_FSIZE, (1000, 1000))\n"
-        "poll.State({f'PR_{n}': frozenset({f'RR_{n}'}) for n in range(1000)}, {}, frozenset()).save(Path(sys.argv[1]))\n"
+        "poll.State({f'PR_{n}': frozenset({f'RR_{n}'}) for n in range(1000)}, frozenset()).save(Path(sys.argv[1]))\n"
     )
     died = subprocess.run([sys.executable, "-c", writer, str(state)], check=False, capture_output=True, text=True)
     assert "File too large" in died.stderr
-    assert json.loads(state.read_text()) == {"announced": {"PR_0": ["RR_0"]}, "closed": {}, "unmatched": []}
+    assert json.loads(state.read_text()) == {"announced": {"PR_0": ["RR_0"]}, "unmatched": []}
 
 
 @pytest.mark.parametrize("title", ["[WIP] Fix auth", "(draft) x", "{x}", '"quoted"', "- list", "-help", "-version"])
