@@ -37,7 +37,12 @@ def test_commands_that_only_mention_a_merge_are_not_merges(command):
 
 
 def _stub_pr(
-    monkeypatch, *, verdict: Verdict, body: str = "> **Tracking issue:** closes #39", queue: bool = False
+    monkeypatch,
+    *,
+    verdict: Verdict,
+    body: str = "> **Tracking issue:** closes #39",
+    queue: bool = False,
+    threads: list[dict] | None = None,
 ) -> list[tuple[int, str]]:
     posted: list[tuple[int, str]] = []
     pr = {
@@ -56,6 +61,7 @@ def _stub_pr(
     monkeypatch.setattr(github, "pr_view", lambda target, repo: pr)
     monkeypatch.setattr(github, "current_repo", lambda: "org/app")
     monkeypatch.setattr(github, "merge_queue_enabled", lambda number, repo: queue)
+    monkeypatch.setattr(github, "unresolved_review_threads", lambda number, repo: threads or [])
     monkeypatch.setattr(merge_guard, "has_object", lambda sha: True)
     monkeypatch.setattr(github, "get_issue_body", lambda n: "")
     monkeypatch.setattr(merge_guard, "parse_block", lambda body: {"pr": 5355})
@@ -288,7 +294,7 @@ def test_a_t3_merge_must_name_the_pr_and_its_repo(monkeypatch, capsys, tool_inpu
 def test_auto_merge_of_a_tracked_pr_is_refused_even_at_an_open_gate(monkeypatch):
     posted = _stub_pr(monkeypatch, verdict=Verdict.OPEN)
     refusal = merge_guard.check(MergeCall(target="5355", repo=None, cwd="/repo", override=None, auto=True))
-    assert "refuses to merge PR #5355 with auto-merge" in refusal and posted == []
+    assert "It would merge with auto-merge" in refusal and posted == []
 
 
 def test_the_users_reason_lets_an_auto_merge_through_on_the_record(monkeypatch):
@@ -386,7 +392,7 @@ def test_the_gate_is_judged_at_the_head_the_merge_pins(monkeypatch, capsys):
 def test_a_merge_into_a_queue_is_refused_even_at_an_open_gate(monkeypatch, capsys):
     """#191: T3 and gh join a merge queue by auto-merge, which lands a head pushed after the check."""
     posted = _stub_pr(monkeypatch, verdict=Verdict.OPEN, queue=True)
-    refusal = "refuses to merge PR #5355 through its base's merge queue"
+    refusal = "It would merge through its base's merge queue"
     assert refusal in merge_guard.check(_call())
     t3 = {"number": 5355, "repository": "org/app", "expectedHeadSha": "f" * 40}
     assert (
@@ -406,3 +412,48 @@ def test_the_hook_runs_on_bash_and_t3s_merge_tool():
     hooks = json.loads((Path(merge_guard.__file__).parents[2] / "hooks" / "hooks.json").read_text())["hooks"]
     [matcher] = [h["matcher"] for h in hooks["PreToolUse"] if "feature-merge-guard" in h["hooks"][0]["command"]]
     assert re.fullmatch(matcher, "Bash") and re.fullmatch(matcher, merge_guard.T3_MERGE)
+
+
+_NIT = {
+    "url": "https://github.com/org/app/pull/5355#discussion_r1",
+    "author": "reviewer",
+    "path": "app/assets/participants.js",
+    "line": 9,
+    "body": "nit: the drawer's RDC number can differ between pages.\nSending `schedule.number` would match them.",
+}
+
+
+def test_an_unresolved_review_thread_refuses_the_merge_at_an_open_gate(monkeypatch):
+    """navari #7160: the run saw a reviewer's nit, never filed it, and was about to merge."""
+    posted = _stub_pr(monkeypatch, verdict=Verdict.OPEN, threads=[_NIT])
+    refusal = merge_guard.check(_call())
+    assert "ship refuses to merge PR #5355 (feature #39)" in refusal
+    assert "1 review thread(s) unresolved" in refusal and "Its gate is" not in refusal
+    assert f"reviewer on app/assets/participants.js:9, {_NIT['url']}" in refusal
+    assert "    > nit: the drawer's RDC number can differ between pages.\n    > Sending" in refusal
+    assert 'SHIP_PAST_GATE="<their reason>"' in refusal and posted == []
+
+
+def test_an_outdated_thread_still_holds_the_merge(monkeypatch):
+    _stub_pr(monkeypatch, verdict=Verdict.OPEN, threads=[_NIT | {"line": None}])
+    assert "reviewer on app/assets/participants.js (outdated)," in merge_guard.check(_call())
+
+
+def test_a_shut_gate_and_an_unresolved_thread_are_both_named(monkeypatch):
+    _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN, threads=[_NIT])
+    refusal = merge_guard.check(_call())
+    assert "#5400 [sev:med] stale cache" in refusal and "1 review thread(s) unresolved" in refusal
+    assert refusal.count("SHIP_PAST_GATE") == 1
+
+
+def test_the_users_reason_puts_the_unresolved_threads_on_the_record(monkeypatch):
+    posted = _stub_pr(monkeypatch, verdict=Verdict.OPEN, threads=[_NIT])
+    assert merge_guard.check(_call(override="Matt's nit goes in a follow-up")) is None
+    [(issue, text)] = posted
+    assert issue == 39 and "Unresolved review threads: 1\n- " + _NIT["url"] in text
+
+
+def test_threads_of_a_pr_ship_doesnt_track_are_not_asked_for(monkeypatch):
+    _stub_pr(monkeypatch, verdict=Verdict.OPEN, body="> nothing of ship's")
+    monkeypatch.setattr(github, "unresolved_review_threads", lambda number, repo: pytest.fail("asked"))
+    assert merge_guard.check(_call()) is None

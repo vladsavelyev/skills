@@ -548,7 +548,7 @@ reply disputing that reason reopens the problem (`feature problem block`), and a
 unconvinced puts it to the user with both sides. Questions are answered in the thread, flakes
 rerun, and a base that moved on synced with `feature sync`; a conflict it stops at is the fixer's.
 
-CI and review threads stay out of the gate. The gate holds the session's turn (the Stop hook), and
+CI and review threads stay out of the gate (the merge guard still refuses a merge while a thread is unresolved). The gate holds the session's turn (the Stop hook), and
 waiting for CI or a reviewer needs the turn to end, so the run watches only once the gate is
 `OPEN`, where nothing holds. Ready is the skill's own check: the required checks pass, the review
 bots the repo uses have reviewed the head, every thread is resolved, no requested review is
@@ -614,6 +614,14 @@ has written (`prbody.tracking_issue`; an unmarked `Part of #N` only if that issu
 `feature`), read from the PR so it works without this clone's wiring, is judged at the commit
 the merge would land: the head it pins (`--match-head-commit`, T3's `expectedHeadSha`), else the
 PR's head. It is refused unless the gate is `OPEN`, with the open problems listed.
+
+The gate knows only filed problems, so a review comment nobody filed doesn't shut it: on navari
+#7160 the run saw a reviewer's nit, said it would answer it in the fix step, then dropped that step
+when the user asked for the merge. So a tracked PR is also refused while a review thread is
+unresolved, outdated ones included, as GitHub's "require conversation resolution" counts them; the
+refusal quotes each thread with its link, so the user hears what is unanswered. Babysitting already
+takes each thread in and resolves it (step 2 of the skill); the guard is what holds when a run skips
+that. Threads stay out of the gate itself, for the reason Babysitting gives.
 A command it can't read (an unclosed quote) that mentions `gh … pr merge` is refused too.
 
 T3 Code tells agents to merge with its own `pull_request_merge` tool rather than `gh` (#179), so the

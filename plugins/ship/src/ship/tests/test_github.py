@@ -243,3 +243,19 @@ def test_set_pr_description_uploads_each_attachment(monkeypatch):
     [(cmd, body)] = calls
     assert cmd == ["gh", "pr", "edit", "7", "--body-file", "-", "--attach", "./before.png", "--attach", "./demo.mp4"]
     assert body.startswith("Why.\n\n**After**: ![](./demo.mp4)")
+
+
+def test_unresolved_review_threads_pages_and_skips_the_resolved(monkeypatch):
+    def thread(resolved, line, author, n):
+        comment = {"url": f"u{n}", "body": f"b{n}", "author": author and {"login": author}}
+        return {"isResolved": resolved, "path": f"p{n}", "line": line, "comments": {"nodes": [comment]}}
+
+    pages = [[thread(False, 9, "matt", 1), thread(True, 3, "x", 2)], [thread(False, None, None, 3)]]
+    calls = []
+    monkeypatch.setattr(github, "run", lambda cmd: calls.append(cmd) or "\n".join(json.dumps(p) for p in pages))
+    assert github.unresolved_review_threads(7160, "org/app") == [
+        {"url": "u1", "author": "matt", "path": "p1", "line": 9, "body": "b1"},
+        {"url": "u3", "author": "ghost", "path": "p3", "line": None, "body": "b3"},
+    ]
+    [cmd] = calls
+    assert "--paginate" in cmd and "o=org" in cmd and "r=app" in cmd and "n=7160" in cmd

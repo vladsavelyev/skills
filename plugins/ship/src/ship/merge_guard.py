@@ -6,7 +6,10 @@ the gate and the merge looked at the gate. Now this hook sees both ways an agent
 merge` in any Bash command, and T3 Code's `pull_request_merge` tool, which T3 tells agents to use
 instead of `gh` (#179). For a PR whose ship block names a tracking issue, it judges the gate at the
 commit the merge would land (the head it pins, else the PR's) and denies the merge unless the gate
-is OPEN, naming what's open. A merge GitHub defers until CI passes (auto-merge, a merge queue) lands
+is OPEN, naming what's open. A review thread still unresolved refuses it too: on navari PR #7160 a
+run saw a reviewer's nit, said it would answer it in the fix step, then dropped that step when the
+user asked for the merge, and the gate, which knows only filed problems, would have let it merge
+unanswered. A merge GitHub defers until CI passes (auto-merge, a merge queue) lands
 whichever head passes, even one pushed after the gate was judged, so it is refused on a tracked PR.
 A T3 `stack` merge is refused on any PR: T3 reads the lower layers' heads after this hook has run.
 
@@ -235,13 +238,27 @@ def _past_gate(call: MergeCall, pr: dict, head: str) -> str:
     return f"Only if the user, told this, still wants it merged now, {how}; the reason goes on the tracking issue."
 
 
-def _refusal(pr: dict, issue: int, decision, blocking: list[dict], past_gate: str) -> str:
+def _gate_shut(decision, blocking: list[dict]) -> str:
     listed = "\n".join(f"  #{s['number']} [{problems.severity(s)}] {s['title']}" for s in blocking) or "  none"
     return (
-        f"ship refuses to merge PR #{pr['number']}: its gate (feature #{issue}) is {decision}.\n"
-        f"Open problems, every one blocking:\n{listed}\n"
+        f"Its gate is {decision}.\nOpen problems, every one blocking:\n{listed}\n"
         f"Nothing ships as debt. Close them with `Skill(ship:ship)`, which fixes each one and reviews again "
-        f"until the gate is OPEN. Tell the user what is open. {past_gate}"
+        f"until the gate is OPEN."
+    )
+
+
+def _thread(thread: dict) -> str:
+    where = f"{thread['path']}:{thread['line']}" if thread["line"] else f"{thread['path']} (outdated)"
+    body = "\n".join(f"    > {line}" for line in thread["body"].splitlines())
+    return f"  {thread['author']} on {where}, {thread['url']}\n{body}"
+
+
+def _threads_open(threads: list[dict]) -> str:
+    listed = "\n".join(_thread(t) for t in threads)
+    return (
+        f"{len(threads)} review thread(s) unresolved:\n{listed}\n"
+        f"Take each in as `Skill(ship:ship)` says: file a requested change or a finding as a problem and "
+        f"fix it, then answer the thread with the fix commit or the `wontfix` reason and resolve it."
     )
 
 
@@ -256,17 +273,18 @@ def _deferral(call: MergeCall, pr: dict) -> str | None:
     return None
 
 
-def _deferred_refusal(pr: dict, issue: int, deferral: str, call: MergeCall, past_gate: str) -> str:
-    wait = "Wait for the checks, then merge without auto. " if call.auto else ""
+def _deferred(deferral: str, call: MergeCall) -> str:
+    wait = " Wait for the checks, then merge without auto." if call.auto else ""
     return (
-        f"ship refuses to merge PR #{pr['number']} {deferral} (feature #{issue}): GitHub then lands whichever "
-        f"head passes CI, even one pushed after the gate was judged. {wait}{past_gate}"
+        f"It would merge {deferral}: GitHub then lands whichever head passes CI, even one pushed after the gate "
+        f"was judged.{wait}"
     )
 
 
 def check(call: MergeCall) -> str | None:
-    """Why `call` must not run, or None if it may: its PR isn't ship's, its gate is OPEN, or the
-    user's reason for merging past it is now on the record."""
+    """Why `call` must not run, or None if it may: its PR isn't ship's, its gate is OPEN with every
+    review thread resolved and nothing defers the merge, or the user's reason for merging past what
+    holds it is now on the record."""
     os.chdir(call.cwd)
     github.use_owner_account()
     pr = github.pr_view(call.target, repo=call.repo)
@@ -286,23 +304,31 @@ def check(call: MergeCall) -> str | None:
     state = parse_block(github.get_issue_body(issue))
     subs = feature.problems_of(issue, state)
     decision = feature.decide(pr["headRefName"], state, subs, False, head=head)
-    deferral = _deferral(call, pr)
-    if decision.settled and deferral is None:
-        return None
     blocking = problems.blocking(subs)
+    threads = github.unresolved_review_threads(pr["number"], pr["repo"])
+    deferral = _deferral(call, pr)
+    holds = [
+        *([] if decision.settled else [_gate_shut(decision, blocking)]),
+        *([_threads_open(threads)] if threads else []),
+        *([_deferred(deferral, call)] if deferral else []),
+    ]
+    if not holds:
+        return None
     if call.override is None:
-        past_gate = _past_gate(call, pr, head)
-        return (
-            _deferred_refusal(pr, issue, deferral, call, past_gate)
-            if decision.settled
-            else _refusal(pr, issue, decision, blocking, past_gate)
+        return "\n\n".join(
+            [
+                f"ship refuses to merge PR #{pr['number']} (feature #{issue}).",
+                *holds,
+                f"Tell the user what holds it. {_past_gate(call, pr, head)}",
+            ]
         )
     how = f" {deferral}" if deferral else ""
     github.comment(
         issue,
         f"⚠️ **Merging PR #{pr['number']}{how} past the gate**, at the user's request: {call.override}\n\n"
         f"Gate: {decision}\n\n"
-        f"Open problems, every one blocking: {len(blocking)} — {feature.blocking_refs(blocking)}",
+        f"Open problems, every one blocking: {len(blocking)} — {feature.blocking_refs(blocking)}\n\n"
+        f"Unresolved review threads: {len(threads)}" + "".join(f"\n- {t['url']}" for t in threads),
     )
     return None
 

@@ -310,6 +310,37 @@ def merge_queue_enabled(number: int, repo: str) -> bool:
     return {"true": True, "false": False}[out]
 
 
+def unresolved_review_threads(number: int, repo: str) -> list[dict]:
+    """Every unresolved review thread of PR `number` of `repo` (`OWNER/NAME`), outdated ones too,
+    as GitHub's "require conversation resolution" counts them: {url, author, path, line, body} of
+    each thread's first comment, `line` None once the thread is outdated. Paginated like `sub_issues`."""
+    owner, name = repo.split("/")
+    q = (
+        "query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r)"
+        "{pullRequest(number:$n){reviewThreads(first:100,after:$endCursor){"
+        "pageInfo{hasNextPage,endCursor} nodes{isResolved path line "
+        "comments(first:1){nodes{url body author{login}}}}}}}}"
+    )
+    query = ["-f", f"query={q}", "-f", f"o={owner}", "-f", f"r={name}", "-F", f"n={number}"]
+    jq = ".data.repository.pullRequest.reviewThreads.nodes"
+    out = run(["gh", "api", "graphql", "--paginate", *query, "--jq", jq])
+    threads = [node for page in out.splitlines() if page.strip() for node in json.loads(page)]
+    return [_review_thread(thread) for thread in threads if not thread["isResolved"]]
+
+
+def _review_thread(thread: dict) -> dict:
+    [first] = thread["comments"]["nodes"]
+    # A deleted account's comments have no author; GitHub shows them as `ghost`.
+    author = first["author"]["login"] if first["author"] else "ghost"
+    return {
+        "url": first["url"],
+        "author": author,
+        "path": thread["path"],
+        "line": thread["line"],
+        "body": first["body"],
+    }
+
+
 def current_repo() -> str:
     """`OWNER/NAME` of the repo the current directory is a checkout of."""
     return "/".join(_owner_repo())
