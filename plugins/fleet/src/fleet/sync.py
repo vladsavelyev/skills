@@ -14,7 +14,8 @@ it. A check reports drift; `--apply` fixes what can be fixed without a human:
 - `agents_md` (optional): the shared agent instructions file. The shared part of `~/.claude/CLAUDE.md`
   must import it, it must exist on every machine in an unmodified clone of its repo, fast-forwarded to
   the default branch, and wherever Codex is installed `~/.codex/AGENTS.md` is generated from it plus the
-  machine's own part of `~/.claude/CLAUDE.md`.
+  machine's own part of `~/.claude/CLAUDE.md`, and each skill it names for every agent is linked into
+  `~/.codex/skills` from Claude Code's copy.
 
 Reported only: helper commands the statusline and hooks call (`helpers`), and T3 Code, which pins a
 remote's server to the app's own version every time it connects.
@@ -541,6 +542,7 @@ def sync_agents_md(machines: list[Machine], config: Config, apply: bool, report:
             report.problem(f"{machine.name}: ~/{path} is gone from its repo's default branch: update `agents_md`")
             continue
         sync_codex_agents_md(machine, path, rules, apply, report)
+        sync_codex_skills(machine, rules, config, apply, report)
 
 
 def sync_rules_repo(machine: Machine, agents_md: str, apply: bool, report: Report) -> bool:
@@ -593,6 +595,81 @@ def sync_codex_agents_md(machine: Machine, agents_md: str, rules: str, apply: bo
     if apply:
         backup = machine.write(CODEX_AGENTS_MD, new)
         report.fixed(f"{machine.name}: generated ~/{CODEX_AGENTS_MD}{kept(backup)}")
+
+
+# --- Codex skills ---
+
+CODEX_SKILLS_DIR = ".codex/skills"
+# How the rules name a skill: "the `navari-stack` skill", or for a plugin's, "the `cdt:annotate` skill". One that
+# needs a tool only Claude Code has says so right after: "the `cdt:annotate` skill (Claude Code only: ...)".
+SKILL_MENTION = re.compile(r"`([a-z0-9-]+(?::[a-z0-9-]+)?)` skill( \(Claude Code only)?")
+
+
+def named_skills(rules: str) -> tuple[list[str], list[str]]:
+    """(the skills the rules name for every agent, the ones they say are Claude Code only), in order of mention."""
+    mentions = SKILL_MENTION.findall(rules)
+    claude_only = list(dict.fromkeys(name for name, only in mentions if only))
+    return [name for name in dict.fromkeys(name for name, _ in mentions) if name not in claude_only], claude_only
+
+
+def claude_skill_dir(machine: Machine, name: str) -> str | None:
+    """Where this machine's Claude Code has the skill, as an absolute path to link to, or None when it hasn't.
+
+    A ~/.claude/skills entry is linked through, so Codex follows it wherever it moves. A plugin's skill
+    (`plugin:skill`) is in the installed version's directory, which the next plugin update replaces."""
+    home = machine.out(["pwd"])
+    if ":" in name:
+        plugin, skill = name.split(":", 1)
+        installed = [p for pid, p in plugins(machine).items() if pid.split("@", 1)[0] == plugin and p["enabled"]]
+        if len(installed) > 1:
+            raise RuntimeError(
+                f"{machine.name}: {len(installed)} enabled plugins are named {plugin}; which has {name}?"
+            )
+        if not installed:
+            return None
+        path = f"{installed[0]['installPath']}/skills/{skill}"
+    else:
+        path = f"{home}/{SKILLS_DIR}/{name}"
+    return path if machine.run(["test", "-f", f"{path}/SKILL.md"], check=False).returncode == 0 else None
+
+
+def sync_codex_skills(machine: Machine, rules: str, config: Config, apply: bool, report: Report) -> None:
+    """Codex reads skills from ~/.codex/skills/<dir>/SKILL.md, and Claude Code's plugins and skill links don't
+    reach it, so each skill the rules tell every agent to use gets a link there to Claude Code's copy. Codex names a
+    plugin's skill `plugin:skill` itself, from the plugin's manifest, as Claude Code does."""
+    if machine.run(["test", "-d", ".codex"], check=False).returncode != 0:
+        return
+    wanted, claude_only = named_skills(rules)
+    for name in claude_only:
+        report.note(f"{machine.name}: skill {name} is Claude Code only, per the rules, so Codex doesn't get it")
+    for name in wanted:
+        target = claude_skill_dir(machine, name)
+        if target is not None:
+            sync_codex_skill_link(machine, name, target, apply, report)
+        elif name in config.machine_skills:
+            report.note(f"{machine.name}: no skill {name}, a machine's own (machine_skills), so Codex has none either")
+        else:
+            report.problem(f"{machine.name}: the rules name skill {name}, which Claude Code here doesn't have")
+
+
+def sync_codex_skill_link(machine: Machine, name: str, target: str, apply: bool, report: Report) -> None:
+    link = f"{CODEX_SKILLS_DIR}/{name.replace(':', '-')}"
+    probe = (
+        'if [ -L "$1" ]; then echo "link $(readlink "$1")"; elif [ -e "$1" ]; then echo other; else echo missing; fi'
+    )
+    state = machine.out(["sh", "-c", probe, "sh", link])
+    if state == f"link {target}":
+        report.ok(f"{machine.name}: Codex skill {name} -> {target}")
+        return
+    if state == "other":
+        report.problem(f"{machine.name}: ~/{link} is not a link, so Codex doesn't get Claude Code's {name}: remove it")
+        return
+    was = "is not linked" if state == "missing" else f"links to {state.removeprefix('link ')}"
+    report.drift(f"{machine.name}: Codex skill {name} {was}, not {target}", apply)
+    if apply:
+        machine.run(["mkdir", "-p", CODEX_SKILLS_DIR])
+        machine.run(["ln", "-sfn", target, link])
+        report.fixed(f"{machine.name}: linked ~/{link} -> {target}")
 
 
 # --- settings ---

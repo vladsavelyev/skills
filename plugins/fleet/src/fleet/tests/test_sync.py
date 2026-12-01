@@ -1,5 +1,7 @@
 """`fleet`: what of CLAUDE.md and the settings it copies, and what each machine keeps."""
 
+import json
+import os
 import subprocess
 
 import pytest
@@ -126,7 +128,7 @@ def _publish(tmp_path, rules: str) -> None:
     _git("commit", "-qam", "rules", cwd=origin)
 
 
-def _home(tmp_path, monkeypatch, *, imports: bool = True, rules: bool = True):
+def _home(tmp_path, monkeypatch, *, imports: bool = True, rules: bool = True, text: str = "rules\n"):
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
@@ -138,7 +140,7 @@ def _home(tmp_path, monkeypatch, *, imports: bool = True, rules: bool = True):
     if rules:
         origin = tmp_path / "origin"
         (origin / "agents").mkdir(parents=True)
-        (origin / "agents" / "AGENTS.md").write_text("rules\n")
+        (origin / "agents" / "AGENTS.md").write_text(text)
         _git("init", "-q", "-b", "main", cwd=origin)
         _git("add", "-A", cwd=origin)
         _git("commit", "-qm", "rules", cwd=origin)
@@ -146,9 +148,10 @@ def _home(tmp_path, monkeypatch, *, imports: bool = True, rules: bool = True):
     return home
 
 
-def _sync(apply: bool) -> fleet.Report:
+def _sync(apply: bool, machine_skills: list[str] | None = None) -> fleet.Report:
     report = fleet.Report()
-    fleet.sync_agents_md([fleet.Machine(None)], fleet.Config(hosts=["u@h"], agents_md=AGENTS), apply, report)
+    config = fleet.Config(hosts=["u@h"], agents_md=AGENTS, machine_skills=machine_skills or [])
+    fleet.sync_agents_md([fleet.Machine(None)], config, apply, report)
     return report
 
 
@@ -266,3 +269,129 @@ def test_agents_md_outside_git_is_a_problem(tmp_path, monkeypatch):
     (home / AGENTS).parent.mkdir(parents=True)
     (home / AGENTS).write_text("rules\n")
     assert _sync(apply=True).unresolved == 1
+
+
+# --- Codex skills ---
+
+RULES_NAMING_SKILLS = (
+    "In navari, load the `navari-stack` skill first.\n"
+    "Mark what changed (the `cdt:annotate` skill (Claude Code only: it drives cdt)).\n"
+    "On the laptop, the `dev-browser` skill. The `navari-stack` skill again.\n"
+)
+
+
+def test_named_skills_are_the_ones_codex_gets_and_the_claude_only_ones():
+    assert fleet.named_skills(RULES_NAMING_SKILLS) == (["navari-stack", "dev-browser"], ["cdt:annotate"])
+    assert fleet.named_skills("Use `Skill(x)`, the skills directory, and a `code` block.\n") == ([], [])
+
+
+def _skill(root, name: str):
+    """A skill's directory, as a clone holds it."""
+    (root / name).mkdir(parents=True)
+    (root / name / "SKILL.md").write_text(f"---\nname: {name}\n---\n")
+    return root / name
+
+
+def _claude_skill(home, tmp_path, name: str) -> None:
+    """A skill Claude Code has: a ~/.claude/skills link into a clone."""
+    (home / fleet.SKILLS_DIR).mkdir(parents=True, exist_ok=True)
+    (home / fleet.SKILLS_DIR / name).symlink_to(_skill(tmp_path / "clone", name))
+
+
+def _codex_link(home, name: str):
+    return home / fleet.CODEX_SKILLS_DIR / name
+
+
+def test_codex_skills_link_each_skill_the_rules_name_to_claude_codes_own(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
+    (home / ".codex").mkdir()
+    _claude_skill(home, tmp_path, "navari-stack")
+    _sync(apply=True)
+    _codex_link(home, "navari-stack").unlink()
+    assert _sync(apply=False).unresolved == 1
+    assert not _codex_link(home, "navari-stack").exists()
+    assert _sync(apply=True).unresolved == 0
+    # Through Claude Code's link, so Codex follows wherever Claude Code's skill moves.
+    assert _codex_link(home, "navari-stack").readlink() == home / fleet.SKILLS_DIR / "navari-stack"
+    assert (_codex_link(home, "navari-stack") / "SKILL.md").is_file()
+    assert _sync(apply=False).unresolved == 0
+
+
+def test_codex_skills_need_codex(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
+    _claude_skill(home, tmp_path, "navari-stack")
+    assert _sync(apply=True).unresolved == 0
+    assert not (home / ".codex").exists()
+
+
+def test_codex_skills_leave_out_claude_only_ones(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch, text="Use the `annotate` skill (Claude Code only: it drives cdt).\n")
+    (home / ".codex").mkdir()
+    _claude_skill(home, tmp_path, "annotate")
+    assert _sync(apply=True).unresolved == 0
+    assert not (home / fleet.CODEX_SKILLS_DIR).exists()
+    assert "skill annotate is Claude Code only" in capsys.readouterr().out
+
+
+def test_codex_skills_a_named_skill_claude_code_lacks_is_a_problem(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
+    (home / ".codex").mkdir()
+    assert _sync(apply=True).unresolved == 1
+    assert not _codex_link(home, "navari-stack").exists()
+
+
+def test_codex_skills_another_machines_own_skill_is_only_noted(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch, text="On the laptop, the `dev-browser` skill.\n")
+    (home / ".codex").mkdir()
+    assert _sync(apply=True, machine_skills=["dev-browser"]).unresolved == 0
+    assert "no skill dev-browser" in capsys.readouterr().out
+
+
+def test_codex_skills_replace_a_link_elsewhere_and_keep_a_hand_installed_skill(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch, text="The `navari-stack` skill, the `mine` skill.\n")
+    (home / ".codex").mkdir()
+    _claude_skill(home, tmp_path, "navari-stack")
+    _claude_skill(home, tmp_path, "mine")
+    (home / fleet.CODEX_SKILLS_DIR).mkdir()
+    _codex_link(home, "navari-stack").symlink_to(_skill(tmp_path / "old", "navari-stack"))
+    _skill(home / fleet.CODEX_SKILLS_DIR, "mine")
+    assert _sync(apply=True).unresolved == 1
+    assert _codex_link(home, "navari-stack").readlink() == home / fleet.SKILLS_DIR / "navari-stack"
+    assert not _codex_link(home, "mine").is_symlink()
+    assert (tmp_path / "old" / "navari-stack" / "SKILL.md").is_file()
+
+
+def _plugins(tmp_path, monkeypatch, install_path) -> None:
+    """A `claude` on PATH whose `plugin list --json` has cdt installed at `install_path`."""
+    listed = tmp_path / "plugins.json"
+    plugin = {"id": "cdt@m", "scope": "user", "enabled": True, "version": "v", "installPath": str(install_path)}
+    listed.write_text(json.dumps([plugin]))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "claude").write_text(f'#!/bin/sh\n[ "$*" = "plugin list --json" ] && exec cat "{listed}"\nexit 2\n')
+    (bin_dir / "claude").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+
+
+def test_codex_skills_link_a_plugin_skill_to_the_installed_version(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch, text="Measure with the `cdt:measure` skill.\n")
+    (home / ".codex").mkdir()
+    old, new = tmp_path / "cache" / "cdt" / "1", tmp_path / "cache" / "cdt" / "2"
+    _skill(old / "skills", "measure")
+    _skill(new / "skills", "measure")
+    _plugins(tmp_path, monkeypatch, old)
+    assert _sync(apply=True).unresolved == 0
+    assert _codex_link(home, "cdt-measure").readlink() == old / "skills" / "measure"
+    # A plugin update moves its skills; Codex's link follows at the next --apply.
+    _plugins(tmp_path, monkeypatch, new)
+    assert _sync(apply=False).unresolved == 1
+    assert _sync(apply=True).unresolved == 0
+    assert _codex_link(home, "cdt-measure").readlink() == new / "skills" / "measure"
+
+
+def test_codex_skills_a_named_skill_of_a_plugin_not_enabled_is_a_problem(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch, text="The `other:measure` skill.\n")
+    (home / ".codex").mkdir()
+    _plugins(tmp_path, monkeypatch, tmp_path / "nowhere")
+    assert _sync(apply=True).unresolved == 1
+    assert not (home / fleet.CODEX_SKILLS_DIR).exists()

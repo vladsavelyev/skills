@@ -56,6 +56,15 @@ What it covers:
   rules change Codex has them from the next `--apply`, which reports the file out of date until then.
   Pointing `agents_md` into a plugin marketplace clone means the marketplace update at session start
   keeps Claude Code's import current between `fleet` runs.
+  Codex doesn't get Claude Code's skills either: it reads `~/.codex/skills/<dir>/SKILL.md`. So each
+  skill the rules name, written as ``the `navari-stack` skill`` or, for a plugin's, ``the
+  `cdt:annotate` skill``, gets a link there to Claude Code's copy on that machine: to the
+  `~/.claude/skills` entry, so it follows that link, or to the installed plugin version's directory,
+  which `--apply` relinks after a plugin update (Codex names it `cdt:annotate` too, from the plugin's
+  manifest). A skill that needs a tool only Claude Code has is written ``the `x` skill (Claude Code
+  only: …)`` and isn't linked. A named skill Claude Code lacks on a machine is a problem there, unless
+  it's in `machine_skills`. Other entries in `~/.codex/skills` are left alone, and one in the way
+  that isn't a link is a problem.
 - **`~/.claude/settings*.json`**: every key is copied except `machine_settings`. Values go over stdin
   and only key names are printed, since `env` often carries secrets.
 - **Reported only**: missing `helpers` (a missing one fails silently, e.g. a statusline segment just

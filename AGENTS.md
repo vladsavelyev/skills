@@ -3,6 +3,10 @@
 The `vlad-skills` Claude Code marketplace: every plugin lives under `plugins/<name>/`. See
 README.md for the layout.
 
+- `agents/AGENTS.md` is read by Claude Code and Codex alike. It names a skill as ``the `<name>` skill``
+  (``the `<plugin>:<skill>` skill`` for a plugin's), never as Claude Code's `Skill(...)` call: `fleet`
+  finds the skills named that way and links them into Codex's `~/.codex/skills`, except one followed
+  by ``(Claude Code only: <why>)``.
 - `plugins/ship`, `plugins/fleet` and `plugins/review-notifier` are Python (uv) projects, stdlib only. Run tests and lint from
   inside the plugin's directory (from the repo root pytest collects every plugin's tests):
   `uv run pytest -q`, `uv run ruff check . && uv run ruff format --check .`.
