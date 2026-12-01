@@ -24,9 +24,10 @@
   const TAG_GAP = 4;
   const RENDER_DEADLINE_MS = 5000;
   const ICON_FONT = /icon|symbol|awesome|glyph|codicon|mdl2/i;
-  const STYLE = `
+  const styleAtZoom = (zoom) => `
     :host {
       all: initial !important;
+      zoom: ${zoom} !important;
       display: block !important;
       position: fixed !important;
       inset: 0 !important;
@@ -132,26 +133,25 @@
     if (!layer?.isConnected) {
       layer = document.createElement("div");
       layer.popover = "manual";
-      const sheet = new CSSStyleSheet();
-      sheet.replaceSync(STYLE);
-      layer.attachShadow({ mode: "open" }).adoptedStyleSheets = [sheet];
+      layer.attachShadow({ mode: "open" }).adoptedStyleSheets = [new CSSStyleSheet()];
       document.body.append(layer);
       window[LAYER] = layer;
     } else if (layer.matches(":popover-open")) {
       layer.hidePopover();
     }
+    const [sheet] = layer.shadowRoot.adoptedStyleSheets;
+    sheet.replaceSync(styleAtZoom(1 / layer.parentElement.currentCSSZoom));
     layer.showPopover();
     return layer;
   }
 
   function toLayerStyle(layer) {
     const origin = layer.getBoundingClientRect();
-    const zoom = layer.currentCSSZoom;
     return (rect) => ({
-      left: `${(rect.left - origin.left) / zoom}px`,
-      top: `${(rect.top - origin.top) / zoom}px`,
-      width: `${rect.width / zoom}px`,
-      height: `${rect.height / zoom}px`,
+      left: `${rect.left - origin.left}px`,
+      top: `${rect.top - origin.top}px`,
+      width: `${rect.width}px`,
+      height: `${rect.height}px`,
     });
   }
 

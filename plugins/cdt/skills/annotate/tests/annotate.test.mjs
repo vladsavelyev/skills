@@ -628,6 +628,15 @@ test("an outline in a scaled frame sits on its element in the frame", async (t) 
   assertAround(await p.marks(frame), [await p.run(boxOf(button))]);
 });
 
+test("a zoomed page's outlines keep their painted glow clear of tags", async (t) => {
+  const p = await page(`<body style="zoom:2">
+    <button id=a style="position:fixed;top:100px;left:100px;margin:0">Target</button>`);
+  t.after(p.close);
+  await p.load();
+  await p.run(`annotate([a, "Target"])`);
+  await assertReadable(p);
+});
+
 test("a tag on an icon in a shadow root takes the font of the text around its host", async (t) => {
   const p = await page(`<main style="font-family:Georgia;margin:100px"><span id=h></span></main>
     <script>h.attachShadow({ mode: "open" }).innerHTML =
