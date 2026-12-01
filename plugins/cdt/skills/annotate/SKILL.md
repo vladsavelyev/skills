@@ -22,8 +22,8 @@ marks over the screenshot taken of it.
    - `evaluate_script` with the whole text of `measure.js`, Read from this skill's base directory,
      as `function` and the uids as `args`. Its `sourcePath` refuses files outside the session's
      workspace roots, and this directory is outside them. It returns the viewport and, per uid in
-     order, the rect of the element the screenshot will show. It throws when an element is inside
-     an iframe (mark the `<iframe>`, or open its URL as a page of its own), isn't painted (show it
+     order, the rect of the element the screenshot will show. It throws when the page is
+     pinch-zoomed (reset its zoom), an element is inside an iframe (mark the `<iframe>`, or open its URL as a page of its own), isn't painted (show it
      first), or doesn't show: off the screen, or scrolled away inside its container (scroll it into
      view and measure again).
    - `take_screenshot` right away, with a `filePath` such as `02-after.raw.png`, and no `fullPage`

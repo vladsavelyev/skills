@@ -313,6 +313,13 @@ test("an element inside a frame is refused", async (t) => {
   await assert.rejects(p.measure("[b]", inFrame), /inside a frame/);
 });
 
+test("a pinch-zoomed page is refused", async (t) => {
+  const p = await page(`<button id=b>B</button>`);
+  t.after(p.close);
+  await p.send("Emulation.setPageScaleFactor", { pageScaleFactor: 2 });
+  await assert.rejects(p.measure("[b]"), /pinch-zoomed .*reset its zoom/);
+});
+
 test("a page that draws no frame fails the measuring", async (t) => {
   const p = await page(`<button id=a>A</button>
     <script>IntersectionObserver = class { observe() {} disconnect() {} };</script>`);

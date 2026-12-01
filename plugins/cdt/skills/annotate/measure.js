@@ -16,6 +16,13 @@ async (...elements) => {
         "them; mark the <iframe> itself, or open the frame's URL as its own page",
     );
   }
+  const { scale, offsetLeft, offsetTop } = visualViewport;
+  if (scale !== 1 || offsetLeft || offsetTop) {
+    throw new Error(
+      `the page is pinch-zoomed (${scale}x, at ${offsetLeft},${offsetTop}), and the screenshot ` +
+        "shows the zoomed part where the measured rects are unzoomed; reset its zoom",
+    );
+  }
   const name = (i) => `element ${i + 1} (<${elements[i].localName}>)`;
   const painted = { opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true };
   elements.forEach((element, i) => {
