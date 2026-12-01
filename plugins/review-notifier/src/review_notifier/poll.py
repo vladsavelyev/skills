@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
 
-from . import NotifierError, command
+from . import NotifierError, command, gh
 
 SEARCH_QUERY = "is:pr is:open archived:false review-requested:@me"
 STATE_DIR = Path.home() / "Library/Application Support/review-notifier"
@@ -148,8 +148,9 @@ class Snapshot:
 
 
 def snapshot(login: str, known: Iterable[str]) -> Snapshot:
-    token = command.run(["gh", "auth", "token", "--user", login]).stdout.strip()
-    env = {**os.environ, "GH_TOKEN": token}
+    env = gh.environment(os.environ["PATH"])
+    token = command.run(["gh", "auth", "token", "--user", login], env=env).stdout.strip()
+    env = {**env, "GH_TOKEN": token}
     search = ["gh", "api", "search/issues", "--paginate", "--slurp", "-X", "GET"]
     fields = ["-f", f"q={SEARCH_QUERY}", "-f", "per_page=100"]
     listed = parse_search(json.loads(command.run([*search, *fields], env=env).stdout))

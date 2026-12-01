@@ -1,5 +1,6 @@
 import itertools
 import json
+import os
 import re
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import pytest
 
 from review_notifier import NotifierError, poll
 from review_notifier.poll import PR, Snapshot
+from review_notifier.tests.test_launchd import GH_VARIABLES
 
 URL = "https://github.com/o/r/pull/{}"
 ME = "me"
@@ -541,6 +543,24 @@ def test_snapshot_reads_listed_and_recorded_prs_and_the_requested_teams_as_the_w
     assert [env["GH_TOKEN"] for _, env, _ in calls[1:]] == ["token-of-me"] * 3
     assert calls[2][2]["variables"] == {"ids": ["PR_1", "PR_2", "PR_gone"]}
     assert calls[3][2]["variables"] == {"ids": [MY_TEAM, OTHER_TEAM], "login": ME, "after": None}
+
+
+@pytest.mark.parametrize("variable", GH_VARIABLES)
+def test_a_poll_from_a_shell_runs_gh_in_the_job_s_environment(monkeypatch, variable):
+    monkeypatch.setenv(variable, GH_VARIABLES[variable])
+    environments = []
+
+    def run(argv, *, env=None, input=None, **kwargs):
+        environments.append(env)
+        if argv[1:3] == ["auth", "token"]:
+            return subprocess.CompletedProcess(argv, 0, stdout="token-of-me\n")
+        page = {"incomplete_results": False, "total_count": 0, "items": []}
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps([page]))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    poll.snapshot(ME, [])
+    job = {"PATH": os.environ["PATH"], "HOME": str(Path.home())}
+    assert environments == [job, {**job, "GH_TOKEN": "token-of-me"}]
 
 
 @pytest.mark.parametrize("stdout", ["", "<html><h1>502 Bad Gateway</h1></html>", '{"message": "Bad Gateway"}', "[]"])

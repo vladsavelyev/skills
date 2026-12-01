@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import NotifierError, command
+from . import NotifierError, command, gh
 
 LABEL = "com.github.vladsavelyev.review-notifier"
 INTERVAL = 60
@@ -66,11 +66,7 @@ def job_environment() -> dict[str, str]:
 
 
 def stored_login(environment: dict[str, str]) -> str:
-    """The account gh has active as the job sees it: in the job's environment, plus the HOME launchd
-    gives every job, so no GH_TOKEN, GH_CONFIG_DIR or GH_HOST of this shell picks the login."""
-    return command.run(
-        ["gh", "api", "user", "--jq", ".login"], env={**environment, "HOME": str(Path.home())}
-    ).stdout.strip()
+    return command.run(["gh", "api", "user", "--jq", ".login"], env=gh.environment(environment["PATH"])).stdout.strip()
 
 
 def unload(service: str) -> None:
