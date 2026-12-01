@@ -69,13 +69,13 @@ def poll(
         return
     # Forget PRs no longer waiting on you, so a re-request announces again.
     known = set(json.loads(state.read_text())) & current.keys()
+    _save(state, known)
     for url, pr in current.items():
         if url not in known:
             announce(pr)
             print(f"announced {url}", flush=True)
             known.add(url)
             _save(state, known)  # per announcement, so a later failure doesn't repeat this one
-    _save(state, known)
 
 
 def _save(state: Path, urls: set[str]) -> None:

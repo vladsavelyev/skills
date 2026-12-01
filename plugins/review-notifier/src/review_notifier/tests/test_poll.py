@@ -78,6 +78,20 @@ def test_a_failed_popup_is_retried_and_earlier_ones_are_not_repeated(state):
     assert github.poll(state) == [2]
 
 
+def test_a_failed_popup_still_forgets_the_prs_no_longer_waiting(state):
+    github = GitHub(1)
+    github.poll(state)
+    github.set(2)
+
+    def fail(p):
+        raise RuntimeError("terminal-notifier failed")
+
+    with pytest.raises(RuntimeError):
+        poll.poll(state, waiting=lambda: dict(github.waiting), announce=fail)
+    github.set(1, 2)
+    assert github.poll(state) == [1, 2]
+
+
 def test_a_save_that_dies_partway_leaves_the_previous_state(state):
     state.parent.mkdir(parents=True)
     poll._save(state, {URL.format(0)})
