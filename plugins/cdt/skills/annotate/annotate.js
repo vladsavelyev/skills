@@ -72,8 +72,17 @@
     return layer;
   }
 
-  function drawOutline(rect) {
+  function createMark(number, text, font, outline) {
+    const mark = document.createElement("div");
+    mark.dataset.number = number;
+    mark.style.display = "contents";
+    mark.append(createOutline(outline), createTag(text, font));
+    return mark;
+  }
+
+  function createOutline(rect) {
     const outline = document.createElement("div");
+    outline.className = "outline";
     Object.assign(outline.style, {
       position: "absolute",
       left: `${rect.left}px`,
@@ -88,10 +97,10 @@
     return outline;
   }
 
-  function drawTag(text, number, font) {
+  function createTag(text, font) {
     const tag = document.createElement("div");
+    tag.className = "tag";
     tag.textContent = text;
-    tag.dataset.number = number;
     Object.assign(tag.style, {
       position: "absolute",
       left: "0",
@@ -142,17 +151,19 @@
     const layer = raiseLayer();
     const root = layer.shadowRoot;
     const drawn = [...root.children];
-    const occupied = drawn.map((mark) => mark.getBoundingClientRect());
-    let highestNumber = Math.max(0, ...drawn.map((mark) => Number(mark.dataset.number ?? 0)));
+    const occupied = drawn.flatMap((mark) =>
+      [...mark.children].map((part) => part.getBoundingClientRect()),
+    );
+    let highestNumber = Math.max(0, ...drawn.map((mark) => Number(mark.dataset.number)));
     const added = [];
     try {
       return checked.map(({ element, label, number, outline }) => {
         const n = number ?? highestNumber + 1;
         highestNumber = Math.max(highestNumber, n);
-        const tag = drawTag(`${n}. ${label}`, n, getComputedStyle(element).fontFamily);
-        const box = drawOutline(outline);
-        root.append(box, tag);
-        added.push(box, tag);
+        const mark = createMark(n, `${n}. ${label}`, getComputedStyle(element).fontFamily, outline);
+        root.append(mark);
+        added.push(mark);
+        const tag = mark.querySelector(".tag");
         const spot = tagSpot(outline, tag.offsetWidth, tag.offsetHeight, occupied);
         if (!spot) {
           throw new Error(
