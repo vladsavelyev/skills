@@ -5,11 +5,9 @@ The `addSubIssue` mutation is still preview-ish; its behavior is pinned here.
 """
 
 import json
-import os
 import re
 
-from . import prbody
-from .errors import Refusal
+from . import account, prbody
 from .shell import run
 
 LABELS = [
@@ -23,10 +21,16 @@ LABELS = [
 ]
 
 
+def _gh(cmd: list[str], **kwargs) -> str:
+    """Every `gh` call goes out as the account `account` picks for this repo."""
+    account.before_github()
+    return run(cmd, **kwargs)
+
+
 def init_labels() -> None:
     """Create the workflow labels. --force makes it idempotent (updates if present)."""
     for name, color, desc in LABELS:
-        run(
+        _gh(
             [
                 "gh",
                 "label",
@@ -45,7 +49,7 @@ def _node_id(number: int) -> str:
     """Resolve an issue number to its GraphQL node id (in the current repo)."""
     owner, name = _owner_repo()
     q = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issue(number:$n){id}}}"
-    out = run(
+    out = _gh(
         [
             "gh",
             "api",
@@ -67,57 +71,8 @@ def _node_id(number: int) -> str:
     return out
 
 
-_GITHUB_OWNER_RE = re.compile(r"github\.com[:/]([^/]+)/")
-
-
-def remote_owner(url: str) -> str | None:
-    """The owner in a GitHub remote URL (https or ssh), or None for a non-GitHub remote."""
-    m = _GITHUB_OWNER_RE.search(url)
-    return m.group(1) if m else None
-
-
-def is_work_repo(owner: str, active_login: str, active_orgs: list[str]) -> bool:
-    """A work repo is owned by the active (work) account or by one of its orgs."""
-    return owner.lower() in {active_login.lower(), *(o.lower() for o in active_orgs)}
-
-
-def personal_account(accounts: list[dict]) -> str:
-    """The one logged-in gh account that isn't active. Anything else is a setup the rule can't
-    resolve, so it aborts instead of guessing which account a push should go out as."""
-    others = [a["login"] for a in accounts if not a["active"] and a["state"] == "success"]
-    if len(others) != 1:
-        raise Refusal(
-            f"This repo isn't owned by the active gh account or one of its orgs, so it needs the personal "
-            f"account: the one other logged-in gh account. Found {len(others)}: {others}. "
-            f"Fix it with `gh auth login`/`gh auth logout`, or export GH_TOKEN for this run."
-        )
-    return others[0]
-
-
-def use_owner_account() -> None:
-    """Point every `gh` and `git` call this process makes at the right one of two gh accounts.
-
-    The active account is the work one, and repos owned by it or one of its orgs use it. Every other
-    repo uses the personal account, the other logged-in one. Switching accounts is out, since the
-    active account is machine-wide and other sessions rely on it; an exported `GH_TOKEN` reaches both
-    `gh` and `git push` (through gh's credential helper) for this process only. An explicit
-    `GH_TOKEN` already in the environment wins.
-    """
-    if "GH_TOKEN" in os.environ:
-        return
-    owner = remote_owner(run(["git", "remote", "get-url", "origin"]))
-    if owner is None:
-        return
-    accounts = json.loads(run(["gh", "auth", "status", "--json", "hosts"]))["hosts"]["github.com"]
-    active_login = next(a["login"] for a in accounts if a["active"])
-    if owner.lower() != active_login.lower():
-        active_orgs = run(["gh", "api", "user/orgs", "--paginate", "--jq", ".[].login"]).splitlines()
-        if not is_work_repo(owner, active_login, active_orgs):
-            os.environ["GH_TOKEN"] = run(["gh", "auth", "token", "--user", personal_account(accounts)])
-
-
 def _owner_repo() -> tuple[str, str]:
-    out = run(["gh", "repo", "view", "--json", "owner,name", "--jq", "[.owner.login, .name] | @tsv"])
+    out = _gh(["gh", "repo", "view", "--json", "owner,name", "--jq", "[.owner.login, .name] | @tsv"])
     owner, name = out.split("\t")
     return owner, name
 
@@ -126,7 +81,7 @@ def create_issue(title: str, body: str, labels: list[str]) -> int:
     args = ["gh", "issue", "create", "--title", title, "--body", body]
     for label in labels:
         args += ["--label", label]
-    url = run(args)
+    url = _gh(args)
     # `gh issue create` prints the issue URL; the trailing path segment is the number.
     return int(url.rstrip("/").rsplit("/", 1)[-1])
 
@@ -139,7 +94,7 @@ def open_pr_for_branch(branch: str) -> int | None:
     an empty array (not an error) when nothing matches, so no result is a real "no PR" — not
     a swallowed failure — and we surface that as None.
     """
-    out = run(
+    out = _gh(
         ["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number", "--jq", ".[0].number // empty"]
     )
     return int(out) if out else None
@@ -147,7 +102,7 @@ def open_pr_for_branch(branch: str) -> int | None:
 
 def merged_pr_for_branch(branch: str) -> int | None:
     """The number of the merged PR whose head was `branch`, or None if there is none."""
-    out = run(
+    out = _gh(
         ["gh", "pr", "list", "--head", branch, "--state", "merged", "--json", "number", "--jq", ".[0].number // empty"]
     )
     return int(out) if out else None
@@ -170,11 +125,11 @@ def set_pr_block(pr: int, content: str, issue: int) -> bool:
     needs closing by hand, and the auto-close writes no record — the state block stays at
     `in-review` and nothing names what shipped.
     """
-    body = run(["gh", "pr", "view", str(pr), "--json", "body", "--jq", ".body"])
+    body = _gh(["gh", "pr", "view", str(pr), "--json", "body", "--jq", ".body"])
     new_body = prbody.with_block(body, content, issue)
     if new_body == body:
         return False
-    run(["gh", "pr", "edit", str(pr), "--body-file", "-"], input_text=new_body)
+    _gh(["gh", "pr", "edit", str(pr), "--body-file", "-"], input_text=new_body)
     return True
 
 
@@ -190,7 +145,7 @@ def pr_deployments(pr: int) -> list[tuple[str, str]]:
         "pageInfo{hasNextPage,endCursor} nodes{... on DeployedEvent{deployment{environment state "
         "latestStatus{environmentUrl}}}}}}}}"
     )
-    out = run(
+    out = _gh(
         [
             "gh",
             "api",
@@ -230,12 +185,12 @@ def set_pr_description(pr: int, text: str, title: str | None, content: str, atta
         cmd += ["--title", title]
     for path in attach:
         cmd += ["--attach", path]
-    run(cmd, input_text=prbody.with_description(text, content))
+    _gh(cmd, input_text=prbody.with_description(text, content))
 
 
 def create_draft_pr(*, branch: str, base: str, title: str, body: str, cwd: str) -> str:
     """Open a draft PR for `branch` against `base`; returns its URL."""
-    return run(
+    return _gh(
         ["gh", "pr", "create", "--draft", "--head", branch, "--base", base, "--title", title, "--body-file", "-"],
         cwd=cwd,
         input_text=body,
@@ -263,7 +218,7 @@ def pr_states(numbers: list[int]) -> dict[int, str]:
     for start in range(0, len(unique), _PR_BATCH):
         fields = " ".join(f"p{n}: pullRequest(number:{n}){{number state}}" for n in unique[start : start + _PR_BATCH])
         q = f"query($o:String!,$r:String!){{repository(owner:$o,name:$r){{{fields}}}}}"
-        out = run(
+        out = _gh(
             [
                 "gh",
                 "api",
@@ -295,7 +250,7 @@ def pr_view(target: str | None, *, repo: str | None) -> dict:
     `repo` as `OWNER/NAME`, all of one moment of the PR."""
     args = ["gh", "pr", "view", *([target] if target else []), *(["--repo", repo] if repo else [])]
     pr = json.loads(
-        run([*args, "--json", "number,url,body,headRefName,headRefOid,baseRefName,state,isCrossRepository"])
+        _gh([*args, "--json", "number,url,body,headRefName,headRefOid,baseRefName,state,isCrossRepository"])
     )
     owner, name = re.fullmatch(r"https://[^/]+/([^/]+)/([^/]+)/pull/\d+", pr["url"]).groups()
     return {**pr, "repo": f"{owner}/{name}"}
@@ -306,7 +261,7 @@ def merge_queue_enabled(number: int, repo: str) -> bool:
     owner, name = repo.split("/")
     q = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){isMergeQueueEnabled}}}"
     query = ["-f", f"query={q}", "-f", f"o={owner}", "-f", f"r={name}", "-F", f"n={number}"]
-    out = run(["gh", "api", "graphql", *query, "--jq", ".data.repository.pullRequest.isMergeQueueEnabled"])
+    out = _gh(["gh", "api", "graphql", *query, "--jq", ".data.repository.pullRequest.isMergeQueueEnabled"])
     return {"true": True, "false": False}[out]
 
 
@@ -317,7 +272,7 @@ def current_repo() -> str:
 
 def pr_head_sha(number: int) -> str:
     """The commit a PR's head points at (`headRefOid`): for a merged PR, the code that went in."""
-    out = run(["gh", "pr", "view", str(number), "--json", "headRefOid", "--jq", ".headRefOid"])
+    out = _gh(["gh", "pr", "view", str(number), "--json", "headRefOid", "--jq", ".headRefOid"])
     if not out:
         raise ValueError(f"Could not resolve the head commit of PR #{number}")
     return out
@@ -327,7 +282,7 @@ def pr_base_branch(number: int) -> str:
     """The base branch a PR targets (`baseRefName`). This defines the PR's review diff
     (`git diff <base>...HEAD`), so the review scope is only correct when it equals the
     feature's tracked parent branch."""
-    out = run(["gh", "pr", "view", str(number), "--json", "baseRefName", "--jq", ".baseRefName"])
+    out = _gh(["gh", "pr", "view", str(number), "--json", "baseRefName", "--jq", ".baseRefName"])
     if not out:
         raise ValueError(f"Could not resolve base branch for PR #{number}")
     return out
@@ -335,7 +290,7 @@ def pr_base_branch(number: int) -> str:
 
 def pr_diff_stats(number: int) -> tuple[int, int]:
     """(changed_files, changed_lines) for a PR — the size half of review-budget sizing."""
-    out = run(
+    out = _gh(
         [
             "gh",
             "pr",
@@ -361,7 +316,7 @@ def pr_changed_paths(number: int, *, expected: int) -> list[str]:
     PR's `changedFiles`) — a budget sized on a partial path list would miss sensitive hits.
     """
     owner, name = _owner_repo()
-    out = run(
+    out = _gh(
         ["gh", "api", f"repos/{owner}/{name}/pulls/{number}/files?per_page=100", "--paginate", "--jq", ".[].filename"]
     )
     paths = out.splitlines() if out else []
@@ -375,26 +330,26 @@ def pr_changed_paths(number: int, *, expected: int) -> list[str]:
 
 def add_label(number: int, label: str) -> None:
     """Add a label to an issue (used to stamp `wontfix` on a problem closed as not relevant)."""
-    run(["gh", "issue", "edit", str(number), "--add-label", label])
+    _gh(["gh", "issue", "edit", str(number), "--add-label", label])
 
 
 def remove_label(number: int, label: str) -> None:
     """Remove a label from an issue (used to clear `wontfix` from a reopened problem)."""
-    run(["gh", "issue", "edit", str(number), "--remove-label", label])
+    _gh(["gh", "issue", "edit", str(number), "--remove-label", label])
 
 
 def get_issue_body(number: int) -> str:
-    return run(["gh", "issue", "view", str(number), "--json", "body", "--jq", ".body"])
+    return _gh(["gh", "issue", "view", str(number), "--json", "body", "--jq", ".body"])
 
 
 def issue_labels(number: int) -> list[str]:
-    return run(["gh", "issue", "view", str(number), "--json", "labels", "--jq", ".labels[].name"]).splitlines()
+    return _gh(["gh", "issue", "view", str(number), "--json", "labels", "--jq", ".labels[].name"]).splitlines()
 
 
 def get_issue(number: int) -> dict:
     """{number, title, state, body} for one issue — the same shape `feature_issues` yields, so a
     single-feature reconcile runs through the same code as the repo-wide sweep."""
-    return json.loads(run(["gh", "issue", "view", str(number), "--json", "number,title,state,body"]))
+    return json.loads(_gh(["gh", "issue", "view", str(number), "--json", "number,title,state,body"]))
 
 
 def feature_issues() -> list[dict]:
@@ -412,7 +367,7 @@ def feature_issues() -> list[dict]:
         '{issues(first:50,labels:["feature"],after:$endCursor){'
         "pageInfo{hasNextPage,endCursor} nodes{number title state body}}}}"
     )
-    out = run(
+    out = _gh(
         [
             "gh",
             "api",
@@ -437,27 +392,27 @@ def feature_issues() -> list[dict]:
 
 
 def set_issue_body(number: int, body: str) -> None:
-    run(["gh", "issue", "edit", str(number), "--body-file", "-"], input_text=body)
+    _gh(["gh", "issue", "edit", str(number), "--body-file", "-"], input_text=body)
 
 
 def comment(number: int, text: str) -> None:
-    run(["gh", "issue", "comment", str(number), "--body", text])
+    _gh(["gh", "issue", "comment", str(number), "--body", text])
 
 
 def close_issue(number: int, comment_text: str, *, not_planned: bool = False) -> None:
     reason = ["--reason", "not planned"] if not_planned else []
-    run(["gh", "issue", "close", str(number), "--comment", comment_text, *reason])
+    _gh(["gh", "issue", "close", str(number), "--comment", comment_text, *reason])
 
 
 def reopen_issue(number: int, comment_text: str) -> None:
-    run(["gh", "issue", "reopen", str(number), "--comment", comment_text])
+    _gh(["gh", "issue", "reopen", str(number), "--comment", comment_text])
 
 
 def link_sub_issue(parent: int, child: int) -> None:
     parent_id = _node_id(parent)
     child_id = _node_id(child)
     mutation = "mutation($p:ID!,$c:ID!){addSubIssue(input:{issueId:$p,subIssueId:$c}){issue{number}}}"
-    run(
+    _gh(
         [
             "gh",
             "api",
@@ -476,7 +431,7 @@ def unlink_sub_issue(parent: int, child: int) -> None:
     parent_id = _node_id(parent)
     child_id = _node_id(child)
     mutation = "mutation($p:ID!,$c:ID!){removeSubIssue(input:{issueId:$p,subIssueId:$c}){issue{number}}}"
-    run(
+    _gh(
         [
             "gh",
             "api",
@@ -519,7 +474,7 @@ def sub_issues(parent: int) -> list[dict]:
     )
     # --paginate concatenates each page's JSON document; --jq runs per page, so we get one
     # JSON array of nodes per page. Parse each line and flatten.
-    out = run(
+    out = _gh(
         [
             "gh",
             "api",

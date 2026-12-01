@@ -17,7 +17,7 @@ from enum import Enum, auto
 from pathlib import Path
 from time import monotonic, sleep
 
-from . import assess, feature, gate, github, hold, problems, reviewer, tidy
+from . import account, assess, feature, gate, github, hold, problems, reviewer, tidy
 from .errors import Refusal
 from .shell import run, try_run
 from .gitwiring import (
@@ -1678,8 +1678,8 @@ def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        github.use_owner_account()
-        args.func(args)
+        with account.picked_on_first_call():
+            args.func(args)
     except Refusal as refusal:
         sys.exit(str(refusal))
 

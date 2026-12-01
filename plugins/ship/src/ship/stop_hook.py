@@ -14,7 +14,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import feature, github, hold, problems
+from . import account, feature, hold, problems
 
 
 def _why(branch: str, issue: int, state: dict, blocking: list[dict], decision) -> str:
@@ -61,7 +61,7 @@ def main() -> None:
             gone.append(f"ship: stopped holding `{branch}`: it isn't a tracked feature in {checkout}.")
             continue
         try:
-            github.use_owner_account()
+            account.use_owner_account()
             issue, state, blocking, decision = feature.gate_for(branch)
         except Exception as exc:  # one hold that can't be judged must not keep the others from being checked
             failed.append(f"ship couldn't judge the gate of `{branch}`, which this session holds: {exc}")

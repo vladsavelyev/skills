@@ -5,7 +5,6 @@ import json
 import pytest
 
 from ship import github
-from ship.errors import Refusal
 
 
 def test_open_pr_for_branch_returns_number_when_present(monkeypatch):
@@ -160,37 +159,6 @@ def test_pr_changed_paths_refuses_a_truncated_listing(monkeypatch):
     monkeypatch.setattr(github, "run", fake_run)
     with pytest.raises(RuntimeError, match="3 changed files but the files listing returned 2"):
         github.pr_changed_paths(7, expected=3)
-
-
-def test_remote_owner_parses_https_and_ssh():
-    assert github.remote_owner("https://github.com/vladsavelyev/skills.git") == "vladsavelyev"
-    assert github.remote_owner("git@github.com:AstraZeneca/navari.git") == "AstraZeneca"
-    assert github.remote_owner("https://gitlab.com/x/y.git") is None
-
-
-def test_is_work_repo_by_active_account_or_its_orgs():
-    assert github.is_work_repo("kbww511_AZU", "kbww511_azu", [])
-    assert github.is_work_repo("azu-oncology-rd", "kbww511_azu", ["azu-oncology-rd", "GHCP-Business"])
-    assert not github.is_work_repo("vladsavelyev", "kbww511_azu", ["azu-oncology-rd"])
-    assert not github.is_work_repo("t3dotgg", "kbww511_azu", ["azu-oncology-rd"])
-
-
-def test_personal_account_is_the_one_other_logged_in_account():
-    accounts = [
-        {"login": "kbww511_azu", "active": True, "state": "success"},
-        {"login": "vladsavelyev", "active": False, "state": "success"},
-        {"login": "stale", "active": False, "state": "error"},
-    ]
-    assert github.personal_account(accounts) == "vladsavelyev"
-
-
-@pytest.mark.parametrize("others", [[], ["a", "b"]])
-def test_personal_account_aborts_unless_exactly_one(others):
-    accounts = [{"login": "work", "active": True, "state": "success"}] + [
-        {"login": o, "active": False, "state": "success"} for o in others
-    ]
-    with pytest.raises(Refusal):
-        github.personal_account(accounts)
 
 
 def _deployment(environment: str, state: str, url: str | None) -> dict:
