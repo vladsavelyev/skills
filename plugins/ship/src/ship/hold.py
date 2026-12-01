@@ -128,14 +128,14 @@ def release(session: str, *, branch: str, checkout: str) -> bool:
     return len(kept) != len(before)
 
 
-def work() -> str:
+def work(branch: str) -> str:
     """What keeps a held session going, for the Stop hook: the ship run, and its two ways out on the
     record. What this gate asks for is the skill's loop and the gate's next
     step to say: a gate-specific text here drifted from them once (#153: a redesign round was told to
     fix every open problem), and restated the skill's loop each time the hook fired."""
     return (
-        "Go on with the ship run (`Skill(ship:ship)`): its loop says what this gate asks for. Short of OPEN, "
-        "leave only on the record: `feature escalate "
-        "--reason '<…>' [--problem <#> …]` when the user must decide, `feature release --reason '<…>'` when they "
-        "stopped the run or the review can't run."
+        "Go on with the ship run (`Skill(ship:ship)`): its loop says what this gate asks for. Short of OPEN, leave "
+        f"only on the record: `feature escalate --branch {branch} --reason '<…>' [--problem <#> …]` when the user "
+        f"must decide, `feature release --branch {branch} --reason '<…>'` when they stopped the run or the review "
+        "can't run."
     )

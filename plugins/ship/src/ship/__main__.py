@@ -952,7 +952,7 @@ def cmd_release(args: argparse.Namespace) -> None:
     A branch with no tracking issue (a round blocked before `feature adopt`) has no record and no gate: its hold
     goes with nothing posted.
     """
-    branch = args.branch or current_branch()
+    branch = args.branch
     session = hold.current_session()
     held = hold.Hold(branch=branch, checkout=main_checkout_root())
     if session is None or not hold.holds(session, branch=branch, checkout=held.checkout):
@@ -1593,7 +1593,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument(
         "--reason", required=True, help="Why the run stops here: the user stopped it, or the review can't run"
     )
-    c.add_argument("--branch")
+    # Required: the held branch is the PR's, which a run blocked before entering its worktree isn't on (#486).
+    c.add_argument("--branch", required=True, help="The held branch, the PR's head")
     c.set_defaults(func=cmd_release)
 
     c = sub.add_parser("migrate", help="Upgrade a repo's labels + a feature issue's state block for this CLI")

@@ -461,6 +461,18 @@ def test_release_drops_the_hold_on_an_untracked_branch_with_nothing_posted(monke
     assert "isn't a tracked feature" in capsys.readouterr().out
 
 
+def test_release_takes_the_held_branch_it_names_not_the_checkouts(monkeypatch, tmp_path):
+    """#486: a run blocked before entering the PR's worktree is still on the thread's branch."""
+    _stub_escalate(monkeypatch, tmp_path, cli.gate.Verdict.REVIEW_AGAIN, [])
+    monkeypatch.setattr(cli, "current_branch", lambda: "main")
+    monkeypatch.setattr(github, "use_owner_account", lambda: None)
+    with pytest.raises(SystemExit, match="2"):
+        cli.main(["release", "--reason", "the worktree is outside this thread"])
+    assert hold.held("s1") == [hold.Hold(branch="add-oauth", checkout="/repo")]
+    cli.main(["release", "--branch", "add-oauth", "--reason", "the worktree is outside this thread"])
+    assert hold.held("s1") == []
+
+
 def test_release_refuses_a_branch_this_session_does_not_hold(monkeypatch, tmp_path):
     _stub_escalate(monkeypatch, tmp_path, cli.gate.Verdict.REVIEW_AGAIN, [])
     with pytest.raises(SystemExit, match="doesn't hold 'other'"):

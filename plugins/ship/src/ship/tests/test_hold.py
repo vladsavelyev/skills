@@ -24,8 +24,9 @@ def test_releasing_the_last_hold_leaves_no_file_for_the_stop_hook_to_find():
 def test_the_held_text_names_the_ways_out_and_leaves_what_to_do_to_the_gate():
     """#153: a gate-specific text here told a redesign round to fix every open problem, against the
     gate's own next step. What this gate asks for is the gate's to say."""
-    text = hold.work()
-    assert "`feature escalate" in text and "`feature release" in text and "`Skill(ship:ship)`" in text
+    text = hold.work("add-oauth")
+    assert "`feature escalate --branch add-oauth " in text and "`feature release --branch add-oauth " in text
+    assert "`Skill(ship:ship)`" in text
     assert "fix" not in text.lower()
 
 

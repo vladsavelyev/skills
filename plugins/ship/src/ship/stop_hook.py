@@ -25,7 +25,7 @@ def _why(branch: str, issue: int, state: dict, blocking: list[dict], decision) -
         f"ship: this session is shipping `{branch}` (PR #{state['pr']}, feature #{issue}), no round of it is "
         f"running, and its gate is {decision}. Don't end the turn here.\n"
         f"Open problems:\n{listed}\n"
-        f"{hold.work()}"
+        f"{hold.work(branch)}"
     )
 
 

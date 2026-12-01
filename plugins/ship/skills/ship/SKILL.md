@@ -22,7 +22,8 @@ them, `unwatch_pull_request` if you watched the PR.
 - `MERGED`: the PR is in; `Skill(ship:close)` closes it out.
 - `STOPPED`: a reviewer can't run, the PR is to be shipped from another thread, the fix waits on
   something only the user has, or the user stopped the run; released on the record (`feature
-  release --reason "…"`).
+  release --branch <the PR's head branch> --reason "…"`, run from wherever you are: a round
+  blocked before step 1's `EnterWorktree` leaves you on another branch).
 
 **Never ship debt.** Every problem, at every severity including `low`, is fixed or, if it isn't
 relevant, closed as `wontfix` with the reason. A spent budget limits review rounds, never fixes.
