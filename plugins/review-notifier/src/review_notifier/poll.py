@@ -68,6 +68,25 @@ query($ids: [ID!]!, $login: String!, $after: String) {
 
 
 @dataclass(frozen=True)
+class User:
+    login: str
+
+
+@dataclass(frozen=True)
+class Team:
+    id: str
+
+
+@dataclass(frozen=True)
+class EnterpriseTeam:
+    viewer_is_member: bool
+
+
+type Reviewer = User | Team | EnterpriseTeam | None
+"""None is a reviewer that can't be you: a bot, a mannequin, or a team you can't see."""
+
+
+@dataclass(frozen=True)
 class PR:
     id: str
     url: str
@@ -95,14 +114,14 @@ def snapshot(login: str, known: Iterable[str]) -> Snapshot:
     nodes = {}
     for ids in itertools.batched(dict.fromkeys([*listed, *known]), 100):
         nodes |= parse_nodes(_graphql(PULL_REQUESTS_QUERY, {"ids": ids}, env), ids, required=set(listed))
-    requested_teams = {
-        request["requestedReviewer"]["id"]
-        for node in nodes.values()
-        for request in node["reviewRequests"]["nodes"]
-        if (request["requestedReviewer"] or {}).get("__typename") == "Team"
-    }
+    reviewers = {id: parse_reviewers(node) for id, node in nodes.items()}
+    requested_teams = {who.id for pr in reviewers.values() for who in pr.values() if isinstance(who, Team)}
     your_teams = _your_teams(requested_teams, login, env)
-    return Snapshot(frozenset(listed), {id: parse_pr(id, node, login, your_teams) for id, node in nodes.items()})
+    prs = {}
+    for id, node in nodes.items():
+        yours = frozenset(request for request, who in reviewers[id].items() if is_yours(who, login, your_teams))
+        prs[id] = parse_pr(id, node, yours)
+    return Snapshot(frozenset(listed), prs)
 
 
 def parse_search(pages: list[dict]) -> list[str]:
@@ -162,38 +181,46 @@ def parse_teams(nodes: dict[str, dict], login: str) -> tuple[set[str], dict[str,
     return yours, more
 
 
-def parse_pr(id: str, node: dict, login: str, your_teams: set[str]) -> PR:
+def parse_reviewers(node: dict) -> dict[str, Reviewer]:
     requests = node["reviewRequests"]
     if requests["totalCount"] > len(requests["nodes"]):
         raise NotifierError(f"{node['url']} has {requests['totalCount']} review requests, over the 100 read")
-    open_pr = node["state"] == "OPEN"
+    return {request["id"]: _parse_reviewer(request["requestedReviewer"]) for request in requests["nodes"]}
+
+
+def _parse_reviewer(reviewer: dict | None) -> Reviewer:
+    match reviewer:
+        case None | {"__typename": "Bot" | "Mannequin"}:
+            return None
+        case {"__typename": "User", "login": login}:
+            return User(login)
+        case {"__typename": "Team", "id": id}:
+            return Team(id)
+        case {"__typename": "EnterpriseTeam", "isViewerMember": member}:
+            return EnterpriseTeam(member)
+    raise NotifierError(f"unknown kind of reviewer: {reviewer}")
+
+
+def is_yours(reviewer: Reviewer, login: str, your_teams: set[str]) -> bool:
+    match reviewer:
+        case User(user):
+            return user == login
+        case Team(team):
+            return team in your_teams
+        case EnterpriseTeam(member):
+            return member
+    return False
+
+
+def parse_pr(id: str, node: dict, your_request_ids: frozenset[str]) -> PR:
     return PR(
         id=id,
         url=node["url"],
         repo=node["repository"]["nameWithOwner"],
         number=node["number"],
         title=node["title"],
-        requests=frozenset(
-            request["id"]
-            for request in requests["nodes"]
-            if open_pr and _for_you(request["requestedReviewer"], login, your_teams)
-        ),
+        requests=your_request_ids if node["state"] == "OPEN" else frozenset(),
     )
-
-
-def _for_you(reviewer: dict | None, login: str, your_teams: set[str]) -> bool:
-    match reviewer:
-        case None:  # a team you can't see, so not one you're in
-            return False
-        case {"__typename": "User", "login": user}:
-            return user == login
-        case {"__typename": "Team", "id": team}:
-            return team in your_teams
-        case {"__typename": "EnterpriseTeam", "isViewerMember": member}:
-            return member
-        case {"__typename": "Bot" | "Mannequin"}:
-            return False
-    raise NotifierError(f"unknown kind of reviewer: {reviewer}")
 
 
 def _graphql(query: str, variables: dict, env: dict[str, str]) -> dict:

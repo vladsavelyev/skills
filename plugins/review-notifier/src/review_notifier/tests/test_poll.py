@@ -262,23 +262,24 @@ def test_a_request_is_yours_when_it_names_you_or_a_team_you_are_in():
         {"__typename": "Bot"},
         None,
     )
-    assert poll.parse_pr("PR_1", node, ME, {MY_TEAM}).requests == {"RR_1_0", "RR_1_2", "RR_1_4"}
+    reviewers = poll.parse_reviewers(node)
+    assert {id for id, who in reviewers.items() if poll.is_yours(who, ME, {MY_TEAM})} == {"RR_1_0", "RR_1_2", "RR_1_4"}
 
 
 def test_a_closed_pr_has_no_requests_for_you():
-    assert poll.parse_pr("PR_1", pr_node(1, user(ME), state="CLOSED"), ME, set()).requests == frozenset()
+    assert poll.parse_pr("PR_1", pr_node(1, user(ME), state="CLOSED"), frozenset({"RR_1_0"})).requests == frozenset()
 
 
 def test_an_unknown_kind_of_reviewer_fails_the_poll():
     with pytest.raises(NotifierError, match="unknown kind of reviewer"):
-        poll.parse_pr("PR_1", pr_node(1, {"__typename": "Robot"}), ME, set())
+        poll.parse_reviewers(pr_node(1, {"__typename": "Robot"}))
 
 
 def test_more_review_requests_than_read_fail_the_poll():
     node = pr_node(1, user(ME))
     node["reviewRequests"]["totalCount"] = 101
     with pytest.raises(NotifierError, match="101 review requests"):
-        poll.parse_pr("PR_1", node, ME, set())
+        poll.parse_reviewers(node)
 
 
 def not_found(index):
