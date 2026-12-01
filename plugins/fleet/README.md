@@ -64,10 +64,15 @@ What it covers:
   own, holding a link to Claude Code's copy of each skill the rules name, and nothing else: a link
   there the rules no longer name is removed. A `~/.claude/skills` entry is linked to as is, so Codex
   follows wherever it leads, unless the entry holds a linked `SKILL.md`, which Codex doesn't follow:
-  then the folder that `SKILL.md` is in. A plugin's skill is linked to the installed plugin version's
-  directory, which `--apply` relinks after a plugin update (Codex names it `cdt:annotate` too, from
-  the plugin's manifest). A skill that needs a tool only Claude Code has is written ``the `x` skill
-  (Claude Code only: …)`` and isn't linked. The rest of `~/.codex/skills` is left alone.
+  then the folder that `SKILL.md` is in. A plugin's skill is linked to the plugin's folder in its
+  marketplace's clone, which the marketplace update at session start keeps current, not to the
+  installed version, which the next plugin update deletes; it's found where Claude Code looks
+  (`skills/` and the folders the marketplace entry and `plugin.json` add), and Codex names it
+  `cdt:annotate` too, from that `plugin.json`. A plugin from outside its marketplace's clone (a
+  `git-subdir` or `github` source) or built into Claude Code has no such folder, so Codex can't get its
+  skills: a problem, until the rules mark them Claude Code only. A skill that needs a tool only
+  Claude Code has is written ``the `x` skill (Claude Code only: …)`` and isn't linked. The rest of
+  `~/.codex/skills` is left alone.
 - **`~/.claude/settings*.json`**: every key is copied except `machine_settings`. Values go over stdin
   and only key names are printed, since `env` often carries secrets.
 - **Reported only**: missing `helpers` (a missing one fails silently, e.g. a statusline segment just

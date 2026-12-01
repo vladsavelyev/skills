@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 
 import pytest
@@ -445,9 +446,7 @@ def test_codex_skills_a_link_reaching_the_skill_another_way_is_current(tmp_path,
     assert _sync(apply=False).unresolved == 0
 
 
-class _Host(fleet.Machine):
-    """A host whose home is a local folder, run without ssh."""
-
+class _LocalHost(fleet.Machine):
     def __init__(self, home):
         super().__init__("u@h")
         self.home = home
@@ -471,7 +470,7 @@ def test_codex_skills_a_host_lacking_a_skill_this_machine_has_is_drift_not_a_pro
     _git("clone", "-q", str(tmp_path / "origin"), str((host / AGENTS).parent.parent), cwd=tmp_path)
     report = fleet.Report()
     fleet.sync_agents_md(
-        [fleet.Machine(None), _Host(host)], fleet.Config(hosts=["u@h"], agents_md=AGENTS), False, report
+        [fleet.Machine(None), _LocalHost(host)], fleet.Config(hosts=["u@h"], agents_md=AGENTS), False, report
     )
     out = capsys.readouterr().out
     assert report.unresolved == 1
@@ -488,37 +487,113 @@ def test_a_probe_that_cannot_reach_its_machine_raises():
         Unreachable("u@h").test("-d", fleet.CODEX_DIR)
 
 
-def _plugins(tmp_path, monkeypatch, install_path) -> None:
-    """A `claude` on PATH whose `plugin list --json` has cdt installed at `install_path`."""
-    listed = tmp_path / "plugins.json"
-    plugin = {"id": "cdt@m", "scope": "user", "enabled": True, "version": "v", "installPath": str(install_path)}
-    listed.write_text(json.dumps([plugin]))
+def _claude(tmp_path, monkeypatch, plugins: list[dict], market) -> None:
+    listed, markets = tmp_path / "plugins.json", tmp_path / "markets.json"
+    listed.write_text(json.dumps(plugins))
+    markets.write_text(json.dumps([{"name": "mk", "installLocation": str(market)}]))
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
-    (bin_dir / "claude").write_text(f'#!/bin/sh\n[ "$*" = "plugin list --json" ] && exec cat "{listed}"\nexit 2\n')
+    (bin_dir / "claude").write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >> "{tmp_path / "claude-calls"}"\n'
+        f'[ "$*" = "plugin list --json" ] && exec cat "{listed}"\n'
+        f'[ "$*" = "plugin marketplace list --json" ] && exec cat "{markets}"\n'
+        "exit 2\n"
+    )
     (bin_dir / "claude").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
 
 
-def test_codex_skills_link_a_plugin_skill_to_the_installed_version(tmp_path, monkeypatch):
+def _installed(plugin_id: str, install_path) -> dict:
+    return {"id": plugin_id, "scope": "user", "enabled": True, "version": "v", "installPath": str(install_path)}
+
+
+def _market(tmp_path, *entries: dict):
+    market = tmp_path / "market"
+    (market / ".claude-plugin").mkdir(parents=True)
+    (market / ".claude-plugin" / "marketplace.json").write_text(json.dumps({"name": "mk", "plugins": list(entries)}))
+    return market
+
+
+def _cdt_plugin(tmp_path, monkeypatch, *skills: str):
+    market = _market(tmp_path, {"name": "cdt", "source": "./plugins/cdt"})
+    (market / "plugins" / "cdt" / ".claude-plugin").mkdir(parents=True)
+    (market / "plugins" / "cdt" / ".claude-plugin" / "plugin.json").write_text('{"name": "cdt"}')
+    installed = tmp_path / "cache" / "cdt" / "1"
+    for skill in skills:
+        _skill(market / "plugins" / "cdt" / "skills", skill)
+        _skill(installed / "skills", skill)
+    _claude(tmp_path, monkeypatch, [_installed("cdt@mk", installed)], market)
+    return market / "plugins" / "cdt"
+
+
+def test_codex_skills_link_a_plugin_skill_to_its_marketplace_clone(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch, text="Measure with the `cdt:measure` skill.\n")
     (home / ".codex").mkdir()
-    old, new = tmp_path / "cache" / "cdt" / "1", tmp_path / "cache" / "cdt" / "2"
-    _skill(old / "skills", "measure")
-    _skill(new / "skills", "measure")
-    _plugins(tmp_path, monkeypatch, old)
+    plugin = _cdt_plugin(tmp_path, monkeypatch, "measure")
     assert _sync(apply=True).unresolved == 0
-    assert _codex_link(home, "cdt:measure").readlink() == old / "skills" / "measure"
-    # A plugin update moves its skills; Codex's link follows at the next --apply.
-    _plugins(tmp_path, monkeypatch, new)
-    assert _sync(apply=False).unresolved == 1
+    assert _codex_link(home, "cdt:measure").readlink() == plugin / "skills" / "measure"
+
+
+def test_codex_skills_a_plugin_update_leaves_the_link_current(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch, text="Measure with the `cdt:measure` skill.\n")
+    (home / ".codex").mkdir()
+    plugin = _cdt_plugin(tmp_path, monkeypatch, "measure")
+    _sync(apply=True)
+    _skill(tmp_path / "cache" / "cdt" / "2" / "skills", "measure")
+    shutil.rmtree(tmp_path / "cache" / "cdt" / "1" / "skills")
+    _claude(tmp_path, monkeypatch, [_installed("cdt@mk", tmp_path / "cache" / "cdt" / "2")], tmp_path / "market")
+    assert (_codex_link(home, "cdt:measure") / "SKILL.md").is_file()
+    assert _sync(apply=False).unresolved == 0
+    assert _codex_link(home, "cdt:measure").readlink() == plugin / "skills" / "measure"
+
+
+def test_codex_skills_read_what_claude_code_has_once_per_machine(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch, text="The `cdt:a` skill, the `cdt:b` skill, the `cdt:c` skill.\n")
+    (home / ".codex").mkdir()
+    _cdt_plugin(tmp_path, monkeypatch, "a", "b", "c")
+    _sync(apply=False)
+    assert (tmp_path / "claude-calls").read_text().splitlines() == [
+        "plugin list --json",
+        "plugin marketplace list --json",
+    ]
+
+
+def test_codex_skills_find_a_plugin_skill_in_the_folders_its_marketplace_entry_names(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch, text="The `matt:tdd` skill.\n")
+    (home / ".codex").mkdir()
+    market = _market(tmp_path, {"name": "matt", "source": "./matt", "skills": ["./engineering/tdd"]})
+    _skill(market / "matt" / "engineering", "tdd")
+    _claude(tmp_path, monkeypatch, [_installed("matt@mk", tmp_path / "cache")], market)
     assert _sync(apply=True).unresolved == 0
-    assert _codex_link(home, "cdt:measure").readlink() == new / "skills" / "measure"
+    assert _codex_link(home, "matt:tdd").readlink() == market / "matt" / "engineering" / "tdd"
+    assert "Codex lists skill matt:tdd as tdd: plugin matt has no .claude-plugin/plugin.json" in capsys.readouterr().out
+
+
+def test_codex_skills_a_plugin_from_outside_its_marketplace_clone_is_a_problem_codex_only(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch, text="The `matt:tdd` skill.\n")
+    source = {"source": "git-subdir", "url": "https://example.com/m.git", "path": "skills"}
+    market = _market(tmp_path, {"name": "matt", "source": source, "skills": ["./engineering/tdd"]})
+    _skill(tmp_path / "cache" / "engineering", "tdd")
+    _claude(tmp_path, monkeypatch, [_installed("matt@mk", tmp_path / "cache")], market)
+    assert _sync(apply=True).unresolved == 0
+    (home / ".codex").mkdir()
+    assert _sync(apply=True).unresolved == 1
+    assert not (home / fleet.CODEX_FLEET_SKILLS).exists()
+
+
+def test_codex_skills_a_built_in_plugins_skill_is_a_problem(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch, text="The `agents-md:x` skill.\n")
+    (home / ".codex").mkdir()
+    built_in = {"id": "agents-md@builtin", "scope": "user", "enabled": True, "version": "unknown"}
+    _claude(tmp_path, monkeypatch, [built_in], tmp_path / "market")
+    assert _sync(apply=True).unresolved == 1
+    assert "is built into Claude Code" in capsys.readouterr().out
 
 
 def test_codex_skills_a_named_skill_of_a_plugin_not_enabled_is_a_problem(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch, text="The `other:measure` skill.\n")
     (home / ".codex").mkdir()
-    _plugins(tmp_path, monkeypatch, tmp_path / "nowhere")
+    _cdt_plugin(tmp_path, monkeypatch, "measure")
     assert _sync(apply=True).unresolved == 1
     assert not (home / fleet.CODEX_FLEET_SKILLS).exists()
