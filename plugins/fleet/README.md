@@ -56,15 +56,18 @@ What it covers:
   rules change Codex has them from the next `--apply`, which reports the file out of date until then.
   Pointing `agents_md` into a plugin marketplace clone means the marketplace update at session start
   keeps Claude Code's import current between `fleet` runs.
-  Codex doesn't get Claude Code's skills either: it reads `~/.codex/skills/<dir>/SKILL.md`. So each
-  skill the rules name, written as ``the `navari-stack` skill`` or, for a plugin's, ``the
-  `cdt:annotate` skill``, gets a link there to Claude Code's copy on that machine: to the
-  `~/.claude/skills` entry, so it follows that link, or to the installed plugin version's directory,
-  which `--apply` relinks after a plugin update (Codex names it `cdt:annotate` too, from the plugin's
-  manifest). A skill that needs a tool only Claude Code has is written ``the `x` skill (Claude Code
-  only: …)`` and isn't linked. A named skill Claude Code lacks on a machine is a problem there, unless
-  it's in `machine_skills`. Other entries in `~/.codex/skills` are left alone, and one in the way
-  that isn't a link is a problem.
+  The rules name skills, written as ``the `navari-stack` skill`` or, for a plugin's, ``the
+  `cdt:annotate` skill``, and Claude Code reads them too, so a named skill Claude Code lacks on a
+  machine is a problem there, unless it's in `machine_skills`; on a host, one this machine has is
+  drift that `--apply` brings over. Codex doesn't get Claude Code's skills either: it reads every
+  `SKILL.md` under `~/.codex/skills`. So fleet keeps `~/.codex/skills/claude-code/`, a folder of its
+  own, holding a link to Claude Code's copy of each skill the rules name, and nothing else: a link
+  there the rules no longer name is removed. A `~/.claude/skills` entry is linked to as is, so Codex
+  follows wherever it leads, unless the entry holds a linked `SKILL.md`, which Codex doesn't follow:
+  then the folder that `SKILL.md` is in. A plugin's skill is linked to the installed plugin version's
+  directory, which `--apply` relinks after a plugin update (Codex names it `cdt:annotate` too, from
+  the plugin's manifest). A skill that needs a tool only Claude Code has is written ``the `x` skill
+  (Claude Code only: …)`` and isn't linked. The rest of `~/.codex/skills` is left alone.
 - **`~/.claude/settings*.json`**: every key is copied except `machine_settings`. Values go over stdin
   and only key names are printed, since `env` often carries secrets.
 - **Reported only**: missing `helpers` (a missing one fails silently, e.g. a statusline segment just

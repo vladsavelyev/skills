@@ -2,7 +2,6 @@
 
 import json
 import os
-import re
 import subprocess
 
 import pytest
@@ -272,8 +271,6 @@ def test_agents_md_outside_git_is_a_problem(tmp_path, monkeypatch):
     assert _sync(apply=True).unresolved == 1
 
 
-# --- Codex skills ---
-
 RULES_NAMING_SKILLS = (
     "In navari, load the `navari-stack` skill first.\n"
     "Mark what changed (the `cdt:annotate` skill (Claude Code only: it drives cdt)).\n"
@@ -293,7 +290,7 @@ def test_named_skills_are_the_ones_codex_gets_and_the_claude_only_ones():
 
 
 def test_named_skills_read_a_reflowed_paragraph_the_same():
-    reflowed = re.sub(r" ", "\n", RULES_NAMING_SKILLS)
+    reflowed = RULES_NAMING_SKILLS.replace(" ", "\n")
     assert fleet.named_skills(reflowed) == fleet.named_skills(RULES_NAMING_SKILLS)
     assert fleet.named_skills("the `foo`  skill (Claude  Code\n only: x)") == ([], _ids("foo"))
 
@@ -309,20 +306,22 @@ def test_skill_ids_name_distinct_codex_directories():
 
 
 def _skill(root, name: str):
-    """A skill's directory, as a clone holds it."""
     (root / name).mkdir(parents=True)
     (root / name / "SKILL.md").write_text(f"---\nname: {name}\n---\n")
     return root / name
 
 
-def _claude_skill(home, tmp_path, name: str) -> None:
-    """A skill Claude Code has: a ~/.claude/skills link into a clone."""
+def _link_claude_skill(home, target) -> None:
     (home / fleet.SKILLS_DIR).mkdir(parents=True, exist_ok=True)
-    (home / fleet.SKILLS_DIR / name).symlink_to(_skill(tmp_path / "clone", name))
+    (home / fleet.SKILLS_DIR / target.name).symlink_to(target)
+
+
+def _claude_skill(home, tmp_path, name: str) -> None:
+    _link_claude_skill(home, _skill(tmp_path / "clone", name))
 
 
 def _codex_link(home, name: str):
-    return home / fleet.CODEX_SKILLS_DIR / name
+    return home / fleet.CODEX_FLEET_SKILLS / name
 
 
 def test_codex_skills_link_each_skill_the_rules_name_to_claude_codes_own(tmp_path, monkeypatch):
@@ -334,14 +333,25 @@ def test_codex_skills_link_each_skill_the_rules_name_to_claude_codes_own(tmp_pat
     assert _sync(apply=False).unresolved == 1
     assert not _codex_link(home, "navari-stack").exists()
     assert _sync(apply=True).unresolved == 0
-    # Through Claude Code's link, so Codex follows wherever Claude Code's skill moves.
     assert _codex_link(home, "navari-stack").readlink() == home / fleet.SKILLS_DIR / "navari-stack"
-    assert (_codex_link(home, "navari-stack") / "SKILL.md").is_file()
     assert _sync(apply=False).unresolved == 0
 
 
-def test_codex_skills_need_codex(tmp_path, monkeypatch):
+def test_codex_skills_follow_claude_codes_link_when_it_moves(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
+    (home / ".codex").mkdir()
+    _claude_skill(home, tmp_path, "navari-stack")
+    _sync(apply=True)
+    moved = _skill(tmp_path / "moved", "navari-stack")
+    (moved / "SKILL.md").write_text("moved\n")
+    (home / fleet.SKILLS_DIR / "navari-stack").unlink()
+    _link_claude_skill(home, moved)
+    assert (_codex_link(home, "navari-stack") / "SKILL.md").read_text() == "moved\n"
+
+
+def test_codex_skills_without_codex_still_check_claude_code_has_them(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
+    assert _sync(apply=True).unresolved == 1
     _claude_skill(home, tmp_path, "navari-stack")
     assert _sync(apply=True).unresolved == 0
     assert not (home / ".codex").exists()
@@ -352,8 +362,22 @@ def test_codex_skills_leave_out_claude_only_ones(tmp_path, monkeypatch, capsys):
     (home / ".codex").mkdir()
     _claude_skill(home, tmp_path, "annotate")
     assert _sync(apply=True).unresolved == 0
-    assert not (home / fleet.CODEX_SKILLS_DIR).exists()
+    assert not (home / fleet.CODEX_FLEET_SKILLS).exists()
     assert "skill annotate is Claude Code only" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("rules", ["Load the `navari-stack` skill (Claude Code only: x).\n", "No skills.\n"])
+def test_codex_skills_unlink_one_the_rules_stop_naming_for_every_agent(tmp_path, monkeypatch, rules):
+    home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
+    (home / ".codex").mkdir()
+    _claude_skill(home, tmp_path, "navari-stack")
+    _sync(apply=True)
+    _publish(tmp_path, rules)
+    assert _sync(apply=True).unresolved == 0
+    assert not _codex_link(home, "navari-stack").is_symlink()
+    assert (home / fleet.SKILLS_DIR / "navari-stack" / "SKILL.md").is_file()
+    _codex_link(home, "navari-stack").symlink_to(home / fleet.SKILLS_DIR / "navari-stack")
+    assert _sync(apply=False).unresolved == 1
 
 
 def test_codex_skills_a_named_skill_claude_code_lacks_is_a_problem(tmp_path, monkeypatch):
@@ -370,18 +394,98 @@ def test_codex_skills_another_machines_own_skill_is_only_noted(tmp_path, monkeyp
     assert "no skill dev-browser" in capsys.readouterr().out
 
 
-def test_codex_skills_replace_a_link_elsewhere_and_keep_a_hand_installed_skill(tmp_path, monkeypatch):
+def test_codex_skills_replace_a_link_elsewhere_and_leave_everything_outside_their_folder(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch, text="The `navari-stack` skill, the `mine` skill.\n")
     (home / ".codex").mkdir()
     _claude_skill(home, tmp_path, "navari-stack")
     _claude_skill(home, tmp_path, "mine")
-    (home / fleet.CODEX_SKILLS_DIR).mkdir()
+    (home / fleet.CODEX_FLEET_SKILLS).mkdir(parents=True)
     _codex_link(home, "navari-stack").symlink_to(_skill(tmp_path / "old", "navari-stack"))
-    _skill(home / fleet.CODEX_SKILLS_DIR, "mine")
+    hand_installed = _skill(home / ".codex" / "skills", "mine")
+    in_the_way = _skill(home / fleet.CODEX_FLEET_SKILLS, "stray")
     assert _sync(apply=True).unresolved == 1
     assert _codex_link(home, "navari-stack").readlink() == home / fleet.SKILLS_DIR / "navari-stack"
-    assert not _codex_link(home, "mine").is_symlink()
+    assert _codex_link(home, "mine").readlink() == home / fleet.SKILLS_DIR / "mine"
+    assert (hand_installed / "SKILL.md").is_file() and (in_the_way / "SKILL.md").is_file()
     assert (tmp_path / "old" / "navari-stack" / "SKILL.md").is_file()
+
+
+def test_codex_skills_link_the_folder_a_linked_skill_md_is_in(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch, text="Load the `linked-md` skill.\n")
+    (home / ".codex").mkdir()
+    real = _skill(tmp_path / "repo", "linked-md")
+    (home / fleet.SKILLS_DIR / "linked-md").mkdir(parents=True)
+    (home / fleet.SKILLS_DIR / "linked-md" / "SKILL.md").symlink_to(real / "SKILL.md")
+    assert _sync(apply=True).unresolved == 0
+    assert _codex_link(home, "linked-md").readlink() == real
+    assert not (_codex_link(home, "linked-md") / "SKILL.md").is_symlink()
+    assert _sync(apply=False).unresolved == 0
+
+
+def test_codex_skills_keep_claude_codes_link_through_a_hand_installed_codex_skill(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
+    (home / ".codex" / "skills").mkdir(parents=True)
+    hand_installed = home / ".codex" / "skills" / "navari-stack"
+    hand_installed.symlink_to(_skill(tmp_path / "clone", "navari-stack"))
+    _link_claude_skill(home, hand_installed)
+    assert _sync(apply=True).unresolved == 0
+    assert _sync(apply=False).unresolved == 0
+    assert hand_installed.readlink() == tmp_path / "clone" / "navari-stack"
+    for path in (home / fleet.SKILLS_DIR / "navari-stack", hand_installed, _codex_link(home, "navari-stack")):
+        assert (path / "SKILL.md").is_file()
+
+
+def test_codex_skills_a_link_reaching_the_skill_another_way_is_current(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
+    (home / ".codex").mkdir()
+    _claude_skill(home, tmp_path, "navari-stack")
+    _sync(apply=True)
+    _codex_link(home, "navari-stack").unlink()
+    _codex_link(home, "navari-stack").symlink_to(tmp_path / "clone" / "navari-stack")
+    assert _sync(apply=False).unresolved == 0
+
+
+class _Host(fleet.Machine):
+    """A host whose home is a local folder, run without ssh."""
+
+    def __init__(self, home):
+        super().__init__("u@h")
+        self.home = home
+
+    def run(self, argv, input=None, check=True):
+        env = {**os.environ, "HOME": str(self.home)}
+        proc = subprocess.run(
+            argv, check=False, cwd=self.home, env=env, text=True, capture_output=True, input=input or ""
+        )
+        if check and proc.returncode != 0:
+            raise RuntimeError(f"{self.name}: `{argv}` failed: {proc.stderr}")
+        return proc
+
+
+def test_codex_skills_a_host_lacking_a_skill_this_machine_has_is_drift_not_a_problem(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch, text="Load the `foo` skill.\n")
+    _claude_skill(home, tmp_path, "foo")
+    host = tmp_path / "host"
+    (host / ".claude").mkdir(parents=True)
+    (host / fleet.CLAUDE_MD).write_text((home / fleet.CLAUDE_MD).read_text())
+    _git("clone", "-q", str(tmp_path / "origin"), str((host / AGENTS).parent.parent), cwd=tmp_path)
+    report = fleet.Report()
+    fleet.sync_agents_md(
+        [fleet.Machine(None), _Host(host)], fleet.Config(hosts=["u@h"], agents_md=AGENTS), False, report
+    )
+    out = capsys.readouterr().out
+    assert report.unresolved == 1
+    assert "DRIFT   u@h: no skill foo, which --apply brings from this machine" in out
+    assert "PROBLEM" not in out
+
+
+def test_a_probe_that_cannot_reach_its_machine_raises():
+    class Unreachable(fleet.Machine):
+        def run(self, argv, input=None, check=True):
+            return subprocess.CompletedProcess(argv, 255, "", "ssh: connect to host h: Connection timed out")
+
+    with pytest.raises(RuntimeError, match="exit 255"):
+        Unreachable("u@h").test("-d", fleet.CODEX_DIR)
 
 
 def _plugins(tmp_path, monkeypatch, install_path) -> None:
@@ -417,4 +521,4 @@ def test_codex_skills_a_named_skill_of_a_plugin_not_enabled_is_a_problem(tmp_pat
     (home / ".codex").mkdir()
     _plugins(tmp_path, monkeypatch, tmp_path / "nowhere")
     assert _sync(apply=True).unresolved == 1
-    assert not (home / fleet.CODEX_SKILLS_DIR).exists()
+    assert not (home / fleet.CODEX_FLEET_SKILLS).exists()
