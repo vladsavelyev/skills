@@ -9,11 +9,11 @@ Notification threads can't tell this: a thread's reason stays `review_requested`
 event on the PR, so a push after your review looks like a new request.
 """
 
+import fcntl
 import itertools
 import json
 import os
 import subprocess
-import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -109,10 +109,15 @@ def notify(pr: PR) -> None:
 
 
 def poll(state: Path, waiting: Callable[[], dict[str, PR]], announce: Callable[[PR], None] = notify) -> None:
-    current = waiting()
+    state.parent.mkdir(parents=True, exist_ok=True)
+    with state.with_name(f"{state.name}.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _poll(state, waiting(), announce)
+
+
+def _poll(state: Path, current: dict[str, PR], announce: Callable[[PR], None]) -> None:
     if not state.exists():
         print(f"first run: recording {len(current)} pending review requests without announcing them", flush=True)
-        state.parent.mkdir(parents=True, exist_ok=True)
         _save(state, {url: pr.your_last_review for url, pr in current.items()})
         return
     # Forget PRs no longer waiting on you, so a re-request announces again.
@@ -127,8 +132,9 @@ def poll(state: Path, waiting: Callable[[], dict[str, PR]], announce: Callable[[
 
 
 def _save(state: Path, requests: dict[str, str | None]) -> None:
-    with tempfile.NamedTemporaryFile("w", dir=state.parent, prefix=f"{state.name}.", delete=False) as new:
-        json.dump(requests, new, indent=2, sort_keys=True)
-        new.flush()
-        os.fsync(new.fileno())
-    os.replace(new.name, state)
+    new = state.with_name(f"{state.name}.new")
+    with new.open("w") as file:
+        json.dump(requests, file, indent=2, sort_keys=True)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(new, state)

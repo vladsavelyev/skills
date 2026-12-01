@@ -1,6 +1,8 @@
 import json
 import subprocess
 import sys
+import threading
+import time
 
 import pytest
 
@@ -93,6 +95,25 @@ def test_a_failed_popup_is_retried_and_earlier_ones_are_not_repeated(state):
         github.poll(state, announce)
     assert github.shown == [1]
     assert github.poll(state) == [2]
+
+
+def test_two_polls_at_once_announce_a_request_once(state):
+    github = GitHub()
+    github.poll(state)
+    github.request(1)
+    first_announcing = threading.Event()
+
+    def slow_announce(pr):
+        first_announcing.set()
+        time.sleep(0.3)
+        github.shown.append(pr.number)
+
+    first = threading.Thread(target=github.poll, args=(state, slow_announce))
+    first.start()
+    first_announcing.wait()
+    github.poll(state)
+    first.join()
+    assert github.shown == [1]
 
 
 def test_a_failed_popup_still_forgets_the_prs_no_longer_waiting(state):
