@@ -479,6 +479,7 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature start <name> --body <motivation> [--base <branch>] [--title <t>] [--allow-local-base]` | Create the branch (git-town parent `--base`, else main) off the freshly fetched `origin/<base>` (the base must be on origin), a worktree under `.claude/worktrees/<name>/`, an empty first commit pushed with upstream, and a draft PR against the base. No tracking issue: that waits for `adopt` at ship time. Aborts if the base has local-only commits (they'd leak into the PR diff, which is against the *remote* base) unless `--allow-local-base` is given, in which case it branches off the local base. |
 | `feature describe --body-file <f\|-> [--title <t>] [--branch <b>]` | Replace the PR description (and optionally the title). The input may carry ship's block or not; the body gets exactly one, rendered fresh (see "The PR body"). `ship` runs it on a branch's first ship, because `feature start` wrote the description before any code existed. |
 | `feature adopt [--branch <b>] [--base <branch>]` | Wire an *existing* branch into tracking (no new branch/worktree): opens the tracking issue and links the open PR. The `review` skill runs it on a feature's first ship, and it works the same for a branch never started with `feature start`. |
+| `feature worktree --branch <b> --inside <checkout>` | Print the worktree a review round reads the branch in: the one that has it checked out, else the one to make, flat under the main checkout as `feature start` makes them. Refuses, changing nothing, one that isn't on disk inside `<checkout>`, the thread's, where every reviewer starts (both through `realpath`, which follows a symlinked `.claude`; whole components, so `~/skills-old/x` isn't in `~/skills`). |
 | `feature pr <number>` | Link an existing PR number to the current branch: record it in the state block and move status to `in-review`. (Open the PR yourself with `gh`/`git town propose`; `adopt` auto-links an already-open PR.) |
 | `feature status [--branch <b>] [--json]` | Print reconstructed state for a branch (used by the SessionStart hook). |
 | `feature prompt <text>` | Record the latest prompt into the state block. |
@@ -843,16 +844,20 @@ that bug, where from the main checkout the same target is the last merged PR's t
 `high`, `/code-review`'s finders are subagents of the child, and they start where its `cd` left
 it: run so on #457, a finding cited the review skill's `Blocked:` line, outside the diff, at line
 343, its number in the PR's worktree (344 on `main`). So step 1, before it changes anything,
-refuses a PR whose worktree is outside this thread's checkout (`t3_worktree_status`: its
-`worktreePath` when attached, else its `projectWorkspaceRoot`; both sides through `realpath`,
-and inside means equal or under it past a `/`, so `~/skills-old` isn't inside `~/skills`), and
-says to ship it from a thread on that worktree; the `pwd -P` check catches what that misses. A
-worktree step 1 makes goes under the main checkout, `.claude/worktrees/<branch>`, as `feature
-start`'s do (`main_checkout_root`): made under a thread attached to another T3 worktree, it would
+runs `feature worktree --inside <this thread's checkout>` (`t3_worktree_status`: its
+`worktreePath` when attached, else its `projectWorkspaceRoot`), which refuses a PR whose worktree
+is outside it and says which thread to ship it from; the `pwd -P` check catches what that misses.
+A worktree step 1 makes goes under the main checkout, `.claude/worktrees/<branch>`, as `feature
+start`'s do (`new_worktree_path`): made under a thread attached to another T3 worktree, it would
 nest inside that feature's checkout, where `feature tidy` refuses to remove the outer one once it
-merges and T3's cleanup of it takes the inner one along. The same check runs on that path before
+merges and T3's cleanup of it takes the inner one along. The command judges that path too, before
 anything is made, so a PR with no checkout, shipped from a thread attached to some other T3
-worktree, is blocked and shipped from a thread on the project root. The child's
+worktree, is blocked and shipped from a thread on the project root. Both sides go through
+`realpath`, which follows a symlinked `.claude` or `.claude/worktrees` even for a worktree not made
+yet, and inside means whole components (`Path.is_relative_to`), so `~/skills-old` isn't inside
+`~/skills`. The rule was prose in the skill at first: it needed two fixes, and still built the
+path to make from the main checkout's `realpath`, so a `.claude` symlinked to another volume passed
+and only the reviewer's `pwd -P` caught it, after the worktree was made and the branch adopted (#488). The child's
 project instructions are those of the thread's checkout it started in (the project root's branch, or
 the PR's own when the thread is on its worktree), so its task says the worktree's own AGENTS.md and
 CLAUDE.md are the PR's rules where they differ. It used to be a top-level thread

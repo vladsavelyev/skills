@@ -35,6 +35,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 | Record the user's request | `feature prompt "<request>"` |
 | Link the PR | `feature pr <number>` |
 | Rewrite the PR description | `feature describe [--title "<t>"] [--attach <file>]… --body-file - <<'EOF' … EOF` |
+| Find the PR's worktree, refusing one outside this thread's checkout | `feature worktree --branch <branch> --inside <checkout>` |
 | Pin the round: the default reviewers, the worktree they read, the head to record, the range they review | `feature reviewer --branch <branch>` |
 | Record a review | `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer "<model>" [<problem#> ...] [--reviewer "<model>" [<problem#> ...] ...] --code-review "<model>" [<problem#> ...]` |
 | Problems | `feature problem list [--open]`, `add [--repeats <fixed #>]`, `block <#> --reason "…"` |
@@ -49,19 +50,14 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    with ToolSearch now: `t3_worktree_status` here, and step 3's `orchestrator_capabilities`,
    `delegate_task`, `t3_thread_wait`, `t3_thread_read` and `task_cancel`.
    **This thread's checkout** is the folder every reviewer starts in: `t3_worktree_status` gives
-   it, its `worktreePath` when `attached`, else its `projectWorkspaceRoot`. The **worktree** is
-   the checkout that has the PR's branch (`git worktree list`); if none has it, the one to make,
-   `<main checkout>/.claude/worktrees/<branch>`, where the main checkout is the parent of `git
-   rev-parse --path-format=absolute --git-common-dir`, so every worktree sits flat under it as
-   `feature start`'s do.
-   - The worktree isn't this thread's checkout or inside it: don't review, and change nothing
-     first. Inside means its `realpath` (for one to make, the main checkout's with
-     `/.claude/worktrees/<branch>` after it) is the checkout's `realpath`, or starts with it
-     followed by `/` (`~/skills-old/x` isn't inside `~/skills`). Report it as blocked: the PR is to be shipped
-     from a thread on its worktree, or on the project root when the worktree is under it. A
-     reviewer enters the worktree with a `cd`, which holds only inside the folder it started in.
-   - No checkout has the branch: `git worktree add --detach <the worktree>`, then `gh pr checkout
-     <PR#>` inside it.
+   it, its `worktreePath` when `attached`, else its `projectWorkspaceRoot`. `feature worktree
+   --branch <the PR's head branch> --inside <this thread's checkout>` prints the **worktree**: the
+   checkout that has the branch, or the one to make.
+   - It refuses, changing nothing: the worktree isn't inside this thread's checkout, so a
+     reviewer's `cd` into it wouldn't hold. Don't review, and report it as blocked with its message,
+     which says which thread to ship the PR from.
+   - `Worktree to make`: `git worktree add --detach <the worktree>`, then `gh pr checkout <PR#>`
+     inside it.
    - Untracked branch (`feature status` says so): `feature adopt`. It links the open PR and takes the PR's base as the parent, or refuses if
      the branch's git-town parent differs.
    - Tracked branch with no PR linked: `feature pr <PR#>`.

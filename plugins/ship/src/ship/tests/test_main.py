@@ -958,6 +958,58 @@ def _commit(repo, name: str) -> str:
     return _git(repo, "rev-parse", "HEAD")
 
 
+@pytest.fixture
+def project(tmp_path):
+    """A project root on `main`, with `feat` in a worktree flat under it and `pr` checked out nowhere."""
+    root = tmp_path / "skills"
+    root.mkdir()
+    _git(root, "init", "--quiet", "-b", "main")
+    _commit(root, "init")
+    _git(root, "branch", "pr")
+    _git(root, "worktree", "add", "--quiet", "-b", "feat", str(root / ".claude" / "worktrees" / "feat"))
+    return root
+
+
+def _worktree(branch: str, inside) -> None:
+    cli.cmd_worktree(cli.argparse.Namespace(branch=branch, inside=str(inside)))
+
+
+@pytest.mark.parametrize("thread", ["skills", "skills/.claude/worktrees/feat"])
+def test_worktree_prints_the_one_that_has_the_branch_when_the_threads_checkout_holds_it(
+    project, capsys, tmp_path, thread
+):
+    _worktree("feat", tmp_path / thread)
+    assert capsys.readouterr().out == f"Worktree: {project / '.claude/worktrees/feat'}\n"
+
+
+def test_worktree_names_the_one_to_make_flat_under_the_project_root(project, capsys):
+    _worktree("pr", project)
+    assert capsys.readouterr().out == f"Worktree to make: {project / '.claude/worktrees/pr'} (no checkout has 'pr')\n"
+
+
+def test_worktree_refuses_one_to_make_from_a_thread_on_another_worktree(project):
+    with pytest.raises(Refusal, match="Ship the PR from a thread on the project root"):
+        _worktree("pr", project / ".claude/worktrees/feat")
+
+
+def test_worktree_refuses_one_whose_path_only_starts_with_the_checkouts(project, tmp_path):
+    _git(project, "worktree", "add", "--quiet", str(tmp_path / "skills-old" / "pr"), "pr")
+    with pytest.raises(Refusal, match=r"Ship the PR from a thread on its worktree \S+/skills-old/pr\.$"):
+        _worktree("pr", project)
+
+
+def test_worktree_refuses_one_to_make_under_a_symlinked_claude_dir_that_leaves_the_checkout(project, tmp_path):
+    """#488: the prose built the path from the main checkout's realpath, so `.claude` pointing at another volume
+    passed, and only the reviewer's `pwd -P` caught it, after the worktree was made and the branch adopted."""
+    volume = tmp_path / "volume"
+    (project / ".claude").rename(volume)
+    (project / ".claude").symlink_to(volume)
+    _git(project, "worktree", "repair")
+    with pytest.raises(Refusal, match=rf"on disk {volume / 'worktrees/pr'}\).*isn't inside the project root"):
+        _worktree("pr", project)
+    assert not (volume / "worktrees" / "pr").exists()
+
+
 def _push_pr_head(seed) -> str:
     _git(seed, "push", "--quiet", "--force", "origin", "add-oauth")
     return _git(seed, "rev-parse", "add-oauth")
