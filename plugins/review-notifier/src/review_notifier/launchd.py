@@ -15,6 +15,7 @@ from pathlib import Path
 from . import NotifierError, command
 
 LABEL = "com.github.vladsavelyev.review-notifier"
+INTERVAL = 60
 MARKETPLACE = "vlad-skills"
 TOOLS = ("uv", "gh", "terminal-notifier")
 SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
@@ -30,7 +31,7 @@ def job(program: Path, login: str, tool_dirs: list[str], log: Path) -> dict:
     return {
         "Label": LABEL,
         "ProgramArguments": [str(program), "poll", "--login", login],
-        "StartInterval": 60,
+        "StartInterval": INTERVAL,
         "RunAtLoad": True,
         "EnvironmentVariables": {"PATH": ":".join(path)},
         "StandardOutPath": str(log),

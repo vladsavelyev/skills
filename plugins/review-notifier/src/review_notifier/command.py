@@ -4,8 +4,8 @@ import subprocess
 from . import NotifierError
 
 TIMEOUT = 30
-"""Seconds a command may take. Shorter than the job's 60 s interval: launchd skips a run while the
-last one still runs, so one gh stuck on a dead socket would otherwise stop the polling, silently."""
+"""Seconds a command may take: launchd skips a run while the last one still runs, so one gh stuck on
+a dead socket would otherwise stop the polling, silently."""
 
 
 def run(
