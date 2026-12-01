@@ -340,14 +340,17 @@ test("an element inside an iframe is marked in its frame", async (t) => {
   assert.equal(await p.run(`${layerIn(frame)}.ownerDocument === ${frame}.document`), true);
 });
 
-test("a page's own element of the layer's tag name is left alone", async (t) => {
-  const p = await page(`<annotate-layer id=own>The app's own</annotate-layer>
+test("the page's own popovers, open or closed, are left alone", async (t) => {
+  const p = await page(`<div id=shown popover=manual>Shown</div><div id=hidden popover>Hidden</div>
     <button id=a style="margin:100px">A</button>`);
   t.after(p.close);
+  await p.run(`shown.showPopover()`);
   await p.load();
+  const state = `[shown, hidden].map((e) => [e.isConnected, e.matches(":popover-open")])`;
   assert.deepEqual(await p.run(`annotate([a, "x"])`), ["1. x"]);
+  assert.deepEqual(await p.run(state), [[true, true], [true, false]]);
   await p.run(`annotate.clear()`);
-  assert.equal(await p.run(`own.isConnected && own.textContent`), "The app's own");
+  assert.deepEqual(await p.run(state), [[true, true], [true, false]]);
 });
 
 test("the page's ::backdrop rule doesn't shade the screenshot", async (t) => {
