@@ -159,11 +159,15 @@ def test_reinstalling_fails_when_the_old_job_never_goes(tmp_path, mac, monkeypat
     mac.loaded = True
     mac.prints_after_bootout = 10**6
     mac.bootout_result = (36, "Boot-out failed: 36: Operation now in progress")
+    plist = tmp_path / f"Library/LaunchAgents/{launchd.LABEL}.plist"
+    plist.parent.mkdir(parents=True)
+    plist.write_bytes(b"the loaded job's plist")
     with pytest.raises(
         NotifierError, match=r"still loaded 0.3 s after `launchctl bootout \S+` exited 36: Boot-out failed"
     ):
         launchd.install()
     assert "bootstrap" not in [argv[1] for argv in mac.calls]
+    assert plist.read_bytes() == b"the loaded job's plist"
 
 
 def test_install_fails_when_launchctl_print_fails_for_any_reason_but_a_missing_service(tmp_path, mac):

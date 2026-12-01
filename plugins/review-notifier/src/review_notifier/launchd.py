@@ -106,8 +106,8 @@ def install() -> None:
     log = Path.home() / "Library/Logs/review-notifier.log"
     plist.parent.mkdir(parents=True, exist_ok=True)
     log.parent.mkdir(parents=True, exist_ok=True)
-    plist.write_bytes(plistlib.dumps(job(program, login, environment, log)))
     domain = f"gui/{os.getuid()}"
     unload(f"{domain}/{LABEL}")
+    plist.write_bytes(plistlib.dumps(job(program, login, environment, log)))
     command.run(["launchctl", "bootstrap", domain, str(plist)])
     print(f"installed {plist}; it polls every minute for {login}'s review requests and logs to {log}")
