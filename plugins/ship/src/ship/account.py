@@ -1,0 +1,86 @@
+"""Which of two gh accounts this process's GitHub calls go out as, and when it is picked.
+
+`github` runs `before_github` ahead of every `gh` call, and `gitwiring` ahead of every git command
+that reaches origin. Inside `picked_on_first_call`, which `cli.main` wraps around one command, the
+first of them picks the account; outside it they do nothing, and the hooks pick it themselves.
+"""
+
+import json
+import os
+import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+from .errors import Refusal
+from .shell import run
+
+_GITHUB_OWNER_RE = re.compile(r"github\.com[:/]([^/]+)/")
+
+
+def remote_owner(url: str) -> str | None:
+    """The owner in a GitHub remote URL (https or ssh), or None for a non-GitHub remote."""
+    m = _GITHUB_OWNER_RE.search(url)
+    return m.group(1) if m else None
+
+
+def is_work_repo(owner: str, active_login: str, active_orgs: list[str]) -> bool:
+    """A work repo is owned by the active (work) account or by one of its orgs."""
+    return owner.lower() in {active_login.lower(), *(o.lower() for o in active_orgs)}
+
+
+def personal_account(accounts: list[dict]) -> str:
+    """The one logged-in gh account that isn't active. Anything else is a setup the rule can't
+    resolve, so it aborts instead of guessing which account a push should go out as."""
+    others = [a["login"] for a in accounts if not a["active"] and a["state"] == "success"]
+    if len(others) != 1:
+        raise Refusal(
+            f"This repo isn't owned by the active gh account or one of its orgs, so it needs the personal "
+            f"account: the one other logged-in gh account. Found {len(others)}: {others}. "
+            f"Fix it with `gh auth login`/`gh auth logout`, or export GH_TOKEN for this run."
+        )
+    return others[0]
+
+
+def use_owner_account() -> None:
+    """Point every `gh` and `git` call this process makes at the right one of two gh accounts.
+
+    The active account is the work one, and repos owned by it or one of its orgs use it. Every other
+    repo uses the personal account, the other logged-in one. Switching accounts is out, since the
+    active account is machine-wide and other sessions rely on it; an exported `GH_TOKEN` reaches both
+    `gh` and `git push` (through gh's credential helper) for this process only. An explicit
+    `GH_TOKEN` already in the environment wins.
+    """
+    if "GH_TOKEN" in os.environ:
+        return
+    owner = remote_owner(run(["git", "remote", "get-url", "origin"]))
+    if owner is None:
+        return
+    accounts = json.loads(run(["gh", "auth", "status", "--json", "hosts"]))["hosts"]["github.com"]
+    active_login = next(a["login"] for a in accounts if a["active"])
+    if owner.lower() != active_login.lower():
+        active_orgs = run(["gh", "api", "user/orgs", "--paginate", "--jq", ".[].login"]).splitlines()
+        if not is_work_repo(owner, active_login, active_orgs):
+            os.environ["GH_TOKEN"] = run(["gh", "auth", "token", "--user", personal_account(accounts)])
+
+
+_unpicked = False
+
+
+@contextmanager
+def picked_on_first_call() -> Iterator[None]:
+    """Pick the account right before the first call to GitHub made inside, not up front: a command that
+    only touches the local repo never asks GitHub which, nor fails when it can't answer. A pick that
+    fails stays unpicked, so the next call tries again rather than going out as the active account."""
+    global _unpicked
+    _unpicked = True
+    try:
+        yield
+    finally:
+        _unpicked = False
+
+
+def before_github() -> None:
+    global _unpicked
+    if _unpicked:
+        use_owner_account()
+        _unpicked = False

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from ship import __main__ as cli
-from ship import feature, github, hold, issuebody, problems, reviewer
+from ship import account, feature, github, hold, issuebody, problems, reviewer
 from ship.errors import Refusal
 from ship.reviewer import Reviewer
 from ship.shell import CommandFailed, run
@@ -35,7 +35,7 @@ def _merged_state() -> dict:
 
 def _stub_issue(monkeypatch, state: dict) -> dict:
     stored = {"body": render_block(state)}
-    monkeypatch.setattr(github, "use_owner_account", lambda: None)
+    monkeypatch.setattr(account, "use_owner_account", lambda: None)
     monkeypatch.setattr(feature, "resolve_issue", lambda branch: 7)
     monkeypatch.setattr(github, "get_issue_body", lambda issue: stored["body"])
     monkeypatch.setattr(github, "set_issue_body", lambda issue, body: stored.update(body=body))
@@ -464,7 +464,7 @@ def test_release_drops_the_hold_on_an_untracked_branch_with_nothing_posted(monke
 def test_release_takes_the_held_branch_it_names_not_the_checkouts(monkeypatch, tmp_path):
     _stub_escalate(monkeypatch, tmp_path, cli.gate.Verdict.REVIEW_AGAIN, [])
     monkeypatch.setattr(cli, "current_branch", lambda: "main")
-    monkeypatch.setattr(github, "use_owner_account", lambda: None)
+    monkeypatch.setattr(account, "use_owner_account", lambda: None)
     with pytest.raises(SystemExit, match="2"):
         cli.main(["release", "--reason", "the worktree is outside this thread"])
     assert hold.held("s1") == [hold.Hold(branch="add-oauth", checkout="/repo")]
@@ -482,7 +482,7 @@ def _in_session(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setenv(hold.SESSION_ENV, "s1")
     monkeypatch.setattr(cli, "main_checkout_root", lambda: "/repo")
-    monkeypatch.setattr(github, "use_owner_account", lambda: None)
+    monkeypatch.setattr(account, "use_owner_account", lambda: None)
 
 
 @pytest.mark.parametrize("kind", hold.ROUND_KINDS)
@@ -506,7 +506,7 @@ def test_the_next_round_keeps_one_hold(monkeypatch, tmp_path):
 
 def test_a_round_outside_a_claude_session_refuses(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    monkeypatch.setattr(github, "use_owner_account", lambda: None)
+    monkeypatch.setattr(account, "use_owner_account", lambda: None)
     with pytest.raises(SystemExit, match="isn't in one"):
         cli.main(["round", "review", "--branch", "add-oauth"])
     assert not (tmp_path / "ship").exists()
@@ -1062,7 +1062,7 @@ def pr_repo(tmp_path, monkeypatch, clock):
 
     monkeypatch.setattr(feature, "load_state", load_state)
     monkeypatch.setattr(cli, "current_branch", lambda: "add-oauth")
-    monkeypatch.setattr(github, "use_owner_account", lambda: None)
+    monkeypatch.setattr(account, "use_owner_account", lambda: None)
     monkeypatch.setattr(
         github,
         "pr_view",
@@ -1462,7 +1462,7 @@ def _stub_pr_block(monkeypatch, state: dict, subs: list[dict]) -> list[str]:
         at = next(i for i, s in enumerate(subs) if s["number"] == number)
         subs[at] = change(subs[at])
 
-    monkeypatch.setattr(github, "use_owner_account", lambda: None)
+    monkeypatch.setattr(account, "use_owner_account", lambda: None)
     monkeypatch.setattr(feature, "resolve_issue", lambda branch: 7)
     _stub_issue(monkeypatch, state)
     monkeypatch.setattr(github, "sub_issues", lambda issue: list(subs))
@@ -1870,7 +1870,7 @@ class _Repo:
         self.successor: int | None = None
         self.notes: list[str] = []
         self.blocks: list[int] = []
-        monkeypatch.setattr(github, "use_owner_account", lambda: None)
+        monkeypatch.setattr(account, "use_owner_account", lambda: None)
         monkeypatch.setattr(github, "feature_issues", lambda: [dict(self.issue)])
         monkeypatch.setattr(github, "get_issue", lambda number: dict(self.issue))
         monkeypatch.setattr(github, "get_issue_body", lambda number: self.issue["body"])
@@ -2161,6 +2161,6 @@ def test_a_command_that_never_reaches_github_runs_while_picking_the_account_woul
     def outage():
         raise CommandFailed(1, ["gh", "api", "user/orgs"], "", "HTTP 503")
 
-    monkeypatch.setattr(github, "use_owner_account", outage)
+    monkeypatch.setattr(account, "use_owner_account", outage)
     cli.main(["round", "review", "--branch", "add-oauth"])
     assert hold.held("s1") == [hold.Hold(branch="add-oauth", checkout="/repo")]

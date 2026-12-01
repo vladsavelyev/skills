@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from ship import github, hold, stop_hook
+from ship import account, hold, stop_hook
 from ship.errors import Refusal
 from ship.gate import GateDecision, Verdict
 
@@ -33,7 +33,7 @@ def _run(monkeypatch, capsys, tmp_path, verdict: Verdict, *, checkout: str | Non
     )
     blocking = [{"number": 5400, "title": "stale cache", "state": "OPEN", "labels": ["sev:med"]}]
     monkeypatch.setattr(stop_hook.os, "chdir", lambda path: None)
-    monkeypatch.setattr(github, "use_owner_account", lambda: None)
+    monkeypatch.setattr(account, "use_owner_account", lambda: None)
     monkeypatch.setattr(stop_hook.feature, "gate_for", lambda branch: (39, {"pr": 5355}, blocking, decision))
     monkeypatch.setattr(hold, "feature_issue", lambda branch, cwd: 39)
     monkeypatch.setattr("sys.stdin", _payload("s1"))
@@ -99,7 +99,7 @@ def _two_holds(
         return 39, {"pr": 5355}, [], decision
 
     monkeypatch.setattr(stop_hook.os, "chdir", lambda path: None)
-    monkeypatch.setattr(github, "use_owner_account", lambda: None)
+    monkeypatch.setattr(account, "use_owner_account", lambda: None)
     monkeypatch.setattr(hold, "feature_issue", lambda branch, cwd: None if branch == "untracked" else 39)
     monkeypatch.setattr(stop_hook.feature, "gate_for", gate_for)
     monkeypatch.setattr("sys.stdin", _payload("s1", stop_hook_active=stop_hook_active, rounds=rounds))
@@ -160,7 +160,7 @@ def test_a_round_of_one_repos_branch_leaves_the_same_branch_of_another_repo_judg
     decision = GateDecision(verdict=Verdict.REVIEW_AGAIN, reasons=[], next_step="", rounds_used=1, budget=2)
     judged = []
     monkeypatch.setattr(stop_hook.os, "chdir", judged.append)
-    monkeypatch.setattr(github, "use_owner_account", lambda: None)
+    monkeypatch.setattr(account, "use_owner_account", lambda: None)
     monkeypatch.setattr(hold, "feature_issue", lambda branch, cwd: 39)
     monkeypatch.setattr(stop_hook.feature, "gate_for", lambda branch: (39, {"pr": 5355}, [], decision))
     monkeypatch.setattr("sys.stdin", _payload("s1", rounds=(_round(tmp_path / "a", "review", "fix-tests"),)))

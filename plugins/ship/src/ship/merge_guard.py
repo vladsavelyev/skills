@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from . import feature, github, prbody, problems, shellscan
+from . import account, feature, github, prbody, problems, shellscan
 from .gitwiring import fetch_pr_head, has_object
 from .state import parse_block
 
@@ -268,7 +268,7 @@ def check(call: MergeCall) -> str | None:
     """Why `call` must not run, or None if it may: its PR isn't ship's, its gate is OPEN, or the
     user's reason for merging past it is now on the record."""
     os.chdir(call.cwd)
-    github.use_owner_account()
+    account.use_owner_account()
     pr = github.pr_view(call.target, repo=call.repo)
     issue = prbody.tracking_issue(pr["body"])
     if issue is None:

@@ -8,9 +8,16 @@ All per-branch wiring lives in git config so a fresh session reconstructs it exa
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import account
 from .shell import run, try_run
 
 WORKTREE_ROOT = ".claude/worktrees"
+
+
+def _remote(cmd: list[str], cwd: str | None) -> str:
+    """A git command that reaches origin goes out as the account `account` picks for this repo."""
+    account.before_github()
+    return run(cmd, cwd=cwd)
 
 
 def current_branch(cwd: str | None = None) -> str:
@@ -59,7 +66,7 @@ def has_object(full_sha: str, cwd: str | None = None) -> bool:
 
 def fetch_pr_head(number: int, cwd: str | None = None) -> None:
     """Fetch a PR's head commits. GitHub keeps `refs/pull/<n>/head` after the merge and the branch."""
-    run(["git", "fetch", "--quiet", "origin", f"refs/pull/{number}/head"], cwd=cwd)
+    _remote(["git", "fetch", "--quiet", "origin", f"refs/pull/{number}/head"], cwd=cwd)
 
 
 def commits_since(since: str, head: str, cwd: str | None = None) -> list[tuple[str, list[str]]]:
@@ -95,7 +102,7 @@ def fetch_with_history(*branches: str, cwd: str | None = None) -> dict[str, str]
     shallow = run(["git", "rev-parse", "--is-shallow-repository"], cwd=cwd) == "true"
     refs = {branch: f"refs/remotes/origin/{branch}" for branch in branches}
     refspecs = [f"+refs/heads/{branch}:{ref}" for branch, ref in refs.items()]
-    run(["git", "fetch", "--quiet", *(["--unshallow"] if shallow else []), "origin", *refspecs], cwd=cwd)
+    _remote(["git", "fetch", "--quiet", *(["--unshallow"] if shallow else []), "origin", *refspecs], cwd=cwd)
     return {branch: full_sha(ref, cwd=cwd) for branch, ref in refs.items()}
 
 
@@ -174,7 +181,7 @@ def git_town_sync(stack: bool = False, cwd: str | None = None) -> str:
     cmd = ["git", "town", "sync", "--no-detached"]
     if stack:
         cmd.append("--stack")
-    return run(cmd, cwd=cwd)
+    return _remote(cmd, cwd=cwd)
 
 
 def parent_branch(branch: str, cwd: str | None = None) -> str | None:
@@ -215,7 +222,7 @@ def remote_tip(branch: str, cwd: str | None = None) -> str | None:
     origin has no such branch. `ls-remote` matches a pattern's tail, so `foo/<branch>` comes back
     too: only the exact ref counts."""
     ref = f"refs/heads/{branch}"
-    out = run(["git", "ls-remote", "origin", ref], cwd=cwd)
+    out = _remote(["git", "ls-remote", "origin", ref], cwd=cwd)
     return next((sha for sha, name in (line.split("\t") for line in out.splitlines()) if name == ref), None)
 
 
@@ -227,7 +234,7 @@ def remote_ref(branch: str, cwd: str | None = None) -> str | None:
     configured fetch refspec covers it, which a single-branch clone's doesn't."""
     if remote_tip(branch, cwd=cwd) is None:
         return None
-    run(["git", "fetch", "--quiet", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"], cwd=cwd)
+    _remote(["git", "fetch", "--quiet", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"], cwd=cwd)
     return f"origin/{branch}"
 
 
@@ -235,7 +242,7 @@ def start_commit_and_push(name: str, worktree: str) -> None:
     """An empty first commit, pushed with upstream set: GitHub won't open a PR for a branch with no
     commits of its own, and the draft PR is wanted from the start."""
     run(["git", "commit", "--allow-empty", "--quiet", "-m", f"Start {name}"], cwd=worktree)
-    run(["git", "push", "--quiet", "-u", "origin", name], cwd=worktree)
+    _remote(["git", "push", "--quiet", "-u", "origin", name], cwd=worktree)
 
 
 def sensitive_patterns(cwd: str | None = None) -> list[str]:

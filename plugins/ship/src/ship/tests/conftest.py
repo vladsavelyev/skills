@@ -1,6 +1,6 @@
 import pytest
 
-from ship import hold, shell
+from ship import hold
 
 
 @pytest.fixture(autouse=True)
@@ -10,10 +10,3 @@ def _no_real_holds(monkeypatch, tmp_path_factory):
     and the Stop hook then failed on it."""
     monkeypatch.delenv(hold.SESSION_ENV, raising=False)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("state")))
-
-
-@pytest.fixture(autouse=True)
-def _no_github_hook(monkeypatch):
-    """Each test starts with no account selection armed: `cli.main` arms one for its process, and a test's would
-    otherwise fire on the next test's first GitHub call."""
-    monkeypatch.setattr(shell, "_before_github", None)
