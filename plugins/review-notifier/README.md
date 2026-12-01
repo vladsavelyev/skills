@@ -15,11 +15,11 @@ active at install; the job watches it whatever gh has active later. It needs `uv
 notifications (System Settings → Notifications; style **Persistent** keeps a popup up until you
 close it).
 
-Each poll asks GitHub search for `is:pr is:open review-requested:@me` with that account's token
-(`gh auth token --user <login>`), then GraphQL for your latest review on each PR it lists. A
-request is the PR and that review: the poll shows a popup for each PR that wasn't waiting on the
-last poll, or that you've reviewed since, which means you were asked again. Its first run records
-what's already waiting without popups. What it keeps is in
+Each poll asks GitHub search for `is:pr is:open archived:false review-requested:@me` with that
+account's token (`gh auth token --user <login>`), then GraphQL for your latest review on each PR
+it lists. A request is the PR and that review: the poll shows a popup for each PR that wasn't
+waiting on the last poll, or that you've reviewed since, which means you were asked again. Its
+first run records what's already waiting without popups. What it keeps is in
 `~/Library/Application Support/review-notifier/<login>.json`; the log, with every popup and
 every failed poll, is `~/Library/Logs/review-notifier.log`.
 

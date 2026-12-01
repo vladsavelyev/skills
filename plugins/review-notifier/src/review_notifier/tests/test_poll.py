@@ -3,6 +3,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -210,3 +211,8 @@ def test_search_pages_merge():
         {"incomplete_results": False, "total_count": 3, "items": [{"node_id": "PR_2"}, {"node_id": "PR_3"}]},
     ]
     assert poll.parse_search(pages) == ["PR_1", "PR_2", "PR_3"]
+
+
+def test_the_readme_quotes_the_query_the_poll_runs():
+    readme = Path(__file__).parents[3] / "README.md"
+    assert f"`{poll.QUERY}`" in " ".join(readme.read_text().split())
