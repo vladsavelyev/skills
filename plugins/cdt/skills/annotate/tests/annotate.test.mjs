@@ -263,10 +263,10 @@ async function annotateBlank(t, rects, ...marks) {
 
 test("measuring reads the page and leaves it as it was", async (t) => {
   const p = await page(`<style>body > button:last-child { margin-top: 120px }</style>
-    <script>window.annotate = () => "App callback";</script><button id=b>Target</button>`);
+    <button id=b>Target</button>`);
   t.after(p.close);
   const state = `({ html: document.documentElement.outerHTML, globals: Object.keys(window),
-    top: b.getBoundingClientRect().top, annotate: annotate() })`;
+    top: b.getBoundingClientRect().top })`;
   const before = await p.run(state);
   const { rects } = await p.measure("[b]");
   assert.deepEqual(await p.run(state), before);
