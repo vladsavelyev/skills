@@ -50,9 +50,17 @@ def marketplace_program() -> Path:
     return program
 
 
-def job_environment(tool_dirs: list[str]) -> dict[str, str]:
-    """launchd starts jobs with a bare PATH, so the job's carries the dirs the tools are in."""
-    return {"PATH": ":".join(dict.fromkeys([*tool_dirs, *SYSTEM_PATH]))}
+def job_environment() -> dict[str, str]:
+    """launchd starts jobs with a bare PATH, so the job's carries the dirs this PATH finds the tools
+    in, in this PATH's order, where each tool is the copy found here."""
+    tool_dirs = set()
+    for tool in TOOLS:
+        found = shutil.which(tool)
+        if found is None:
+            raise NotifierError(f"{tool} is not on PATH (terminal-notifier: `brew install terminal-notifier`)")
+        tool_dirs.add(os.path.dirname(os.path.abspath(found)))
+    path = [dir for dir in map(os.path.abspath, os.environ["PATH"].split(os.pathsep)) if dir in tool_dirs]
+    return {"PATH": ":".join(dict.fromkeys([*path, *SYSTEM_PATH]))}
 
 
 def stored_login(environment: dict[str, str]) -> str:
@@ -90,13 +98,7 @@ def install() -> None:
     if sys.platform != "darwin":
         raise NotifierError("review-notifier runs on macOS only (launchd and terminal-notifier)")
     program = marketplace_program()
-    tool_dirs = []
-    for tool in TOOLS:
-        found = shutil.which(tool)
-        if found is None:
-            raise NotifierError(f"{tool} is not on PATH (terminal-notifier: `brew install terminal-notifier`)")
-        tool_dirs.append(str(Path(found).parent))
-    environment = job_environment(tool_dirs)
+    environment = job_environment()
     login = stored_login(environment)
     plist = Path.home() / f"Library/LaunchAgents/{LABEL}.plist"
     log = Path.home() / "Library/Logs/review-notifier.log"

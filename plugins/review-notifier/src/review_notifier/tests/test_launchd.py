@@ -1,6 +1,7 @@
 import json
 import os
 import plistlib
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -9,16 +10,21 @@ import pytest
 from review_notifier import NotifierError, launchd
 
 
-def test_job_polls_every_minute_with_the_tools_on_path():
-    environment = launchd.job_environment(["/opt/homebrew/bin", "/Users/me/.local/bin", "/opt/homebrew/bin"])
-    job = launchd.job(Path("/clone/bin/review-notifier"), "me", environment, Path("/log"))
+def test_job_polls_every_minute_in_its_environment():
+    job = launchd.job(Path("/clone/bin/review-notifier"), "me", {"PATH": "/opt/homebrew/bin:/usr/bin"}, Path("/log"))
     assert job["ProgramArguments"] == ["/clone/bin/review-notifier", "poll", "--login", "me"]
     assert job["StartInterval"] == 60
     assert job["RunAtLoad"] is True
-    assert job["EnvironmentVariables"] == {
-        "PATH": "/opt/homebrew/bin:/Users/me/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-    }
+    assert job["EnvironmentVariables"] == {"PATH": "/opt/homebrew/bin:/usr/bin"}
     assert job["StandardOutPath"] == job["StandardErrorPath"] == "/log"
+
+
+def executables(bin: Path, *tools: str) -> Path:
+    bin.mkdir(parents=True, exist_ok=True)
+    for tool in tools:
+        (bin / tool).write_text("#!/bin/sh\n")
+        (bin / tool).chmod(0o755)
+    return bin
 
 
 def clone(tmp_path: Path, claude_home: Path) -> Path:
@@ -91,7 +97,7 @@ def mac(tmp_path, monkeypatch):
     for variable in ("CLAUDE_CONFIG_DIR", *GH_VARIABLES):
         monkeypatch.delenv(variable, raising=False)
     monkeypatch.setattr(launchd.sys, "platform", "darwin")
-    monkeypatch.setattr(launchd.shutil, "which", lambda tool: f"/opt/homebrew/bin/{tool}")
+    monkeypatch.setenv("PATH", str(executables(tmp_path / "opt/homebrew/bin", *launchd.TOOLS)))
     launchctl = Launchd()
 
     def run(argv, **kwargs):
@@ -180,3 +186,15 @@ def test_reinstalling_over_a_running_poll_whose_bootout_exits_36_loads_the_new_j
     launchd.install()
     assert mac.loaded
     assert [argv[1] for argv in mac.calls] == ["print", "bootout", "print", "print", "print", "bootstrap"]
+
+
+def test_the_job_runs_the_tools_install_finds_first_on_path(tmp_path, mac, monkeypatch):
+    intel = executables(tmp_path / "usr/local/bin", "gh")
+    arm = tmp_path / "opt/homebrew/bin"
+    monkeypatch.setenv("PATH", f"{tmp_path / 'nothing'}:{intel}/:{arm}:/usr/bin")
+    clone(tmp_path, tmp_path / ".claude")
+    launchd.install()
+    job = plistlib.loads((tmp_path / f"Library/LaunchAgents/{launchd.LABEL}.plist").read_bytes())
+    path = job["EnvironmentVariables"]["PATH"]
+    assert path == f"{intel}:{arm}:/usr/bin:/bin:/usr/sbin:/sbin"
+    assert [shutil.which(tool, path=path) for tool in launchd.TOOLS] == [shutil.which(tool) for tool in launchd.TOOLS]
