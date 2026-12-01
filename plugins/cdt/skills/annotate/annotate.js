@@ -79,8 +79,8 @@
       position: "absolute",
       background: TAG,
       color: "white",
-      // A dark red stroke drawn under each glyph keeps the label readable on whatever shows through.
-      webkitTextStroke: "2px rgb(127 29 29)",
+      // A black stroke drawn under each glyph keeps the label readable on whatever shows through.
+      webkitTextStroke: "2px black",
       letterSpacing: "0.02em",
       paintOrder: "stroke fill",
       fontWeight: "600",
