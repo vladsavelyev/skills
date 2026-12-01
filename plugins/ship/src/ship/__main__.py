@@ -297,11 +297,12 @@ def cmd_worktree(args: argparse.Namespace) -> None:
     on_disk = Path(os.path.realpath(worktree))
     if not on_disk.is_relative_to(os.path.realpath(checkout)):
         root = main_checkout_root(cwd=checkout)
-        threads = [f"its worktree {worktree}"] if existing else []
-        if on_disk.is_relative_to(os.path.realpath(root)):
-            threads.append(f"the project root {root}")
+        root_on_disk = Path(os.path.realpath(root))
+        threads = {on_disk: f"its worktree {worktree}"} if existing else {}
+        if on_disk.is_relative_to(root_on_disk):
+            threads[root_on_disk] = f"the project root {root}"
         ship_from = (
-            f"Ship the PR from a thread on {' or on '.join(threads)}."
+            f"Ship the PR from a thread on {' or on '.join(threads.values())}."
             if threads
             else f"It isn't inside the project root {root} either, so no thread's checkout holds it yet."
         )

@@ -992,6 +992,14 @@ def test_worktree_refuses_one_to_make_from_a_thread_on_another_worktree(project)
         _worktree("pr", project / ".claude/worktrees/feat")
 
 
+def test_worktree_refuses_the_project_root_naming_it_once_from_a_thread_on_another_worktree(project):
+    _git(project, "checkout", "--quiet", "pr")
+    with pytest.raises(
+        Refusal, match=rf"\. Ship the PR from a thread on the project root {re.escape(str(project))}\.$"
+    ):
+        _worktree("pr", project / ".claude/worktrees/feat")
+
+
 def test_worktree_refuses_one_whose_path_only_starts_with_the_checkouts(project, tmp_path):
     _git(project, "worktree", "add", "--quiet", str(tmp_path / "skills-old" / "pr"), "pr")
     with pytest.raises(Refusal, match=r"Ship the PR from a thread on its worktree \S+/skills-old/pr\.$"):
