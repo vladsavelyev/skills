@@ -67,23 +67,89 @@
     if (number !== undefined && !(Number.isInteger(number) && number > 0)) {
       throw new TypeError(`"${label}": the number must be a positive integer, not ${number}`);
     }
-    const r = element.getBoundingClientRect();
-    if (!r.width || !r.height) throw new Error(`"${label}": the element has no size`);
-    if (r.bottom <= 0 || r.right <= 0 || r.top >= innerHeight || r.left >= innerWidth) {
-      throw new Error(`"${label}": the element is outside the viewport; scroll it into view first`);
+    const box = element.getBoundingClientRect();
+    if (!box.width || !box.height) throw new Error(`"${label}": the element has no size`);
+    const shown = intersect(box, clipRegion(element));
+    if (!shown.width || !shown.height) {
+      throw new Error(
+        `"${label}": the element is out of view, off the screen or scrolled away inside its ` +
+          "container; scroll it into view first",
+      );
     }
-    return {
-      element,
-      label,
-      number,
-      outline: new DOMRect(
-        r.left - OUTLINE_PADDING,
-        r.top - OUTLINE_PADDING,
-        r.width + 2 * OUTLINE_PADDING,
-        r.height + 2 * OUTLINE_PADDING,
-      ),
-    };
+    return { element, label, number, outline: inflate(shown, OUTLINE_PADDING) };
   }
+
+  function intersect(a, b) {
+    const left = Math.max(a.left, b.left);
+    const top = Math.max(a.top, b.top);
+    const right = Math.min(a.right, b.right);
+    const bottom = Math.min(a.bottom, b.bottom);
+    return new DOMRect(left, top, Math.max(0, right - left), Math.max(0, bottom - top));
+  }
+
+  const inflate = (rect, by) =>
+    new DOMRect(rect.x - by, rect.y - by, rect.width + 2 * by, rect.height + 2 * by);
+
+  const contains = (outer, inner) =>
+    inner.left >= outer.left &&
+    inner.top >= outer.top &&
+    inner.right <= outer.right &&
+    inner.bottom <= outer.bottom;
+
+  const styleOf = (element) => element.ownerDocument.defaultView.getComputedStyle(element);
+
+  // The part of a window's viewport, scrollbars aside, that the page's viewport shows, in that
+  // window's coordinates: a same-origin frame's is cut to what shows of its frame element.
+  function shownRegion(win) {
+    const viewport = new DOMRect(0, 0, win.visualViewport.width, win.visualViewport.height);
+    const frame = win.frameElement;
+    if (!frame) return viewport;
+    const style = styleOf(frame);
+    const content = frame.getBoundingClientRect();
+    content.x += frame.clientLeft + parseFloat(style.paddingLeft);
+    content.y += frame.clientTop + parseFloat(style.paddingTop);
+    const shown = intersect(content, clipRegion(frame));
+    shown.x -= content.x;
+    shown.y -= content.y;
+    return intersect(viewport, shown);
+  }
+
+  // Where an element's painting can show: its window's shown region, cut by the padding box of
+  // every ancestor whose overflow clips it. A positioned element escapes the ancestors below its
+  // containing block.
+  function clipRegion(element) {
+    const { body, documentElement, defaultView } = element.ownerDocument;
+    let region = shownRegion(defaultView);
+    let position = styleOf(element).position;
+    for (let a = flatParent(element); a && a !== body && a !== documentElement; a = flatParent(a)) {
+      const style = styleOf(a);
+      const containsFixed =
+        style.transform !== "none" ||
+        style.filter !== "none" ||
+        style.perspective !== "none" ||
+        /paint|layout|strict|content/.test(style.contain);
+      if (position === "fixed" && !containsFixed) continue;
+      if (position === "absolute" && style.position === "static" && !containsFixed) continue;
+      const box = a.getBoundingClientRect();
+      const padding = new DOMRect(
+        box.left + a.clientLeft,
+        box.top + a.clientTop,
+        a.clientWidth,
+        a.clientHeight,
+      );
+      if (style.overflowX !== "visible") {
+        region = intersect(region, new DOMRect(padding.x, region.y, padding.width, region.height));
+      }
+      if (style.overflowY !== "visible") {
+        region = intersect(region, new DOMRect(region.x, padding.y, region.width, padding.height));
+      }
+      position = style.position;
+    }
+    return region;
+  }
+
+  const flatParent = (element) =>
+    element.assignedSlot ?? element.parentElement ?? element.parentNode?.host ?? null;
 
   function raiseLayer() {
     let layer = window[LAYER];
@@ -140,23 +206,22 @@
   const overlaps = (a, b) =>
     a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 
-  function tagSpot(outline, width, height, occupied) {
+  function tagSpot(outline, width, height, occupied, region) {
     const above = outline.top - TAG_GAP - height;
     const below = outline.bottom + TAG_GAP;
     const spots = [
       new DOMRect(outline.left, above, width, height),
       new DOMRect(outline.left, below, width, height),
     ];
-    if (above < 0 && below + height > innerHeight) {
-      const inside = Math.max(outline.top, 0) + TAG_GAP;
+    if (above < region.top && below + height > region.bottom) {
+      const inside = Math.max(outline.top, region.top) + TAG_GAP;
       if (inside + height <= outline.bottom) {
         spots.push(new DOMRect(outline.left + TAG_GAP, inside, width, height));
       }
     }
     for (const spot of spots) {
-      spot.x = Math.max(0, Math.min(spot.x, innerWidth - width));
-      const onScreen = spot.top >= 0 && spot.bottom <= innerHeight && spot.right <= innerWidth;
-      if (onScreen && !occupied.some((rect) => overlaps(spot, rect))) return spot;
+      spot.x = Math.max(region.left, Math.min(spot.x, region.right - width));
+      if (contains(region, spot) && !occupied.some((rect) => overlaps(spot, rect))) return spot;
     }
     return null;
   }
@@ -167,6 +232,7 @@
     const layer = raiseLayer();
     const root = layer.shadowRoot;
     const toLayer = layerSpace(layer);
+    const region = shownRegion(window);
     const drawn = [...root.children];
     const occupied = drawn.flatMap((mark) =>
       [...mark.children].map((part) => part.getBoundingClientRect()),
@@ -182,7 +248,8 @@
         root.append(mark);
         added.push(mark);
         const tag = mark.querySelector(".tag");
-        const spot = tagSpot(outline, tag.offsetWidth, tag.offsetHeight, occupied);
+        const { width, height } = tag.getBoundingClientRect();
+        const spot = tagSpot(outline, width, height, occupied, region);
         if (!spot) {
           throw new Error(
             `"${label}": no spot by its outline fits its tag on screen without covering another ` +

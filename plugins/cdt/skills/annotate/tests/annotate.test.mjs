@@ -150,10 +150,14 @@ function firstPixel(png) {
 const overlap = (a, b) =>
   a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 
-function assertReadable(marks) {
+async function assertReadable(p) {
+  const marks = await p.marks();
+  const { clientWidth, clientHeight } = await p.run(
+    `(({ clientWidth, clientHeight }) => ({ clientWidth, clientHeight }))(document.scrollingElement)`,
+  );
   for (const { text, tag } of marks) {
     const onScreen =
-      tag.left >= 0 && tag.top >= 0 && tag.right <= VIEWPORT.width && tag.bottom <= VIEWPORT.height;
+      tag.left >= 0 && tag.top >= 0 && tag.right <= clientWidth && tag.bottom <= clientHeight;
     assert.ok(onScreen, `${text} off-screen: ${JSON.stringify(tag)}`);
     for (const other of marks) {
       if (other.tag === tag) continue;
@@ -169,7 +173,7 @@ test("a tag with no room above or below its outline goes inside its top", async 
   t.after(p.close);
   await p.load();
   assert.deepEqual(await p.run(`annotate([p, "Panel"])`), ["1. Panel"]);
-  assertReadable(await p.marks());
+  await assertReadable(p);
 });
 
 test("a tag that fits nowhere throws, and draws nothing", async (t) => {
@@ -186,10 +190,7 @@ test("a call that throws on a later mark draws none of its marks", async (t) => 
     <button id=b>Second</button>`);
   t.after(p.close);
   await p.load();
-  await assert.rejects(
-    p.run(`annotate([a, "First"], [b, "Second"])`),
-    /"Second": .*outside the viewport/,
-  );
+  await assert.rejects(p.run(`annotate([a, "First"], [b, "Second"])`), /"Second": .*out of view/);
   assert.deepEqual(await p.marks(), []);
   assert.deepEqual(await p.run(`annotate([a, "First"])`), ["1. First"]);
 });
@@ -201,7 +202,7 @@ test("a tag avoids earlier tags as well as outlines", async (t) => {
   t.after(p.close);
   await p.load();
   await p.run(`annotate([a, "A long label that runs past its button"], [b, "Second"])`);
-  assertReadable(await p.marks());
+  await assertReadable(p);
 });
 
 test("loading the script again keeps the drawn marks in the session", async (t) => {
@@ -311,4 +312,56 @@ test("the outline sits on its element on a zoomed page", async (t) => {
   for (const side of Object.keys(padded)) {
     assert.ok(Math.abs(outline[side] - padded[side]) < 0.5, `${side}: ${outline[side]}`);
   }
+});
+
+test("an element scrolled out of its container's view is refused", async (t) => {
+  const p = await page(`<div style="height:60px;overflow:auto;margin-top:100px">
+    <div style="height:200px"></div><button id=b>Below the fold</button></div><p>After the panel`);
+  t.after(p.close);
+  await p.load();
+  await assert.rejects(p.run(`annotate([b, "Not visible"])`), /"Not visible": .*out of view/);
+  assert.deepEqual(await p.marks(), []);
+});
+
+test("a positioned element shows past the clipping ancestors below its containing block", async (t) => {
+  const p = await page(`<div style="position:relative">
+    <div style="overflow:hidden;height:10px">
+      <button id=f style="position:fixed;top:200px;left:100px">Fixed</button>
+      <button id=a style="position:absolute;top:300px;left:100px">Absolute</button>
+    </div></div>`);
+  t.after(p.close);
+  await p.load();
+  assert.deepEqual(await p.run(`annotate([f, "Fixed"], [a, "Absolute"])`), [
+    "1. Fixed",
+    "2. Absolute",
+  ]);
+});
+
+test("a tag in a frame stays on the part of the frame the page shows", async (t) => {
+  const p = await page(`<iframe style="position:fixed;top:-48px;left:100px;border:0;width:300px"
+    srcdoc="<body style='margin:0'><button style='margin-top:50px'>Frame target</button>">`);
+  t.after(p.close);
+  const frame = "frames[0]";
+  await p.load(frame);
+  await p.run(`${frame}.annotate([${frame}.document.querySelector("button"), "Frame target"])`);
+  const [{ tag }] = await p.marks(frame);
+  const frameTop = await p.run(`document.querySelector("iframe").getBoundingClientRect().top`);
+  assert.ok(frameTop + tag.top >= 0, `the tag's top is at ${frameTop + tag.top} on the page`);
+});
+
+test("a tag stays clear of the page's scrollbar", async (t) => {
+  const p = await page(`<!doctype html><div style="height:2000px"></div>
+    <button id=a style="position:fixed;right:0;top:100px;margin:0">A</button>`);
+  t.after(p.close);
+  await p.load();
+  await p.run(`annotate([a, "By the scrollbar"])`);
+  await assertReadable(p);
+});
+
+test("a tag clamped to the right edge ends on it, though its width isn't whole", async (t) => {
+  const p = await page(`<button id=a style="position:fixed;right:0;top:100px;margin:0">A</button>`);
+  t.after(p.close);
+  await p.load();
+  await p.run(`annotate([a, "ABCD"])`);
+  await assertReadable(p);
 });
