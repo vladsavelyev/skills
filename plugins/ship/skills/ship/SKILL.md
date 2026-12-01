@@ -52,8 +52,7 @@ the same way twice.
    review (a fresh one past an `OPEN` gate). If the user named a reviewer ("ship
    it, review with Grok") or added one ("also review with Grok"), say so in every round's `args`
    for the whole run; otherwise the
-   round takes the defaults. Then `EnterWorktree` with `path: <worktree>` from its report (never
-   `name:`), unless you're in it.
+   round takes the defaults. Then, by its report:
    - `Blocked:` no PR, or its base isn't the tracked parent: open a draft against the parent (`gh
      pr create --draft --base <parent>`) or retarget it (`gh pr edit <PR#> --base <parent>`), and
      review again.
@@ -63,7 +62,8 @@ the same way twice.
      if this session holds it, and tell the user to ship the PR from a thread on its worktree
      (or on the project root, when the worktree is inside it).
    - `Gate: MERGED`: end `MERGED`.
-   - `Gate: REDESIGN`: step 3's fix round is a redesign.
+   - Any other: `EnterWorktree` with `path: <worktree>` from the report (never `name:`), unless
+     you're in it, and go on. At `Gate: REDESIGN`, step 3's fix round is a redesign.
 2. **Take in what the PR raised.**
    - A check this PR fails: file it.
    - A requested change or a finding in a review comment, from a person or a bot: file it, unless
