@@ -60,7 +60,11 @@ def parse_search(pages: list[dict]) -> list[str]:
     # A partial result would drop PRs, and announce them again when they came back.
     if any(page["incomplete_results"] for page in pages):
         raise RuntimeError("GitHub search returned incomplete results")
-    return list(dict.fromkeys(item["node_id"] for page in pages for item in page["items"]))
+    ids = list(dict.fromkeys(item["node_id"] for page in pages for item in page["items"]))
+    total = max(page["total_count"] for page in pages)
+    if len(ids) < total:
+        raise RuntimeError(f"GitHub search returned {len(ids)} of {total} PRs (it lists 1000 at most)")
+    return ids
 
 
 def parse_prs(response: dict) -> dict[str, PR]:

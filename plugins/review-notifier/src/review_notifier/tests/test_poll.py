@@ -154,7 +154,9 @@ def test_waiting_prs_carry_your_last_review_as_the_watched_account_sees_them(mon
         if argv[1:3] == ["auth", "token"]:
             out = "token-of-me\n"
         elif argv[2] == "search/issues":
-            out = json.dumps([{"incomplete_results": False, "items": [{"node_id": "PR_1"}, {"node_id": "PR_2"}]}])
+            out = json.dumps(
+                [{"incomplete_results": False, "total_count": 2, "items": [{"node_id": "PR_1"}, {"node_id": "PR_2"}]}]
+            )
         else:
             out = json.dumps({"data": {"nodes": [node(1, None), node(2, "R")]}})
         return subprocess.CompletedProcess(argv, 0, stdout=out)
@@ -175,9 +177,15 @@ def test_incomplete_search_results_abort_the_poll():
         poll.parse_search([page])
 
 
+def test_search_capped_at_1000_results_aborts_the_poll():
+    page = {"incomplete_results": False, "total_count": 1061, "items": [{"node_id": f"PR_{n}"} for n in range(1000)]}
+    with pytest.raises(RuntimeError, match="1000 of 1061"):
+        poll.parse_search([page])
+
+
 def test_search_pages_merge():
     pages = [
-        {"incomplete_results": False, "items": [{"node_id": "PR_1"}, {"node_id": "PR_2"}]},
-        {"incomplete_results": False, "items": [{"node_id": "PR_2"}, {"node_id": "PR_3"}]},
+        {"incomplete_results": False, "total_count": 3, "items": [{"node_id": "PR_1"}, {"node_id": "PR_2"}]},
+        {"incomplete_results": False, "total_count": 3, "items": [{"node_id": "PR_2"}, {"node_id": "PR_3"}]},
     ]
     assert poll.parse_search(pages) == ["PR_1", "PR_2", "PR_3"]
