@@ -684,10 +684,11 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
                     "<the brief> for PR #<n> on `git diff <base sha>...<head sha>`, read only in <the worktree>")
       ─▶ raw defects, spec gaps, design smells, flaws comments cover + the reviewer's grade of risk and complexity
          (the reviewer gets the recorded request as intent, never tracked state)
-      t3_thread_launch(<the /code-review reviewer>, <options>, existing_worktree <the PR's worktree>,
-                       "/code-review high <base sha>...<head sha> --max-findings all, read only, findings as text")
-      ─▶ raw defects from /code-review's own finders, its final message read to the end; the thread is
-         archived on every exit from the step, a failed round included
+      delegate_task(<the /code-review reviewer>, <options>,
+                    "cd <the PR's worktree>, check pwd held, then /code-review high <base sha>...<head sha>
+                     --max-findings all, read only, findings as text")
+      ─▶ raw defects from /code-review's own finders
+      every reviewer's final message read to the end from its child thread
    4. NOW load tracked state, merge the reviewers' findings (the same defect from several is one),
       and for each finding decide (real code + problems):
        ├─ traced or ran?     no ─▶ drop (only cited: a false positive until shown)
@@ -828,14 +829,25 @@ checkout with an uncommitted edit, it reported a finding in the edited file), so
 refuses, changing nothing, unless the worktree's `HEAD` is the pinned head and `git status
 --porcelain --untracked-files=no` is empty. Untracked files aren't refused: a worktree in use always
 has some (a `.venv`, caches), and `git diff <range>` holds none of them. The reviewer is a
-`delegate_task` whose brief names the worktree to read in. The `/code-review` reviewer can't be:
-its first phase reads the checkout it starts in, and a `delegate_task` child starts in the
-project's checkout, with no say in where. So it runs in a top-level T3 thread, a `t3_thread_launch`
-bound to the PR's worktree with `workspaceStrategy: {type: "existing_worktree"}`; started that way,
-a thread's `pwd` is the worktree, at the head, with no tracked changes. A top-level thread stays in
-the user's sidebar after it finishes, so the round archives it on every exit from the step, a
-failed round included, once it has read the thread's final message to its end (`t3_thread_read`
-returns 20,000 characters a page, and a big PR's findings run past one).
+`delegate_task` whose brief names the worktree to read in, the `/code-review` reviewer too. Its
+first phase reads the folder its shell is in, and a `delegate_task` child starts in this thread's
+checkout (`isolation: "shared"`), with no say in where: from a thread on the project root, that is
+the base branch. So its task `cd`s into the worktree, and a second shell call checks with `pwd` that
+the move held. Claude Code keeps a `cd` only inside the folder the session started in, and snaps
+the shell back from anywhere else: a child that `cd`s into `/tmp` or `~/.t3/worktrees/…` from a
+thread on `~/skills` is back in `~/skills` at its next call, and `/code-review` would then review
+the base branch's checkout and find nothing wrong. Inside it the `cd` holds, and `/code-review`
+follows it: on a scratch worktree under `.claude/worktrees/` whose detached `HEAD` was one commit
+planting a bug, `/code-review low HEAD~1...HEAD` from a child that had `cd`'d there reported just
+that bug, where from the main checkout the same target is the last merged PR's ten files. So
+step 1 refuses a PR whose worktree is outside this thread's checkout (`t3_worktree_status`: its
+`worktreePath` when attached, else its `projectWorkspaceRoot`), and says to ship it from a thread
+on that worktree, the `pwd` check catching what that misses. It used to be a top-level thread
+bound to the worktree (`t3_thread_launch` with `workspaceStrategy: {type: "existing_worktree"}`),
+which then had to be archived on every way out of the step, and which the user saw in the sidebar
+apart from the round's other reviewers. Every reviewer's final message is read to its end from its
+child thread: `t3_thread_read` returns 20,000 characters a page, and a big PR's findings run past
+one.
 
 **Why no throwaway checkouts.** Rounds 3 to 6 gave each reviewer a checkout of its own, so an edit
 to the PR's worktree mid-round couldn't reach a review: first T3's `isolation: "worktree"` checkout,
