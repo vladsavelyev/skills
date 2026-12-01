@@ -35,23 +35,49 @@ def clone(tmp_path: Path, claude_home: Path) -> Path:
     return program
 
 
+class Launchd:
+    """launchctl, whose `print` still finds a booted-out job for its first `lingering` calls."""
+
+    def __init__(self):
+        self.calls: list[list[str]] = []
+        self.loaded = False
+        self.lingering = 0
+
+    def run(self, argv: list[str]) -> int:
+        self.calls.append(argv)
+        match argv[1]:
+            case "print" if self.loaded:
+                return 0
+            case "print" if self.lingering:
+                self.lingering -= 1
+                return 0
+            case "print":
+                return 113
+            case "bootout":
+                self.loaded = False
+            case "bootstrap":
+                if self.loaded or self.lingering:
+                    return 5
+                self.loaded = True
+        return 0
+
+
 @pytest.fixture
 def mac(tmp_path, monkeypatch):
-    """A Mac with the tools on PATH, gh's stored account `me`, and the launchctl calls recorded."""
+    """A Mac with the tools on PATH, gh's stored account `me`, and a fake launchd."""
     monkeypatch.setenv("HOME", str(tmp_path))
     for variable in ("CLAUDE_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN"):
         monkeypatch.delenv(variable, raising=False)
     monkeypatch.setattr(launchd.sys, "platform", "darwin")
     monkeypatch.setattr(launchd.shutil, "which", lambda tool: f"/opt/homebrew/bin/{tool}")
-    launchctl = []
+    launchctl = Launchd()
 
     def run(argv, **kwargs):
         if argv[0] == "gh":
             environ = os.environ if kwargs.get("env") is None else kwargs["env"]
             login = "token-user" if {"GH_TOKEN", "GITHUB_TOKEN"} & environ.keys() else "me"
             return subprocess.CompletedProcess(argv, 0, stdout=f"{login}\n", stderr="")
-        launchctl.append(argv)
-        return subprocess.CompletedProcess(argv, 1 if argv[1] == "print" else 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(argv, launchctl.run(argv), stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", run)
     return launchctl
@@ -65,7 +91,7 @@ def test_install_on_a_fresh_account_creates_the_launch_agents_and_logs_dirs(tmp_
     assert job["ProgramArguments"] == [str(program), "poll", "--login", "me"]
     assert job["StandardOutPath"] == str(tmp_path / "Library/Logs/review-notifier.log")
     assert (tmp_path / "Library/Logs").is_dir()
-    assert mac[-1] == ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(plist)]
+    assert mac.calls[-1] == ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(plist)]
 
 
 def test_install_runs_the_clone_claude_code_registered_under_claude_config_dir(tmp_path, mac, monkeypatch):
@@ -90,3 +116,22 @@ def test_install_watches_gh_s_stored_account_not_a_token_in_the_environment(tmp_
     launchd.install()
     job = plistlib.loads((tmp_path / f"Library/LaunchAgents/{launchd.LABEL}.plist").read_bytes())
     assert job["ProgramArguments"][-1] == "me"
+
+
+def test_reinstalling_waits_for_the_old_job_to_go_before_loading_the_new_one(tmp_path, mac):
+    clone(tmp_path, tmp_path / ".claude")
+    mac.loaded = True
+    mac.lingering = 3
+    launchd.install()
+    assert mac.loaded
+    assert [argv[1] for argv in mac.calls] == ["print", "bootout", "print", "print", "print", "print", "bootstrap"]
+
+
+def test_reinstalling_fails_when_the_old_job_never_goes(tmp_path, mac, monkeypatch):
+    clone(tmp_path, tmp_path / ".claude")
+    monkeypatch.setattr(launchd, "UNLOAD_TIMEOUT", 0.3)
+    mac.loaded = True
+    mac.lingering = 10**6
+    with pytest.raises(RuntimeError, match="still loaded 0.3 s after `launchctl bootout`"):
+        launchd.install()
+    assert "bootstrap" not in [argv[1] for argv in mac.calls]

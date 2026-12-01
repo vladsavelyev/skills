@@ -9,6 +9,7 @@ import os
 import plistlib
 import shutil
 import sys
+import time
 from pathlib import Path
 
 from . import command
@@ -17,6 +18,8 @@ LABEL = "com.github.vladsavelyev.review-notifier"
 MARKETPLACE = "vlad-skills"
 TOOLS = ("uv", "gh", "terminal-notifier")
 SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
+UNLOAD_TIMEOUT = 30
+"""Seconds to wait for the old job to go: launchd gives a running poll 20 s to exit (ExitTimeOut)."""
 
 
 def job(program: Path, login: str, tool_dirs: list[str], log: Path) -> dict:
@@ -53,6 +56,23 @@ def stored_login() -> str:
     return command.run(["gh", "api", "user", "--jq", ".login"], env=stored).stdout.strip()
 
 
+def unload(service: str) -> None:
+    """launchd tears a service down after `bootout` returns, and a `bootstrap` that lands before it's
+    gone fails (`5: Input/output error`), so wait until `print` no longer finds it."""
+    if not _loaded(service):
+        return
+    command.run(["launchctl", "bootout", service])
+    deadline = time.monotonic() + UNLOAD_TIMEOUT
+    while _loaded(service):
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"{service} is still loaded {UNLOAD_TIMEOUT} s after `launchctl bootout`")
+        time.sleep(0.1)
+
+
+def _loaded(service: str) -> bool:
+    return command.run(["launchctl", "print", service], check=False).returncode == 0
+
+
 def install() -> None:
     if sys.platform != "darwin":
         raise RuntimeError("review-notifier runs on macOS only (launchd and terminal-notifier)")
@@ -70,9 +90,6 @@ def install() -> None:
     log.parent.mkdir(parents=True, exist_ok=True)
     plist.write_bytes(plistlib.dumps(job(program, login, tool_dirs, log)))
     domain = f"gui/{os.getuid()}"
-    probe = command.run(["launchctl", "print", f"{domain}/{LABEL}"], check=False)
-    loaded = probe.returncode == 0
-    if loaded:
-        command.run(["launchctl", "bootout", f"{domain}/{LABEL}"])
+    unload(f"{domain}/{LABEL}")
     command.run(["launchctl", "bootstrap", domain, str(plist)])
     print(f"installed {plist}; it polls every minute for {login}'s review requests and logs to {log}")
