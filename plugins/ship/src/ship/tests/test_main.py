@@ -462,7 +462,6 @@ def test_release_drops_the_hold_on_an_untracked_branch_with_nothing_posted(monke
 
 
 def test_release_takes_the_held_branch_it_names_not_the_checkouts(monkeypatch, tmp_path):
-    """#486: a run blocked before entering the PR's worktree is still on the thread's branch."""
     _stub_escalate(monkeypatch, tmp_path, cli.gate.Verdict.REVIEW_AGAIN, [])
     monkeypatch.setattr(cli, "current_branch", lambda: "main")
     monkeypatch.setattr(github, "use_owner_account", lambda: None)
@@ -960,7 +959,6 @@ def _commit(repo, name: str) -> str:
 
 @pytest.fixture
 def project(tmp_path):
-    """A project root on `main`, with `feat` in a worktree flat under it and `pr` checked out nowhere."""
     root = tmp_path / "skills"
     root.mkdir()
     _git(root, "init", "--quiet", "-b", "main")
@@ -1007,8 +1005,6 @@ def test_worktree_refuses_one_whose_path_only_starts_with_the_checkouts(project,
 
 
 def test_worktree_refuses_one_to_make_under_a_symlinked_claude_dir_that_leaves_the_checkout(project, tmp_path):
-    """#488: the prose built the path from the main checkout's realpath, so `.claude` pointing at another volume
-    passed, and only the reviewer's `pwd -P` caught it, after the worktree was made and the branch adopted."""
     volume = tmp_path / "volume"
     (project / ".claude").rename(volume)
     (project / ".claude").symlink_to(volume)

@@ -286,10 +286,6 @@ def cmd_worktree(args: argparse.Namespace) -> None:
     """The worktree a round reviews `branch` in: the one that has it checked out, else the one to make, where
     `feature start` puts them. Refuses one that isn't `--inside` the thread's checkout, changing nothing: every
     reviewer starts there and enters the worktree with a `cd`, which holds only inside the folder it started in.
-
-    Inside is judged on the paths as they sit on disk (`realpath`, which follows a symlinked `.claude` or
-    `.claude/worktrees` even for a path not made yet), whole components at a time: `~/skills-old/x` isn't in
-    `~/skills`.
     """
     checkout = args.inside
     existing = worktree_for_branch(args.branch, cwd=checkout)
@@ -984,9 +980,6 @@ def cmd_release(args: argparse.Namespace) -> None:
     For a run that can't go on without the user: they told the agent to stop, or the review can't run
     (the reviewer unavailable or failing). Not a way around fixing: the reason goes on the tracking issue, and
     the merge guard still refuses the merge while the gate is shut.
-
-    A branch with no tracking issue (a round blocked before `feature adopt`) has no record and no gate: its hold
-    goes with nothing posted.
     """
     branch = args.branch
     session = hold.current_session()
@@ -1638,7 +1631,6 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument(
         "--reason", required=True, help="Why the run stops here: the user stopped it, or the review can't run"
     )
-    # Required: the held branch is the PR's, which a run blocked before entering its worktree isn't on (#486).
     c.add_argument("--branch", required=True, help="The held branch, the PR's head")
     c.set_defaults(func=cmd_release)
 
