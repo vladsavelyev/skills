@@ -386,9 +386,15 @@ test("the page's own popovers, open or closed, are left alone", async (t) => {
   await p.load();
   const state = `[shown, hidden].map((e) => [e.isConnected, e.matches(":popover-open")])`;
   assert.deepEqual(await p.run(`annotate([a, "x"])`), ["1. x"]);
-  assert.deepEqual(await p.run(state), [[true, true], [true, false]]);
+  assert.deepEqual(await p.run(state), [
+    [true, true],
+    [true, false],
+  ]);
   await p.run(`annotate.clear()`);
-  assert.deepEqual(await p.run(state), [[true, true], [true, false]]);
+  assert.deepEqual(await p.run(state), [
+    [true, true],
+    [true, false],
+  ]);
 });
 
 test("the page's ::backdrop rule doesn't shade the screenshot", async (t) => {
@@ -549,6 +555,79 @@ test("the layer going into the page doesn't move what it measured", async (t) =>
   assertAround(await p.marks(), [await p.run(boxOf("b"))]);
 });
 
+test("a modal dialog shows past the clipping ancestors around it", async (t) => {
+  const p = await page(`<div style="overflow:hidden;transform:translateZ(0);height:10px">
+    <dialog id=d><button id=b>Dialog button</button></dialog></div>`);
+  t.after(p.close);
+  await p.run(`d.showModal()`);
+  await p.load();
+  assert.deepEqual(await p.run(`annotate([b, "Dialog button"])`), ["1. Dialog button"]);
+  assertAround(await p.marks(), [await p.run(boxOf("b"))]);
+});
+
+test("a box overflow doesn't apply to doesn't clip", async (t) => {
+  const p =
+    await page(`<p style="margin:100px"><span style="overflow:hidden"><b id=a>Bold</b></span>
+    <div style="display:contents;overflow:hidden"><button id=b style="margin:100px">B</button></div>`);
+  t.after(p.close);
+  await p.load();
+  assert.deepEqual(await p.run(`annotate([a, "Bold"], [b, "B"])`), ["1. Bold", "2. B"]);
+});
+
+test("a clip under a transform is where it's painted", async (t) => {
+  const p = await page(`<div style="position:absolute;left:100px;top:100px;width:200px;height:40px;
+    overflow:hidden;transform:scale(2);transform-origin:0 0">
+    <button id=b style="margin:5px 0 0 120px">Scaled</button></div>`);
+  t.after(p.close);
+  await p.load();
+  assert.deepEqual(await p.run(`annotate([b, "Scaled"])`), ["1. Scaled"]);
+  assertAround(await p.marks(), [await p.run(boxOf("b"))]);
+});
+
+test("a clip on a zoomed page is where it's painted", async (t) => {
+  const p =
+    await page(`<body style="zoom:0.5"><div style="height:300px;overflow:auto;margin-top:200px">
+    <div style="height:400px"></div><button id=b>Below the fold</button></div>`);
+  t.after(p.close);
+  await p.load();
+  await assert.rejects(p.run(`annotate([b, "Hidden"])`), /"Hidden": .*out of view/);
+  assert.deepEqual(await p.marks(), []);
+});
+
+test("a fixed element is clipped by an ancestor will-change makes its containing block", async (t) => {
+  const p = await page(`<div style="will-change:transform;overflow:hidden;height:10px">
+    <button id=b style="position:fixed;top:200px">Fixed</button></div>`);
+  t.after(p.close);
+  await p.load();
+  await assert.rejects(p.run(`annotate([b, "Fixed"])`), /"Fixed": .*out of view/);
+  assert.deepEqual(await p.marks(), []);
+});
+
+test("in a cross-origin frame, only what the page shows is marked, and its tags stay there", async (t) => {
+  const p = await page(`<iframe style="position:fixed;top:-100px;left:0;border:0;height:300px"
+    src="data:text/html,<body style='margin:0'><button id=hid style='margin-top:45px'>Hidden</button>
+    <br><button id=vis style='margin-top:100px'>Shown</button>">`);
+  t.after(p.close);
+  const f = await p.crossOriginFrame();
+  await f.load();
+  await assert.rejects(f.run(`annotate([hid, "Hidden"])`), /"Hidden": .*out of view/);
+  assert.deepEqual(await f.run(`annotate([vis, "Shown"])`), ["1. Shown"]);
+  const [{ tag }] = await f.marks();
+  assert.ok(tag.top >= 100, `the tag's top is at ${tag.top - 100} on the page`);
+});
+
+test("an outline in a scaled frame sits on its element in the frame", async (t) => {
+  const p = await page(`<iframe style="position:absolute;left:50px;top:-50px;border:0;
+    transform:scale(2);transform-origin:0 0"
+    srcdoc="<body style='margin:0'><button style='margin:30px'>Frame target</button>">`);
+  t.after(p.close);
+  const frame = "frames[0]";
+  const button = `${frame}.document.querySelector("button")`;
+  await p.load(frame);
+  await p.run(`${frame}.annotate([${button}, "Frame target"])`);
+  assertAround(await p.marks(frame), [await p.run(boxOf(button))]);
+});
+
 test("a tag on an icon in a shadow root takes the font of the text around its host", async (t) => {
   const p = await page(`<main style="font-family:Georgia;margin:100px"><span id=h></span></main>
     <script>h.attachShadow({ mode: "open" }).innerHTML =
@@ -567,4 +646,13 @@ test("an icon with no text font around it is refused", async (t) => {
   await p.load();
   await assert.rejects(p.run(`annotate([i, "Removed"])`), /"Removed": no text font/);
   assert.deepEqual(await p.marks(), []);
+});
+
+test("a page that draws no frame fails the call, and leaves no layer", async (t) => {
+  const p = await page(`<button id=a style="margin:100px">A</button>
+    <script>IntersectionObserver = class { observe() {} disconnect() {} };</script>`);
+  t.after(p.close);
+  await p.load();
+  await assert.rejects(p.run(`annotate([a, "x"])`), /drew no frame in 5000 ms/);
+  assert.equal(await p.run(`${layerIn()}?.isConnected ?? "none"`), "none");
 });

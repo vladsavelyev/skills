@@ -30,7 +30,8 @@ icon), above the app's modal dialogs too.
                       [b, "New: the plan items it answers"])
    ```
 
-   It returns the tags it drew. Pick the tightest element that holds the change. Label the after
+   It returns the tags it drew, once the page has painted a frame (it reads what of each
+   element shows from the browser's own clipping). Pick the tightest element that holds the change. Label the after
    with what's new in a few words; on the before, mark the same spot with what was there ("Only
    the form code and field"). Tags number on by themselves; a third item sets the number
    (`[a, "Only the form code and field", 2]`), so a before whose first mark answers the after's
@@ -41,7 +42,8 @@ icon), above the app's modal dialogs too.
    call); when an icon has no text font around it for its tag (mark its labelled parent); or when
    the call's tags can't all find spots above, below or inside their outlines that stay on screen
    and cover no other tag and no outline's border (mark a tighter element, or fewer per
-   screenshot).
+   screenshot). A page that paints no frame for 5 s fails the call (a tab in the background may
+   paint none: `select_page` it to bring it to the front).
 4. **Shoot and clear.** `take_screenshot` with a `filePath` and no `fullPage` (the marks sit
    where the elements are in the viewport), then `evaluate_script` with
    `() => annotate.clear()` before the page moves on.

@@ -13,7 +13,8 @@
 // may sit inside a larger outline). A call that can't place every mark throws and draws none. The
 // marks live in a manual popover, which puts them in the top layer, above the page's own modal
 // dialogs and popovers, and in its shadow root, whose own stylesheet keeps the page's CSS off them.
-// They are drawn where each element shows in the viewport now, so scroll first and take a viewport
+// They are drawn where each element shows in the viewport now, as the page's next frame paints it
+// (so `annotate` returns a promise, which evaluate_script awaits): scroll first and take a viewport
 // screenshot, not a full-page one.
 () => {
   const LAYER = Symbol.for("cdt annotate layer");
@@ -21,6 +22,7 @@
   const OUTLINE_BORDER = 2;
   const OUTLINE_GLOW = 3;
   const TAG_GAP = 4;
+  const RENDER_DEADLINE_MS = 5000;
   const ICON_FONT = /icon|symbol|awesome|glyph|codicon|mdl2/i;
   const STYLE = `
     :host {
@@ -77,10 +79,9 @@
     return { element, label, number };
   }
 
-  function measure(mark) {
+  function measure(mark, shown) {
     const box = mark.element.getBoundingClientRect();
     if (!box.width || !box.height) throw new Error(`"${mark.label}": the element has no size`);
-    const shown = intersect(box, clipRegion(mark.element));
     if (!shown.width || !shown.height) {
       throw new Error(
         `"${mark.label}": the element is out of view, off the screen or scrolled away inside its ` +
@@ -90,12 +91,26 @@
     mark.outline = inflate(shown, OUTLINE_PADDING);
   }
 
-  function intersect(a, b) {
-    const left = Math.max(a.left, b.left);
-    const top = Math.max(a.top, b.top);
-    const right = Math.min(a.right, b.right);
-    const bottom = Math.min(a.bottom, b.bottom);
-    return new DOMRect(left, top, Math.max(0, right - left), Math.max(0, bottom - top));
+  // What of each element the screenshot shows, in its own window's coordinates, as the browser
+  // clips it: by its clipping ancestors, its frames and the top-level viewport.
+  function shownParts(elements) {
+    const targets = new Set(elements);
+    const parts = new Map();
+    return new Promise((resolve, reject) => {
+      const observer = new IntersectionObserver((entries) => {
+        for (const { target, intersectionRect } of entries) parts.set(target, intersectionRect);
+        if (parts.size < targets.size) return;
+        clearTimeout(late);
+        observer.disconnect();
+        resolve(parts);
+      });
+      const late = setTimeout(() => {
+        observer.disconnect();
+        const wait = `${RENDER_DEADLINE_MS} ms`;
+        reject(new Error(`the page drew no frame in ${wait}; bring its tab to the front`));
+      }, RENDER_DEADLINE_MS);
+      for (const target of targets) observer.observe(target);
+    });
   }
 
   const inflate = (rect, by) =>
@@ -108,56 +123,6 @@
     inner.bottom <= outer.bottom;
 
   const styleOf = (element) => element.ownerDocument.defaultView.getComputedStyle(element);
-
-  // The part of a window's viewport, scrollbars aside, that the page's viewport shows, in that
-  // window's coordinates: a same-origin frame's is cut to what shows of its frame element.
-  function shownRegion(win) {
-    const viewport = new DOMRect(0, 0, win.visualViewport.width, win.visualViewport.height);
-    const frame = win.frameElement;
-    if (!frame) return viewport;
-    const style = styleOf(frame);
-    const content = frame.getBoundingClientRect();
-    content.x += frame.clientLeft + parseFloat(style.paddingLeft);
-    content.y += frame.clientTop + parseFloat(style.paddingTop);
-    const shown = intersect(content, clipRegion(frame));
-    shown.x -= content.x;
-    shown.y -= content.y;
-    return intersect(viewport, shown);
-  }
-
-  // Where an element's painting can show: its window's shown region, cut by the padding box of
-  // every ancestor whose overflow clips it. A positioned element escapes the ancestors below its
-  // containing block.
-  function clipRegion(element) {
-    const { body, documentElement, defaultView } = element.ownerDocument;
-    let region = shownRegion(defaultView);
-    let position = styleOf(element).position;
-    for (let a = flatParent(element); a && a !== body && a !== documentElement; a = flatParent(a)) {
-      const style = styleOf(a);
-      const containsFixed =
-        style.transform !== "none" ||
-        style.filter !== "none" ||
-        style.perspective !== "none" ||
-        /paint|layout|strict|content/.test(style.contain);
-      if (position === "fixed" && !containsFixed) continue;
-      if (position === "absolute" && style.position === "static" && !containsFixed) continue;
-      const box = a.getBoundingClientRect();
-      const padding = new DOMRect(
-        box.left + a.clientLeft,
-        box.top + a.clientTop,
-        a.clientWidth,
-        a.clientHeight,
-      );
-      if (style.overflowX !== "visible") {
-        region = intersect(region, new DOMRect(padding.x, region.y, padding.width, region.height));
-      }
-      if (style.overflowY !== "visible") {
-        region = intersect(region, new DOMRect(region.x, padding.y, region.width, padding.height));
-      }
-      position = style.position;
-    }
-    return region;
-  }
 
   const flatParent = (element) =>
     element.assignedSlot ?? element.parentElement ?? element.parentNode?.host ?? null;
@@ -291,14 +256,15 @@
     }
   }
 
-  function annotate(...args) {
+  async function annotate(...args) {
     if (!args.length) throw new TypeError(USAGE);
     const marks = args.map(parseMark);
     const layer = raiseLayer();
     const root = layer.shadowRoot;
     const drawn = [...root.children].map(readMark);
     try {
-      marks.forEach(measure);
+      const shown = await shownParts([layer, ...marks.map(({ element }) => element)]);
+      for (const mark of marks) measure(mark, shown.get(mark.element));
       numberMarks(marks, drawn);
       for (const { label, outline } of marks) {
         const crossed = drawn.find(({ tag }) => crossesBorder(tag, outline));
@@ -313,7 +279,7 @@
       for (const mark of marks) draw(mark, toStyle);
       root.append(...marks.map(({ node }) => node));
       for (const mark of marks) mark.size = mark.tagNode.getBoundingClientRect();
-      planTags(marks, drawn, shownRegion(window));
+      planTags(marks, drawn, shown.get(layer));
       for (const { tagNode, spot } of marks) {
         const { left, top } = toStyle(spot);
         Object.assign(tagNode.style, { left, top });
