@@ -27,6 +27,7 @@ class GitHub:
         self.requests: dict[int, dict[str, str]] = {}
         self.closed: set[int] = set()
         self.merged: set[int] = set()
+        self.archived: set[int] = set()
         self.reads: list[list[int]] = []
         self.search_lags: set[int] = set()
         self.search_misses: set[int] = set()
@@ -48,7 +49,7 @@ class GitHub:
         return "MERGED" if n in self.merged else "CLOSED" if n in self.closed else "OPEN"
 
     def fetch(self, known) -> Snapshot:
-        waiting = {n for n in self.requests if self.yours(n) and self.state(n) == "OPEN"}
+        waiting = {n for n in self.requests if self.yours(n) and self.state(n) == "OPEN"} - self.archived
         listed = waiting - self.search_misses | self.search_lags
         numbers = listed | {int(id.removeprefix("PR_")) for id in known}
         self.reads.append(sorted(numbers))
@@ -56,7 +57,16 @@ class GitHub:
         return Snapshot(frozenset(f"PR_{n}" for n in listed), prs)
 
     def pr(self, n: int) -> PR:
-        return PR(f"PR_{n}", URL.format(n), "o/r", n, f"PR {n}", state=self.state(n), your_request_ids=self.yours(n))
+        return PR(
+            f"PR_{n}",
+            URL.format(n),
+            "o/r",
+            n,
+            f"PR {n}",
+            state=self.state(n),
+            archived=n in self.archived,
+            your_request_ids=self.yours(n),
+        )
 
     def poll(self, state, announce=None) -> list[int]:
         before = len(self.shown)
@@ -197,6 +207,20 @@ def test_a_closed_pr_is_read_again_only_when_search_lists_it(github, state):
     assert github.reads[-1] == [1]
 
 
+def test_an_archived_pr_stays_quiet_and_is_not_read_until_search_lists_it_again(github, state):
+    github.request(1)
+    github.poll(state)
+    github.request(1, MY_TEAM)
+    github.archived.add(1)
+    assert github.poll(state) == []
+    github.poll(state)
+    assert github.reads[-1] == []
+    github.archived.discard(1)
+    assert github.poll(state) == [1]
+    assert github.reads[-1] == [1]
+    assert github.poll(state) == []
+
+
 def test_a_request_made_and_closed_between_two_polls_pops_up_when_the_pr_reopens(github, state):
     github.request(1)
     github.closed.add(1)
@@ -276,7 +300,7 @@ def test_a_title_never_reaches_terminal_notifiers_argv(monkeypatch, title):
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", run)
-    poll.notify(PR("PR_1", URL.format(1), "o/r", 1, title, "OPEN", frozenset()))
+    poll.notify(PR("PR_1", URL.format(1), "o/r", 1, title, "OPEN", False, frozenset()))
     [(argv, kwargs)] = runs
     assert title not in argv
     assert kwargs["input"] == title
@@ -289,7 +313,7 @@ def pr_node(n: int, *reviewers: dict | None, state: str = "OPEN") -> dict:
         "number": n,
         "title": f"PR {n}",
         "state": state,
-        "repository": {"nameWithOwner": "o/r"},
+        "repository": {"nameWithOwner": "o/r", "isArchived": False},
         "reviewRequests": {
             "totalCount": len(reviewers),
             "nodes": [{"id": f"RR_{n}_{i}", "requestedReviewer": who} for i, who in enumerate(reviewers)],

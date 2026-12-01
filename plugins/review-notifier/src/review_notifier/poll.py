@@ -9,7 +9,8 @@ GitHub search (`review-requested:@me`) finds the PRs to look at. Every decision 
 read of those PRs, and of the PRs the last poll recorded, so what search lags behind on can't pop
 up or forget a request. A PR leaves the record only when that read shows none of its announced
 requests still open for you, the PR merged, or GitHub no longer shows it to you. Closing a PR keeps
-its requests, and reopening it brings them back, so a closed PR keeps its record.
+its requests, and reopening it brings them back, so a closed PR keeps its record; so does one whose
+repo is archived, which nobody can review until it is unarchived.
 
 Notification threads can't tell this: a thread's reason stays `review_requested` for every later
 event on the PR, so a push after your review looks like a new request.
@@ -38,7 +39,7 @@ query($ids: [ID!]!) {
       number
       title
       state
-      repository { nameWithOwner }
+      repository { nameWithOwner isArchived }
       reviewRequests(first: 100) {
         totalCount
         nodes {
@@ -96,15 +97,20 @@ class PR:
     number: int
     title: str
     state: str
+    archived: bool
     your_request_ids: frozenset[str]
+
+    @property
+    def open(self) -> bool:
+        return self.state == "OPEN" and not self.archived
 
 
 @dataclass
 class State:
     """What the poll keeps between runs, in `<login>.json`: per open PR, the ids of your requests it
-    has announced; the same for each PR closed without merging, which GitHub reopens with its
-    requests, and which the poll reads again only once search lists it; and the PRs search listed
-    with no request for you."""
+    has announced; the same for each PR closed without merging or in an archived repo, which can come
+    back with its requests, and which the poll reads again only once search lists it; and the PRs
+    search listed with no request for you."""
 
     announced: dict[str, frozenset[str]]
     closed: dict[str, frozenset[str]]
@@ -256,6 +262,7 @@ def parse_pr(id: str, node: dict, your_request_ids: frozenset[str]) -> PR:
         number=node["number"],
         title=node["title"],
         state=node["state"],
+        archived=node["repository"]["isArchived"],
         your_request_ids=your_request_ids,
     )
 
@@ -309,14 +316,14 @@ def _poll(path: Path, fetch: Callable[[Iterable[str]], Snapshot], announce: Call
     if first_run:
         recorded = State(announced={}, closed={}, unmatched=frozenset())
     current = fetch(recorded.announced.keys())
-    yours = {id: pr for id, pr in current.prs_read.items() if pr.state == "OPEN" and pr.your_request_ids}
+    yours = {id: pr for id, pr in current.prs_read.items() if pr.open and pr.your_request_ids}
     state = State(announced={}, closed=dict(recorded.closed), unmatched=frozenset(current.search_pr_ids - yours.keys()))
     for id, pr in current.prs_read.items():
         announced = recorded.announced.get(id, frozenset()) | state.closed.pop(id, frozenset())
         kept = pr.your_request_ids if first_run else announced & pr.your_request_ids
-        if kept and pr.state == "OPEN":
+        if kept and pr.open:
             state.announced[id] = kept
-        elif kept and pr.state == "CLOSED":
+        elif kept and pr.state != "MERGED":
             state.closed[id] = kept
     state.save(path)
     if first_run:
