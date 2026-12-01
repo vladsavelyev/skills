@@ -11,7 +11,10 @@
 // popovers. They are drawn where each element sits in the viewport now, so scroll first and take a
 // viewport screenshot, not a full-page one.
 (() => {
-  const RED = "#dc2626";
+  // Translucent, so a mark lets through what it overlaps: the tag the text above its element, the
+  // outline the element's edge.
+  const TAG = "rgb(220 38 38 / 0.85)";
+  const LINE = "rgb(220 38 38 / 0.6)";
   const PAD = 6; // between the element and its outline
   const GAP = 4; // between the outline and its tag
   let layer = null;
@@ -64,9 +67,9 @@
       width: `${r.width + 2 * PAD}px`,
       height: `${r.height + 2 * PAD}px`,
       boxSizing: "border-box",
-      border: `3px solid ${RED}`,
+      border: `2px solid ${LINE}`,
       borderRadius: "8px",
-      boxShadow: "0 0 0 4px rgb(220 38 38 / 0.18)",
+      boxShadow: "0 0 0 3px rgb(220 38 38 / 0.1)",
     });
 
     const n = number ?? count + 1;
@@ -75,13 +78,13 @@
     tag.textContent = `${n}. ${label}`;
     Object.assign(tag.style, {
       position: "absolute",
-      background: RED,
+      background: TAG,
       color: "white",
       fontWeight: "600",
-      fontSize: "15px",
+      fontSize: "13px",
       lineHeight: "1.3",
-      padding: "4px 10px",
-      borderRadius: "6px",
+      padding: "2px 8px",
+      borderRadius: "5px",
       whiteSpace: "nowrap",
     });
     root.append(box, tag);
