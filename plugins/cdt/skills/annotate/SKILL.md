@@ -14,9 +14,10 @@ marks over the screenshot taken of it.
 1. **Frame both halves alike.** Same viewport (`resize_page`), same data, same scroll, same panel
    open: the before from the base branch's app, the after from the PR's, so the two line up side
    by side.
-2. **Measure and shoot** each scene in the app's tab, which must be the front one (`select_page`
-   it): a tab behind another paints nothing, so measuring it fails after 5 s and shooting it
-   hangs.
+2. **Measure and shoot** each scene in the app's tab, which must be the front one
+   (`select_page` it with `bringToFront: true`; a plain `select_page` leaves it behind): a tab
+   behind another paints nothing, so measuring it fails after 5 s and shooting it hangs and wedges
+   cdt.
    - `take_snapshot` for the uids of the changed elements (a text line's uid arrives as the element
      holding it). Pick the tightest element that holds the change.
    - `evaluate_script` with the whole text of `measure.js`, Read from this skill's base directory,
@@ -49,8 +50,8 @@ marks over the screenshot taken of it.
    isn't the measured viewport's size (shoot it again as step 2 says), a number is set twice, or
    the tags can't all find spots above, below or inside their outlines that stay on the
    screenshot and cover no other tag and no outline's border (mark a tighter element, or fewer per
-   screenshot). `close_page` the tab when done, and `select_page` the app's before shooting there
-   again.
+   screenshot). `close_page` the tab when done, and `select_page` the app's tab with
+   `bringToFront: true` before shooting there again.
 4. **Check** each PNG with Read: every mark sits on its change and covers nothing the reader
    needs. The browser's clipping says what of an element shows, not what paints over it: an
    element under a sticky header or a mask gets its outline all the same, so mark another one. A

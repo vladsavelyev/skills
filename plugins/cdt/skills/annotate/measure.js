@@ -44,7 +44,12 @@ async (...elements) => {
     });
     const late = setTimeout(() => {
       observer.disconnect();
-      reject(new Error(`the page drew no frame in ${RENDER_DEADLINE_MS} ms; select_page it first`));
+      reject(
+        new Error(
+          `the page drew no frame in ${RENDER_DEADLINE_MS} ms; select_page it with ` +
+            "bringToFront: true first",
+        ),
+      );
     }, RENDER_DEADLINE_MS);
     for (const element of elements) observer.observe(element);
   });
