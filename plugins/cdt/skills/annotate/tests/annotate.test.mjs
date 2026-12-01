@@ -12,6 +12,15 @@ const FUNCTION = readFileSync(new URL("../annotate.js", import.meta.url), "utf8"
 const CHROME = process.env.CHROME ?? "google-chrome";
 const VIEWPORT = { width: 800, height: 600 };
 const layerIn = (realm = "window") => `${realm}[Symbol.for("cdt annotate layer")]`;
+const DEADLINE_MS = 10_000;
+
+function within(promise, what) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no ${what} after ${DEADLINE_MS} ms`)), DEADLINE_MS);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
 
 let browser;
 before(async () => {
@@ -30,22 +39,25 @@ async function launchChrome() {
   const stop = async () => {
     try {
       chrome.kill();
-      await exited;
+      await within(exited, `exit of ${CHROME} after SIGTERM`);
     } finally {
       rmSync(profile, { recursive: true });
     }
   };
   try {
-    const url = await new Promise((resolve, reject) => {
-      let err = "";
-      chrome.stderr.on("data", (chunk) => {
-        err += chunk;
-        const m = err.match(/DevTools listening on (ws:\S+)/);
-        if (m) resolve(m[1]);
-      });
-      chrome.once("error", reject);
-      chrome.once("exit", (code) => reject(new Error(`Chrome exited with ${code}:\n${err}`)));
-    });
+    const url = await within(
+      new Promise((resolve, reject) => {
+        let err = "";
+        chrome.stderr.on("data", (chunk) => {
+          err += chunk;
+          const m = err.match(/DevTools listening on (ws:\S+)/);
+          if (m) resolve(m[1]);
+        });
+        chrome.once("error", reject);
+        chrome.once("exit", (code) => reject(new Error(`Chrome exited with ${code}:\n${err}`)));
+      }),
+      `"DevTools listening on" from ${CHROME}`,
+    );
     return { url, close: stop };
   } catch (error) {
     await stop();
@@ -55,14 +67,23 @@ async function launchChrome() {
 
 async function connect(url) {
   const ws = new WebSocket(url);
-  await new Promise((resolve, reject) => {
-    ws.onopen = resolve;
-    ws.onerror = () => reject(new Error(`can't connect to ${url}`));
-  });
+  await within(
+    new Promise((resolve, reject) => {
+      ws.onopen = resolve;
+      ws.onerror = () => reject(new Error(`can't connect to ${url}`));
+    }),
+    `connection to ${url}`,
+  );
   let id = 0;
   const pending = new Map();
+  const waiting = new Map();
   ws.onmessage = ({ data }) => {
     const msg = JSON.parse(data);
+    if (msg.method) {
+      waiting.get(msg.method)?.(msg.params);
+      waiting.delete(msg.method);
+      return;
+    }
     const call = pending.get(msg.id);
     if (!call) return;
     pending.delete(msg.id);
@@ -74,17 +95,25 @@ async function connect(url) {
     pending.clear();
   };
   const send = (method, params = {}) =>
-    new Promise((resolve, reject) => {
-      pending.set(++id, { resolve, reject });
-      ws.send(JSON.stringify({ id, method, params }));
-    });
-  return { send, close: () => ws.close() };
+    within(
+      new Promise((resolve, reject) => {
+        pending.set(++id, { resolve, reject });
+        ws.send(JSON.stringify({ id, method, params }));
+      }),
+      `answer to ${method}`,
+    );
+  const next = (method) =>
+    within(new Promise((resolve) => waiting.set(method, resolve)), `${method} event`);
+  return { send, next, close: () => ws.close() };
 }
 
 async function page(html) {
   const origin = `http://${new URL(browser.url).host}`;
-  const target = await (await fetch(`${origin}/json/new`, { method: "PUT" })).json();
-  const { send, close } = await connect(target.webSocketDebuggerUrl);
+  const target = await within(
+    fetch(`${origin}/json/new`, { method: "PUT" }).then((response) => response.json()),
+    "new tab from /json/new",
+  );
+  const { send, next, close } = await connect(target.webSocketDebuggerUrl);
 
   async function run(expression) {
     const { result, exceptionDetails } = await send("Runtime.evaluate", {
@@ -100,8 +129,10 @@ async function page(html) {
 
   const metrics = { ...VIEWPORT, deviceScaleFactor: 1, mobile: false };
   await send("Emulation.setDeviceMetricsOverride", metrics);
+  await send("Page.enable");
+  const loaded = next("Page.loadEventFired");
   await send("Page.navigate", { url: `data:text/html,${encodeURIComponent(html)}` });
-  while ((await run("document.readyState")) !== "complete");
+  await loaded;
 
   return {
     run,
@@ -129,7 +160,7 @@ async function page(html) {
     },
     async close() {
       close();
-      await fetch(`${origin}/json/close/${target.id}`);
+      await within(fetch(`${origin}/json/close/${target.id}`), "answer to /json/close");
     },
   };
 }
