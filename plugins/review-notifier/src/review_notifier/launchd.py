@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 LABEL = "com.github.vladsavelyev.review-notifier"
-PROGRAM = Path.home() / ".claude/plugins/marketplaces/vlad-skills/plugins/review-notifier/bin/review-notifier"
+PROGRAM = Path(".claude/plugins/marketplaces/vlad-skills/plugins/review-notifier/bin/review-notifier")
 TOOLS = ("uv", "gh", "terminal-notifier")
 SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 
@@ -34,8 +34,9 @@ def job(program: Path, tool_dirs: list[str], log: Path) -> dict:
 def install() -> None:
     if sys.platform != "darwin":
         raise RuntimeError("review-notifier runs on macOS only (launchd and terminal-notifier)")
-    if not PROGRAM.exists():
-        raise RuntimeError(f"{PROGRAM} is missing: the job runs from the vlad-skills marketplace clone")
+    program = Path.home() / PROGRAM
+    if not program.exists():
+        raise RuntimeError(f"{program} is missing: the job runs from the vlad-skills marketplace clone")
     tool_dirs = []
     for tool in TOOLS:
         found = shutil.which(tool)
@@ -44,7 +45,9 @@ def install() -> None:
         tool_dirs.append(str(Path(found).parent))
     plist = Path.home() / f"Library/LaunchAgents/{LABEL}.plist"
     log = Path.home() / "Library/Logs/review-notifier.log"
-    plist.write_bytes(plistlib.dumps(job(PROGRAM, tool_dirs, log)))
+    plist.parent.mkdir(parents=True, exist_ok=True)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    plist.write_bytes(plistlib.dumps(job(program, tool_dirs, log)))
     domain = f"gui/{os.getuid()}"
     # A nonzero exit means the job isn't loaded yet.
     probe = subprocess.run(["launchctl", "print", f"{domain}/{LABEL}"], check=False, capture_output=True)
