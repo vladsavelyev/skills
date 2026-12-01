@@ -60,8 +60,8 @@ the same way twice.
    - `Blocked:` a reviewer unavailable or failed: end `STOPPED` with its error, releasing the
      branch if this session holds it.
    - `Blocked:` the worktree outside this thread's checkout: end `STOPPED`, releasing the branch
-     if this session holds it, and tell the user to ship the PR from a thread on its worktree
-     (or on the project root, when the worktree is inside it).
+     if this session holds it, and pass on the refusal's message, which says where to ship the PR
+     from.
    - `Gate: MERGED`: end `MERGED`.
    - Any other: `EnterWorktree` with `path: <worktree>` from the report (never `name:`), unless
      you're in it, and go on. At `Gate: REDESIGN`, step 3's fix round is a redesign.
