@@ -485,3 +485,17 @@ test("a screenshot that isn't of the measured viewport is refused", async (t) =>
     /isn't whole pixels/,
   );
 });
+
+test("a screenshot shot again to the same path is drawn as it is now", async (t) => {
+  const d = await drawTab();
+  t.after(d.close);
+  const rects = [{ x: 100, y: 100, width: 30, height: 20 }];
+  for (const background of ["rgb(0, 0, 255)", "rgb(0, 255, 0)"]) {
+    const p = await page(`<body style="background:${background}">`);
+    const raw = await p.shoot("same.raw.png");
+    const away = await p.paintedRgbAt(600, 500);
+    await p.close();
+    await d.annotate(raw, { viewport: { ...VIEWPORT, dpr: 1 }, rects }, ["x"]);
+    assert.deepEqual(await d.paintedRgbAt(600, 500), away, `drawn on the ${background} shot`);
+  }
+});

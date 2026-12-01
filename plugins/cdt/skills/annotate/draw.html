@@ -102,7 +102,9 @@ call that can't place every tag throws and draws none. Each call replaces what t
     if (!path.startsWith("/"))
       throw new TypeError(`the screenshot's path must be absolute: ${path}`);
     const shot = new Image();
-    shot.src = `file://${path.split("/").map(encodeURIComponent).join("/")}`;
+    const url = `file://${path.split("/").map(encodeURIComponent).join("/")}`;
+    // Chrome draws a URL it decoded before from its memory cache, though the file has changed since.
+    shot.src = `${url}?drawn=${Date.now()}`;
     try {
       await shot.decode();
     } catch {
