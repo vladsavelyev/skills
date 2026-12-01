@@ -19,7 +19,7 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%Y-%m-%dT%H:%M:%S%z")
     try:
         if args.command == "poll":
-            poll.poll(poll.STATE_DIR / f"{args.login}.json", functools.partial(poll.waiting_prs, args.login))
+            poll.poll(poll.STATE_DIR / f"{args.login}.json", functools.partial(poll.snapshot, args.login))
         else:
             launchd.install()
     except (subprocess.CalledProcessError, RuntimeError) as exc:

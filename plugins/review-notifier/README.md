@@ -1,7 +1,8 @@
 # review-notifier
 
-A macOS popup each time someone asks you to review a GitHub PR. Clicking it opens the PR. A PR
-you've already reviewed stays quiet whatever happens on it next, until someone asks you again.
+A macOS popup each time someone asks you to review a GitHub PR, or asks a team you're in.
+Clicking it opens the PR. Your own reviews and comments stay quiet, and so does whatever else
+happens on the PR, until someone asks you again.
 
 ```sh
 ~/.claude/plugins/marketplaces/vlad-skills/plugins/review-notifier/bin/review-notifier install
@@ -16,12 +17,15 @@ notifications (System Settings → Notifications; style **Persistent** keeps a p
 close it).
 
 Each poll asks GitHub search for `is:pr is:open archived:false review-requested:@me` with that
-account's token (`gh auth token --user <login>`), then GraphQL for your latest review on each PR
-it lists. A request is the PR and that review: the poll shows a popup for each PR that wasn't
-waiting on the last poll, or that you've reviewed since, which means you were asked again. Its
-first run records what's already waiting without popups. What it keeps is in
-`~/Library/Application Support/review-notifier/<login>.json`; the log, with every popup and
-every failed poll, is `~/Library/Logs/review-notifier.log`.
+account's token (`gh auth token --user <login>`), then GraphQL for the open review requests on
+each PR it lists and on each PR the last poll recorded. A request is GitHub's own ReviewRequest
+object: asking you again, even right after removing you, makes a new one, while a review makes
+none. One is yours when it names you or a team you're in, directly or through a child team. The
+poll shows a popup for each PR carrying a request of yours it hasn't announced. Its first run
+records what's already waiting without popups. What it keeps is in
+`~/Library/Application Support/review-notifier/<login>.json`: per PR (by its GraphQL id) the
+requests already announced. The log, with every popup and every failed poll, is
+`~/Library/Logs/review-notifier.log`.
 
 It doesn't read notification threads: a thread's reason stays `review_requested` for every later
 event on the PR, so a push after your review would pop up as a new request. Gitify and other OAuth

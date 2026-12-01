@@ -8,9 +8,10 @@ description: Desktop popups on the Mac for GitHub review requests, from a launch
 On the Mac, a launchd job (`com.github.vladsavelyev.review-notifier`) runs
 `review-notifier poll --login <login>` every minute from the marketplace clone. Each poll lists
 the open PRs waiting on that account's review (GitHub search `review-requested:@me`, with
-`gh auth token --user <login>`) and pops up the ones that weren't waiting on the last poll, or
-that the user has reviewed since (so they were asked again). The plugin's README says why it uses
-search and not notification threads.
+`gh auth token --user <login>`), reads their open review requests, and pops up each PR with a
+request for the user, or a team they're in, that it hasn't announced yet. A re-request is a new
+request, so it pops up again; the user's own reviews and comments make none. The plugin's README
+says why it uses search and not notification threads.
 
 - **Set up or refresh**: `~/.claude/plugins/marketplaces/vlad-skills/plugins/review-notifier/bin/review-notifier install`.
   It watches the account gh has active then. Run it again after `uv`, `gh` or `terminal-notifier`
@@ -21,5 +22,10 @@ search and not notification threads.
   `log show --last 1h --predicate 'process == "usernoted"'` shows whether macOS displayed it. A
   request made while the Mac slept, and answered before it woke, never pops up.
 - **A test needs another person**: GitHub won't let the user request their own review. To see a
-  popup without one, delete a PR's entry from `~/Library/Application Support/review-notifier/<login>.json`
-  that search still lists; the next poll announces it.
+  popup without one, delete a PR's entry from the `requests` in
+  `~/Library/Application Support/review-notifier/<login>.json` while search still lists it (the
+  key is the PR's GraphQL id: `gh api repos/<owner>/<repo>/pulls/<n> --jq .node_id`); the next
+  poll announces it.
+- **An `Error: search lists … on two polls in a row` line**: search counts that PR as waiting on
+  the user, but none of its review requests names them or a team the poll finds them in. Compare
+  `gh api repos/<owner>/<repo>/pulls/<n>/requested_reviewers` with the user's teams.

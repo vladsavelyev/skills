@@ -1,3 +1,4 @@
+import itertools
 import json
 import subprocess
 import sys
@@ -8,34 +9,49 @@ from pathlib import Path
 import pytest
 
 from review_notifier import poll
-from review_notifier.poll import PR
+from review_notifier.poll import PR, Snapshot
 
 URL = "https://github.com/o/r/pull/{}"
+ME = "me"
+MY_TEAM = "T_mine"
+OTHER_TEAM = "T_other"
 
 
 class GitHub:
+    """GitHub's review requests: each request is an object with its own id, which asking again
+    mints anew. Your review deletes a request to you and leaves the requests to your teams."""
+
     def __init__(self):
-        self.waiting: set[int] = set()
-        self.reviews: dict[int, int] = {}
+        self.ids = itertools.count(1)
+        self.requests: dict[int, dict[str, str]] = {}
+        self.closed: set[int] = set()
+        self.search_lags: set[int] = set()
+        self.search_misses: set[int] = set()
         self.shown: list[int] = []
 
-    def request(self, *numbers: int) -> None:
-        self.waiting |= set(numbers)
+    def request(self, n: int, reviewer: str = ME) -> None:
+        self.requests.setdefault(n, {})[f"RR_{next(self.ids)}"] = reviewer
+
+    def remove(self, n: int, reviewer: str = ME) -> None:
+        self.requests[n] = {id: who for id, who in self.requests[n].items() if who != reviewer}
 
     def review(self, n: int) -> None:
-        self.reviews[n] = self.reviews.get(n, 0) + 1
-        self.waiting.discard(n)
+        self.remove(n, ME)
 
-    def prs(self) -> dict[str, PR]:
-        return {URL.format(n): self.pr(n) for n in sorted(self.waiting)}
+    def yours(self, n: int) -> frozenset[str]:
+        if n in self.closed:
+            return frozenset()
+        return frozenset(id for id, who in self.requests.get(n, {}).items() if who in (ME, MY_TEAM))
 
-    def pr(self, n: int) -> PR:
-        review = f"review {self.reviews[n]} of {n}" if n in self.reviews else None
-        return PR(URL.format(n), "o/r", n, f"PR {n}", review)
+    def fetch(self, known) -> Snapshot:
+        listed = {n for n in self.requests if self.yours(n)} - self.search_misses | self.search_lags
+        numbers = listed | {int(id.removeprefix("PR_")) for id in known}
+        prs = {f"PR_{n}": PR(f"PR_{n}", URL.format(n), "o/r", n, f"PR {n}", self.yours(n)) for n in numbers}
+        return Snapshot(frozenset(f"PR_{n}" for n in listed), prs)
 
     def poll(self, state, announce=None) -> list[int]:
         before = len(self.shown)
-        poll.poll(state, waiting=self.prs, announce=announce or (lambda pr: self.shown.append(pr.number)))
+        poll.poll(state, fetch=self.fetch, announce=announce or (lambda pr: self.shown.append(pr.number)))
         return self.shown[before:]
 
 
@@ -44,48 +60,101 @@ def state(tmp_path):
     return tmp_path / "review-notifier" / "me.json"
 
 
-def test_first_run_records_waiting_prs_without_popups(state):
+@pytest.fixture
+def github(state):
     github = GitHub()
-    github.request(1, 2)
-    assert github.poll(state) == []
-    assert json.loads(state.read_text()) == {URL.format(1): None, URL.format(2): None}
+    github.poll(state)
+    return github
 
 
-def test_a_new_request_pops_up_once(state):
+def test_first_run_records_waiting_requests_without_popups(state):
     github = GitHub()
     github.request(1)
+    github.request(2, MY_TEAM)
+    assert github.poll(state) == []
+    assert json.loads(state.read_text()) == {"requests": {"PR_1": ["RR_1"], "PR_2": ["RR_2"]}, "unmatched": []}
+
+
+def test_a_new_request_pops_up_once(github, state):
+    github.request(1)
+    assert github.poll(state) == [1]
+    assert github.poll(state) == []
+
+
+def test_activity_after_your_review_stays_quiet_and_a_re_request_pops_up_again(github, state):
+    github.request(1)
     github.poll(state)
+    github.review(1)
+    assert github.poll(state) == []
+    github.request(1)
+    assert github.poll(state) == [1]
+
+
+def test_a_review_and_a_re_request_between_two_polls_pop_up(github, state):
+    github.request(1)
+    github.poll(state)
+    github.review(1)
+    github.request(1)
+    assert github.poll(state) == [1]
+    assert github.poll(state) == []
+
+
+def test_a_remove_and_re_add_between_two_polls_pops_up(github, state):
+    github.request(1)
+    github.poll(state)
+    github.remove(1)
+    github.request(1)
+    assert github.poll(state) == [1]
+
+
+def test_your_reviews_and_comments_on_a_request_to_your_team_stay_quiet(github, state):
+    github.request(1, MY_TEAM)
+    assert github.poll(state) == [1]
+    github.review(1)
+    assert github.poll(state) == []
+    github.review(1)
+    assert github.poll(state) == []
+
+
+def test_a_request_to_your_team_on_a_pr_waiting_on_you_pops_up_and_one_to_another_team_doesnt(github, state):
+    github.request(1)
+    github.poll(state)
+    github.request(1, OTHER_TEAM)
+    assert github.poll(state) == []
+    github.request(1, MY_TEAM)
+    assert github.poll(state) == [1]
+
+
+def test_search_listing_a_pr_after_your_review_stays_quiet_for_one_poll_and_fails_the_second(github, state):
+    github.request(1)
+    github.poll(state)
+    github.review(1)
+    github.search_lags.add(1)
+    assert github.poll(state) == []
+    with pytest.raises(RuntimeError, match=r"search lists https://github.com/o/r/pull/1 on two polls in a row"):
+        github.poll(state)
+
+
+def test_a_pr_search_misses_for_a_poll_does_not_pop_up_again(github, state):
+    github.request(1)
+    github.poll(state)
+    github.search_misses.add(1)
+    assert github.poll(state) == []
+    github.search_misses.clear()
+    assert github.poll(state) == []
+
+
+def test_a_closed_pr_is_forgotten(github, state):
+    github.request(1)
+    github.poll(state)
+    github.closed.add(1)
+    github.poll(state)
+    assert json.loads(state.read_text())["requests"] == {}
+
+
+def test_a_failed_popup_is_retried_and_earlier_ones_are_not_repeated(github, state):
+    github.request(1)
     github.request(2)
-    assert github.poll(state) == [2]
-    assert github.poll(state) == []
-
-
-def test_activity_after_your_review_stays_quiet_and_a_re_request_pops_up_again(state):
-    github = GitHub()
-    github.poll(state)
-    github.request(1)
-    assert github.poll(state) == [1]
-    github.review(1)
-    assert github.poll(state) == []
-    github.request(1)
-    assert github.poll(state) == [1]
-
-
-def test_a_review_and_a_re_request_between_two_polls_pop_up(state):
-    github = GitHub()
-    github.poll(state)
-    github.request(1)
-    assert github.poll(state) == [1]
-    github.review(1)
-    github.request(1)
-    assert github.poll(state) == [1]
-    assert github.poll(state) == []
-
-
-def test_a_failed_popup_is_retried_and_earlier_ones_are_not_repeated(state):
-    github = GitHub()
-    github.poll(state)
-    github.request(1, 2)
 
     def announce(pr):
         if pr.number == 2:
@@ -98,9 +167,21 @@ def test_a_failed_popup_is_retried_and_earlier_ones_are_not_repeated(state):
     assert github.poll(state) == [2]
 
 
-def test_two_polls_at_once_announce_a_request_once(state):
-    github = GitHub()
+def test_a_failed_popup_still_forgets_the_requests_no_longer_open(github, state):
+    github.request(1)
     github.poll(state)
+    github.review(1)
+    github.request(2)
+
+    def fail(pr):
+        raise RuntimeError("terminal-notifier failed")
+
+    with pytest.raises(RuntimeError):
+        github.poll(state, fail)
+    assert json.loads(state.read_text())["requests"] == {}
+
+
+def test_two_polls_at_once_announce_a_request_once(github, state):
     github.request(1)
     first_announcing = threading.Event()
 
@@ -117,80 +198,151 @@ def test_two_polls_at_once_announce_a_request_once(state):
     assert github.shown == [1]
 
 
-def test_a_failed_popup_still_forgets_the_prs_no_longer_waiting(state):
-    github = GitHub()
-    github.request(1)
-    github.poll(state)
-    github.review(1)
-    github.request(2)
-
-    def fail(pr):
-        raise RuntimeError("terminal-notifier failed")
-
-    with pytest.raises(RuntimeError):
-        github.poll(state, fail)
-    github.request(1)
-    assert github.poll(state) == [1, 2]
-
-
 def test_a_save_that_dies_partway_leaves_the_previous_state(state):
     state.parent.mkdir(parents=True)
-    poll._save(state, {URL.format(0): None})
+    poll._save(state, {"PR_0": ["RR_0"]}, [])
     writer = (
         "import resource, signal, sys; from pathlib import Path; from review_notifier import poll\n"
         "signal.signal(signal.SIGXFSZ, signal.SIG_IGN)\n"
         "resource.setrlimit(resource.RLIMIT_FSIZE, (1000, 1000))\n"
-        "poll._save(Path(sys.argv[1]), {f'https://github.com/o/r/pull/{n}': None for n in range(1000)})\n"
+        "poll._save(Path(sys.argv[1]), {f'PR_{n}': [f'RR_{n}'] for n in range(1000)}, [])\n"
     )
     died = subprocess.run([sys.executable, "-c", writer, str(state)], check=False, capture_output=True, text=True)
     assert "File too large" in died.stderr
-    assert json.loads(state.read_text()) == {URL.format(0): None}
+    assert json.loads(state.read_text()) == {"requests": {"PR_0": ["RR_0"]}, "unmatched": []}
 
 
 @pytest.mark.parametrize("title", ["[WIP] Fix auth", "(draft) x", "{x}", '"quoted"', "- list", "-help", "-version"])
 def test_a_title_never_reaches_terminal_notifiers_argv(monkeypatch, title):
     runs = []
     monkeypatch.setattr(poll.subprocess, "run", lambda argv, **kwargs: runs.append((argv, kwargs)))
-    poll.notify(PR(URL.format(1), "o/r", 1, title, None))
+    poll.notify(PR("PR_1", URL.format(1), "o/r", 1, title, frozenset()))
     [(argv, kwargs)] = runs
     assert title not in argv
     assert kwargs["input"] == title
     assert not [value for value in argv[2::2] if value[0] in "[({\"<'-"]
 
 
-def node(n: int, review: str | None) -> dict:
+def pr_node(n: int, *reviewers: dict | None, state: str = "OPEN") -> dict:
     return {
         "url": URL.format(n),
         "number": n,
         "title": f"PR {n}",
+        "state": state,
         "repository": {"nameWithOwner": "o/r"},
-        "reviews": {"nodes": [{"id": review}] if review else []},
+        "reviewRequests": {
+            "totalCount": len(reviewers),
+            "nodes": [{"id": f"RR_{n}_{i}", "requestedReviewer": who} for i, who in enumerate(reviewers)],
+        },
     }
 
 
-def test_waiting_prs_carry_your_last_review_as_the_watched_account_sees_them(monkeypatch):
+def user(login):
+    return {"__typename": "User", "login": login}
+
+
+def team(id):
+    return {"__typename": "Team", "id": id}
+
+
+def test_a_request_is_yours_when_it_names_you_or_a_team_you_are_in():
+    node = pr_node(
+        1,
+        user(ME),
+        user("me2"),
+        team(MY_TEAM),
+        team(OTHER_TEAM),
+        {"__typename": "EnterpriseTeam", "isViewerMember": True},
+        {"__typename": "EnterpriseTeam", "isViewerMember": False},
+        {"__typename": "Bot"},
+        None,
+    )
+    assert poll.parse_pr("PR_1", node, ME, {MY_TEAM}).requests == {"RR_1_0", "RR_1_2", "RR_1_4"}
+
+
+def test_a_closed_pr_has_no_requests_for_you():
+    assert poll.parse_pr("PR_1", pr_node(1, user(ME), state="CLOSED"), ME, set()).requests == frozenset()
+
+
+def test_an_unknown_kind_of_reviewer_fails_the_poll():
+    with pytest.raises(RuntimeError, match="unknown kind of reviewer"):
+        poll.parse_pr("PR_1", pr_node(1, {"__typename": "Robot"}), ME, set())
+
+
+def test_more_review_requests_than_read_fail_the_poll():
+    node = pr_node(1, user(ME))
+    node["reviewRequests"]["totalCount"] = 101
+    with pytest.raises(RuntimeError, match="101 review requests"):
+        poll.parse_pr("PR_1", node, ME, set())
+
+
+def not_found(index):
+    return {"type": "NOT_FOUND", "path": ["nodes", index], "message": f"Could not resolve node {index}"}
+
+
+def test_a_recorded_pr_github_no_longer_shows_is_forgotten():
+    response = {"data": {"nodes": [{"url": "u"}, None]}, "errors": [not_found(1)]}
+    assert poll.parse_nodes(response, ("PR_1", "PR_2"), required={"PR_1"}) == {"PR_1": {"url": "u"}}
+
+
+def test_a_listed_pr_github_does_not_show_fails_the_poll():
+    response = {"data": {"nodes": [None]}, "errors": [not_found(0)]}
+    with pytest.raises(RuntimeError, match="Could not resolve node 0"):
+        poll.parse_nodes(response, ("PR_1",), required={"PR_1"})
+
+
+def test_an_error_on_no_node_fails_the_poll():
+    response = {"data": {"nodes": [{"url": "u"}]}, "errors": [{"type": "RATE_LIMITED", "message": "slow down"}]}
+    with pytest.raises(RuntimeError, match="slow down"):
+        poll.parse_nodes(response, ("PR_1",), required=set())
+
+
+def members(*logins, more=False):
+    return {"members": {"pageInfo": {"hasNextPage": more}, "nodes": [{"login": login} for login in logins]}}
+
+
+def test_you_are_in_a_team_only_by_your_exact_login():
+    nodes = {"T_1": members("me2", ME), "T_2": members("me2", "some-me")}
+    assert poll.parse_teams(nodes, ME) == {"T_1"}
+
+
+def test_too_many_member_matches_fail_the_poll():
+    with pytest.raises(RuntimeError, match="over 100 members"):
+        poll.parse_teams({"T_1": members("me2", more=True)}, ME)
+
+
+def test_snapshot_reads_listed_and_recorded_prs_and_the_requested_teams_as_the_watched_account(monkeypatch):
     calls = []
 
     def run(argv, *, env=None, input=None, **kwargs):
-        calls.append((argv, env, input))
+        calls.append((argv, env, json.loads(input) if input else None))
         if argv[1:3] == ["auth", "token"]:
-            out = "token-of-me\n"
-        elif argv[2] == "search/issues":
-            out = json.dumps(
-                [{"incomplete_results": False, "total_count": 2, "items": [{"node_id": "PR_1"}, {"node_id": "PR_2"}]}]
-            )
-        else:
-            out = json.dumps({"data": {"nodes": [node(1, None), node(2, "R")]}})
-        return subprocess.CompletedProcess(argv, 0, stdout=out)
+            return subprocess.CompletedProcess(argv, 0, stdout="token-of-me\n")
+        if argv[2] == "search/issues":
+            page = {"incomplete_results": False, "total_count": 1, "items": [{"node_id": "PR_1"}]}
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps([page]))
+        if "reviewRequests" in json.loads(input)["query"]:
+            nodes = [pr_node(1, user(ME)), pr_node(2, team(MY_TEAM), team(OTHER_TEAM)), None]
+            response = {"data": {"nodes": nodes}, "errors": [not_found(2)]}
+            return subprocess.CompletedProcess(argv, 1, stdout=json.dumps(response), stderr="gh: Could not resolve")
+        response = {"data": {"nodes": [members(ME), members("me2")]}}
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(response), stderr="")
 
     monkeypatch.setattr(poll.subprocess, "run", run)
-    assert poll.waiting_prs("me") == {
-        URL.format(1): PR(URL.format(1), "o/r", 1, "PR 1", None),
-        URL.format(2): PR(URL.format(2), "o/r", 2, "PR 2", "R"),
-    }
-    assert calls[0][0] == ["gh", "auth", "token", "--user", "me"]
-    assert [env["GH_TOKEN"] for _, env, _ in calls[1:]] == ["token-of-me", "token-of-me"]
-    assert json.loads(calls[2][2])["variables"] == {"ids": ["PR_1", "PR_2"], "login": "me"}
+    current = poll.snapshot(ME, ["PR_2", "PR_gone"])
+    assert current.listed == {"PR_1"}
+    assert {id: pr.requests for id, pr in current.prs.items()} == {"PR_1": {"RR_1_0"}, "PR_2": {"RR_2_0"}}
+    assert calls[0][0] == ["gh", "auth", "token", "--user", ME]
+    assert [env["GH_TOKEN"] for _, env, _ in calls[1:]] == ["token-of-me"] * 3
+    assert calls[2][2]["variables"] == {"ids": ["PR_1", "PR_2", "PR_gone"]}
+    assert calls[3][2]["variables"] == {"ids": [MY_TEAM, OTHER_TEAM], "login": ME}
+
+
+def test_a_graphql_call_that_fails_without_a_response_fails_the_poll(monkeypatch):
+    failed = subprocess.CompletedProcess([], 1, stdout="", stderr="gh: Bad credentials (HTTP 401)")
+    monkeypatch.setattr(poll.subprocess, "run", lambda argv, **kwargs: failed)
+    with pytest.raises(subprocess.CalledProcessError):
+        poll._graphql("query", {}, {})
 
 
 def test_incomplete_search_results_abort_the_poll():
@@ -215,4 +367,4 @@ def test_search_pages_merge():
 
 def test_the_readme_quotes_the_query_the_poll_runs():
     readme = Path(__file__).parents[3] / "README.md"
-    assert f"`{poll.QUERY}`" in " ".join(readme.read_text().split())
+    assert f"`{poll.SEARCH_QUERY}`" in " ".join(readme.read_text().split())
