@@ -43,6 +43,16 @@ def test_a_failed_command_logs_one_timestamped_error_line_with_its_stderr(tmp_pa
     )
 
 
+def test_a_command_s_multi_line_stderr_logs_on_its_one_error_line(tmp_path):
+    gh = "#!/bin/sh\nprintf 'error connecting to api.github.com\\n\\ncheck your internet connection\\n' >&2\nexit 1\n"
+    failed = poll(tmp_path, gh)
+    assert re.fullmatch(
+        f"{TIMESTAMP}Error: `gh auth token --user me` exited 1: "
+        "error connecting to api.github.com; check your internet connection\n",
+        failed.stderr,
+    )
+
+
 def test_an_unexpected_failure_logs_an_error_line_and_its_traceback_all_timestamped(tmp_path):
     failed = poll(tmp_path, gh=None)
     assert failed.returncode == 1

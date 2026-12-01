@@ -22,4 +22,5 @@ def run(
 
 
 def failed(done: subprocess.CompletedProcess[str]) -> NotifierError:
-    return NotifierError(f"`{shlex.join(done.args)}` exited {done.returncode}: {done.stderr.strip()}")
+    stderr = "; ".join(line for line in map(str.strip, done.stderr.splitlines()) if line)
+    return NotifierError(f"`{shlex.join(done.args)}` exited {done.returncode}: {stderr}")
