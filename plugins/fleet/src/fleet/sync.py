@@ -664,8 +664,8 @@ def sync_codex_skill_link(machine: Machine, name: str, target: str, apply: bool,
     if state == "other":
         report.problem(f"{machine.name}: ~/{link} is not a link, so Codex doesn't get Claude Code's {name}: remove it")
         return
-    was = "is not linked" if state == "missing" else f"links to {state.removeprefix('link ')}"
-    report.drift(f"{machine.name}: Codex skill {name} {was}, not {target}", apply)
+    now = "isn't linked" if state == "missing" else f"links to {state.removeprefix('link ')}, not"
+    report.drift(f"{machine.name}: Codex skill {name} {now} to {target}", apply)
     if apply:
         machine.run(["mkdir", "-p", CODEX_SKILLS_DIR])
         machine.run(["ln", "-sfn", target, link])
