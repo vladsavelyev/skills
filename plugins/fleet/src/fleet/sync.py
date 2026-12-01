@@ -32,6 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 from . import mirrors
 from .mirrors import Mirror
@@ -600,26 +601,49 @@ def sync_codex_agents_md(machine: Machine, agents_md: str, rules: str, apply: bo
 # --- Codex skills ---
 
 CODEX_SKILLS_DIR = ".codex/skills"
-# How the rules name a skill: "the `navari-stack` skill", or for a plugin's, "the `cdt:annotate` skill". One that
-# needs a tool only Claude Code has says so right after: "the `cdt:annotate` skill (Claude Code only: ...)".
-SKILL_MENTION = re.compile(r"`([a-z0-9-]+(?::[a-z0-9-]+)?)` skill( \(Claude Code only)?")
+SKILL_MENTION = re.compile(
+    r"`(?P<id>[a-z0-9-]+(?::[a-z0-9-]+)?)`\s+skill(?![\w-])(?P<claude_code_only>\s+\(Claude\s+Code\s+only\b)?"
+)
 
 
-def named_skills(rules: str) -> tuple[list[str], list[str]]:
-    """(the skills the rules name for every agent, the ones they say are Claude Code only), in order of mention."""
-    mentions = SKILL_MENTION.findall(rules)
-    claude_only = list(dict.fromkeys(name for name, only in mentions if only))
-    return [name for name in dict.fromkeys(name for name, _ in mentions) if name not in claude_only], claude_only
+@dataclass(frozen=True)
+class SkillId:
+    plugin: str | None
+    skill: str
+
+    @classmethod
+    def parse(cls, text: str) -> "SkillId":
+        plugin, _, skill = text.rpartition(":")
+        return cls(plugin or None, skill)
+
+    def __str__(self) -> str:
+        return f"{self.plugin}:{self.skill}" if self.plugin else self.skill
+
+    @property
+    def codex_dir(self) -> str:
+        return str(self)
 
 
-def claude_skill_dir(machine: Machine, name: str) -> str | None:
+class NamedSkills(NamedTuple):
+    for_every_agent: list[SkillId]
+    claude_code_only: list[SkillId]
+
+
+def named_skills(rules: str) -> NamedSkills:
+    mentions = [(SkillId.parse(m["id"]), bool(m["claude_code_only"])) for m in SKILL_MENTION.finditer(rules)]
+    claude_code_only = list(dict.fromkeys(skill for skill, only in mentions if only))
+    every = [skill for skill in dict.fromkeys(skill for skill, _ in mentions) if skill not in claude_code_only]
+    return NamedSkills(every, claude_code_only)
+
+
+def claude_skill_dir(machine: Machine, name: SkillId) -> str | None:
     """Where this machine's Claude Code has the skill, as an absolute path to link to, or None when it hasn't.
 
     A ~/.claude/skills entry is linked through, so Codex follows it wherever it moves. A plugin's skill
     (`plugin:skill`) is in the installed version's directory, which the next plugin update replaces."""
     home = machine.out(["pwd"])
-    if ":" in name:
-        plugin, skill = name.split(":", 1)
+    if name.plugin is not None:
+        plugin, skill = name.plugin, name.skill
         installed = [p for pid, p in plugins(machine).items() if pid.split("@", 1)[0] == plugin and p["enabled"]]
         if len(installed) > 1:
             raise RuntimeError(
@@ -629,7 +653,7 @@ def claude_skill_dir(machine: Machine, name: str) -> str | None:
             return None
         path = f"{installed[0]['installPath']}/skills/{skill}"
     else:
-        path = f"{home}/{SKILLS_DIR}/{name}"
+        path = f"{home}/{SKILLS_DIR}/{name.skill}"
     return path if machine.run(["test", "-f", f"{path}/SKILL.md"], check=False).returncode == 0 else None
 
 
@@ -639,21 +663,21 @@ def sync_codex_skills(machine: Machine, rules: str, config: Config, apply: bool,
     plugin's skill `plugin:skill` itself, from the plugin's manifest, as Claude Code does."""
     if machine.run(["test", "-d", ".codex"], check=False).returncode != 0:
         return
-    wanted, claude_only = named_skills(rules)
-    for name in claude_only:
+    named = named_skills(rules)
+    for name in named.claude_code_only:
         report.note(f"{machine.name}: skill {name} is Claude Code only, per the rules, so Codex doesn't get it")
-    for name in wanted:
+    for name in named.for_every_agent:
         target = claude_skill_dir(machine, name)
         if target is not None:
             sync_codex_skill_link(machine, name, target, apply, report)
-        elif name in config.machine_skills:
+        elif str(name) in config.machine_skills:
             report.note(f"{machine.name}: no skill {name}, a machine's own (machine_skills), so Codex has none either")
         else:
             report.problem(f"{machine.name}: the rules name skill {name}, which Claude Code here doesn't have")
 
 
-def sync_codex_skill_link(machine: Machine, name: str, target: str, apply: bool, report: Report) -> None:
-    link = f"{CODEX_SKILLS_DIR}/{name.replace(':', '-')}"
+def sync_codex_skill_link(machine: Machine, name: SkillId, target: str, apply: bool, report: Report) -> None:
+    link = f"{CODEX_SKILLS_DIR}/{name.codex_dir}"
     probe = (
         'if [ -L "$1" ]; then echo "link $(readlink "$1")"; elif [ -e "$1" ]; then echo other; else echo missing; fi'
     )

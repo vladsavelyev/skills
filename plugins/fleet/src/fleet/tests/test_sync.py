@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 
 import pytest
@@ -280,9 +281,31 @@ RULES_NAMING_SKILLS = (
 )
 
 
+def _ids(*names: str) -> list[fleet.SkillId]:
+    return [fleet.SkillId.parse(name) for name in names]
+
+
 def test_named_skills_are_the_ones_codex_gets_and_the_claude_only_ones():
-    assert fleet.named_skills(RULES_NAMING_SKILLS) == (["navari-stack", "dev-browser"], ["cdt:annotate"])
+    named = fleet.named_skills(RULES_NAMING_SKILLS)
+    assert named.for_every_agent == _ids("navari-stack", "dev-browser")
+    assert named.claude_code_only == _ids("cdt:annotate")
     assert fleet.named_skills("Use `Skill(x)`, the skills directory, and a `code` block.\n") == ([], [])
+
+
+def test_named_skills_read_a_reflowed_paragraph_the_same():
+    reflowed = re.sub(r" ", "\n", RULES_NAMING_SKILLS)
+    assert fleet.named_skills(reflowed) == fleet.named_skills(RULES_NAMING_SKILLS)
+    assert fleet.named_skills("the `foo`  skill (Claude  Code\n only: x)") == ([], _ids("foo"))
+
+
+def test_named_skills_skip_plurals_and_longer_words():
+    assert fleet.named_skills("the `foo` skills, a `bar` skillset, the `baz` skill-based one\n") == ([], [])
+
+
+def test_skill_ids_name_distinct_codex_directories():
+    plugin, plain = fleet.SkillId.parse("cdt:annotate"), fleet.SkillId.parse("cdt-annotate")
+    assert (plugin.plugin, plugin.skill, plain.plugin, plain.skill) == ("cdt", "annotate", None, "cdt-annotate")
+    assert plugin.codex_dir != plain.codex_dir
 
 
 def _skill(root, name: str):
@@ -381,12 +404,12 @@ def test_codex_skills_link_a_plugin_skill_to_the_installed_version(tmp_path, mon
     _skill(new / "skills", "measure")
     _plugins(tmp_path, monkeypatch, old)
     assert _sync(apply=True).unresolved == 0
-    assert _codex_link(home, "cdt-measure").readlink() == old / "skills" / "measure"
+    assert _codex_link(home, "cdt:measure").readlink() == old / "skills" / "measure"
     # A plugin update moves its skills; Codex's link follows at the next --apply.
     _plugins(tmp_path, monkeypatch, new)
     assert _sync(apply=False).unresolved == 1
     assert _sync(apply=True).unresolved == 0
-    assert _codex_link(home, "cdt-measure").readlink() == new / "skills" / "measure"
+    assert _codex_link(home, "cdt:measure").readlink() == new / "skills" / "measure"
 
 
 def test_codex_skills_a_named_skill_of_a_plugin_not_enabled_is_a_problem(tmp_path, monkeypatch):
