@@ -3,8 +3,8 @@
 
 import argparse
 import functools
+import logging
 import subprocess
-import sys
 
 from . import launchd, poll
 
@@ -16,13 +16,14 @@ def main() -> int:
     poll_command.add_argument("--login", required=True, help="the GitHub account whose review requests to watch")
     commands.add_parser("install", help="Install or refresh the launchd job", description=launchd.__doc__)
     args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%Y-%m-%dT%H:%M:%S%z")
     try:
         if args.command == "poll":
             poll.poll(poll.STATE_DIR / f"{args.login}.json", functools.partial(poll.waiting_prs, args.login))
         else:
             launchd.install()
     except (subprocess.CalledProcessError, RuntimeError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        logging.getLogger("review_notifier").error("Error: %s", exc)
         return 1
     return 0
 

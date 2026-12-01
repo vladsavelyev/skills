@@ -12,6 +12,7 @@ event on the PR, so a push after your review looks like a new request.
 import fcntl
 import itertools
 import json
+import logging
 import os
 import subprocess
 from collections.abc import Callable
@@ -20,6 +21,7 @@ from pathlib import Path
 
 QUERY = "is:pr is:open archived:false review-requested:@me"
 STATE_DIR = Path.home() / "Library/Application Support/review-notifier"
+log = logging.getLogger(__name__)
 PRS = """
 query($ids: [ID!]!, $login: String!) {
   nodes(ids: $ids) {
@@ -117,7 +119,7 @@ def poll(state: Path, waiting: Callable[[], dict[str, PR]], announce: Callable[[
 
 def _poll(state: Path, current: dict[str, PR], announce: Callable[[PR], None]) -> None:
     if not state.exists():
-        print(f"first run: recording {len(current)} pending review requests without announcing them", flush=True)
+        log.info("first run: recording %d pending review requests without announcing them", len(current))
         _save(state, {url: pr.your_last_review for url, pr in current.items()})
         return
     # Forget PRs no longer waiting on you, so a re-request announces again.
@@ -126,7 +128,7 @@ def _poll(state: Path, current: dict[str, PR], announce: Callable[[PR], None]) -
     for url, pr in current.items():
         if url not in known or known[url] != pr.your_last_review:
             announce(pr)
-            print(f"announced {url}", flush=True)
+            log.info("announced %s", url)
             known[url] = pr.your_last_review
             _save(state, known)  # per announcement, so a later failure doesn't repeat this one
 
