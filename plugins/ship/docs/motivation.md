@@ -371,6 +371,23 @@ reviewer of the brief beside Sol, on OpenCode, whose listing gives it a reasonin
 (Antigravity's gives none), so a round runs three reviewers by default (two when the user names
 one), and the rounds table's first column is headed `#`.
 
+**24. The PR's rounds table numbers its serious problems, the issue's every one.** A round's row
+listed every problem's number, low ones too, so a round of many low finds filled its cells with
+numbers a reader of the PR doesn't follow, and buried the serious ones. The PR body's table now
+counts low problems without their numbers (`2 low`, `1/2 low (1 fixed, 1 wontfix)`), and the
+tracking issue's body carries the full table, every problem numbered, written with the PR's block.
+
+**25. The `/code-review` reviewer in a thread of its own → a subagent like the others.** Watching a
+round, the user saw the brief reviewers listed as the round's subagents and no `/code-review`
+reviewer beside them: it ran in a top-level thread, since a `delegate_task` child starts in the shipping
+thread's checkout and `/code-review` reviews the folder it starts in. The user wanted every
+reviewer a subagent. A test showed a child that `cd`s into the PR's worktree has `/code-review`
+review that worktree, as long as the worktree is inside the thread's checkout, so the
+`/code-review` reviewer is now a `delegate_task` that `cd`s there and checks it held. A PR whose
+worktree is outside, such as a T3 worktree shipped from a thread on the project root, is refused
+with a message to ship it from a thread on that worktree: the user wants a PR reviewed from its
+own thread anyway, to keep the work organized.
+
 ## Deliberately deferred
 
 - Mirroring problems to PR review threads (native resolved-thread UX).

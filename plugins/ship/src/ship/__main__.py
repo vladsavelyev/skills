@@ -8,6 +8,7 @@ See docs/design.md for the design and full command reference.
 
 import argparse
 import json
+import os
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
@@ -30,6 +31,7 @@ from .gitwiring import (
     local_only_commits,
     main_checkout_root,
     merge_base,
+    new_worktree_path,
     parent_branch,
     remote_ref,
     remote_tip,
@@ -209,17 +211,17 @@ def cmd_pr(args: argparse.Namespace) -> None:
     print(f"Linked PR #{args.number} to feature #{change.issue}")
 
 
-def _block_content(feat: feature.Snapshot) -> str:
+def _review(feat: feature.Snapshot) -> assess.Review | None:
+    """What the PR's ship block and the issue's rounds table show of the review, None before a round has graded."""
     state = feat.state
     # `feature reconcile` reads schema-1 states too; those predate grading, so they show the
     # reference alone.
     history = state["review_history"] if state["schema"] == SCHEMA else []
     grade = assess.last_grade(history)
-    deployments = github.pr_deployments(state["pr"])
     if grade is None:
-        return assess.render(issue=feat.issue, review=None, deployments=deployments)
+        return None
     files, lines = github.pr_diff_stats(state["pr"])
-    review = assess.Review(
+    return assess.Review(
         grade=grade,
         size=assess.size_bucket(files, lines),
         changed_files=files,
@@ -227,20 +229,42 @@ def _block_content(feat: feature.Snapshot) -> str:
         history=history,
         closes={s["number"]: problems.closed_as(s) for s in feat.subs},
     )
-    return assess.render(issue=feat.issue, review=review, deployments=deployments)
 
 
-def _checked_block(change: feature.Draft, *, done: str | None = None) -> str:
-    """The PR's ship block rendered from `change`, checked (`feature.check`) only after the render: rendering reads
-    GitHub, and a change to the feature made meanwhile would go out written over."""
-    content = _block_content(change.snapshot())
+@dataclass(frozen=True)
+class _Rendered:
+    """The PR's ship block and the issue's rounds table, rendered from one read of the feature, so the two agree."""
+
+    block: str
+    rounds: list[str]
+
+
+def _render(feat: feature.Snapshot) -> _Rendered:
+    review = _review(feat)
+    block = assess.render(issue=feat.issue, review=review, deployments=github.pr_deployments(feat.state["pr"]))
+    return _Rendered(block, assess.issue_rounds(review))
+
+
+def _checked_render(change: feature.Draft, *, done: str | None = None) -> _Rendered:
+    """`_render` of `change`, checked (`feature.check`) only after the render: rendering reads GitHub, and a change
+    to the feature made meanwhile would go out written over."""
+    rendered = _render(change.snapshot())
     feature.check(change, done=done)
-    return content
+    return rendered
+
+
+def _save_rounds(change: feature.Draft, rounds: list[str], *, done: str | None) -> None:
+    pr = change.state["pr"]
+    feature.save_rounds(change, rounds, published=f"PR #{pr}'s ship block" + (f" and {done}" if done else ""))
 
 
 def _publish_block(change: feature.Draft, *, done: str | None = None) -> bool:
-    """Set the linked PR's ship block from `change`, the one way to; True if the body changed."""
-    return github.set_pr_block(change.state["pr"], _checked_block(change, done=done), change.issue)
+    """Set the linked PR's ship block from `change`, the one way to, and the issue's rounds table with it; True if
+    the PR's body changed."""
+    rendered = _checked_render(change, done=done)
+    changed = github.set_pr_block(change.state["pr"], rendered.block, change.issue)
+    _save_rounds(change, rendered.rounds, done=done)
+    return changed
 
 
 def cmd_describe(args: argparse.Namespace) -> None:
@@ -252,8 +276,40 @@ def cmd_describe(args: argparse.Namespace) -> None:
         pr = change.state["pr"]
         if pr is None:
             sys.exit(f"No PR linked to '{branch}'. Run `feature pr <number>` first.")
-        github.set_pr_description(pr, text, args.title, _checked_block(change), args.attach)
+        rendered = _checked_render(change)
+        github.set_pr_description(pr, text, args.title, rendered.block, args.attach)
+        _save_rounds(change, rendered.rounds, done=f"PR #{pr}'s description")
     print(f"Updated the description of PR #{pr}")
+
+
+def cmd_worktree(args: argparse.Namespace) -> None:
+    """The worktree a round reviews `branch` in: the one that has it checked out, else the one to make, where
+    `feature start` puts them. Refuses one that isn't `--inside` the thread's checkout, changing nothing: every
+    reviewer starts there and enters the worktree with a `cd`, which holds only inside the folder it started in.
+    """
+    checkout = args.inside
+    existing = worktree_for_branch(args.branch, cwd=checkout)
+    worktree = existing or str(new_worktree_path(args.branch, cwd=checkout))
+    on_disk = Path(os.path.realpath(worktree))
+    if not on_disk.is_relative_to(os.path.realpath(checkout)):
+        root = main_checkout_root(cwd=checkout)
+        root_on_disk = Path(os.path.realpath(root))
+        threads = {on_disk: f"its worktree {worktree}"} if existing else {}
+        if on_disk.is_relative_to(root_on_disk):
+            threads[root_on_disk] = f"the project root {root}"
+        ship_from = (
+            f"Ship the PR from a thread on {' or on '.join(threads.values())}."
+            if threads
+            else f"It isn't inside the project root {root} either, so no thread's checkout holds it yet."
+        )
+        raise Refusal(
+            f"The worktree of '{args.branch}', {worktree} (on disk {on_disk}), isn't inside this thread's checkout "
+            f"{checkout}, where every reviewer starts: a `cd` holds only inside it. {ship_from}"
+        )
+    if existing:
+        print(f"Worktree: {worktree}")
+    else:
+        print(f"Worktree to make: {worktree} (no checkout has '{args.branch}')")
 
 
 def cmd_reviewer(args: argparse.Namespace) -> None:
@@ -925,10 +981,15 @@ def cmd_release(args: argparse.Namespace) -> None:
     (the reviewer unavailable or failing). Not a way around fixing: the reason goes on the tracking issue, and
     the merge guard still refuses the merge while the gate is shut.
     """
-    branch = args.branch or current_branch()
+    branch = args.branch
     session = hold.current_session()
-    if session is None or not hold.holds(session, branch=branch, checkout=main_checkout_root()):
+    held = hold.Hold(branch=branch, checkout=main_checkout_root())
+    if session is None or not hold.holds(session, branch=branch, checkout=held.checkout):
         sys.exit(f"Nothing to release: this session doesn't hold '{branch}'.")
+    if held.untracked():
+        hold.release(session, branch=branch, checkout=held.checkout)
+        print(f"Released '{branch}': it isn't a tracked feature, so nothing went on record.")
+        return
     issue, _, blocking, decision = feature.gate_for(branch)
     github.comment(
         issue,
@@ -936,7 +997,7 @@ def cmd_release(args: argparse.Namespace) -> None:
         f"Gate: {decision}\n\n"
         f"Open problems, every one blocking: {len(blocking)} — {feature.blocking_refs(blocking)}",
     )
-    hold.release(session, branch=branch, checkout=main_checkout_root())
+    hold.release(session, branch=branch, checkout=held.checkout)
     print(f"Released '{branch}': this session may end its turn. The gate is still {decision.verdict}.")
 
 
@@ -1414,6 +1475,15 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--branch", help="The branch whose PR is reviewed (default: current)")
     c.set_defaults(func=cmd_reviewer)
 
+    c = sub.add_parser(
+        "worktree",
+        help="Print the worktree a round reviews the branch in, the one that has it or the one to make, and refuse, "
+        "changing nothing, one that isn't on disk inside the thread's checkout",
+    )
+    c.add_argument("--branch", required=True, help="The PR's head branch")
+    c.add_argument("--inside", required=True, help="This thread's checkout, where every reviewer starts")
+    c.set_defaults(func=cmd_worktree)
+
     c = sub.add_parser("review", help="Review subcommands")
     rsub = c.add_subparsers(dest="review_command", required=True)
     r = rsub.add_parser("record", help="Record an in-session review run (moves the gate)")
@@ -1561,7 +1631,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument(
         "--reason", required=True, help="Why the run stops here: the user stopped it, or the review can't run"
     )
-    c.add_argument("--branch")
+    c.add_argument("--branch", required=True, help="The held branch, the PR's head")
     c.set_defaults(func=cmd_release)
 
     c = sub.add_parser("migrate", help="Upgrade a repo's labels + a feature issue's state block for this CLI")

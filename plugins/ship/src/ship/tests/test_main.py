@@ -11,11 +11,11 @@ from types import SimpleNamespace
 import pytest
 
 from ship import __main__ as cli
-from ship import feature, github, hold, problems, reviewer
+from ship import feature, github, hold, issuebody, problems, reviewer
 from ship.errors import Refusal
 from ship.reviewer import Reviewer
 from ship.shell import CommandFailed, run
-from ship.state import SCHEMA, StaleSchema, new_state, parse_block, record_review, render_block
+from ship.state import BEGIN, SCHEMA, StaleSchema, new_state, parse_block, record_review, render_block
 
 from .factories import problem
 
@@ -412,6 +412,7 @@ def _stub_escalate(
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setenv(hold.SESSION_ENV, "s1")
     monkeypatch.setattr(cli, "main_checkout_root", lambda: "/repo")
+    monkeypatch.setattr(hold, "feature_issue", lambda branch, cwd: 7)
     hold.hold("s1", branch="add-oauth", checkout="/repo")
     return posted
 
@@ -445,6 +446,29 @@ def test_release_puts_the_reason_on_the_tracking_issue_and_drops_the_hold(monkey
     posted = _stub_escalate(monkeypatch, tmp_path, cli.gate.Verdict.REVIEW_AGAIN, [problem(5400, "sev:med")])
     cli.cmd_release(cli.argparse.Namespace(branch="add-oauth", reason="the reviewer is down"))
     assert posted[0][0] == 7 and "the reviewer is down" in posted[0][1] and "#5400 [sev:med]" in posted[0][1]
+    assert hold.held("s1") == []
+
+
+def test_release_drops_the_hold_on_an_untracked_branch_with_nothing_posted(monkeypatch, tmp_path, capsys):
+    posted = _stub_escalate(monkeypatch, tmp_path, cli.gate.Verdict.REVIEW_AGAIN, [])
+    monkeypatch.setattr(hold, "feature_issue", lambda branch, cwd: None)
+    monkeypatch.setattr(
+        feature, "load_state", lambda branch, raw=False: pytest.fail("an untracked branch has no state")
+    )
+    cli.cmd_release(cli.argparse.Namespace(branch="add-oauth", reason="the worktree is outside this thread"))
+    assert posted == []
+    assert hold.held("s1") == []
+    assert "isn't a tracked feature" in capsys.readouterr().out
+
+
+def test_release_takes_the_held_branch_it_names_not_the_checkouts(monkeypatch, tmp_path):
+    _stub_escalate(monkeypatch, tmp_path, cli.gate.Verdict.REVIEW_AGAIN, [])
+    monkeypatch.setattr(cli, "current_branch", lambda: "main")
+    monkeypatch.setattr(github, "use_owner_account", lambda: None)
+    with pytest.raises(SystemExit, match="2"):
+        cli.main(["release", "--reason", "the worktree is outside this thread"])
+    assert hold.held("s1") == [hold.Hold(branch="add-oauth", checkout="/repo")]
+    cli.main(["release", "--branch", "add-oauth", "--reason", "the worktree is outside this thread"])
     assert hold.held("s1") == []
 
 
@@ -931,6 +955,63 @@ def _commit(repo, name: str) -> str:
     _git(repo, "add", ".")
     _git(repo, "commit", "--quiet", "-m", name)
     return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def project(tmp_path):
+    root = tmp_path / "skills"
+    root.mkdir()
+    _git(root, "init", "--quiet", "-b", "main")
+    _commit(root, "init")
+    _git(root, "branch", "pr")
+    _git(root, "worktree", "add", "--quiet", "-b", "feat", str(root / ".claude" / "worktrees" / "feat"))
+    return root
+
+
+def _worktree(branch: str, inside) -> None:
+    cli.cmd_worktree(cli.argparse.Namespace(branch=branch, inside=str(inside)))
+
+
+@pytest.mark.parametrize("thread", ["skills", "skills/.claude/worktrees/feat"])
+def test_worktree_prints_the_one_that_has_the_branch_when_the_threads_checkout_holds_it(
+    project, capsys, tmp_path, thread
+):
+    _worktree("feat", tmp_path / thread)
+    assert capsys.readouterr().out == f"Worktree: {project / '.claude/worktrees/feat'}\n"
+
+
+def test_worktree_names_the_one_to_make_flat_under_the_project_root(project, capsys):
+    _worktree("pr", project)
+    assert capsys.readouterr().out == f"Worktree to make: {project / '.claude/worktrees/pr'} (no checkout has 'pr')\n"
+
+
+def test_worktree_refuses_one_to_make_from_a_thread_on_another_worktree(project):
+    with pytest.raises(Refusal, match="Ship the PR from a thread on the project root"):
+        _worktree("pr", project / ".claude/worktrees/feat")
+
+
+def test_worktree_refuses_the_project_root_naming_it_once_from_a_thread_on_another_worktree(project):
+    _git(project, "checkout", "--quiet", "pr")
+    with pytest.raises(
+        Refusal, match=rf"\. Ship the PR from a thread on the project root {re.escape(str(project))}\.$"
+    ):
+        _worktree("pr", project / ".claude/worktrees/feat")
+
+
+def test_worktree_refuses_one_whose_path_only_starts_with_the_checkouts(project, tmp_path):
+    _git(project, "worktree", "add", "--quiet", str(tmp_path / "skills-old" / "pr"), "pr")
+    with pytest.raises(Refusal, match=r"Ship the PR from a thread on its worktree \S+/skills-old/pr\.$"):
+        _worktree("pr", project)
+
+
+def test_worktree_refuses_one_to_make_under_a_symlinked_claude_dir_that_leaves_the_checkout(project, tmp_path):
+    volume = tmp_path / "volume"
+    (project / ".claude").rename(volume)
+    (project / ".claude").symlink_to(volume)
+    _git(project, "worktree", "repair")
+    with pytest.raises(Refusal, match=rf"on disk {volume / 'worktrees/pr'}\).*isn't inside the project root"):
+        _worktree("pr", project)
+    assert not (volume / "worktrees" / "pr").exists()
 
 
 def _push_pr_head(seed) -> str:
@@ -1427,7 +1508,8 @@ def test_closing_a_rounds_last_open_problem_shows_its_row(monkeypatch):
     subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med", closed="fixed"), problem(38, "sev:low")]
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
     cli.main(["problem", "wontfix", "38", "--reason", "by design", "--branch", "add-oauth"])
-    assert "| 2 | 1 med (#36), 0/1 low (1 wontfix: #38) |" in blocks[-1]
+    assert "| 2 | 1 med (#36), 0/1 low (1 wontfix) |" in blocks[-1]
+    assert "| 2 | 1 med (#36), 0/1 low (1 wontfix: #38) |" in github.get_issue_body(7)
 
 
 def test_a_problem_closed_by_hand_as_not_planned_reads_as_not_planned(monkeypatch):
@@ -1435,7 +1517,8 @@ def test_a_problem_closed_by_hand_as_not_planned_reads_as_not_planned(monkeypatc
     subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med"), by_hand]
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
     cli.main(["problem", "resolve", "36", "--commit", "c3", "--branch", "add-oauth"])
-    assert "| 2 | 1 med (#36), 0/1 low (1 not planned: #38) |" in blocks[-1]
+    assert "| 2 | 1 med (#36), 0/1 low (1 not planned) |" in blocks[-1]
+    assert "| 2 | 1 med (#36), 0/1 low (1 not planned: #38) |" in github.get_issue_body(7)
 
 
 def _at_the_limit_unlinking_30(monkeypatch, state: dict) -> tuple[list[dict], list[str]]:
@@ -1477,7 +1560,7 @@ def test_a_found_problem_the_feature_has_no_record_of_reads_unknown(monkeypatch)
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
     cli.main(["problem", "resolve", "36", "--commit", "c3", "--branch", "add-oauth"])
     assert "| 1 | 0/1 med (1 unknown: #30) |" in blocks[-1]
-    assert "| 2 | 1 med (#36), 1 low (#38) |" in blocks[-1]
+    assert "| 2 | 1 med (#36), 1 low |" in blocks[-1]
 
 
 def test_blocking_an_unlinked_problem_links_it_again_and_reopens_it(monkeypatch):
@@ -1527,15 +1610,21 @@ def test_resolving_a_rounds_last_open_problem_shows_its_row(monkeypatch):
     subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med"), problem(38, "sev:low", closed="fixed")]
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
     cli.main(["problem", "resolve", "36", "--commit", "c3", "--branch", "add-oauth"])
-    assert "| 2 | 1 med (#36), 1 low (#38) |" in blocks[-1]
+    assert "| 2 | 1 med (#36), 1 low |" in blocks[-1]
+    body = github.get_issue_body(7)
+    assert "| 2 | 1 med (#36), 1 low (#38) |" in body
+    # The table goes above the state block, which the command left as it was.
+    assert body.index(issuebody.END) < body.index(BEGIN) and parse_block(body)["review_runs"] == 2
 
 
 def test_reopening_a_rounds_problem_takes_its_row_down(monkeypatch):
     subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med", closed="fixed")]
     subs.append(problem(38, "sev:low", closed="fixed"))
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
+    github.set_issue_body(7, issuebody.with_rounds(github.get_issue_body(7), ["| 1 | … |", "| 2 | … |"]))
     cli.main(["problem", "block", "36", "--reason", "back again", "--branch", "add-oauth"])
     assert "| 2 |" not in blocks[-1] and "| 1 |" in blocks[-1]
+    assert "| 2 |" not in github.get_issue_body(7) and "| 1 |" in github.get_issue_body(7)
 
 
 def test_a_wontfix_rerun_after_its_block_write_failed_shows_the_row(monkeypatch):
@@ -1600,7 +1689,7 @@ def test_a_block_written_while_a_problem_reopens_is_written_over(monkeypatch):
     concurrent: list[str] = []
 
     def reopen_meanwhile(number, note):
-        concurrent.append(cli._block_content(feature.Snapshot(7, state, "", list(subs))))
+        concurrent.append(cli._render(feature.Snapshot(7, state, "", list(subs))).block)
         blocks.append(concurrent[-1])
         reopen(number, note)
 
@@ -1936,6 +2025,38 @@ def test_reconcile_refuses_to_repair_the_block_over_a_change_made_while_it_rende
     with pytest.raises(SystemExit, match="nothing was written"):
         cli.main(["reconcile"])
     assert repo.blocks == []
+
+
+def test_a_recorded_round_shows_in_both_tables_its_low_problems_numbered_only_in_the_issues(monkeypatch):
+    stored, did = _stub_review_record(monkeypatch, subs=[problem(8, "sev:low", closed="fixed")])
+    blocks: list[str] = []
+    monkeypatch.setattr(github, "set_pr_block", lambda pr, content, issue: blocks.append(content) or True)
+    cli.main(_RECORD)
+    assert "> | 1 | 1 low | 1 low | none | none |" in blocks[-1]
+    assert "\n| 1 | 1 low (#8) | 1 low (#8) | none | none |\n" in stored["body"]
+    assert parse_block(stored["body"])["review_runs"] == 1
+
+
+def test_describe_writes_the_issues_table_with_the_block(monkeypatch, tmp_path):
+    stored = _stub_issue(monkeypatch, _graded_state())
+    subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med", closed="fixed")]
+    monkeypatch.setattr(github, "sub_issues", lambda issue: [*subs, problem(38, "sev:low", closed="fixed")])
+    monkeypatch.setattr(github, "pr_diff_stats", lambda pr: (3, 40))
+    published: list[str] = []
+    monkeypatch.setattr(github, "set_pr_description", lambda pr, text, title, block, attach: published.append(block))
+    (tmp_path / "body.md").write_text("Why it changed.")
+    cli.main(["describe", "--body-file", str(tmp_path / "body.md"), "--branch", "add-oauth"])
+    assert "| 2 | 1 med (#36), 1 low |" in published[-1]
+    assert "| 2 | 1 med (#36), 1 low (#38) |" in stored["body"]
+
+
+def test_the_issues_table_is_refused_past_githubs_limit(monkeypatch):
+    stored = _stub_issue(monkeypatch, _merged_state())
+    change = feature.Draft(7, _merged_state(), stored["body"])
+    monkeypatch.setattr(feature, "ISSUE_BODY_LIMIT", len(stored["body"]) + 10)
+    with pytest.raises(Refusal, match="rounds table wasn't written, though PR #123's ship block went out"):
+        feature.save_rounds(change, ["| # |", "| --- |", "| 1 | none |"], published="PR #123's ship block")
+    assert stored["body"] == render_block(_merged_state())
 
 
 def test_describe_refuses_to_publish_over_a_change_made_while_it_renders_the_block(monkeypatch, tmp_path):

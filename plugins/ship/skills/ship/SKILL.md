@@ -20,8 +20,10 @@ them, `unwatch_pull_request` if you watched the PR.
   escalated with your recommendation.
 - `YOUR CALL`: something only the user can decide, asked with its options and your recommendation.
 - `MERGED`: the PR is in; `Skill(ship:close)` closes it out.
-- `STOPPED`: a reviewer can't run, the fix waits on something only the user has, or the user
-  stopped the run; released on the record (`feature release --reason "…"`).
+- `STOPPED`: a reviewer can't run, the PR is to be shipped from another thread, the fix waits on
+  something only the user has, or the user stopped the run; released on the record (`feature
+  release --branch <the PR's head branch> --reason "…"`, run from wherever you are: a round
+  blocked before step 1's `EnterWorktree` leaves you on another branch).
 
 **Never ship debt.** Every problem, at every severity including `low`, is fixed or, if it isn't
 relevant, closed as `wontfix` with the reason. A spent budget limits review rounds, never fixes.
@@ -51,15 +53,18 @@ the same way twice.
    review (a fresh one past an `OPEN` gate). If the user named a reviewer ("ship
    it, review with Grok") or added one ("also review with Grok"), say so in every round's `args`
    for the whole run; otherwise the
-   round takes the defaults. Then `EnterWorktree` with `path: <worktree>` from its report (never
-   `name:`), unless you're in it.
+   round takes the defaults. Then, by its report:
    - `Blocked:` no PR, or its base isn't the tracked parent: open a draft against the parent (`gh
      pr create --draft --base <parent>`) or retarget it (`gh pr edit <PR#> --base <parent>`), and
      review again.
    - `Blocked:` a reviewer unavailable or failed: end `STOPPED` with its error, releasing the
      branch if this session holds it.
+   - `Blocked:` the worktree outside this thread's checkout: end `STOPPED`, releasing the branch
+     if this session holds it, and pass on the refusal's message, which says where to ship the PR
+     from.
    - `Gate: MERGED`: end `MERGED`.
-   - `Gate: REDESIGN`: step 3's fix round is a redesign.
+   - Any other: `EnterWorktree` with `path: <worktree>` from the report (never `name:`), unless
+     you're in it, and go on. At `Gate: REDESIGN`, step 3's fix round is a redesign.
 2. **Take in what the PR raised.**
    - A check this PR fails: file it.
    - A requested change or a finding in a review comment, from a person or a bot: file it, unless

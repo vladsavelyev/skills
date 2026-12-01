@@ -40,7 +40,8 @@ The hard requirements and the choices they force:
 GitHub Project "Features"  ──auto-adds by label──┐
                                                  ▼
 Feature issue #45  [feature]  "Add OAuth login"
-├─ body: <!--FEATURE-STATE:BEGIN--> ```json {…} ``` <!--FEATURE-STATE:END-->
+├─ body: <!--SHIP-ROUNDS:BEGIN--> <the rounds table> <!--SHIP-ROUNDS:END-->
+│        <!--FEATURE-STATE:BEGIN--> ```json {…} ``` <!--FEATURE-STATE:END-->
 ├─ linked PR #123
 ├─ sub-issue #46  [problem][sev:high]  "Token refresh race"   OPEN
 └─ sub-issue #47  [problem][sev:med]   "Missing PKCE"          CLOSED (fixed abc1234)
@@ -139,9 +140,9 @@ for GitHub to close the tracking issue:
 > **Deployed preview**: [https://example.com/previews/pr-40/](https://example.com/previews/pr-40/)
 > **Tracking issue:** closes #39
 >
-> | # | Problems (fixed/reported) | <model> | <added model> | <model> /code-review | Found by 2 |
+> | # | Problems (fixed/reported) | <model> | <added model> | <model> /code-review | Found by ≥2 |
 > | --- | --- | --- | --- | --- | --- |
-> | 1 | 1 low (#40) | 1 low (#40) | — | none | none |
+> | 1 | 1 low | 1 low | — | none | none |
 > | 2 | 4/5 med (4 fixed: #41, #42, #43, #44, 1 wontfix: #45) | 3/4 med (3 fixed: #41, #42, #43, 1 wontfix: #45) | 1/2 med (1 fixed: #43, 1 wontfix: #45) | 2/3 med (2 fixed: #43, #44, 1 wontfix: #45) | 1/2 med (1 fixed: #43, 1 wontfix: #45) |
 > | 3 | none | none | — | none | none |
 <!-- /ship -->
@@ -165,14 +166,16 @@ paragraph starting with `🤖`, the attribution line an agent harness asks for),
 undoes what a bug did) and the blast radius (who or what a bug reaches). The rounds table has a
 row per round: the problems it found (recorded with the round from `--found`), then a column per
 reviewer model, the `/code-review` ones marked as such and last, with the problems its findings went into,
-and last, under `Found by 2`, the problems at least two of the round's reviewers found. A model's cell in a round it didn't run in
+and last, under `Found by ≥2`, the problems at least two of the round's reviewers found. A model's cell in a round it didn't run in
 is a dash: the user named other reviewers for one run ("review with Grok"), or added one beside
 the defaults ("also review with Grok"). Every cell gives, per severity, how many of the problems
 reported were fixed out of how many, then their numbers grouped by how each closed, each group
 counted and labelled before its numbers: `4/5 med (4 fixed: #41, #42, #43, #44, 1 wontfix: #45)`.
 When every one was fixed, the usual case, the count and the numbers stand alone, with no fraction
-and no labels: `5 med (#41, #42, #43, #44, #45)`. Each severity is decided on its own: `1 high (#8), 1/2 low (1 fixed: #10, 1 wontfix:
-#9)`. The groups come in the order `fixed` (closed as
+and no labels: `5 med (#41, #42, #43, #44, #45)`. Each severity is decided on its own: `1 high (#8), 1/2 low (1 fixed, 1 wontfix)`.
+Low problems are counted without their numbers (`2 low`, `1/2 low (1 fixed, 1 wontfix)`): a reader of the PR wants
+what was serious, and rows of low problems' numbers buried it. Their numbers are in the tracking issue's copy of the
+table (see "The tracking issue's rounds table"). The groups come in the order `fixed` (closed as
 completed, GitHub's `stateReason`), `wontfix` (closed by `problem wontfix`, which labels it), `not
 planned` (closed so by hand on GitHub, without the label), then any other reason GitHub gives, in
 lower case (`duplicate`). One function (`problems.closed_as`) says how a problem closed, for the
@@ -242,6 +245,17 @@ Before the block held it, the reference was a standalone line, `Closes #<issue> 
 that), and the block was tagged `ship:assessment`. PR bodies on GitHub still carry those, so the
 first write under the current tags drops those lines and replaces the old block; after that,
 nothing outside the block is touched.
+
+### The tracking issue's rounds table
+
+The feature issue's body carries the same table, between `<!--SHIP-ROUNDS:BEGIN-->` and
+`<!--SHIP-ROUNDS:END-->` right above the state block, with every problem numbered, low ones too
+(`assess.issue_rounds`, `issuebody.py`): the PR's table is the brief one, the issue's the full record.
+It is rendered from the same read of the feature as the PR's block, and written with it by every
+command that writes the block (`_publish_block`; `describe` too), so the two show the same rounds.
+The write re-reads the body and refuses as `feature.save` does, on a state block changed since the
+command read it or a body past GitHub's limit, and it leaves the rest of the body as it is. The
+section is absent while the PR's block has no table.
 
 ## Lifecycle
 
@@ -465,6 +479,7 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature start <name> --body <motivation> [--base <branch>] [--title <t>] [--allow-local-base]` | Create the branch (git-town parent `--base`, else main) off the freshly fetched `origin/<base>` (the base must be on origin), a worktree under `.claude/worktrees/<name>/`, an empty first commit pushed with upstream, and a draft PR against the base. No tracking issue: that waits for `adopt` at ship time. Aborts if the base has local-only commits (they'd leak into the PR diff, which is against the *remote* base) unless `--allow-local-base` is given, in which case it branches off the local base. |
 | `feature describe --body-file <f\|-> [--title <t>] [--branch <b>]` | Replace the PR description (and optionally the title). The input may carry ship's block or not; the body gets exactly one, rendered fresh (see "The PR body"). `ship` runs it on a branch's first ship, because `feature start` wrote the description before any code existed. |
 | `feature adopt [--branch <b>] [--base <branch>]` | Wire an *existing* branch into tracking (no new branch/worktree): opens the tracking issue and links the open PR. The `review` skill runs it on a feature's first ship, and it works the same for a branch never started with `feature start`. |
+| `feature worktree --branch <b> --inside <checkout>` | Print the worktree a review round reads the branch in: the one that has it checked out, else the one to make, flat under the main checkout as `feature start` makes them. Refuses, changing nothing, one that isn't on disk inside `<checkout>`, the thread's, where every reviewer starts (both through `realpath`, which follows a symlinked `.claude`; whole components, so `~/skills-old/x` isn't in `~/skills`). |
 | `feature pr <number>` | Link an existing PR number to the current branch: record it in the state block and move status to `in-review`. (Open the PR yourself with `gh`/`git town propose`; `adopt` auto-links an already-open PR.) |
 | `feature status [--branch <b>] [--json]` | Print reconstructed state for a branch (used by the SessionStart hook). |
 | `feature prompt <text>` | Record the latest prompt into the state block. |
@@ -479,7 +494,7 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature escalate --reason <text> [--problem <#> …] [--branch <b>]` | Park the feature at `needs-decision` and post the gate state + your recommendation for a human, and release this session's hold (see "Driving the loop to the end"). Refuses while an open problem isn't named with `--problem` (each named one gets the question posted on it), while the gate is `REVIEW_AGAIN` or `REDESIGN` and no problem is named; and at `OPEN` or `MERGED`. |
 | `feature redesign --reason <text> [--branch <b>]` | Record the redesign a `REDESIGN` gate asked for, on the tracking issue, and pin the budget at one round more than used so a review covers it. Refuses unless the gate is `REDESIGN`, every problem is closed, a commit since the last review is there to review, and the branch is pushed (the PR's head). |
 | `feature round <review\|fix> [--branch <b>]` | Hold the branch for the Claude session driving the ship run, and print the description to give the round's background subagent, by which the Stop hook knows it runs (see "Driving the loop to the end"). Refuses a command outside a Claude session. |
-| `feature release --reason <text> [--branch <b>]` | Let this session end its turn with the gate still shut: posts the reason and the gate on the tracking issue, then drops the hold. For a user who stopped the run, or a review that can't run. Refuses a branch the session doesn't hold. |
+| `feature release --branch <b> --reason <text>` | Let this session end its turn with the gate still shut: posts the reason and the gate on the tracking issue, then drops the hold. For a user who stopped the run, or a review that can't run. A branch with no tracking issue (a round blocked before `feature adopt`) has no record: its hold just goes, with nothing posted. Refuses a branch the session doesn't hold. `--branch` is required: the held branch is the PR's, and a run blocked before it enters the PR's worktree is on another one. |
 | `feature migrate [--branch <b>]` | The upgrade path for a repo onboarded on an older CLI: (re-)creates the workflow labels (`wontfix` is newer than the original set, and `gh issue edit --add-label` hard-fails on a label the repo lacks) and upgrades the state block one-way. |
 | `feature gate [--branch <b>]` | Print the verdict and the next step. Exit 0 = `OPEN`, 10 = `REVIEW_AGAIN`, 20 = `NEEDS_DECISION`, 30 = `MERGED` (1 and 2 stay "the command itself failed"). |
 | `feature merge [--branch <b>] [--force]` | Final transition: verify **that the PR actually merged**, record what the gate still had outstanding, set status `merged`, close the feature issue (or just comment, if the PR's `Closes` reference already closed it). Does not merge the PR itself; `--force` records a feature that shipped without its PR merging. |
@@ -670,10 +685,11 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
                     "<the brief> for PR #<n> on `git diff <base sha>...<head sha>`, read only in <the worktree>")
       ─▶ raw defects, spec gaps, design smells, flaws comments cover + the reviewer's grade of risk and complexity
          (the reviewer gets the recorded request as intent, never tracked state)
-      t3_thread_launch(<the /code-review reviewer>, <options>, existing_worktree <the PR's worktree>,
-                       "/code-review high <base sha>...<head sha> --max-findings all, read only, findings as text")
-      ─▶ raw defects from /code-review's own finders, its final message read to the end; the thread is
-         archived on every exit from the step, a failed round included
+      delegate_task(<the /code-review reviewer>, <options>,
+                    "cd <the PR's worktree>, check pwd held, then /code-review high <base sha>...<head sha>
+                     --max-findings all, read only, findings as text")
+      ─▶ raw defects from /code-review's own finders
+      every reviewer's final message read to the end from its child thread
    4. NOW load tracked state, merge the reviewers' findings (the same defect from several is one),
       and for each finding decide (real code + problems):
        ├─ traced or ran?     no ─▶ drop (only cited: a false positive until shown)
@@ -814,14 +830,42 @@ checkout with an uncommitted edit, it reported a finding in the edited file), so
 refuses, changing nothing, unless the worktree's `HEAD` is the pinned head and `git status
 --porcelain --untracked-files=no` is empty. Untracked files aren't refused: a worktree in use always
 has some (a `.venv`, caches), and `git diff <range>` holds none of them. The reviewer is a
-`delegate_task` whose brief names the worktree to read in. The `/code-review` reviewer can't be:
-its first phase reads the checkout it starts in, and a `delegate_task` child starts in the
-project's checkout, with no say in where. So it runs in a top-level T3 thread, a `t3_thread_launch`
-bound to the PR's worktree with `workspaceStrategy: {type: "existing_worktree"}`; started that way,
-a thread's `pwd` is the worktree, at the head, with no tracked changes. A top-level thread stays in
-the user's sidebar after it finishes, so the round archives it on every exit from the step, a
-failed round included, once it has read the thread's final message to its end (`t3_thread_read`
-returns 20,000 characters a page, and a big PR's findings run past one).
+`delegate_task` whose brief names the worktree to read in, the `/code-review` reviewer too. Its
+first phase reads the folder its shell is in, and a `delegate_task` child starts in this thread's
+checkout (`isolation: "shared"`), with no say in where: from a thread on the project root, that is
+the base branch. So its task `cd`s into the worktree, and a second shell call checks with `pwd` that
+the move held. Claude Code keeps a `cd` only inside the folder the session started in, and snaps
+the shell back from anywhere else: a child that `cd`s into `/tmp` or `~/.t3/worktrees/…` from a
+thread on `~/skills` is back in `~/skills` at its next call, and `/code-review` would then review
+the base branch's checkout and find nothing wrong. Inside it the `cd` holds, and `/code-review`
+follows it: on a scratch worktree under `.claude/worktrees/` whose detached `HEAD` was one commit
+planting a bug, `/code-review low HEAD~1...HEAD` from a child that had `cd`'d there reported just
+that bug, where from the main checkout the same target is the last merged PR's ten files. At
+`high`, `/code-review`'s finders are subagents of the child, and they start where its `cd` left
+it: run so on #457, a finding cited the review skill's `Blocked:` line, outside the diff, at line
+343, its number in the PR's worktree (344 on `main`). So step 1, before it changes anything,
+runs `feature worktree --inside <this thread's checkout>` (`t3_worktree_status`: its
+`worktreePath` when attached, else its `projectWorkspaceRoot`), which refuses a PR whose worktree
+is outside it and says which thread to ship it from; the `pwd -P` check catches what that misses.
+A worktree step 1 makes goes under the main checkout, `.claude/worktrees/<branch>`, as `feature
+start`'s do (`new_worktree_path`): made under a thread attached to another T3 worktree, it would
+nest inside that feature's checkout, where `feature tidy` refuses to remove the outer one once it
+merges and T3's cleanup of it takes the inner one along. The command judges that path too, before
+anything is made, so a PR with no checkout, shipped from a thread attached to some other T3
+worktree, is blocked and shipped from a thread on the project root. Both sides go through
+`realpath`, which follows a symlinked `.claude` or `.claude/worktrees` even for a worktree not made
+yet, and inside means whole components (`Path.is_relative_to`), so `~/skills-old` isn't inside
+`~/skills`. The rule was prose in the skill at first: it needed two fixes, and still built the
+path to make from the main checkout's `realpath`, so a `.claude` symlinked to another volume passed
+and only the reviewer's `pwd -P` caught it, after the worktree was made and the branch adopted (#488). The child's
+project instructions are those of the thread's checkout it started in (the project root's branch, or
+the PR's own when the thread is on its worktree), so its task says the worktree's own AGENTS.md and
+CLAUDE.md are the PR's rules where they differ. It used to be a top-level thread
+bound to the worktree (`t3_thread_launch` with `workspaceStrategy: {type: "existing_worktree"}`),
+which then had to be archived on every way out of the step, and which the user saw in the sidebar
+apart from the round's other reviewers. Every reviewer's final message is read to its end from its
+child thread: `t3_thread_read` returns 20,000 characters a page, and a big PR's findings run past
+one.
 
 **Why no throwaway checkouts.** Rounds 3 to 6 gave each reviewer a checkout of its own, so an edit
 to the PR's worktree mid-round couldn't reach a review: first T3's `isolation: "worktree"` checkout,

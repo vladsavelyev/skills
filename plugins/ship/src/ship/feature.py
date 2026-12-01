@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
-from . import budget, gate, github, problems
+from . import budget, gate, github, issuebody, problems
 from .errors import Refusal
 from .gitwiring import (
     auto_merge_tree,
@@ -187,6 +187,24 @@ def save(change: Draft, *, updated: str, published: str | None = None) -> None:
     change.body = body
     github.set_issue_body(change.issue, change.body)
     change.baseline_json = _canonical(change.state)
+
+
+def save_rounds(change: Draft, table: list[str], *, published: str) -> None:
+    """Write the issue's rounds table (`issuebody`, `table` from `assess.issue_rounds`) into its body as it is now,
+    if that changes it. Refuses as `save` does: the state block changed since the read, or a body past GitHub's
+    limit. `published` names what the command published before, for the refusal to say."""
+    written = f"the issue's rounds table wasn't written, though {published} went out"
+    current = _unchanged_body(change, written=written)
+    body = issuebody.with_rounds(current, table)
+    if body == current:
+        return
+    if len(body) > ISSUE_BODY_LIMIT:
+        raise Refusal(
+            f"#{change.issue}'s body would be {len(body)} characters with its rounds table, past GitHub's limit of "
+            f"{ISSUE_BODY_LIMIT}, so {written}."
+        )
+    change.body = body
+    github.set_issue_body(change.issue, change.body)
 
 
 def resolve_budget(state: dict) -> tuple[int, bool, list[str]]:

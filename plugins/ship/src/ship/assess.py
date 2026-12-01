@@ -108,30 +108,35 @@ def _refs(numbers: list[int]) -> str:
     return ", ".join(f"#{n}" for n in numbers)
 
 
-def _severity_group(sev: str, reported: list[int], closes: Mapping[int, str | None]) -> str:
-    """`4/5 med (4 fixed: #41, #42, #43, #44, 1 wontfix: #45)`, or `5 med (#41, …)` when every one was fixed."""
+def _severity_group(sev: str, reported: list[int], closes: Mapping[int, str | None], *, linked: bool) -> str:
+    """`4/5 med (4 fixed: #41, #42, #43, #44, 1 wontfix: #45)`, or `5 med (#41, …)` when every one was fixed. Not
+    `linked`, the counts stand without the numbers: `1/2 low (1 fixed, 1 wontfix)`, or `2 low`."""
     by_close: dict[str, list[int]] = {}
     for n in reported:
         by_close.setdefault(closes.get(n, _UNKNOWN), []).append(n)
     fixed = by_close.get(problems.FIXED, [])
     if len(fixed) == len(reported):
-        return f"{len(reported)} {sev} ({_refs(fixed)})"
+        return f"{len(reported)} {sev}" + (f" ({_refs(fixed)})" if linked else "")
     order = [*problems.CLOSE_ORDER, *sorted(by_close.keys() - {*problems.CLOSE_ORDER, _UNKNOWN}), _UNKNOWN]
-    groups = ", ".join(f"{len(by_close[c])} {c}: {_refs(by_close[c])}" for c in order if c in by_close)
+    groups = ", ".join(
+        f"{len(by_close[c])} {c}" + (f": {_refs(by_close[c])}" if linked else "") for c in order if c in by_close
+    )
     return f"{len(fixed)}/{len(reported)} {sev} ({groups})"
 
 
-def _tally(found: dict[str, list[int]], numbers: AbstractSet[int], closes: Mapping[int, str | None]) -> str:
+def _tally(
+    found: dict[str, list[int]], numbers: AbstractSet[int], closes: Mapping[int, str | None], unlinked: AbstractSet[str]
+) -> str:
     parts = []
     for sev in [*FOUND_SEVS, *sorted(found.keys() - set(FOUND_SEVS))]:
         if reported := [n for n in found.get(sev, []) if n in numbers]:
-            parts.append(_severity_group(sev, reported, closes))
+            parts.append(_severity_group(sev, reported, closes, linked=sev not in unlinked))
     return ", ".join(parts) or "none"
 
 
-def _problems_cell(entry: dict, closes: Mapping[int, str | None]) -> str:
+def _problems_cell(entry: dict, closes: Mapping[int, str | None], unlinked: AbstractSet[str]) -> str:
     if "found" in entry:
-        tally = _tally(entry["found"], found_in([entry]), closes)
+        tally = _tally(entry["found"], found_in([entry]), closes, unlinked)
     else:
         # Rounds recorded before `--found` existed carry only their counts. Kept ON PURPOSE: those
         # rounds are already written into feature issues of PRs in flight.
@@ -143,6 +148,9 @@ def _problems_cell(entry: dict, closes: Mapping[int, str | None]) -> str:
 
 
 _NOT_RECORDED = "not recorded"
+# The severities the PR body's table counts without their numbers, which only the tracking issue's table lists: a
+# reader of the PR wants what was serious, and a row of low problems' numbers buried it.
+_PR_UNLINKED = frozenset({"low"})
 _FOUND_BY_AT_LEAST = 2
 _DIDNT_RUN = "—"
 
@@ -167,11 +175,12 @@ def _cell(text: str) -> str:
     return text.replace("|", "\\|")
 
 
-def _rounds_table(shown: list[dict], closes: Mapping[int, str | None]) -> list[str]:
+def _rounds_table(shown: list[dict], closes: Mapping[int, str | None], unlinked: AbstractSet[str]) -> list[str]:
+    """A row per round of `shown`, each cell numbering its problems but those of an `unlinked` severity."""
     columns = sorted(dict.fromkeys(r for e in shown for r in _reviewers(e)), key=lambda r: r.code_review)
     headings = [c.heading for c in columns]
     rows = [
-        ["#", "Problems (fixed/reported)", *headings, f"Found by {_FOUND_BY_AT_LEAST}"],
+        ["#", "Problems (fixed/reported)", *headings, f"Found by ≥{_FOUND_BY_AT_LEAST}"],
         ["---"] * (len(columns) + 3),
     ]
     for entry in shown:
@@ -181,14 +190,15 @@ def _rounds_table(shown: list[dict], closes: Mapping[int, str | None]) -> list[s
         if "reviewers" not in entry:
             ran = _reviewers(entry) or columns
             cells = [_NOT_RECORDED if c in ran else _DIDNT_RUN for c in columns]
-            rows.append([str(entry["run"]), _problems_cell(entry, closes), *cells, _NOT_RECORDED])
+            rows.append([str(entry["run"]), _problems_cell(entry, closes, unlinked), *cells, _NOT_RECORDED])
             continue
         finds = {c.reviewer: c.found for c in _credits(entry)}
-        cells = [_tally(entry["found"], finds[c], closes) if c in finds else _DIDNT_RUN for c in columns]
+        cells = [_tally(entry["found"], finds[c], closes, unlinked) if c in finds else _DIDNT_RUN for c in columns]
         agreed = frozenset(
             n for n, k in Counter(n for f in finds.values() for n in f).items() if k >= _FOUND_BY_AT_LEAST
         )
-        rows.append([str(entry["run"]), _problems_cell(entry, closes), *cells, _tally(entry["found"], agreed, closes)])
+        found_by = _tally(entry["found"], agreed, closes, unlinked)
+        rows.append([str(entry["run"]), _problems_cell(entry, closes, unlinked), *cells, found_by])
     return [f"| {' | '.join(_cell(c) for c in row)} |" for row in rows]
 
 
@@ -221,15 +231,21 @@ def _grade_lines(review: Review) -> list[str]:
     return [door, f"**Blast radius:** {grade['blast_radius'].strip()}", complexity]
 
 
+def _shown(review: Review) -> list[dict]:
+    """The rounds the tables have a row for: those whose problems are all closed. A round's row lists what it found
+    and how each problem closed, and it waits until every one of those problems is closed: a table reports a round
+    once its findings are dealt with, never a list of problems still waiting for their fix."""
+    still_open = {n for n, close in review.closes.items() if close is None}
+    return [e for e in review.history if "run" in e and not found_in([e]) & still_open]
+
+
 def render(*, issue: int, review: Review | None, deployments: Sequence[tuple[str, str]] = ()) -> str:
     """The content of the PR body's ship block: one quote, with no header, so it reads as a footnote
     to the author's description. Once a review has graded the PR, it opens with the latest review's grade;
     then the URL of each environment the PR is deployed to now (`deployments`, `(environment, url)` pairs), named for
     its environment when there are several, the closing reference to the feature issue, and a table with a row per
-    review round whose problems are all closed (`_rounds_table`). A round's row lists what it found and how each
-    problem closed, and it waits until every one of those problems is closed: the block reports a round once its
-    findings are dealt with, never a list of problems still waiting for their fix. GitHub breaks a PR
-    body's lines where they break here."""
+    review round shown (`_shown`), its low problems counted but not numbered: their numbers are in the tracking
+    issue's table (`issue_rounds`). GitHub breaks a PR body's lines where they break here."""
     several = len(deployments) > 1
     head = [
         f"**Deployed preview**{f' ({environment})' if several else ''}: [{url}]({url})"
@@ -239,9 +255,14 @@ def render(*, issue: int, review: Review | None, deployments: Sequence[tuple[str
     head.append(f"**Tracking issue:** closes #{issue}")
     if review is None:
         return "\n".join(f"> {line}" for line in head)
-    runs = [e for e in review.history if "run" in e]
-    still_open = {n for n, close in review.closes.items() if close is None}
-    shown = [e for e in runs if not found_in([e]) & still_open]
+    shown = _shown(review)
     # A table needs a blank line above it, or GitHub reads its header as the paragraph's last line.
-    table = ["", *_rounds_table(shown, review.closes)] if shown else []
+    table = ["", *_rounds_table(shown, review.closes, _PR_UNLINKED)] if shown else []
     return "\n".join(f"> {line}".rstrip() for line in [*_grade_lines(review), *head, *table])
+
+
+def issue_rounds(review: Review | None) -> list[str]:
+    """The tracking issue's table of the rounds: the PR body's (`render`) with every problem numbered, low ones too.
+    No lines before a review has graded the PR, or while no round is shown."""
+    shown = _shown(review) if review is not None else []
+    return _rounds_table(shown, review.closes, frozenset()) if shown else []
