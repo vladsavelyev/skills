@@ -78,7 +78,8 @@ chmod +x ~/.local/bin/feature
 - [`gh`](https://cli.github.com/) authenticated (`gh auth status`). With two accounts logged in, a
   work one active and a personal one: a repo owned by the active account or one of its orgs uses
   it, and any other repo makes `feature` use the personal account's token for its `gh` and
-  `git push` calls, without `gh auth switch`.
+  `git push` calls, without `gh auth switch`. It picks the account right before a command's first
+  call to GitHub, so a command that only touches the local repo never asks GitHub which.
 - [`git-town`](https://www.git-town.com/) installed (`brew install git-town`) — needed for
   restacking stacked branches. Base-branch tracking works without it.
 - [`jq`](https://jqlang.org/), for the terminal `feature` wrapper above. It assumes one user-scope
