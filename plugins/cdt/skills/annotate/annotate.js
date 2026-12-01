@@ -197,7 +197,7 @@
     const tag = document.createElement("div");
     tag.className = "tag";
     tag.textContent = `${mark.number}. ${mark.label}`;
-    tag.style.fontFamily = textFont(mark.element);
+    tag.style.fontFamily = textFont(mark);
     const node = document.createElement("div");
     node.className = "mark pending";
     node.dataset.number = mark.number;
@@ -207,12 +207,12 @@
 
   // The font of the element's text, or of the text around it when the element's is an icon font,
   // whose ligatures would turn the tag's words into icons.
-  function textFont(element) {
-    for (let e = element; e; e = e.parentElement) {
+  function textFont({ element, label }) {
+    for (let e = element; e; e = flatParent(e)) {
       const family = styleOf(e).fontFamily;
       if (!ICON_FONT.test(family.split(",")[0])) return family;
     }
-    return "sans-serif";
+    throw new Error(`"${label}": no text font around this icon; mark its labelled parent`);
   }
 
   function readMark(mark) {

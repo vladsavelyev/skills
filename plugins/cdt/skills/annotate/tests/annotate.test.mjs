@@ -548,3 +548,23 @@ test("the layer going into the page doesn't move what it measured", async (t) =>
   await p.run(`annotate([b, "Target"])`);
   assertAround(await p.marks(), [await p.run(boxOf("b"))]);
 });
+
+test("a tag on an icon in a shadow root takes the font of the text around its host", async (t) => {
+  const p = await page(`<main style="font-family:Georgia;margin:100px"><span id=h></span></main>
+    <script>h.attachShadow({ mode: "open" }).innerHTML =
+      "<span style=\\"font-family:'Material Icons'\\">check</span>";</script>`);
+  t.after(p.close);
+  await p.load();
+  await p.run(`annotate([h.shadowRoot.firstElementChild, "Check"])`);
+  const tag = `${layerIn()}.shadowRoot.querySelector(".tag")`;
+  assert.equal(await p.run(`getComputedStyle(${tag}).fontFamily`), "Georgia");
+});
+
+test("an icon with no text font around it is refused", async (t) => {
+  const p = await page(`<html style="font-family:'Material Icons'">
+    <span id=i style="margin:100px;display:inline-block">delete</span>`);
+  t.after(p.close);
+  await p.load();
+  await assert.rejects(p.run(`annotate([i, "Removed"])`), /"Removed": no text font/);
+  assert.deepEqual(await p.marks(), []);
+});

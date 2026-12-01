@@ -38,9 +38,10 @@ icon), above the app's modal dialogs too.
    stays unmarked there. It throws, and draws none of that call's marks, when an element has no
    size or is out of view, off-screen or scrolled away inside its container (scroll it into view
    and mark again); when an outline would cross a tag an earlier call drew (mark both in one
-   call); or when the call's tags can't all find spots above, below or inside their outlines that
-   stay on screen and cover no other tag and no outline's border (mark a tighter element, or
-   fewer per screenshot).
+   call); when an icon has no text font around it for its tag (mark its labelled parent); or when
+   the call's tags can't all find spots above, below or inside their outlines that stay on screen
+   and cover no other tag and no outline's border (mark a tighter element, or fewer per
+   screenshot).
 4. **Shoot and clear.** `take_screenshot` with a `filePath` and no `fullPage` (the marks sit
    where the elements are in the viewport), then `evaluate_script` with
    `() => annotate.clear()` before the page moves on.
