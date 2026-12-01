@@ -316,18 +316,40 @@ def test_an_error_on_no_node_fails_the_poll():
         poll.parse_nodes(response, ("PR_1",), required=set())
 
 
-def members(*logins, more=False):
-    return {"members": {"pageInfo": {"hasNextPage": more}, "nodes": [{"login": login} for login in logins]}}
+def members(*logins, after=None):
+    page_info = {"hasNextPage": after is not None, "endCursor": after}
+    return {"members": {"pageInfo": page_info, "nodes": [{"login": login} for login in logins]}}
 
 
 def test_you_are_in_a_team_only_by_your_exact_login():
     nodes = {"T_1": members("me2", ME), "T_2": members("me2", "some-me")}
-    assert poll.parse_teams(nodes, ME) == {"T_1"}
+    assert poll.parse_teams(nodes, ME) == ({"T_1"}, {})
 
 
-def test_too_many_member_matches_fail_the_poll():
-    with pytest.raises(NotifierError, match="over 100 members"):
-        poll.parse_teams({"T_1": members("me2", more=True)}, ME)
+def test_a_team_you_are_in_counts_on_whichever_page_of_member_matches_has_you(monkeypatch):
+    pages = {None: members("me2", after="c1"), "c1": members("me3", after="c2"), "c2": members("xme", ME)}
+    reads = []
+
+    def run(argv, *, env=None, input=None, **kwargs):
+        if argv[1:3] == ["auth", "token"]:
+            return subprocess.CompletedProcess(argv, 0, stdout="token-of-me\n")
+        if argv[2] == "search/issues":
+            page = {"incomplete_results": False, "total_count": 1, "items": [{"node_id": "PR_1"}]}
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps([page]))
+        request = json.loads(input)
+        if "reviewRequests" in request["query"]:
+            nodes = [pr_node(1, team("T_big"), team("T_first"))]
+        else:
+            variables = request["variables"]
+            reads.append((variables["ids"], variables.get("after")))
+            nodes = [
+                pages[variables.get("after")] if id == "T_big" else members(ME, after="c9") for id in variables["ids"]
+            ]
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"data": {"nodes": nodes}}), stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert poll.snapshot(ME, []).prs["PR_1"].requests == {"RR_1_0", "RR_1_1"}
+    assert reads == [(["T_big", "T_first"], None), (["T_big"], "c1"), (["T_big"], "c2")]
 
 
 def test_snapshot_reads_listed_and_recorded_prs_and_the_requested_teams_as_the_watched_account(monkeypatch):
@@ -354,7 +376,7 @@ def test_snapshot_reads_listed_and_recorded_prs_and_the_requested_teams_as_the_w
     assert calls[0][0] == ["gh", "auth", "token", "--user", ME]
     assert [env["GH_TOKEN"] for _, env, _ in calls[1:]] == ["token-of-me"] * 3
     assert calls[2][2]["variables"] == {"ids": ["PR_1", "PR_2", "PR_gone"]}
-    assert calls[3][2]["variables"] == {"ids": [MY_TEAM, OTHER_TEAM], "login": ME}
+    assert calls[3][2]["variables"] == {"ids": [MY_TEAM, OTHER_TEAM], "login": ME, "after": None}
 
 
 @pytest.mark.parametrize("stdout", ["", "<html><h1>502 Bad Gateway</h1></html>", '{"message": "Bad Gateway"}', "[]"])

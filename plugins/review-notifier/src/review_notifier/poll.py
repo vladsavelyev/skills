@@ -54,10 +54,13 @@ query($ids: [ID!]!) {
 }
 """
 TEAM_MEMBERS_QUERY = """
-query($ids: [ID!]!, $login: String!) {
+query($ids: [ID!]!, $login: String!, $after: String) {
   nodes(ids: $ids) {
     ... on Team {
-      members(query: $login, membership: ALL, first: 100) { pageInfo { hasNextPage } nodes { login } }
+      members(query: $login, membership: ALL, first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { login }
+      }
     }
   }
 }
@@ -98,10 +101,7 @@ def snapshot(login: str, known: Iterable[str]) -> Snapshot:
         for request in node["reviewRequests"]["nodes"]
         if (request["requestedReviewer"] or {}).get("__typename") == "Team"
     }
-    your_teams = set()
-    for ids in itertools.batched(sorted(requested_teams), 100):
-        response = _graphql(TEAM_MEMBERS_QUERY, {"ids": ids, "login": login}, env)
-        your_teams |= parse_teams(parse_nodes(response, ids, required=set(ids)), login)
+    your_teams = _your_teams(requested_teams, login, env)
     return Snapshot(frozenset(listed), {id: parse_pr(id, node, login, your_teams) for id, node in nodes.items()})
 
 
@@ -136,16 +136,30 @@ def parse_nodes(response: dict, ids: tuple[str, ...], required: set[str]) -> dic
     return nodes
 
 
-def parse_teams(nodes: dict[str, dict], login: str) -> set[str]:
-    """The ids of the teams you're in, of those `TEAM_MEMBERS_QUERY` looked up. Its member search
-    matches part of a login or a name, so a member counts only by their exact login."""
-    teams = set()
+def _your_teams(teams: Iterable[str], login: str, env: dict[str, str]) -> set[str]:
+    yours = set()
+    reads = [(ids, None) for ids in itertools.batched(sorted(teams), 100)]
+    while reads:
+        ids, after = reads.pop(0)
+        response = _graphql(TEAM_MEMBERS_QUERY, {"ids": ids, "login": login, "after": after}, env)
+        found, more = parse_teams(parse_nodes(response, ids, required=set(ids)), login)
+        yours |= found
+        reads += [((id,), cursor) for id, cursor in more.items()]
+    return yours
+
+
+def parse_teams(nodes: dict[str, dict], login: str) -> tuple[set[str], dict[str, str]]:
+    """The teams you're in, of those `TEAM_MEMBERS_QUERY` read a page of, and the cursor of the next
+    page for each other team with more. Its member search matches part of a login or a name, so a
+    member counts only by their exact login."""
+    yours, more = set(), {}
     for id, team in nodes.items():
-        if team["members"]["pageInfo"]["hasNextPage"]:
-            raise NotifierError(f"team {id} has over 100 members matching {login!r}")
-        if any(member["login"] == login for member in team["members"]["nodes"]):
-            teams.add(id)
-    return teams
+        members = team["members"]
+        if any(member["login"] == login for member in members["nodes"]):
+            yours.add(id)
+        elif members["pageInfo"]["hasNextPage"]:
+            more[id] = members["pageInfo"]["endCursor"]
+    return yours, more
 
 
 def parse_pr(id: str, node: dict, login: str, your_teams: set[str]) -> PR:
