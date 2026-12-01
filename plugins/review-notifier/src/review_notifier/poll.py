@@ -83,18 +83,24 @@ def _gh(args: list[str], env: dict[str, str], body: str | None = None):
 
 
 def notify(pr: PR) -> None:
-    """A macOS popup that opens the PR when clicked."""
+    """A macOS popup that opens the PR when clicked.
+
+    terminal-notifier parses option values as property lists, so a title starting with `[`, `(`,
+    `{` or `"` is misread, and `-help` anywhere in argv prints the banner. The title goes on stdin,
+    which it reads as the message; every argv value starts with a letter or digit (owner names do).
+    """
     subprocess.run(
         [
             "terminal-notifier",
             "-title", "Review requested",
             "-subtitle", f"{pr.repo}#{pr.number}",
-            "-message", pr.title,
             "-open", pr.url,
             "-group", f"review-notifier-{pr.url}",
             "-sound", "default",
         ],
         check=True,
+        input=pr.title,
+        text=True,
     )  # fmt: skip
 
 

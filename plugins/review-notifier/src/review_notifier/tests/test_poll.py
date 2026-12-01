@@ -125,6 +125,17 @@ def test_a_save_that_dies_partway_leaves_the_previous_state(state):
     assert json.loads(state.read_text()) == {URL.format(0): None}
 
 
+@pytest.mark.parametrize("title", ["[WIP] Fix auth", "(draft) x", "{x}", '"quoted"', "- list", "-help", "-version"])
+def test_a_title_never_reaches_terminal_notifiers_argv(monkeypatch, title):
+    runs = []
+    monkeypatch.setattr(poll.subprocess, "run", lambda argv, **kwargs: runs.append((argv, kwargs)))
+    poll.notify(PR(URL.format(1), "o/r", 1, title, None))
+    [(argv, kwargs)] = runs
+    assert title not in argv
+    assert kwargs["input"] == title
+    assert not [value for value in argv[2::2] if value[0] in "[({\"<'-"]
+
+
 def node(n: int, review: str | None) -> dict:
     return {
         "url": URL.format(n),
