@@ -53,11 +53,20 @@ def test_a_command_s_multi_line_stderr_logs_on_its_one_error_line(tmp_path):
     )
 
 
-def test_an_unexpected_failure_logs_an_error_line_and_its_traceback_all_timestamped(tmp_path):
+def test_a_missing_gh_logs_one_timestamped_error_line(tmp_path):
     failed = poll(tmp_path, gh=None)
     assert failed.returncode == 1
+    assert re.fullmatch(
+        f"{TIMESTAMP}Error: `gh auth token --user me` could not start: \\[Errno 2\\] No such file or directory: 'gh'\n",
+        failed.stderr,
+    )
+
+
+def test_an_unexpected_failure_logs_an_error_line_and_its_traceback_all_timestamped(tmp_path):
+    failed = poll(tmp_path, '#!/bin/sh\ncase "$2" in\n  token) echo token ;;\n  *) echo "<html>" ;;\nesac\n')
+    assert failed.returncode == 1
     lines = failed.stderr.splitlines()
-    assert re.fullmatch(f"{TIMESTAMP}Error: \\[Errno 2\\] No such file or directory: 'gh'", lines[0])
+    assert re.fullmatch(f"{TIMESTAMP}Error: Expecting value: line 1 column 1 \\(char 0\\)", lines[0])
     assert re.fullmatch(f"{TIMESTAMP}Traceback \\(most recent call last\\):", lines[1])
     assert all(re.match(TIMESTAMP, line) for line in lines)
 

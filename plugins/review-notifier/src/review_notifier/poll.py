@@ -351,17 +351,18 @@ def _poll(path: Path, fetch: Callable[[Iterable[str]], Snapshot], announce: Call
         before = state.announced.get(id, frozenset())
         if pr.your_request_ids <= before:
             continue
-        # Recorded before the popup, so a poll stopped right after it doesn't show it again.
         state.announced[id] = pr.your_request_ids
         state.save(path)
         try:
             announce(pr)
-        except NotifierError as exc:
+        except Exception as exc:
             if before:
                 state.announced[id] = before
             else:
                 del state.announced[id]
             state.save(path)
+            if not isinstance(exc, NotifierError):
+                raise
             failures.append(f"popup for {pr.url} failed: {exc}")
             continue
         log.info("announced %s", pr.url)

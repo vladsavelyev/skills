@@ -260,6 +260,26 @@ def test_a_poll_stopped_right_after_a_popup_does_not_show_it_again(github, state
     assert github.poll(state) == []
 
 
+def test_a_popup_whose_notifier_is_missing_is_retried_once_it_is_back(github, state, monkeypatch):
+    github.request(1)
+    monkeypatch.setenv("PATH", "")
+    with pytest.raises(NotifierError, match=r"popup for https://github.com/o/r/pull/1 failed: `terminal-notifier .*` "):
+        github.poll(state, poll.notify)
+    monkeypatch.undo()
+    assert github.poll(state) == [1]
+
+
+def test_a_popup_that_fails_with_any_error_is_retried(github, state):
+    github.request(1)
+
+    def broken(pr):
+        raise UnicodeEncodeError("utf-8", "x", 0, 1, "surrogates not allowed")
+
+    with pytest.raises(UnicodeEncodeError):
+        github.poll(state, broken)
+    assert github.poll(state) == [1]
+
+
 def test_a_failed_popup_does_not_hold_back_the_next_ones(github, state):
     github.request(1)
     github.request(2)

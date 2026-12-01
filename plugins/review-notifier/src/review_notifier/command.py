@@ -15,6 +15,8 @@ def run(
         done = subprocess.run(argv, check=False, capture_output=True, text=True, env=env, input=input, timeout=TIMEOUT)
     except subprocess.TimeoutExpired as exc:
         raise NotifierError(f"`{shlex.join(argv)}` timed out after {TIMEOUT} s") from exc
+    except OSError as exc:
+        raise NotifierError(f"`{shlex.join(argv)}` could not start: {exc}") from exc
     if check and done.returncode != 0:
         raise failed(done)
     return done
