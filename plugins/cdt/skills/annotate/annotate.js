@@ -13,7 +13,7 @@
 (() => {
   // Translucent, so a mark lets through what it overlaps: the tag the text above its element, the
   // outline the element's edge.
-  const TAG = "rgb(220 38 38 / 0.85)";
+  const TAG = "rgb(220 38 38 / 0.45)";
   const LINE = "rgb(220 38 38 / 0.6)";
   const PAD = 6; // between the element and its outline
   const GAP = 4; // between the outline and its tag
@@ -80,6 +80,10 @@
       position: "absolute",
       background: TAG,
       color: "white",
+      // A dark red stroke drawn under each glyph keeps the label readable on whatever shows through.
+      webkitTextStroke: "2px rgb(127 29 29)",
+      letterSpacing: "0.02em",
+      paintOrder: "stroke fill",
       fontWeight: "600",
       fontSize: "13px",
       lineHeight: "1.3",
