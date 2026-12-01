@@ -83,6 +83,17 @@
   function measure(mark, shown) {
     const box = mark.element.getBoundingClientRect();
     if (!box.width || !box.height) throw new Error(`"${mark.label}": the element has no size`);
+    const painted = {
+      opacityProperty: true,
+      visibilityProperty: true,
+      contentVisibilityAuto: true,
+    };
+    if (!mark.element.checkVisibility(painted)) {
+      throw new Error(
+        `"${mark.label}": the element isn't painted (opacity 0, visibility hidden, or its ` +
+          "content skipped); show it first",
+      );
+    }
     if (!shown.width || !shown.height) {
       throw new Error(
         `"${mark.label}": the element is out of view, off the screen or scrolled away inside its ` +

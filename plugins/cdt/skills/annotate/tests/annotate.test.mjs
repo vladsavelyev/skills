@@ -657,6 +657,16 @@ test("an icon with no text font around it is refused", async (t) => {
   assert.deepEqual(await p.marks(), []);
 });
 
+test("an element that paints nothing is refused", async (t) => {
+  const p = await page(`<button id=a style="margin:100px;opacity:0">Transparent</button>
+    <div style="visibility:hidden"><button id=b style="margin:100px">Invisible</button></div>`);
+  t.after(p.close);
+  await p.load();
+  await assert.rejects(p.run(`annotate([a, "Transparent"])`), /"Transparent": .*isn't painted/);
+  await assert.rejects(p.run(`annotate([b, "Invisible"])`), /"Invisible": .*isn't painted/);
+  assert.deepEqual(await p.marks(), []);
+});
+
 test("a page that draws no frame fails the call, and leaves no layer", async (t) => {
   const p = await page(`<button id=a style="margin:100px">A</button>
     <script>IntersectionObserver = class { observe() {} disconnect() {} };</script>`);
