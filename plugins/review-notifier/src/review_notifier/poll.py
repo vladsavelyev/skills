@@ -86,8 +86,9 @@ class Snapshot:
 def snapshot(login: str, known: Iterable[str]) -> Snapshot:
     token = command.run(["gh", "auth", "token", "--user", login]).stdout.strip()
     env = {**os.environ, "GH_TOKEN": token}
-    search = ["search/issues", "--paginate", "--slurp", "-X", "GET", "-f", f"q={SEARCH_QUERY}", "-f", "per_page=100"]
-    listed = parse_search(json.loads(_gh(search, env)))
+    search = ["gh", "api", "search/issues", "--paginate", "--slurp", "-X", "GET"]
+    fields = ["-f", f"q={SEARCH_QUERY}", "-f", "per_page=100"]
+    listed = parse_search(json.loads(command.run([*search, *fields], env=env).stdout))
     nodes = {}
     for ids in itertools.batched(dict.fromkeys([*listed, *known]), 100):
         nodes |= parse_nodes(_graphql(PULL_REQUESTS_QUERY, {"ids": ids}, env), ids, required=set(listed))
@@ -178,10 +179,6 @@ def _for_you(reviewer: dict | None, login: str, your_teams: set[str]) -> bool:
         case {"__typename": "Bot" | "Mannequin"}:
             return False
     raise NotifierError(f"unknown kind of reviewer: {reviewer}")
-
-
-def _gh(args: list[str], env: dict[str, str]) -> str:
-    return command.run(["gh", "api", *args], env=env).stdout
 
 
 def _graphql(query: str, variables: dict, env: dict[str, str]) -> dict:
