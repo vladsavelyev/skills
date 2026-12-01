@@ -3,6 +3,9 @@ import re
 import subprocess
 import sys
 
+import review_notifier.__main__
+import review_notifier.poll
+
 TIMESTAMP = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4} "
 
 
@@ -47,3 +50,15 @@ def test_an_unexpected_failure_logs_an_error_line_and_its_traceback_all_timestam
     assert re.fullmatch(f"{TIMESTAMP}Error: \\[Errno 2\\] No such file or directory: 'gh'", lines[0])
     assert re.fullmatch(f"{TIMESTAMP}Traceback \\(most recent call last\\):", lines[1])
     assert all(re.match(TIMESTAMP, line) for line in lines)
+
+
+def test_a_runtime_error_the_code_did_not_raise_on_purpose_keeps_its_traceback(monkeypatch, caplog):
+    def poll(*args):
+        raise RuntimeError("dictionary changed size during iteration")
+
+    monkeypatch.setattr(review_notifier.poll, "poll", poll)
+    monkeypatch.setattr(sys, "argv", ["review-notifier", "poll", "--login", "me"])
+    assert review_notifier.__main__.main() == 1
+    [record] = caplog.records
+    assert record.getMessage() == "Error: dictionary changed size during iteration"
+    assert record.exc_info[0] is RuntimeError

@@ -1,6 +1,8 @@
 import shlex
 import subprocess
 
+from . import NotifierError
+
 TIMEOUT = 30
 """Seconds a command may take. Shorter than the job's 60 s interval: launchd skips a run while the
 last one still runs, so one gh stuck on a dead socket would otherwise stop the polling, silently."""
@@ -13,11 +15,11 @@ def run(
     try:
         done = subprocess.run(argv, check=False, capture_output=True, text=True, env=env, input=input, timeout=TIMEOUT)
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"`{shlex.join(argv)}` timed out after {TIMEOUT} s") from exc
+        raise NotifierError(f"`{shlex.join(argv)}` timed out after {TIMEOUT} s") from exc
     if check and done.returncode != 0:
         raise failed(done)
     return done
 
 
-def failed(done: subprocess.CompletedProcess[str]) -> RuntimeError:
-    return RuntimeError(f"`{shlex.join(done.args)}` exited {done.returncode}: {done.stderr.strip()}")
+def failed(done: subprocess.CompletedProcess[str]) -> NotifierError:
+    return NotifierError(f"`{shlex.join(done.args)}` exited {done.returncode}: {done.stderr.strip()}")

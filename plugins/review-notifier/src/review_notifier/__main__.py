@@ -5,7 +5,7 @@ import argparse
 import functools
 import logging
 
-from . import launchd, poll
+from . import NotifierError, launchd, poll
 
 log = logging.getLogger("review_notifier")
 
@@ -34,9 +34,7 @@ def main() -> int:
         else:
             launchd.install()
     except Exception as exc:
-        # The log is the job's only reader: a failure the code raises on purpose is its message,
-        # anything else also gets its traceback.
-        log.error("Error: %s", exc, exc_info=not isinstance(exc, RuntimeError))
+        log.error("Error: %s", exc, exc_info=not isinstance(exc, NotifierError))
         return 1
     return 0
 

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from review_notifier import launchd
+from review_notifier import NotifierError, launchd
 
 
 def test_job_polls_every_minute_with_the_tools_on_path():
@@ -105,7 +105,7 @@ def test_install_runs_the_clone_claude_code_registered_under_claude_config_dir(t
 def test_install_without_the_marketplace_registered_fails(tmp_path, mac):
     (tmp_path / ".claude/plugins").mkdir(parents=True)
     (tmp_path / ".claude/plugins/known_marketplaces.json").write_text("{}")
-    with pytest.raises(RuntimeError, match="has no vlad-skills marketplace"):
+    with pytest.raises(NotifierError, match="has no vlad-skills marketplace"):
         launchd.install()
 
 
@@ -132,6 +132,6 @@ def test_reinstalling_fails_when_the_old_job_never_goes(tmp_path, mac, monkeypat
     monkeypatch.setattr(launchd, "UNLOAD_TIMEOUT", 0.3)
     mac.loaded = True
     mac.lingering = 10**6
-    with pytest.raises(RuntimeError, match="still loaded 0.3 s after `launchctl bootout`"):
+    with pytest.raises(NotifierError, match="still loaded 0.3 s after `launchctl bootout`"):
         launchd.install()
     assert "bootstrap" not in [argv[1] for argv in mac.calls]

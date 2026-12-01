@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import command
+from . import NotifierError, command
 
 SEARCH_QUERY = "is:pr is:open archived:false review-requested:@me"
 STATE_DIR = Path.home() / "Library/Application Support/review-notifier"
@@ -106,11 +106,11 @@ def snapshot(login: str, known: Iterable[str]) -> Snapshot:
 
 def parse_search(pages: list[dict]) -> list[str]:
     if any(page["incomplete_results"] for page in pages):
-        raise RuntimeError("GitHub search returned incomplete results")
+        raise NotifierError("GitHub search returned incomplete results")
     ids = list(dict.fromkeys(item["node_id"] for page in pages for item in page["items"]))
     total = max(page["total_count"] for page in pages)
     if len(ids) < total:
-        raise RuntimeError(f"GitHub search returned {len(ids)} of {total} PRs (it lists 1000 at most)")
+        raise NotifierError(f"GitHub search returned {len(ids)} of {total} PRs (it lists 1000 at most)")
     return ids
 
 
@@ -121,14 +121,14 @@ def parse_nodes(response: dict, ids: tuple[str, ...], required: set[str]) -> dic
     for error in response.get("errors", []):
         path = error.get("path", [])
         if path[:1] != ["nodes"] or len(path) < 2 or ids[path[1]] in required:
-            raise RuntimeError(f"GitHub GraphQL: {error['message']}")
+            raise NotifierError(f"GitHub GraphQL: {error['message']}")
         failed[ids[path[1]]] = error["message"]
     nodes = {}
     for id, node in zip(ids, response["data"]["nodes"], strict=True):
         if id in failed:
             log.info("forgetting %s: %s", id, failed[id])
         elif node is None:
-            raise RuntimeError(f"GitHub GraphQL returned no node for {id}")
+            raise NotifierError(f"GitHub GraphQL returned no node for {id}")
         else:
             nodes[id] = node
     return nodes
@@ -140,7 +140,7 @@ def parse_teams(nodes: dict[str, dict], login: str) -> set[str]:
     teams = set()
     for id, team in nodes.items():
         if team["members"]["pageInfo"]["hasNextPage"]:
-            raise RuntimeError(f"team {id} has over 100 members matching {login!r}")
+            raise NotifierError(f"team {id} has over 100 members matching {login!r}")
         if any(member["login"] == login for member in team["members"]["nodes"]):
             teams.add(id)
     return teams
@@ -149,7 +149,7 @@ def parse_teams(nodes: dict[str, dict], login: str) -> set[str]:
 def parse_pr(id: str, node: dict, login: str, your_teams: set[str]) -> PR:
     requests = node["reviewRequests"]
     if requests["totalCount"] > len(requests["nodes"]):
-        raise RuntimeError(f"{node['url']} has {requests['totalCount']} review requests, over the 100 read")
+        raise NotifierError(f"{node['url']} has {requests['totalCount']} review requests, over the 100 read")
     open_pr = node["state"] == "OPEN"
     return PR(
         id=id,
@@ -177,7 +177,7 @@ def _for_you(reviewer: dict | None, login: str, your_teams: set[str]) -> bool:
             return member
         case {"__typename": "Bot" | "Mannequin"}:
             return False
-    raise RuntimeError(f"unknown kind of reviewer: {reviewer}")
+    raise NotifierError(f"unknown kind of reviewer: {reviewer}")
 
 
 def _gh(args: list[str], env: dict[str, str]) -> str:
@@ -247,7 +247,7 @@ def _poll(state: Path, fetch: Callable[[Iterable[str]], Snapshot], announce: Cal
             _save(state, announced, unmatched)
     stuck = [current.prs[id].url for id in unmatched if id in recorded["unmatched"]]
     if stuck:
-        raise RuntimeError(f"search lists {', '.join(stuck)} on two polls in a row with no review request for you")
+        raise NotifierError(f"search lists {', '.join(stuck)} on two polls in a row with no review request for you")
 
 
 def _save(state: Path, requests: dict[str, list[str]], unmatched: list[str]) -> None:

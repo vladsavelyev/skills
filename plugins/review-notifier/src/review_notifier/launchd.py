@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import command
+from . import NotifierError, command
 
 LABEL = "com.github.vladsavelyev.review-notifier"
 MARKETPLACE = "vlad-skills"
@@ -42,10 +42,10 @@ def marketplace_program() -> Path:
     known = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "plugins/known_marketplaces.json"
     marketplaces = json.loads(known.read_text())
     if MARKETPLACE not in marketplaces:
-        raise RuntimeError(f"{known} has no {MARKETPLACE} marketplace: the job runs from its clone")
+        raise NotifierError(f"{known} has no {MARKETPLACE} marketplace: the job runs from its clone")
     program = Path(marketplaces[MARKETPLACE]["installLocation"]) / "plugins/review-notifier/bin/review-notifier"
     if not program.exists():
-        raise RuntimeError(f"{program} is missing from the {MARKETPLACE} marketplace clone")
+        raise NotifierError(f"{program} is missing from the {MARKETPLACE} marketplace clone")
     return program
 
 
@@ -65,7 +65,7 @@ def unload(service: str) -> None:
     deadline = time.monotonic() + UNLOAD_TIMEOUT
     while _loaded(service):
         if time.monotonic() > deadline:
-            raise RuntimeError(f"{service} is still loaded {UNLOAD_TIMEOUT} s after `launchctl bootout`")
+            raise NotifierError(f"{service} is still loaded {UNLOAD_TIMEOUT} s after `launchctl bootout`")
         time.sleep(0.1)
 
 
@@ -75,13 +75,13 @@ def _loaded(service: str) -> bool:
 
 def install() -> None:
     if sys.platform != "darwin":
-        raise RuntimeError("review-notifier runs on macOS only (launchd and terminal-notifier)")
+        raise NotifierError("review-notifier runs on macOS only (launchd and terminal-notifier)")
     program = marketplace_program()
     tool_dirs = []
     for tool in TOOLS:
         found = shutil.which(tool)
         if found is None:
-            raise RuntimeError(f"{tool} is not on PATH (terminal-notifier: `brew install terminal-notifier`)")
+            raise NotifierError(f"{tool} is not on PATH (terminal-notifier: `brew install terminal-notifier`)")
         tool_dirs.append(str(Path(found).parent))
     login = stored_login()
     plist = Path.home() / f"Library/LaunchAgents/{LABEL}.plist"

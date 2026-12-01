@@ -1,0 +1,2 @@
+class NotifierError(Exception):
+    pass

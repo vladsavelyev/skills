@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from review_notifier import poll
+from review_notifier import NotifierError, poll
 from review_notifier.poll import PR, Snapshot
 
 URL = "https://github.com/o/r/pull/{}"
@@ -131,7 +131,7 @@ def test_search_listing_a_pr_after_your_review_stays_quiet_for_one_poll_and_fail
     github.review(1)
     github.search_lags.add(1)
     assert github.poll(state) == []
-    with pytest.raises(RuntimeError, match=r"search lists https://github.com/o/r/pull/1 on two polls in a row"):
+    with pytest.raises(NotifierError, match=r"search lists https://github.com/o/r/pull/1 on two polls in a row"):
         github.poll(state)
 
 
@@ -158,10 +158,10 @@ def test_a_failed_popup_is_retried_and_earlier_ones_are_not_repeated(github, sta
 
     def announce(pr):
         if pr.number == 2:
-            raise RuntimeError("terminal-notifier failed")
+            raise NotifierError("terminal-notifier failed")
         github.shown.append(pr.number)
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(NotifierError):
         github.poll(state, announce)
     assert github.shown == [1]
     assert github.poll(state) == [2]
@@ -174,9 +174,9 @@ def test_a_failed_popup_still_forgets_the_requests_no_longer_open(github, state)
     github.request(2)
 
     def fail(pr):
-        raise RuntimeError("terminal-notifier failed")
+        raise NotifierError("terminal-notifier failed")
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(NotifierError):
         github.poll(state, fail)
     assert json.loads(state.read_text())["requests"] == {}
 
@@ -270,14 +270,14 @@ def test_a_closed_pr_has_no_requests_for_you():
 
 
 def test_an_unknown_kind_of_reviewer_fails_the_poll():
-    with pytest.raises(RuntimeError, match="unknown kind of reviewer"):
+    with pytest.raises(NotifierError, match="unknown kind of reviewer"):
         poll.parse_pr("PR_1", pr_node(1, {"__typename": "Robot"}), ME, set())
 
 
 def test_more_review_requests_than_read_fail_the_poll():
     node = pr_node(1, user(ME))
     node["reviewRequests"]["totalCount"] = 101
-    with pytest.raises(RuntimeError, match="101 review requests"):
+    with pytest.raises(NotifierError, match="101 review requests"):
         poll.parse_pr("PR_1", node, ME, set())
 
 
@@ -292,13 +292,13 @@ def test_a_recorded_pr_github_no_longer_shows_is_forgotten():
 
 def test_a_listed_pr_github_does_not_show_fails_the_poll():
     response = {"data": {"nodes": [None]}, "errors": [not_found(0)]}
-    with pytest.raises(RuntimeError, match="Could not resolve node 0"):
+    with pytest.raises(NotifierError, match="Could not resolve node 0"):
         poll.parse_nodes(response, ("PR_1",), required={"PR_1"})
 
 
 def test_an_error_on_no_node_fails_the_poll():
     response = {"data": {"nodes": [{"url": "u"}]}, "errors": [{"type": "RATE_LIMITED", "message": "slow down"}]}
-    with pytest.raises(RuntimeError, match="slow down"):
+    with pytest.raises(NotifierError, match="slow down"):
         poll.parse_nodes(response, ("PR_1",), required=set())
 
 
@@ -312,7 +312,7 @@ def test_you_are_in_a_team_only_by_your_exact_login():
 
 
 def test_too_many_member_matches_fail_the_poll():
-    with pytest.raises(RuntimeError, match="over 100 members"):
+    with pytest.raises(NotifierError, match="over 100 members"):
         poll.parse_teams({"T_1": members("me2", more=True)}, ME)
 
 
@@ -348,19 +348,19 @@ def test_a_graphql_call_that_fails_without_a_response_fails_the_poll(monkeypatch
         ["gh", "api", "graphql"], 1, stdout="", stderr="gh: Bad credentials (HTTP 401)\n"
     )
     monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: failed)
-    with pytest.raises(RuntimeError, match=r"^`gh api graphql` exited 1: gh: Bad credentials \(HTTP 401\)$"):
+    with pytest.raises(NotifierError, match=r"^`gh api graphql` exited 1: gh: Bad credentials \(HTTP 401\)$"):
         poll._graphql("query", {}, {})
 
 
 def test_incomplete_search_results_abort_the_poll():
     page = {"incomplete_results": True, "items": [{"node_id": "PR_1"}]}
-    with pytest.raises(RuntimeError, match="incomplete"):
+    with pytest.raises(NotifierError, match="incomplete"):
         poll.parse_search([page])
 
 
 def test_search_capped_at_1000_results_aborts_the_poll():
     page = {"incomplete_results": False, "total_count": 1061, "items": [{"node_id": f"PR_{n}"} for n in range(1000)]}
-    with pytest.raises(RuntimeError, match="1000 of 1061"):
+    with pytest.raises(NotifierError, match="1000 of 1061"):
         poll.parse_search([page])
 
 
