@@ -162,7 +162,7 @@ feature gate                                   # exit 0 = safe to merge, 20 = as
 | `feature escalate --reason <t> [--problem <#> …]` | Park at `needs-decision` with your recommendation for a human, ending the session's hold. Every open problem must be closed first, or named with `--problem` as needing the user's call, and never for a redesign, which is the run's to make. |
 | `feature redesign --reason <t>` | Record the redesign a `REDESIGN` gate asked for, once it's pushed and every problem is closed, and pin the budget so a round reviews it. A later round that brings the same kind back goes to a human. |
 | `feature round <review\|fix> [--branch <b>]` | Hold the branch for the session driving the ship run (`hold.py`), and print the description to give the round's background subagent: the session may end its turn while that subagent runs, and once it's done can't until the gate settles. |
-| `feature release --reason <t>` | Let this session end its turn with the gate still shut (the user stopped the run, or the review can't run), with the reason on the tracking issue. |
+| `feature release --reason <t>` | Let this session end its turn with the gate still shut (the user stopped the run, or the review can't run), with the reason on the tracking issue; an untracked branch's hold just goes. |
 | `feature status [--branch <b>] [--json]` | Reconstruct and print feature state. |
 | `feature sync [--branch <b>] [--stack]` | Sync the branch with its base via git-town; if the base advanced, invalidates the last review so the gate reopens. |
 | `feature gate [--branch <b>]` | Exit 0 = OPEN, 10 = REVIEW_AGAIN, 20 = NEEDS_DECISION, 30 = MERGED (1 and 2 stay "the command failed"). |

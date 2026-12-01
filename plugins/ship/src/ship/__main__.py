@@ -948,11 +948,18 @@ def cmd_release(args: argparse.Namespace) -> None:
     For a run that can't go on without the user: they told the agent to stop, or the review can't run
     (the reviewer unavailable or failing). Not a way around fixing: the reason goes on the tracking issue, and
     the merge guard still refuses the merge while the gate is shut.
+
+    A branch with no tracking issue (a round blocked before `feature adopt`) has no record and no gate: its hold
+    is obsolete, as the Stop hook also treats it, so it goes with nothing posted.
     """
     branch = args.branch or current_branch()
     session = hold.current_session()
     if session is None or not hold.holds(session, branch=branch, checkout=main_checkout_root()):
         sys.exit(f"Nothing to release: this session doesn't hold '{branch}'.")
+    if feature_issue(branch) is None:
+        hold.release(session, branch=branch, checkout=main_checkout_root())
+        print(f"Released '{branch}': it isn't a tracked feature, so nothing went on record.")
+        return
     issue, _, blocking, decision = feature.gate_for(branch)
     github.comment(
         issue,

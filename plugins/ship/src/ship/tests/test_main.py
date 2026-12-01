@@ -412,6 +412,7 @@ def _stub_escalate(
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setenv(hold.SESSION_ENV, "s1")
     monkeypatch.setattr(cli, "main_checkout_root", lambda: "/repo")
+    monkeypatch.setattr(cli, "feature_issue", lambda branch: 7)
     hold.hold("s1", branch="add-oauth", checkout="/repo")
     return posted
 
@@ -446,6 +447,20 @@ def test_release_puts_the_reason_on_the_tracking_issue_and_drops_the_hold(monkey
     cli.cmd_release(cli.argparse.Namespace(branch="add-oauth", reason="the reviewer is down"))
     assert posted[0][0] == 7 and "the reviewer is down" in posted[0][1] and "#5400 [sev:med]" in posted[0][1]
     assert hold.held("s1") == []
+
+
+def test_release_drops_the_hold_on_an_untracked_branch_with_nothing_posted(monkeypatch, tmp_path, capsys):
+    """A round blocked before `feature adopt` (the worktree outside the thread's checkout) leaves the run's hold on
+    a branch with no tracking issue: there is no record to post to, and the Stop hook would drop it as obsolete."""
+    posted = _stub_escalate(monkeypatch, tmp_path, cli.gate.Verdict.REVIEW_AGAIN, [])
+    monkeypatch.setattr(cli, "feature_issue", lambda branch: None)
+    monkeypatch.setattr(
+        feature, "load_state", lambda branch, raw=False: pytest.fail("an untracked branch has no state")
+    )
+    cli.cmd_release(cli.argparse.Namespace(branch="add-oauth", reason="the worktree is outside this thread"))
+    assert posted == []
+    assert hold.held("s1") == []
+    assert "isn't a tracked feature" in capsys.readouterr().out
 
 
 def test_release_refuses_a_branch_this_session_does_not_hold(monkeypatch, tmp_path):
