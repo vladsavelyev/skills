@@ -1,5 +1,3 @@
-// Runs annotate.js in headless Chrome over the DevTools protocol: `node --test` in this folder.
-// Needs Chrome (`google-chrome`, or the path in CHROME) and Node 22+.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
