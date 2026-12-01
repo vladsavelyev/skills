@@ -40,7 +40,8 @@ The hard requirements and the choices they force:
 GitHub Project "Features"  ──auto-adds by label──┐
                                                  ▼
 Feature issue #45  [feature]  "Add OAuth login"
-├─ body: <!--FEATURE-STATE:BEGIN--> ```json {…} ``` <!--FEATURE-STATE:END-->
+├─ body: <!--SHIP-ROUNDS:BEGIN--> <the rounds table> <!--SHIP-ROUNDS:END-->
+│        <!--FEATURE-STATE:BEGIN--> ```json {…} ``` <!--FEATURE-STATE:END-->
 ├─ linked PR #123
 ├─ sub-issue #46  [problem][sev:high]  "Token refresh race"   OPEN
 └─ sub-issue #47  [problem][sev:med]   "Missing PKCE"          CLOSED (fixed abc1234)
@@ -141,7 +142,7 @@ for GitHub to close the tracking issue:
 >
 > | # | Problems (fixed/reported) | <model> | <added model> | <model> /code-review | Found by ≥2 |
 > | --- | --- | --- | --- | --- | --- |
-> | 1 | 1 low (#40) | 1 low (#40) | — | none | none |
+> | 1 | 1 low | 1 low | — | none | none |
 > | 2 | 4/5 med (4 fixed: #41, #42, #43, #44, 1 wontfix: #45) | 3/4 med (3 fixed: #41, #42, #43, 1 wontfix: #45) | 1/2 med (1 fixed: #43, 1 wontfix: #45) | 2/3 med (2 fixed: #43, #44, 1 wontfix: #45) | 1/2 med (1 fixed: #43, 1 wontfix: #45) |
 > | 3 | none | none | — | none | none |
 <!-- /ship -->
@@ -171,8 +172,10 @@ the defaults ("also review with Grok"). Every cell gives, per severity, how many
 reported were fixed out of how many, then their numbers grouped by how each closed, each group
 counted and labelled before its numbers: `4/5 med (4 fixed: #41, #42, #43, #44, 1 wontfix: #45)`.
 When every one was fixed, the usual case, the count and the numbers stand alone, with no fraction
-and no labels: `5 med (#41, #42, #43, #44, #45)`. Each severity is decided on its own: `1 high (#8), 1/2 low (1 fixed: #10, 1 wontfix:
-#9)`. The groups come in the order `fixed` (closed as
+and no labels: `5 med (#41, #42, #43, #44, #45)`. Each severity is decided on its own: `1 high (#8), 1/2 low (1 fixed, 1 wontfix)`.
+Low problems are counted without their numbers (`2 low`, `1/2 low (1 fixed, 1 wontfix)`): a reader of the PR wants
+what was serious, and rows of low problems' numbers buried it. Their numbers are in the tracking issue's copy of the
+table (see "The tracking issue's rounds table"). The groups come in the order `fixed` (closed as
 completed, GitHub's `stateReason`), `wontfix` (closed by `problem wontfix`, which labels it), `not
 planned` (closed so by hand on GitHub, without the label), then any other reason GitHub gives, in
 lower case (`duplicate`). One function (`problems.closed_as`) says how a problem closed, for the
@@ -242,6 +245,17 @@ Before the block held it, the reference was a standalone line, `Closes #<issue> 
 that), and the block was tagged `ship:assessment`. PR bodies on GitHub still carry those, so the
 first write under the current tags drops those lines and replaces the old block; after that,
 nothing outside the block is touched.
+
+### The tracking issue's rounds table
+
+The feature issue's body carries the same table, between `<!--SHIP-ROUNDS:BEGIN-->` and
+`<!--SHIP-ROUNDS:END-->` right above the state block, with every problem numbered, low ones too
+(`assess.issue_rounds`, `issuebody.py`): the PR's table is the brief one, the issue's the full record.
+It is rendered from the same read of the feature as the PR's block, and written with it by every
+command that writes the block (`_publish_block`; `describe` too), so the two show the same rounds.
+The write re-reads the body and refuses as `feature.save` does, on a state block changed since the
+command read it or a body past GitHub's limit, and it leaves the rest of the body as it is. The
+section is absent while the PR's block has no table.
 
 ## Lifecycle
 

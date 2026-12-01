@@ -209,17 +209,17 @@ def cmd_pr(args: argparse.Namespace) -> None:
     print(f"Linked PR #{args.number} to feature #{change.issue}")
 
 
-def _block_content(feat: feature.Snapshot) -> str:
+def _review(feat: feature.Snapshot) -> assess.Review | None:
+    """What the PR's ship block and the issue's rounds table show of the review, None before a round has graded."""
     state = feat.state
     # `feature reconcile` reads schema-1 states too; those predate grading, so they show the
     # reference alone.
     history = state["review_history"] if state["schema"] == SCHEMA else []
     grade = assess.last_grade(history)
-    deployments = github.pr_deployments(state["pr"])
     if grade is None:
-        return assess.render(issue=feat.issue, review=None, deployments=deployments)
+        return None
     files, lines = github.pr_diff_stats(state["pr"])
-    review = assess.Review(
+    return assess.Review(
         grade=grade,
         size=assess.size_bucket(files, lines),
         changed_files=files,
@@ -227,20 +227,42 @@ def _block_content(feat: feature.Snapshot) -> str:
         history=history,
         closes={s["number"]: problems.closed_as(s) for s in feat.subs},
     )
-    return assess.render(issue=feat.issue, review=review, deployments=deployments)
 
 
-def _checked_block(change: feature.Draft, *, done: str | None = None) -> str:
-    """The PR's ship block rendered from `change`, checked (`feature.check`) only after the render: rendering reads
-    GitHub, and a change to the feature made meanwhile would go out written over."""
-    content = _block_content(change.snapshot())
+@dataclass(frozen=True)
+class _Rendered:
+    """The PR's ship block and the issue's rounds table, rendered from one read of the feature, so the two agree."""
+
+    block: str
+    rounds: list[str]
+
+
+def _render(feat: feature.Snapshot) -> _Rendered:
+    review = _review(feat)
+    block = assess.render(issue=feat.issue, review=review, deployments=github.pr_deployments(feat.state["pr"]))
+    return _Rendered(block, assess.issue_rounds(review))
+
+
+def _checked_render(change: feature.Draft, *, done: str | None = None) -> _Rendered:
+    """`_render` of `change`, checked (`feature.check`) only after the render: rendering reads GitHub, and a change
+    to the feature made meanwhile would go out written over."""
+    rendered = _render(change.snapshot())
     feature.check(change, done=done)
-    return content
+    return rendered
+
+
+def _save_rounds(change: feature.Draft, rounds: list[str], *, done: str | None) -> None:
+    pr = change.state["pr"]
+    feature.save_rounds(change, rounds, published=f"PR #{pr}'s ship block" + (f" and {done}" if done else ""))
 
 
 def _publish_block(change: feature.Draft, *, done: str | None = None) -> bool:
-    """Set the linked PR's ship block from `change`, the one way to; True if the body changed."""
-    return github.set_pr_block(change.state["pr"], _checked_block(change, done=done), change.issue)
+    """Set the linked PR's ship block from `change`, the one way to, and the issue's rounds table with it; True if
+    the PR's body changed."""
+    rendered = _checked_render(change, done=done)
+    changed = github.set_pr_block(change.state["pr"], rendered.block, change.issue)
+    _save_rounds(change, rendered.rounds, done=done)
+    return changed
 
 
 def cmd_describe(args: argparse.Namespace) -> None:
@@ -252,7 +274,9 @@ def cmd_describe(args: argparse.Namespace) -> None:
         pr = change.state["pr"]
         if pr is None:
             sys.exit(f"No PR linked to '{branch}'. Run `feature pr <number>` first.")
-        github.set_pr_description(pr, text, args.title, _checked_block(change), args.attach)
+        rendered = _checked_render(change)
+        github.set_pr_description(pr, text, args.title, rendered.block, args.attach)
+        _save_rounds(change, rendered.rounds, done=f"PR #{pr}'s description")
     print(f"Updated the description of PR #{pr}")
 
 
