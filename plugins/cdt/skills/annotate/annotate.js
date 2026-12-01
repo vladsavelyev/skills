@@ -294,27 +294,24 @@
   function annotate(...args) {
     if (!args.length) throw new TypeError(USAGE);
     const marks = args.map(parseMark);
-    marks.forEach(measure);
-    const drawn = window[LAYER]?.isConnected
-      ? [...window[LAYER].shadowRoot.children].map(readMark)
-      : [];
-    numberMarks(marks, drawn);
-    for (const { label, outline } of marks) {
-      const crossed = drawn.find(({ tag }) => crossesBorder(tag, outline));
-      if (crossed) {
-        throw new Error(
-          `"${label}": its outline would cross tag ${crossed.number}, drawn earlier; mark a ` +
-            "tighter element, or clear and mark both in one call",
-        );
-      }
-    }
-
     const layer = raiseLayer();
     const root = layer.shadowRoot;
-    const toStyle = toLayerStyle(layer);
-    for (const mark of marks) draw(mark, toStyle);
-    root.append(...marks.map(({ node }) => node));
+    const drawn = [...root.children].map(readMark);
     try {
+      marks.forEach(measure);
+      numberMarks(marks, drawn);
+      for (const { label, outline } of marks) {
+        const crossed = drawn.find(({ tag }) => crossesBorder(tag, outline));
+        if (crossed) {
+          throw new Error(
+            `"${label}": its outline would cross tag ${crossed.number}, drawn earlier; mark a ` +
+              "tighter element, or clear and mark both in one call",
+          );
+        }
+      }
+      const toStyle = toLayerStyle(layer);
+      for (const mark of marks) draw(mark, toStyle);
+      root.append(...marks.map(({ node }) => node));
       for (const mark of marks) mark.size = mark.tagNode.getBoundingClientRect();
       planTags(marks, drawn, shownRegion(window));
       for (const { tagNode, spot } of marks) {
@@ -322,7 +319,7 @@
         Object.assign(tagNode.style, { left, top });
       }
     } catch (error) {
-      for (const { node } of marks) node.remove();
+      for (const { node } of marks) node?.remove();
       if (!root.children.length) annotate.clear();
       throw error;
     }

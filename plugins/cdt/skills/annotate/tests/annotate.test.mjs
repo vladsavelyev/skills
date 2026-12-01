@@ -115,9 +115,10 @@ async function page(html) {
   );
   const { send, next, close } = await connect(target.webSocketDebuggerUrl);
 
-  async function run(expression) {
+  async function run(expression, contextId) {
     const { result, exceptionDetails } = await send("Runtime.evaluate", {
       expression,
+      contextId,
       returnByValue: true,
       awaitPromise: true,
     });
@@ -136,10 +137,36 @@ async function page(html) {
 
   return {
     run,
-    // Calls annotate.js as evaluate_script calls a `function`, in `realm`: the page's window, or
-    // a frame's, where the MCP runs it when `args` holds an element of that frame.
-    load: (realm = "window") => run(`${realm}.eval(${JSON.stringify(`(\n${FUNCTION}\n)()`)})`),
-    marks: (realm = "window") =>
+    load: (realm) => inRealm(run, realm).load(),
+    marks: (realm) => inRealm(run, realm).marks(),
+    // The page's script can't reach a cross-origin frame, but the MCP can, by a uid in it.
+    async crossOriginFrame() {
+      const { frameTree } = await send("Page.getFrameTree");
+      const { executionContextId } = await send("Page.createIsolatedWorld", {
+        frameId: frameTree.childFrames[0].frame.id,
+      });
+      const evaluate = (expression) => run(expression, executionContextId);
+      return { run: evaluate, ...inRealm(evaluate) };
+    },
+    async paintedRgbAt(x, y) {
+      const clip = { x, y, width: 1, height: 1, scale: 1 };
+      const { data } = await send("Page.captureScreenshot", { format: "png", clip });
+      return firstPixel(Buffer.from(data, "base64"));
+    },
+    async close() {
+      close();
+      await within(fetch(`${origin}/json/close/${target.id}`), "answer to /json/close");
+    },
+  };
+}
+
+// `realm` is the page's window, or a same-origin frame's, where the MCP runs a function whose
+// `args` hold an element of that frame.
+function inRealm(run, realm = "window") {
+  return {
+    // Calls annotate.js as evaluate_script calls a `function`.
+    load: () => run(`${realm}.eval(${JSON.stringify(`(\n${FUNCTION}\n)()`)})`),
+    marks: () =>
       run(`[...(${layerIn(realm)}?.shadowRoot.children ?? [])].map((mark) => {
         const rect = (e) => {
           const { left, top, right, bottom } = e.getBoundingClientRect();
@@ -160,15 +187,6 @@ async function page(html) {
           tag: rect(tag),
         };
       })`),
-    async paintedRgbAt(x, y) {
-      const clip = { x, y, width: 1, height: 1, scale: 1 };
-      const { data } = await send("Page.captureScreenshot", { format: "png", clip });
-      return firstPixel(Buffer.from(data, "base64"));
-    },
-    async close() {
-      close();
-      await within(fetch(`${origin}/json/close/${target.id}`), "answer to /json/close");
-    },
   };
 }
 
@@ -203,6 +221,20 @@ const grow = ({ left, top, right, bottom }, by) => ({
 
 const crossesBorder = (tag, outline) =>
   overlap(tag, grow(outline, outline.glow)) && !contains(grow(outline, -outline.border), tag);
+
+// Each outline sits 6px outside its element's box, as both read now.
+function assertAround(marks, boxes) {
+  assert.equal(marks.length, boxes.length);
+  marks.forEach(({ text, outline }, i) => {
+    const padded = grow(boxes[i], 6);
+    for (const side of Object.keys(padded)) {
+      const where = `${text}'s outline ${side} is ${outline[side]}, not ${padded[side]}`;
+      assert.ok(Math.abs(outline[side] - padded[side]) < 0.5, where);
+    }
+  });
+}
+
+const boxOf = (element) => `${element}.getBoundingClientRect().toJSON()`;
 
 async function assertReadable(p) {
   const marks = await p.marks();
@@ -383,17 +415,7 @@ test("the outline sits on its element on a zoomed page", async (t) => {
   t.after(p.close);
   await p.load();
   await p.run(`annotate([a, "x"])`);
-  const button = await p.run(`a.getBoundingClientRect().toJSON()`);
-  const [{ outline }] = await p.marks();
-  const padded = {
-    left: button.left - 6,
-    top: button.top - 6,
-    right: button.right + 6,
-    bottom: button.bottom + 6,
-  };
-  for (const side of Object.keys(padded)) {
-    assert.ok(Math.abs(outline[side] - padded[side]) < 0.5, `${side}: ${outline[side]}`);
-  }
+  assertAround(await p.marks(), [await p.run(boxOf("a"))]);
 });
 
 test("an element scrolled out of its container's view is refused", async (t) => {
@@ -516,4 +538,13 @@ test("a number already drawn, or set twice in one call, is refused", async (t) =
     /"y": number 3 is taken by an earlier mark in this call/,
   );
   assert.deepEqual(await p.marks(), []);
+});
+
+test("the layer going into the page doesn't move what it measured", async (t) => {
+  const p = await page(`<style>body > button:last-child { margin-top: 120px }</style>
+    <button id=b>Target</button>`);
+  t.after(p.close);
+  await p.load();
+  await p.run(`annotate([b, "Target"])`);
+  assertAround(await p.marks(), [await p.run(boxOf("b"))]);
 });
