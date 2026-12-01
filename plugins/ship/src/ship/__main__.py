@@ -950,14 +950,15 @@ def cmd_release(args: argparse.Namespace) -> None:
     the merge guard still refuses the merge while the gate is shut.
 
     A branch with no tracking issue (a round blocked before `feature adopt`) has no record and no gate: its hold
-    is obsolete, as the Stop hook also treats it, so it goes with nothing posted.
+    goes with nothing posted.
     """
     branch = args.branch or current_branch()
     session = hold.current_session()
-    if session is None or not hold.holds(session, branch=branch, checkout=main_checkout_root()):
+    held = hold.Hold(branch=branch, checkout=main_checkout_root())
+    if session is None or not hold.holds(session, branch=branch, checkout=held.checkout):
         sys.exit(f"Nothing to release: this session doesn't hold '{branch}'.")
-    if feature_issue(branch) is None:
-        hold.release(session, branch=branch, checkout=main_checkout_root())
+    if held.obsolete():
+        hold.release(session, branch=branch, checkout=held.checkout)
         print(f"Released '{branch}': it isn't a tracked feature, so nothing went on record.")
         return
     issue, _, blocking, decision = feature.gate_for(branch)
@@ -967,7 +968,7 @@ def cmd_release(args: argparse.Namespace) -> None:
         f"Gate: {decision}\n\n"
         f"Open problems, every one blocking: {len(blocking)} — {feature.blocking_refs(blocking)}",
     )
-    hold.release(session, branch=branch, checkout=main_checkout_root())
+    hold.release(session, branch=branch, checkout=held.checkout)
     print(f"Released '{branch}': this session may end its turn. The gate is still {decision.verdict}.")
 
 

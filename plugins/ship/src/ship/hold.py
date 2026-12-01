@@ -24,6 +24,7 @@ import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from .gitwiring import feature_issue
 from .statedir import ship_state_dir
 
 # The id Claude Code gives every Bash command of a session, subagents and forked skills included;
@@ -68,6 +69,11 @@ class Hold:
         wakes it."""
         rounds = {self.round_description(kind) for kind in ROUND_KINDS}
         return any(t["type"] == "subagent" and t["description"] in rounds for t in tasks)
+
+    def obsolete(self) -> bool:
+        """Whether the branch isn't a tracked feature (any more): with no tracking issue there is no gate to judge
+        and no record to leave, so the hold goes with nothing said on GitHub."""
+        return feature_issue(self.branch, cwd=self.checkout) is None
 
 
 def _decode(entry: object, path: Path) -> Hold:
