@@ -853,8 +853,9 @@ nest inside that feature's checkout, where `feature tidy` refuses to remove the 
 merges and T3's cleanup of it takes the inner one along. The same check runs on that path before
 anything is made, so a PR with no checkout, shipped from a thread attached to some other T3
 worktree, is blocked and shipped from a thread on the project root. The child's
-project instructions are the ones it started with, the base branch's, so its task says the
-worktree's own AGENTS.md and CLAUDE.md are the PR's rules where they differ. It used to be a top-level thread
+project instructions are those of the thread's checkout it started in (the project root's branch, or
+the PR's own when the thread is on its worktree), so its task says the worktree's own AGENTS.md and
+CLAUDE.md are the PR's rules where they differ. It used to be a top-level thread
 bound to the worktree (`t3_thread_launch` with `workspaceStrategy: {type: "existing_worktree"}`),
 which then had to be archived on every way out of the step, and which the user saw in the sidebar
 apart from the round's other reviewers. Every reviewer's final message is read to its end from its

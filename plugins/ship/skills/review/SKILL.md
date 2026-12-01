@@ -251,8 +251,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    If the second doesn't print that path's `realpath`, stop and report the review failed, quoting
    both outputs. Then run `<the /code-review command feature reviewer printed>`, exactly as
    written, from there: PR #<n>'s worktree in <owner/repo>. The project instructions you started
-   with are the base branch's: where the worktree's own AGENTS.md, CLAUDE.md or the like differ,
-   the worktree's are the PR's rules. If it fails, stop and report the
+   with are those of the checkout you started in: where the worktree's own AGENTS.md, CLAUDE.md or
+   the like differ, the worktree's are the PR's rules. If it fails, stop and report the
    review failed, quoting its error. Read-only otherwise: no edits, commits, pushes or GitHub
    comments, and don't pass --comment or --fix. When /code-review finishes, write every finding
    it reported in your final message as plain text, one per finding: title, severity, file:line,
