@@ -125,10 +125,9 @@ async function tab(url, { dpr = 1, ...viewport } = VIEWPORT) {
   );
   const { send, next, close } = await connect(target.webSocketDebuggerUrl);
 
-  async function run(expression, contextId) {
+  async function run(expression) {
     const { result, exceptionDetails } = await send("Runtime.evaluate", {
       expression,
-      contextId,
       returnByValue: true,
       awaitPromise: true,
     });
@@ -168,11 +167,9 @@ async function tab(url, { dpr = 1, ...viewport } = VIEWPORT) {
   };
 }
 
-// The app's page, with measure.js run on it as evaluate_script runs a `function`: `elements` is
-// an expression for the array of its args.
 async function page(html, viewport) {
   const p = await tab(`data:text/html,${encodeURIComponent(html)}`, viewport);
-  const measure = (elements, run = p.run) => run(`(\n${MEASURE}\n)(...${elements})`);
+  const measure = (argsExpression, run = p.run) => run(`(\n${MEASURE}\n)(...${argsExpression})`);
   return { ...p, measure };
 }
 
@@ -257,14 +254,10 @@ async function assertReadable(d) {
   return marks;
 }
 
-// Marks on the blank screenshot, at rects given as [x, y, width, height].
 async function annotateBlank(t, rects, ...marks) {
   const d = await drawTab();
   t.after(d.close);
-  const measured = {
-    viewport: { ...VIEWPORT, dpr: 1 },
-    rects: rects.map(([x, y, width, height]) => ({ x, y, width, height })),
-  };
+  const measured = { viewport: { ...VIEWPORT, dpr: 1 }, rects };
   return { d, drawn: d.annotate(blank, measured, ...marks) };
 }
 
@@ -359,8 +352,8 @@ test("a tag with no room above its outline goes below it, and with none below, i
   const { d, drawn } = await annotateBlank(
     t,
     [
-      [100, 0, 50, 20],
-      [400, 0, 200, 600],
+      { x: 100, y: 0, width: 50, height: 20 },
+      { x: 400, y: 0, width: 200, height: 600 },
     ],
     ["Top"],
     ["Panel"],
@@ -375,11 +368,11 @@ test("tags take the spots that fit them all, around and inside each other's outl
   const { d, drawn } = await annotateBlank(
     t,
     [
-      [100, 125, 30, 20],
-      [100, 150, 30, 20],
-      [300, 100, 300, 120],
-      [340, 140, 60, 20],
-      [770, 300, 30, 20],
+      { x: 100, y: 125, width: 30, height: 20 },
+      { x: 100, y: 150, width: 30, height: 20 },
+      { x: 300, y: 100, width: 300, height: 120 },
+      { x: 340, y: 140, width: 60, height: 20 },
+      { x: 770, y: 300, width: 30, height: 20 },
     ],
     ["Upper field"],
     ["Lower field"],
@@ -392,17 +385,22 @@ test("tags take the spots that fit them all, around and inside each other's outl
 });
 
 test("tags that can't all fit name only the marks that compete for their spots, and draw nothing", async (t) => {
-  const apart = Array.from({ length: 18 }, (_, i) => [
-    460 + 110 * (i % 3),
-    30 + 80 * Math.floor(i / 3),
-    20,
-    20,
-  ]);
+  const apart = Array.from({ length: 18 }, (_, i) => ({
+    x: 460 + 110 * (i % 3),
+    y: 30 + 80 * Math.floor(i / 3),
+    width: 20,
+    height: 20,
+  }));
   const wide = "a label too wide for its row";
   const started = Date.now();
   const { d, drawn } = await annotateBlank(
     t,
-    [...apart, [100, 300, 20, 20], [130, 300, 20, 20], [160, 300, 20, 20]],
+    [
+      ...apart,
+      { x: 100, y: 300, width: 20, height: 20 },
+      { x: 130, y: 300, width: 20, height: 20 },
+      { x: 160, y: 300, width: 20, height: 20 },
+    ],
     ...apart.map((_, i) => [`Apart ${i}`]),
     [`A: ${wide}`],
     [`B: ${wide}`],
@@ -421,22 +419,26 @@ test("a tag that fits nowhere, or is wider than the screenshot, says so", async 
   const crowded = await annotateBlank(
     t,
     [
-      [10, 550, 30, 20],
-      [10, 575, 30, 20],
+      { x: 10, y: 550, width: 30, height: 20 },
+      { x: 10, y: 575, width: 30, height: 20 },
     ],
     ["Upper"],
     ["Lower"],
   );
   await assert.rejects(crowded.drawn, /"Lower": no spot/);
-  const wide = await annotateBlank(t, [[100, 100, 30, 20]], ["wide ".repeat(40)]);
+  const wide = await annotateBlank(
+    t,
+    [{ x: 100, y: 100, width: 30, height: 20 }],
+    ["wide ".repeat(40)],
+  );
   await assert.rejects(wide.drawn, /wider than the screenshot/);
 });
 
 test("tags number on from the highest number, and a number set twice is refused", async (t) => {
   const rects = [
-    [100, 100, 30, 20],
-    [300, 100, 30, 20],
-    [500, 100, 30, 20],
+    { x: 100, y: 100, width: 30, height: 20 },
+    { x: 300, y: 100, width: 30, height: 20 },
+    { x: 500, y: 100, width: 30, height: 20 },
   ];
   const numbered = await annotateBlank(t, rects, ["x", 2], ["y"], ["z", 1]);
   assert.deepEqual(await numbered.drawn, ["2. x", "3. y", "1. z"]);
