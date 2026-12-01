@@ -11,8 +11,6 @@ log = logging.getLogger("review_notifier")
 
 
 class StampedFormatter(logging.Formatter):
-    """Stamps every line of a record, a traceback's too, so each line of the log says when."""
-
     def format(self, record: logging.LogRecord) -> str:
         stamp = self.formatTime(record, "%Y-%m-%dT%H:%M:%S%z")
         return "\n".join(f"{stamp} {line}" for line in super().format(record).splitlines())

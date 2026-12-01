@@ -27,8 +27,7 @@ def executables(bin: Path, *tools: str) -> Path:
     return bin
 
 
-def clone(tmp_path: Path, claude_home: Path) -> Path:
-    """A vlad-skills marketplace clone, registered where Claude Code registers it."""
+def register_marketplace_clone(tmp_path: Path, claude_home: Path) -> Path:
     location = tmp_path / "clones/vlad-skills"
     program = location / "plugins/review-notifier/bin/review-notifier"
     program.parent.mkdir(parents=True)
@@ -40,12 +39,10 @@ def clone(tmp_path: Path, claude_home: Path) -> Path:
 
 
 class Launchd:
-    """launchctl, whose `print` still finds a booted-out job for its first `lingering` calls."""
-
     def __init__(self):
         self.calls: list[list[str]] = []
         self.loaded = False
-        self.lingering = 0
+        self.prints_after_bootout = 0
         self.print_failure: tuple[int, str] | None = None
         self.bootout_result = (0, "")
         self.gh_environments: list[dict[str, str]] = []
@@ -57,8 +54,8 @@ class Launchd:
                 return self.print_failure
             case "print" if self.loaded:
                 return 0, ""
-            case "print" if self.lingering:
-                self.lingering -= 1
+            case "print" if self.prints_after_bootout:
+                self.prints_after_bootout -= 1
                 return 0, ""
             case "print":
                 return 113, f'Bad request.\nCould not find service "{argv[2]}" in domain for user gui: 501'
@@ -66,7 +63,7 @@ class Launchd:
                 self.loaded = False
                 return self.bootout_result
             case "bootstrap":
-                if self.loaded or self.lingering:
+                if self.loaded or self.prints_after_bootout:
                     return 5, "Bootstrap failed: 5: Input/output error"
                 self.loaded = True
         return 0, ""
@@ -92,7 +89,6 @@ def gh_login(environ: dict[str, str]) -> str:
 
 @pytest.fixture
 def mac(tmp_path, monkeypatch):
-    """A Mac with the tools on PATH, gh's stored account `me`, and a fake launchd."""
     monkeypatch.setenv("HOME", str(tmp_path))
     for variable in ("CLAUDE_CONFIG_DIR", *GH_VARIABLES):
         monkeypatch.delenv(variable, raising=False)
@@ -113,7 +109,7 @@ def mac(tmp_path, monkeypatch):
 
 
 def test_install_on_a_fresh_account_creates_the_launch_agents_and_logs_dirs(tmp_path, mac):
-    program = clone(tmp_path, tmp_path / ".claude")
+    program = register_marketplace_clone(tmp_path, tmp_path / ".claude")
     launchd.install()
     plist = tmp_path / f"Library/LaunchAgents/{launchd.LABEL}.plist"
     job = plistlib.loads(plist.read_bytes())
@@ -125,7 +121,7 @@ def test_install_on_a_fresh_account_creates_the_launch_agents_and_logs_dirs(tmp_
 
 def test_install_runs_the_clone_claude_code_registered_under_claude_config_dir(tmp_path, mac, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
-    program = clone(tmp_path, tmp_path / "config")
+    program = register_marketplace_clone(tmp_path, tmp_path / "config")
     launchd.install()
     job = plistlib.loads((tmp_path / f"Library/LaunchAgents/{launchd.LABEL}.plist").read_bytes())
     assert job["ProgramArguments"][0] == str(program)
@@ -141,7 +137,7 @@ def test_install_without_the_marketplace_registered_fails(tmp_path, mac):
 @pytest.mark.parametrize("variable", GH_VARIABLES)
 def test_install_watches_the_account_gh_finds_in_the_job_s_environment(tmp_path, mac, monkeypatch, variable):
     monkeypatch.setenv(variable, GH_VARIABLES[variable])
-    clone(tmp_path, tmp_path / ".claude")
+    register_marketplace_clone(tmp_path, tmp_path / ".claude")
     launchd.install()
     job = plistlib.loads((tmp_path / f"Library/LaunchAgents/{launchd.LABEL}.plist").read_bytes())
     assert job["ProgramArguments"][-1] == "me"
@@ -149,19 +145,19 @@ def test_install_watches_the_account_gh_finds_in_the_job_s_environment(tmp_path,
 
 
 def test_reinstalling_waits_for_the_old_job_to_go_before_loading_the_new_one(tmp_path, mac):
-    clone(tmp_path, tmp_path / ".claude")
+    register_marketplace_clone(tmp_path, tmp_path / ".claude")
     mac.loaded = True
-    mac.lingering = 3
+    mac.prints_after_bootout = 3
     launchd.install()
     assert mac.loaded
     assert [argv[1] for argv in mac.calls] == ["print", "bootout", "print", "print", "print", "print", "bootstrap"]
 
 
 def test_reinstalling_fails_when_the_old_job_never_goes(tmp_path, mac, monkeypatch):
-    clone(tmp_path, tmp_path / ".claude")
+    register_marketplace_clone(tmp_path, tmp_path / ".claude")
     monkeypatch.setattr(launchd, "UNLOAD_TIMEOUT", 0.3)
     mac.loaded = True
-    mac.lingering = 10**6
+    mac.prints_after_bootout = 10**6
     mac.bootout_result = (36, "Boot-out failed: 36: Operation now in progress")
     with pytest.raises(
         NotifierError, match=r"still loaded 0.3 s after `launchctl bootout \S+` exited 36: Boot-out failed"
@@ -171,7 +167,7 @@ def test_reinstalling_fails_when_the_old_job_never_goes(tmp_path, mac, monkeypat
 
 
 def test_install_fails_when_launchctl_print_fails_for_any_reason_but_a_missing_service(tmp_path, mac):
-    clone(tmp_path, tmp_path / ".claude")
+    register_marketplace_clone(tmp_path, tmp_path / ".claude")
     mac.print_failure = (64, "Usage: launchctl print <service-target>")
     with pytest.raises(NotifierError, match=r"^`launchctl print gui/\d+/\S+` exited 64: Usage: launchctl print"):
         launchd.install()
@@ -179,9 +175,9 @@ def test_install_fails_when_launchctl_print_fails_for_any_reason_but_a_missing_s
 
 
 def test_reinstalling_over_a_running_poll_whose_bootout_exits_36_loads_the_new_job(tmp_path, mac):
-    clone(tmp_path, tmp_path / ".claude")
+    register_marketplace_clone(tmp_path, tmp_path / ".claude")
     mac.loaded = True
-    mac.lingering = 2
+    mac.prints_after_bootout = 2
     mac.bootout_result = (36, "Boot-out failed: 36: Operation now in progress")
     launchd.install()
     assert mac.loaded
@@ -192,7 +188,7 @@ def test_the_job_runs_the_tools_install_finds_first_on_path(tmp_path, mac, monke
     intel = executables(tmp_path / "usr/local/bin", "gh")
     arm = tmp_path / "opt/homebrew/bin"
     monkeypatch.setenv("PATH", f"{tmp_path / 'nothing'}:{intel}/:{arm}:/usr/bin")
-    clone(tmp_path, tmp_path / ".claude")
+    register_marketplace_clone(tmp_path, tmp_path / ".claude")
     launchd.install()
     job = plistlib.loads((tmp_path / f"Library/LaunchAgents/{launchd.LABEL}.plist").read_bytes())
     path = job["EnvironmentVariables"]["PATH"]
@@ -209,7 +205,7 @@ def test_install_finds_the_clone_the_sync_plugin_updates(tmp_path, monkeypatch, 
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     if claude_config_dir:
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / claude_config_dir))
-    clone(tmp_path, tmp_path / (claude_config_dir or ".claude"))
+    register_marketplace_clone(tmp_path, tmp_path / (claude_config_dir or ".claude"))
     sync_lookup = '. "$0"; marketplace_root "$MARKETPLACE"'
     sync = subprocess.run(["sh", "-c", sync_lookup, SYNC_LIB], check=True, capture_output=True, text=True)
     assert launchd.marketplace_clone() == Path(sync.stdout.strip())
