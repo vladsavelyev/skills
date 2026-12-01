@@ -7,9 +7,10 @@ up to date, so a merged change reaches the Mac at its next session start with no
 import os
 import plistlib
 import shutil
-import subprocess
 import sys
 from pathlib import Path
+
+from . import command
 
 LABEL = "com.github.vladsavelyev.review-notifier"
 PROGRAM = Path(".claude/plugins/marketplaces/vlad-skills/plugins/review-notifier/bin/review-notifier")
@@ -44,16 +45,16 @@ def install() -> None:
             raise RuntimeError(f"{tool} is not on PATH (terminal-notifier: `brew install terminal-notifier`)")
         tool_dirs.append(str(Path(found).parent))
     gh_user = ["gh", "api", "user", "--jq", ".login"]
-    login = subprocess.run(gh_user, check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+    login = command.run(gh_user).stdout.strip()
     plist = Path.home() / f"Library/LaunchAgents/{LABEL}.plist"
     log = Path.home() / "Library/Logs/review-notifier.log"
     plist.parent.mkdir(parents=True, exist_ok=True)
     log.parent.mkdir(parents=True, exist_ok=True)
     plist.write_bytes(plistlib.dumps(job(program, login, tool_dirs, log)))
     domain = f"gui/{os.getuid()}"
-    probe = subprocess.run(["launchctl", "print", f"{domain}/{LABEL}"], check=False, capture_output=True)
+    probe = command.run(["launchctl", "print", f"{domain}/{LABEL}"], check=False)
     loaded = probe.returncode == 0
     if loaded:
-        subprocess.run(["launchctl", "bootout", f"{domain}/{LABEL}"], check=True)
-    subprocess.run(["launchctl", "bootstrap", domain, str(plist)], check=True)
+        command.run(["launchctl", "bootout", f"{domain}/{LABEL}"])
+    command.run(["launchctl", "bootstrap", domain, str(plist)])
     print(f"installed {plist}; it polls every minute for {login}'s review requests and logs to {log}")

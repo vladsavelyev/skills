@@ -35,7 +35,7 @@ def test_install_on_a_fresh_account_creates_the_launch_agents_and_logs_dirs(tmp_
         launchctl.append(argv)
         return subprocess.CompletedProcess(argv, 1 if argv[1] == "print" else 0)
 
-    monkeypatch.setattr(launchd.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     launchd.install()
     plist = tmp_path / f"Library/LaunchAgents/{launchd.LABEL}.plist"
     job = plistlib.loads(plist.read_bytes())

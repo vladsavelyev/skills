@@ -215,7 +215,12 @@ def test_a_save_that_dies_partway_leaves_the_previous_state(state):
 @pytest.mark.parametrize("title", ["[WIP] Fix auth", "(draft) x", "{x}", '"quoted"', "- list", "-help", "-version"])
 def test_a_title_never_reaches_terminal_notifiers_argv(monkeypatch, title):
     runs = []
-    monkeypatch.setattr(poll.subprocess, "run", lambda argv, **kwargs: runs.append((argv, kwargs)))
+
+    def run(argv, **kwargs):
+        runs.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
     poll.notify(PR("PR_1", URL.format(1), "o/r", 1, title, frozenset()))
     [(argv, kwargs)] = runs
     assert title not in argv
@@ -328,7 +333,7 @@ def test_snapshot_reads_listed_and_recorded_prs_and_the_requested_teams_as_the_w
         response = {"data": {"nodes": [members(ME), members("me2")]}}
         return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(response), stderr="")
 
-    monkeypatch.setattr(poll.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     current = poll.snapshot(ME, ["PR_2", "PR_gone"])
     assert current.listed == {"PR_1"}
     assert {id: pr.requests for id, pr in current.prs.items()} == {"PR_1": {"RR_1_0"}, "PR_2": {"RR_2_0"}}
@@ -339,9 +344,11 @@ def test_snapshot_reads_listed_and_recorded_prs_and_the_requested_teams_as_the_w
 
 
 def test_a_graphql_call_that_fails_without_a_response_fails_the_poll(monkeypatch):
-    failed = subprocess.CompletedProcess([], 1, stdout="", stderr="gh: Bad credentials (HTTP 401)")
-    monkeypatch.setattr(poll.subprocess, "run", lambda argv, **kwargs: failed)
-    with pytest.raises(subprocess.CalledProcessError):
+    failed = subprocess.CompletedProcess(
+        ["gh", "api", "graphql"], 1, stdout="", stderr="gh: Bad credentials (HTTP 401)\n"
+    )
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: failed)
+    with pytest.raises(RuntimeError, match=r"^`gh api graphql` exited 1: gh: Bad credentials \(HTTP 401\)$"):
         poll._graphql("query", {}, {})
 
 

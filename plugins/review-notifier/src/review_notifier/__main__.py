@@ -4,9 +4,18 @@
 import argparse
 import functools
 import logging
-import subprocess
 
 from . import launchd, poll
+
+log = logging.getLogger("review_notifier")
+
+
+class StampedFormatter(logging.Formatter):
+    """Stamps every line of a record, a traceback's too, so each line of the log says when."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        stamp = self.formatTime(record, "%Y-%m-%dT%H:%M:%S%z")
+        return "\n".join(f"{stamp} {line}" for line in super().format(record).splitlines())
 
 
 def main() -> int:
@@ -16,14 +25,18 @@ def main() -> int:
     poll_command.add_argument("--login", required=True, help="the GitHub account whose review requests to watch")
     commands.add_parser("install", help="Install or refresh the launchd job", description=launchd.__doc__)
     args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%Y-%m-%dT%H:%M:%S%z")
+    handler = logging.StreamHandler()
+    handler.setFormatter(StampedFormatter("%(message)s"))
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
     try:
         if args.command == "poll":
             poll.poll(poll.STATE_DIR / f"{args.login}.json", functools.partial(poll.snapshot, args.login))
         else:
             launchd.install()
-    except (subprocess.CalledProcessError, RuntimeError) as exc:
-        logging.getLogger("review_notifier").error("Error: %s", exc)
+    except Exception as exc:
+        # The log is the job's only reader: a failure the code raises on purpose is its message,
+        # anything else also gets its traceback.
+        log.error("Error: %s", exc, exc_info=not isinstance(exc, RuntimeError))
         return 1
     return 0
 

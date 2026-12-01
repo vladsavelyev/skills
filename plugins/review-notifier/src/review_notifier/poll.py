@@ -19,10 +19,11 @@ import itertools
 import json
 import logging
 import os
-import subprocess
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+
+from . import command
 
 SEARCH_QUERY = "is:pr is:open archived:false review-requested:@me"
 STATE_DIR = Path.home() / "Library/Application Support/review-notifier"
@@ -83,8 +84,8 @@ class Snapshot:
 
 
 def snapshot(login: str, known: Iterable[str]) -> Snapshot:
-    token = subprocess.run(["gh", "auth", "token", "--user", login], check=True, stdout=subprocess.PIPE, text=True)
-    env = {**os.environ, "GH_TOKEN": token.stdout.strip()}
+    token = command.run(["gh", "auth", "token", "--user", login]).stdout.strip()
+    env = {**os.environ, "GH_TOKEN": token}
     search = ["search/issues", "--paginate", "--slurp", "-X", "GET", "-f", f"q={SEARCH_QUERY}", "-f", "per_page=100"]
     listed = parse_search(json.loads(_gh(search, env)))
     nodes = {}
@@ -180,18 +181,17 @@ def _for_you(reviewer: dict | None, login: str, your_teams: set[str]) -> bool:
 
 
 def _gh(args: list[str], env: dict[str, str]) -> str:
-    return subprocess.run(["gh", "api", *args], check=True, stdout=subprocess.PIPE, text=True, env=env).stdout
+    return command.run(["gh", "api", *args], env=env).stdout
 
 
 def _graphql(query: str, variables: dict, env: dict[str, str]) -> dict:
     """gh exits 1 when the response carries errors but still prints it, so the caller can tell a
     PR GitHub no longer shows you from a failed read."""
-    argv = ["gh", "api", "graphql", "--input", "-"]
     body = json.dumps({"query": query, "variables": variables})
-    run = subprocess.run(argv, check=False, capture_output=True, text=True, env=env, input=body)
-    response = json.loads(run.stdout) if run.stdout.strip() else {}
-    if run.returncode != 0 and not response.get("errors"):
-        raise subprocess.CalledProcessError(run.returncode, argv, run.stdout, run.stderr)
+    done = command.run(["gh", "api", "graphql", "--input", "-"], env=env, input=body, check=False)
+    response = json.loads(done.stdout) if done.stdout.strip() else {}
+    if done.returncode != 0 and not response.get("errors"):
+        raise command.failed(done)
     return response
 
 
@@ -200,7 +200,7 @@ def notify(pr: PR) -> None:
     `{` or `"` is misread, and `-help` anywhere in argv prints the banner. The title goes on stdin,
     which it reads as the message; every argv value starts with a letter or digit (owner names do).
     """
-    subprocess.run(
+    command.run(
         [
             "terminal-notifier",
             "-title", "Review requested",
@@ -209,9 +209,7 @@ def notify(pr: PR) -> None:
             "-group", f"review-notifier-{pr.url}",
             "-sound", "default",
         ],
-        check=True,
         input=pr.title,
-        text=True,
     )  # fmt: skip
 
 
