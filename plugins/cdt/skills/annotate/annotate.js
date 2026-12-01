@@ -6,14 +6,13 @@
 //   annotate([el, "Only the form code and field", 2])
 //
 // Tags number on from the highest number drawn so far, so calls can add marks one by one; a mark's
-// third item sets its number instead, to keep a before's mark on the number of its after's. The marks live
-// in a manual popover, which puts them in the top layer, above the page's own modal dialogs and
-// popovers. They are drawn where each element sits in the viewport now, so scroll first and take a
+// third item sets its number instead, to keep a before's mark on the number of its after's. The
+// marks live in a manual popover, which puts them in the top layer, above the page's own modal
+// dialogs and popovers. They are drawn where each element sits in the viewport now, so scroll first and take a
 // viewport screenshot, not a full-page one.
 (() => {
-  // Translucent, so a mark lets through what it overlaps: the tag the text above its element, the
-  // outline the element's edge.
-  const TAG = "rgb(220 38 38 / 0.45)";
+  // Light, so a mark hides little of what it overlaps: the tag is bare text, the outline translucent.
+  const RED = "#dc2626";
   const LINE = "rgb(220 38 38 / 0.6)";
   const PAD = 6; // between the element and its outline
   const GAP = 4; // between the outline and its tag
@@ -78,17 +77,15 @@
     tag.textContent = `${n}. ${label}`;
     Object.assign(tag.style, {
       position: "absolute",
-      background: TAG,
-      color: "white",
-      // A dark red stroke drawn under each glyph keeps the label readable on whatever shows through.
-      webkitTextStroke: "2px rgb(127 29 29)",
+      color: RED,
+      // A white stroke drawn under each glyph keeps the label readable on whatever it sits over.
+      webkitTextStroke: "3px white",
       letterSpacing: "0.02em",
       paintOrder: "stroke fill",
       fontWeight: "600",
       fontSize: "13px",
       lineHeight: "1.3",
-      padding: "2px 8px",
-      borderRadius: "5px",
+      padding: "0 2px",
       whiteSpace: "nowrap",
     });
     root.append(box, tag);
