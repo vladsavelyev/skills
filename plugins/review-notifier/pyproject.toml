@@ -28,6 +28,3 @@ python_files = "test_*.py"
 
 [tool.ruff]
 line-length = 120
-
-[tool.ruff.lint.per-file-ignores]
-"src/review_notifier/tests/**" = ["S101"]
