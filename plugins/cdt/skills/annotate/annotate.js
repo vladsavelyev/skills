@@ -11,8 +11,8 @@
 // dialogs and popovers. They are drawn where each element sits in the viewport now, so scroll first and take a
 // viewport screenshot, not a full-page one.
 (() => {
-  // Light, so a mark hides little of what it overlaps: the tag is bare text, the outline translucent.
-  const RED = "#dc2626";
+  // Translucent and tight, so a mark hides little of what it overlaps.
+  const TAG = "rgb(220 38 38 / 0.5)";
   const LINE = "rgb(220 38 38 / 0.6)";
   const PAD = 6; // between the element and its outline
   const GAP = 4; // between the outline and its tag
@@ -77,15 +77,17 @@
     tag.textContent = `${n}. ${label}`;
     Object.assign(tag.style, {
       position: "absolute",
-      color: RED,
-      // A white stroke drawn under each glyph keeps the label readable on whatever it sits over.
-      webkitTextStroke: "3px white",
+      background: TAG,
+      color: "white",
+      // A dark red stroke drawn under each glyph keeps the label readable on whatever shows through.
+      webkitTextStroke: "2px rgb(127 29 29)",
       letterSpacing: "0.02em",
       paintOrder: "stroke fill",
       fontWeight: "600",
       fontSize: "13px",
-      lineHeight: "1.3",
-      padding: "0 2px",
+      lineHeight: "1.2",
+      padding: "0 4px",
+      borderRadius: "3px",
       whiteSpace: "nowrap",
     });
     root.append(box, tag);
