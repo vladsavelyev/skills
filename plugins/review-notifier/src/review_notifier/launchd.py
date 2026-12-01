@@ -60,14 +60,17 @@ def stored_login() -> str:
 
 def unload(service: str) -> None:
     """launchd tears a service down after `bootout` returns, and a `bootstrap` that lands before it's
-    gone fails (`5: Input/output error`), so wait until `print` no longer finds it."""
+    gone fails (`5: Input/output error`), so wait until `print` no longer finds it. `bootout` of a
+    running job can exit nonzero (`36: Operation now in progress`) while the teardown goes ahead, so
+    whether it worked is what `print` finds."""
     if not _loaded(service):
         return
-    command.run(["launchctl", "bootout", service])
+    bootout = command.run(["launchctl", "bootout", service], check=False)
     deadline = time.monotonic() + UNLOAD_TIMEOUT
     while _loaded(service):
         if time.monotonic() > deadline:
-            raise NotifierError(f"{service} is still loaded {UNLOAD_TIMEOUT} s after `launchctl bootout`")
+            what = command.failed(bootout) if bootout.returncode else "`launchctl bootout`"
+            raise NotifierError(f"{service} is still loaded {UNLOAD_TIMEOUT} s after {what}")
         time.sleep(0.1)
 
 

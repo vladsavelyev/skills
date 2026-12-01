@@ -43,6 +43,7 @@ class Launchd:
         self.loaded = False
         self.lingering = 0
         self.print_failure: tuple[int, str] | None = None
+        self.bootout_result = (0, "")
 
     def run(self, argv: list[str]) -> tuple[int, str]:
         self.calls.append(argv)
@@ -58,6 +59,7 @@ class Launchd:
                 return 113, f'Bad request.\nCould not find service "{argv[2]}" in domain for user gui: 501'
             case "bootout":
                 self.loaded = False
+                return self.bootout_result
             case "bootstrap":
                 if self.loaded or self.lingering:
                     return 5, "Bootstrap failed: 5: Input/output error"
@@ -136,7 +138,10 @@ def test_reinstalling_fails_when_the_old_job_never_goes(tmp_path, mac, monkeypat
     monkeypatch.setattr(launchd, "UNLOAD_TIMEOUT", 0.3)
     mac.loaded = True
     mac.lingering = 10**6
-    with pytest.raises(NotifierError, match="still loaded 0.3 s after `launchctl bootout`"):
+    mac.bootout_result = (36, "Boot-out failed: 36: Operation now in progress")
+    with pytest.raises(
+        NotifierError, match=r"still loaded 0.3 s after `launchctl bootout \S+` exited 36: Boot-out failed"
+    ):
         launchd.install()
     assert "bootstrap" not in [argv[1] for argv in mac.calls]
 
@@ -147,3 +152,13 @@ def test_install_fails_when_launchctl_print_fails_for_any_reason_but_a_missing_s
     with pytest.raises(NotifierError, match=r"^`launchctl print gui/\d+/\S+` exited 64: Usage: launchctl print"):
         launchd.install()
     assert [argv[1] for argv in mac.calls] == ["print"]
+
+
+def test_reinstalling_over_a_running_poll_whose_bootout_exits_36_loads_the_new_job(tmp_path, mac):
+    clone(tmp_path, tmp_path / ".claude")
+    mac.loaded = True
+    mac.lingering = 2
+    mac.bootout_result = (36, "Boot-out failed: 36: Operation now in progress")
+    launchd.install()
+    assert mac.loaded
+    assert [argv[1] for argv in mac.calls] == ["print", "bootout", "print", "print", "print", "bootstrap"]
