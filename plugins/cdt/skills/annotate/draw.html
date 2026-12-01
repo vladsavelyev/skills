@@ -83,15 +83,16 @@ call that can't place every tag throws and draws none. Each call replaces what t
     }
   }
 
-  // The screenshot, checked to be a viewport shot of the measured page at this tab's viewport, so
-  // each of its pixels is one of this tab's device pixels and the measured rects land on it as is.
-  async function loadShot(path, { width, height, dpr }) {
+  function assertViewportMatches({ width, height, dpr }) {
     const here = `${innerWidth}x${innerHeight}x${devicePixelRatio}`;
     if (here !== `${width}x${height}x${dpr}`) {
       throw new Error(
         `this tab's viewport is ${here}, not the measured page's; emulate ${width}x${height}x${dpr}`,
       );
     }
+  }
+
+  function pixelSize({ width, height, dpr }) {
     const [pixelWidth, pixelHeight] = [width * dpr, height * dpr];
     if (!Number.isInteger(pixelWidth) || !Number.isInteger(pixelHeight)) {
       throw new Error(
@@ -99,6 +100,10 @@ call that can't place every tag throws and draws none. Each call replaces what t
           "it is, and measure and shoot it again",
       );
     }
+    return { width: pixelWidth, height: pixelHeight };
+  }
+
+  async function loadShot(path, pixels) {
     if (!path.startsWith("/"))
       throw new TypeError(`the screenshot's path must be absolute: ${path}`);
     const shot = new Image();
@@ -110,11 +115,11 @@ call that can't place every tag throws and draws none. Each call replaces what t
     } catch {
       throw new Error(`can't load the screenshot ${path}`);
     }
-    if (shot.naturalWidth !== pixelWidth || shot.naturalHeight !== pixelHeight) {
+    if (shot.naturalWidth !== pixels.width || shot.naturalHeight !== pixels.height) {
       throw new Error(
         `the screenshot is ${shot.naturalWidth}x${shot.naturalHeight} px, not the measured ` +
-          `viewport's ${pixelWidth}x${pixelHeight}: take a viewport shot (no fullPage, no uid) of ` +
-          "the page just measured",
+          `viewport's ${pixels.width}x${pixels.height}: take a viewport shot (no fullPage, ` +
+          "no uid) of the page just measured",
       );
     }
     return shot;
@@ -225,7 +230,8 @@ call that can't place every tag throws and draws none. Each call replaces what t
     }
     const marks = args.map((mark, i) => parseMark(mark, rects[i]));
     numberMarks(marks);
-    const shot = await loadShot(path, viewport);
+    assertViewportMatches(viewport);
+    const shot = await loadShot(path, pixelSize(viewport));
     const frame = document.createElement("div");
     frame.className = "shot";
     Object.assign(frame.style, size(viewport));
