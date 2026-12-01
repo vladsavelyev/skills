@@ -4,6 +4,7 @@ The job runs `bin/review-notifier poll` from the marketplace clone, which the sy
 up to date, so a merged change reaches the Mac at its next session start with nothing to reinstall.
 """
 
+import json
 import os
 import plistlib
 import shutil
@@ -13,7 +14,7 @@ from pathlib import Path
 from . import command
 
 LABEL = "com.github.vladsavelyev.review-notifier"
-PROGRAM = Path(".claude/plugins/marketplaces/vlad-skills/plugins/review-notifier/bin/review-notifier")
+MARKETPLACE = "vlad-skills"
 TOOLS = ("uv", "gh", "terminal-notifier")
 SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 
@@ -32,12 +33,23 @@ def job(program: Path, login: str, tool_dirs: list[str], log: Path) -> dict:
     }
 
 
+def marketplace_program() -> Path:
+    """`bin/review-notifier` in the clone sync updates: the one Claude Code's known_marketplaces.json
+    records, in `$CLAUDE_CONFIG_DIR` or else `~/.claude`, as the sync plugin finds it."""
+    known = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "plugins/known_marketplaces.json"
+    marketplaces = json.loads(known.read_text())
+    if MARKETPLACE not in marketplaces:
+        raise RuntimeError(f"{known} has no {MARKETPLACE} marketplace: the job runs from its clone")
+    program = Path(marketplaces[MARKETPLACE]["installLocation"]) / "plugins/review-notifier/bin/review-notifier"
+    if not program.exists():
+        raise RuntimeError(f"{program} is missing from the {MARKETPLACE} marketplace clone")
+    return program
+
+
 def install() -> None:
     if sys.platform != "darwin":
         raise RuntimeError("review-notifier runs on macOS only (launchd and terminal-notifier)")
-    program = Path.home() / PROGRAM
-    if not program.exists():
-        raise RuntimeError(f"{program} is missing: the job runs from the vlad-skills marketplace clone")
+    program = marketplace_program()
     tool_dirs = []
     for tool in TOOLS:
         found = shutil.which(tool)

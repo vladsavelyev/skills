@@ -10,7 +10,9 @@ happens on the PR, until someone asks you again.
 
 That writes `~/Library/LaunchAgents/com.github.vladsavelyev.review-notifier.plist` and loads it.
 The job runs `review-notifier poll --login <login>` every minute from the marketplace clone, so a
-merged change reaches the Mac with the clone's next update. `<login>` is the account gh had
+merged change reaches the Mac with the clone's next update. That's the clone Claude Code records
+in `plugins/known_marketplaces.json` under `$CLAUDE_CONFIG_DIR`, else `~/.claude`, which the sync
+plugin updates, whichever copy of `review-notifier` ran `install`. `<login>` is the account gh had
 active at install; the job watches it whatever gh has active later. It needs `uv`, `gh` and
 `terminal-notifier` (`brew install terminal-notifier`), and macOS must allow terminal-notifier's
 notifications (System Settings → Notifications; style **Persistent** keeps a popup up until you

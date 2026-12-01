@@ -1,7 +1,10 @@
+import json
 import os
 import plistlib
 import subprocess
 from pathlib import Path
+
+import pytest
 
 from review_notifier import launchd
 
@@ -20,26 +23,58 @@ def test_job_polls_every_minute_with_the_tools_on_path():
     assert job["StandardOutPath"] == job["StandardErrorPath"] == "/log"
 
 
-def test_install_on_a_fresh_account_creates_the_launch_agents_and_logs_dirs(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(launchd.sys, "platform", "darwin")
-    monkeypatch.setattr(launchd.shutil, "which", lambda tool: f"/opt/homebrew/bin/{tool}")
-    program = tmp_path / launchd.PROGRAM
+def clone(tmp_path: Path, claude_home: Path) -> Path:
+    """A vlad-skills marketplace clone, registered where Claude Code registers it."""
+    location = tmp_path / "clones/vlad-skills"
+    program = location / "plugins/review-notifier/bin/review-notifier"
     program.parent.mkdir(parents=True)
     program.touch()
+    (claude_home / "plugins").mkdir(parents=True)
+    known = {"vlad-skills": {"installLocation": str(location)}}
+    (claude_home / "plugins/known_marketplaces.json").write_text(json.dumps(known))
+    return program
+
+
+@pytest.fixture
+def mac(tmp_path, monkeypatch):
+    """A Mac with the tools on PATH, gh signed in as `me`, and the launchctl calls recorded."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(launchd.sys, "platform", "darwin")
+    monkeypatch.setattr(launchd.shutil, "which", lambda tool: f"/opt/homebrew/bin/{tool}")
     launchctl = []
 
     def run(argv, **kwargs):
         if argv[0] == "gh":
-            return subprocess.CompletedProcess(argv, 0, stdout="me\n")
+            return subprocess.CompletedProcess(argv, 0, stdout="me\n", stderr="")
         launchctl.append(argv)
-        return subprocess.CompletedProcess(argv, 1 if argv[1] == "print" else 0)
+        return subprocess.CompletedProcess(argv, 1 if argv[1] == "print" else 0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", run)
+    return launchctl
+
+
+def test_install_on_a_fresh_account_creates_the_launch_agents_and_logs_dirs(tmp_path, mac):
+    program = clone(tmp_path, tmp_path / ".claude")
     launchd.install()
     plist = tmp_path / f"Library/LaunchAgents/{launchd.LABEL}.plist"
     job = plistlib.loads(plist.read_bytes())
     assert job["ProgramArguments"] == [str(program), "poll", "--login", "me"]
     assert job["StandardOutPath"] == str(tmp_path / "Library/Logs/review-notifier.log")
     assert (tmp_path / "Library/Logs").is_dir()
-    assert launchctl[-1] == ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(plist)]
+    assert mac[-1] == ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(plist)]
+
+
+def test_install_runs_the_clone_claude_code_registered_under_claude_config_dir(tmp_path, mac, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
+    program = clone(tmp_path, tmp_path / "config")
+    launchd.install()
+    job = plistlib.loads((tmp_path / f"Library/LaunchAgents/{launchd.LABEL}.plist").read_bytes())
+    assert job["ProgramArguments"][0] == str(program)
+
+
+def test_install_without_the_marketplace_registered_fails(tmp_path, mac):
+    (tmp_path / ".claude/plugins").mkdir(parents=True)
+    (tmp_path / ".claude/plugins/known_marketplaces.json").write_text("{}")
+    with pytest.raises(RuntimeError, match="has no vlad-skills marketplace"):
+        launchd.install()
