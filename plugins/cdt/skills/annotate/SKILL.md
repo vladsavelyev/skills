@@ -8,7 +8,8 @@ description: Use when taking a before or after screenshot for a PR, to mark what
 A PR's screenshot pair reads at a glance when each change carries a red outline and a numbered
 tag ("1. New: the plan items it answers"), and the before marks the same spot with the same
 number. [annotate.js](annotate.js) draws them in the page itself, in cdt's browser, so they sit
-exactly on the element, each tag in its element's font, above the app's modal dialogs too.
+exactly on the element, each tag in the font of its element's text (the text around it, for an
+icon), above the app's modal dialogs too.
 
 1. **Frame both halves alike.** Same viewport (`resize_page`), same data, same scroll, same panel
    open: the before from the base branch's app, the after from the PR's, so the two line up side

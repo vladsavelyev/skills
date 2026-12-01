@@ -272,6 +272,16 @@ test("a tag takes the font of the element it marks", async (t) => {
   assert.equal(font, "monospace");
 });
 
+test("a tag on an icon takes the font of the text around it", async (t) => {
+  const p = await page(`<main style="font-family:Georgia;margin:100px">
+    <span id=i style="font-family:'Material Icons'">delete</span></main>`);
+  t.after(p.close);
+  await p.load();
+  await p.run(`annotate([i, "Removed"])`);
+  const tag = `${layerIn()}.shadowRoot.querySelector(".tag")`;
+  assert.equal(await p.run(`getComputedStyle(${tag}).fontFamily`), "Georgia");
+});
+
 test("an element inside an iframe is marked in its frame", async (t) => {
   const p = await page(`<iframe style="margin:100px" srcdoc="<button>Frame target</button>">`);
   t.after(p.close);

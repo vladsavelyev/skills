@@ -21,6 +21,7 @@
   const OUTLINE_BORDER = 2;
   const OUTLINE_GLOW = 3;
   const TAG_GAP = 4;
+  const ICON_FONT = /icon|symbol|awesome|glyph|codicon|mdl2/i;
   const STYLE = `
     :host {
       all: initial !important;
@@ -207,6 +208,16 @@
     return tag;
   }
 
+  // The font of the element's text, or of the text around it when the element's is an icon font,
+  // whose ligatures would turn the tag's words into icons.
+  function textFont(element) {
+    for (let e = element; e; e = e.parentElement) {
+      const family = styleOf(e).fontFamily;
+      if (!ICON_FONT.test(family.split(",")[0])) return family;
+    }
+    return "sans-serif";
+  }
+
   function readMark(mark) {
     return {
       number: Number(mark.dataset.number),
@@ -311,12 +322,7 @@
     const root = layer.shadowRoot;
     const toLayer = layerSpace(layer);
     const added = requested.map(({ element, label, outline }, i) =>
-      createMark(
-        numbers[i],
-        `${numbers[i]}. ${label}`,
-        getComputedStyle(element).fontFamily,
-        toLayer(outline),
-      ),
+      createMark(numbers[i], `${numbers[i]}. ${label}`, textFont(element), toLayer(outline)),
     );
     root.append(...added);
     const tags = added.map((mark) => mark.querySelector(".tag"));
