@@ -13,9 +13,10 @@ request for the user, or a team they're in, that it hasn't announced yet. A re-r
 request, so it pops up again; the user's own reviews and comments make none. The plugin's README
 says why it uses search and not notification threads.
 
-- **Set up or refresh**: `~/.claude/plugins/marketplaces/vlad-skills/plugins/review-notifier/bin/review-notifier install`.
-  It watches the account gh has active then. Run it again after `uv`, `gh` or `terminal-notifier`
-  moves, since the job's PATH is fixed at install, or to watch another account.
+- **Set up or refresh**: `review-notifier install` (the plugin's `bin` is on your Bash tool's PATH).
+  It watches the account gh has active then, with the default gh config. Run it again after `uv`,
+  `gh` or `terminal-notifier` moves, since the job's PATH is fixed at install, or to watch another
+  account.
 - **A popup didn't show**: read `~/Library/Logs/review-notifier.log` (each popup is an
   `announced <url>` line, each failed poll an `Error:` line), then
   `launchctl print gui/$(id -u)/com.github.vladsavelyev.review-notifier` for its last exit code.

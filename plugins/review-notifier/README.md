@@ -5,15 +5,20 @@ Clicking it opens the PR. Your own reviews and comments stay quiet, and so does 
 happens on the PR, until someone asks you again.
 
 ```sh
-~/.claude/plugins/marketplaces/vlad-skills/plugins/review-notifier/bin/review-notifier install
+known="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/known_marketplaces.json"
+"$(jq -r '."vlad-skills".installLocation' "$known")/plugins/review-notifier/bin/review-notifier" install
 ```
 
-That writes `~/Library/LaunchAgents/com.github.vladsavelyev.review-notifier.plist` and loads it.
-The job runs `review-notifier poll --login <login>` every minute from the marketplace clone, so a
-merged change reaches the Mac with the clone's next update. That's the clone Claude Code records
-in `plugins/known_marketplaces.json` under `$CLAUDE_CONFIG_DIR`, else `~/.claude`, which the sync
-plugin updates, whichever copy of `review-notifier` ran `install`. `<login>` is the account gh had
-active at install; the job watches it whatever gh has active later. It needs `uv`, `gh` and
+In a Claude Code session, where the plugin's `bin` is on the Bash tool's PATH, that's
+`review-notifier install`. It writes `~/Library/LaunchAgents/com.github.vladsavelyev.review-notifier.plist`
+and loads it. The job runs `review-notifier poll --login <login>` every minute from the marketplace
+clone, so a merged change reaches the Mac with the clone's next update. That's the clone Claude
+Code records in `plugins/known_marketplaces.json` under `$CLAUDE_CONFIG_DIR`, else `~/.claude`,
+which the sync plugin updates, whichever copy of `review-notifier` ran `install`. The job's PATH
+holds the dirs `install` found the tools in, in your PATH's order. `<login>` is the account gh had
+active at install with only that PATH and your HOME, as the job sees it, so an exported
+`GH_TOKEN`, `GH_CONFIG_DIR` or `GH_HOST` doesn't pick it; the job watches it whatever gh has
+active later. It needs `uv`, `gh` and
 `terminal-notifier` (`brew install terminal-notifier`), and macOS must allow terminal-notifier's
 notifications (System Settings → Notifications; style **Persistent** keeps a popup up until you
 close it).
