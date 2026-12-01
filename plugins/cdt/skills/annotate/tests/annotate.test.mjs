@@ -212,6 +212,21 @@ test("a call that throws on a later mark draws none of its marks", async (t) => 
   assert.deepEqual(await p.run(`annotate([a, "First"])`), ["1. First"]);
 });
 
+test("a call that fails placing its tags leaves the marks of earlier calls", async (t) => {
+  const p = await page(`<style>button{position:fixed;left:10px;height:20px;margin:0}</style>
+    <button id=e style="top:100px">Earlier</button>
+    <button id=a style="top:550px">A</button><button id=b style="top:575px">B</button>`);
+  t.after(p.close);
+  await p.load();
+  await p.run(`annotate([e, "Earlier"])`);
+  await assert.rejects(p.run(`annotate([a, "Upper"], [b, "Lower"])`), /"Lower": .*tag/);
+  assert.equal(await p.run(`${layerIn()}.isConnected`), true);
+  assert.deepEqual(
+    (await p.marks()).map((m) => m.text),
+    ["1. Earlier"],
+  );
+});
+
 test("a tag avoids earlier tags as well as outlines", async (t) => {
   const p = await page(
     `<div style="margin-top:100px"><button id=a>A</button><button id=b>B</button>`,
