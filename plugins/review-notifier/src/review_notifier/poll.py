@@ -9,7 +9,9 @@ event on the PR, so a push after your review looks like a new request.
 """
 
 import json
+import os
 import subprocess
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -77,4 +79,8 @@ def poll(
 
 
 def _save(state: Path, urls: set[str]) -> None:
-    state.write_text(json.dumps(sorted(urls)))
+    with tempfile.NamedTemporaryFile("w", dir=state.parent, prefix=f"{state.name}.", delete=False) as new:
+        json.dump(sorted(urls), new)
+        new.flush()
+        os.fsync(new.fileno())
+    os.replace(new.name, state)

@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 
 import pytest
 
@@ -74,6 +76,20 @@ def test_a_failed_popup_is_retried_and_earlier_ones_are_not_repeated(state):
         poll.poll(state, waiting=lambda: dict(github.waiting), announce=announce)
     assert github.shown == [1]
     assert github.poll(state) == [2]
+
+
+def test_a_save_that_dies_partway_leaves_the_previous_state(state):
+    state.parent.mkdir(parents=True)
+    poll._save(state, {URL.format(0)})
+    writer = (
+        "import resource, signal, sys; from pathlib import Path; from review_notifier import poll\n"
+        "signal.signal(signal.SIGXFSZ, signal.SIG_IGN)\n"
+        "resource.setrlimit(resource.RLIMIT_FSIZE, (1000, 1000))\n"
+        "poll._save(Path(sys.argv[1]), {f'https://github.com/o/r/pull/{n}' for n in range(1000)})\n"
+    )
+    died = subprocess.run([sys.executable, "-c", writer, str(state)], check=False, capture_output=True, text=True)
+    assert "File too large" in died.stderr
+    assert json.loads(state.read_text()) == [URL.format(0)]
 
 
 def test_incomplete_search_results_abort_the_poll():
