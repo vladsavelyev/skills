@@ -388,6 +388,17 @@ def test_codex_skills_a_named_skill_claude_code_lacks_is_a_problem(tmp_path, mon
     assert not _codex_link(home, "navari-stack").exists()
 
 
+def test_codex_skills_keep_the_link_of_a_named_skill_claude_code_lacks_for_now(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
+    (home / ".codex").mkdir()
+    _claude_skill(home, tmp_path, "navari-stack")
+    _sync(apply=True)
+    (home / fleet.SKILLS_DIR / "navari-stack").unlink()
+    assert _sync(apply=True).unresolved == 1
+    assert _codex_link(home, "navari-stack").is_symlink()
+    assert "which the rules don't name" not in capsys.readouterr().out
+
+
 def test_codex_skills_another_machines_own_skill_is_only_noted(tmp_path, monkeypatch, capsys):
     home = _home(tmp_path, monkeypatch, text="On the laptop, the `dev-browser` skill.\n")
     (home / ".codex").mkdir()

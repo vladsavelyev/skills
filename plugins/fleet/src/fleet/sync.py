@@ -817,7 +817,6 @@ def sync_codex_skills(machine: Machine, named: NamedSkills, skills: ClaudeSkills
     if folder.kind == "link" or (folder.kind == "other" and folder.resolved is None):
         report.problem(f"{machine.name}: ~/{CODEX_FLEET_SKILLS} isn't a folder; fleet keeps its Codex links there")
         return
-    wanted = set()
     for skill in named.for_every_agent:
         found = skills.find(skill)
         if found is None:
@@ -830,10 +829,9 @@ def sync_codex_skills(machine: Machine, named: NamedSkills, skills: ClaudeSkills
                 f"{machine.name}: Codex lists skill {skill} as {found.codex_lists_as}: plugin {skill.plugin} has no "
                 ".claude-plugin/plugin.json to name it by"
             )
-        wanted.add(skill.codex_dir)
         sync_codex_skill_link(machine, skill, found.target, apply, report)
     listing = machine.out(["sh", "-c", 'if [ -d "$1" ]; then ls -A "$1"; fi', "sh", CODEX_FLEET_SKILLS])
-    for name in sorted(set(listing.splitlines()) - wanted):
+    for name in sorted(set(listing.splitlines()) - {skill.codex_dir for skill in named.for_every_agent}):
         path = f"{CODEX_FLEET_SKILLS}/{name}"
         if machine.entry(path).kind != "link":
             report.problem(f"{machine.name}: ~/{path} isn't a link fleet made: move it out of ~/{CODEX_FLEET_SKILLS}")
