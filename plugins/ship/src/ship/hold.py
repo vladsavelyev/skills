@@ -71,9 +71,7 @@ class Hold:
         rounds = {self.round_description(kind) for kind in ROUND_KINDS}
         return any(t["type"] == "subagent" and t["description"] in rounds for t in tasks)
 
-    def obsolete(self) -> bool:
-        """Whether the branch isn't a tracked feature (any more): with no tracking issue there is no gate to judge
-        and no record to leave, so the hold goes with nothing said on GitHub."""
+    def untracked(self) -> bool:
         return feature_issue(self.branch, cwd=self.checkout) is None
 
 

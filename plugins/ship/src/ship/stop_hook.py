@@ -56,7 +56,7 @@ def main() -> None:
         if not own_token:
             # Holds may be in repos of different accounts; each picks its own (`use_owner_account`).
             os.environ.pop("GH_TOKEN", None)
-        if held.obsolete():
+        if held.untracked():
             hold.release(session, branch=branch, checkout=checkout)
             gone.append(f"ship: stopped holding `{branch}`: it isn't a tracked feature in {checkout}.")
             continue

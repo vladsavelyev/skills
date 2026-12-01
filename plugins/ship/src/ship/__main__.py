@@ -993,7 +993,7 @@ def cmd_release(args: argparse.Namespace) -> None:
     held = hold.Hold(branch=branch, checkout=main_checkout_root())
     if session is None or not hold.holds(session, branch=branch, checkout=held.checkout):
         sys.exit(f"Nothing to release: this session doesn't hold '{branch}'.")
-    if held.obsolete():
+    if held.untracked():
         hold.release(session, branch=branch, checkout=held.checkout)
         print(f"Released '{branch}': it isn't a tracked feature, so nothing went on record.")
         return

@@ -82,8 +82,8 @@ def test_no_round_of_the_hold_runs_without_its_subagent(tasks):
     assert not _FIX_IT.round_running(tasks)
 
 
-def test_a_hold_is_obsolete_once_its_branch_has_no_tracking_issue_in_its_repo(tmp_path):
+def test_a_hold_is_untracked_once_its_branch_has_no_tracking_issue_in_its_repo(tmp_path):
     subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
     subprocess.run(["git", "config", "branch.feat.feature-issue", "39"], cwd=tmp_path, check=True)
-    assert not hold.Hold(branch="feat", checkout=str(tmp_path)).obsolete()
-    assert hold.Hold(branch="other", checkout=str(tmp_path)).obsolete()
+    assert not hold.Hold(branch="feat", checkout=str(tmp_path)).untracked()
+    assert hold.Hold(branch="other", checkout=str(tmp_path)).untracked()
