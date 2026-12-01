@@ -252,15 +252,32 @@
         );
       }
     }
+    for (const group of competingGroups(marks)) fitTogether(group);
+  }
+
+  // Tags whose spots overlap, transitively, in request order. Fitted apart, a group that can't fit
+  // fails without retrying every spot of the tags outside it.
+  function competingGroups(marks) {
+    let groups = [];
+    for (const mark of marks) {
+      const competes = (group) =>
+        group.some((other) => mark.spots.some((a) => other.spots.some((b) => overlaps(a, b))));
+      const joined = groups.filter(competes);
+      groups = [...groups.filter((group) => !joined.includes(group)), [...joined.flat(), mark]];
+    }
+    return groups.map((group) => group.sort((a, b) => marks.indexOf(a) - marks.indexOf(b)));
+  }
+
+  function fitTogether(group) {
     const fit = (i) =>
-      i === marks.length ||
-      marks[i].spots.some((spot) => {
-        if (marks.slice(0, i).some((other) => overlaps(spot, other.spot))) return false;
-        marks[i].spot = spot;
+      i === group.length ||
+      group[i].spots.some((spot) => {
+        if (group.slice(0, i).some((other) => overlaps(spot, other.spot))) return false;
+        group[i].spot = spot;
         return fit(i + 1);
       });
     if (!fit(0)) {
-      const labels = marks.map(({ label }) => `"${label}"`).join(", ");
+      const labels = group.map(({ label }) => `"${label}"`).join(", ");
       throw new Error(
         `the tags of ${labels} don't all fit without covering each other; mark fewer per screenshot`,
       );

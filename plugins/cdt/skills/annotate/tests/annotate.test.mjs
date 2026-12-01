@@ -667,6 +667,31 @@ test("an element that paints nothing is refused", async (t) => {
   assert.deepEqual(await p.marks(), []);
 });
 
+test("tags that can't all fit name only the marks that compete for their spots", async (t) => {
+  const apart = Array.from({ length: 18 }, (_, i) => {
+    const [left, top] = [400 + 150 * (i % 3), 30 + 80 * Math.floor(i / 3)];
+    return `<button class=apart style="left:${left}px;top:${top}px">${i}</button>`;
+  });
+  const p = await page(`<style>button{position:fixed;width:20px;height:20px;margin:0;padding:0}
+    </style>${apart.join("")}<button id=a style="left:100px;top:300px"></button>
+    <button id=b style="left:130px;top:300px"></button>
+    <button id=c style="left:160px;top:300px"></button>`);
+  t.after(p.close);
+  await p.load();
+  const marks = `[...document.querySelectorAll(".apart")].map((e, i) => [e, "Apart " + i])`;
+  const wide = "a label too wide for its row";
+  const started = Date.now();
+  await assert.rejects(
+    p.run(`annotate(...${marks}, [a, "A: ${wide}"], [b, "B: ${wide}"], [c, "C: ${wide}"])`),
+    (error) => {
+      assert.match(error.message, /"A: .*", "B: .*", "C: .*" don't all fit/);
+      assert.doesNotMatch(error.message, /Apart/);
+      return true;
+    },
+  );
+  assert.ok(Date.now() - started < 2000, `it took ${Date.now() - started} ms to fail`);
+});
+
 test("a page that draws no frame fails the call, and leaves no layer", async (t) => {
   const p = await page(`<button id=a style="margin:100px">A</button>
     <script>IntersectionObserver = class { observe() {} disconnect() {} };</script>`);
