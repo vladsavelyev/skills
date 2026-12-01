@@ -37,14 +37,16 @@ def job(program: Path, login: str, environment: dict[str, str], log: Path) -> di
     }
 
 
-def marketplace_program() -> Path:
-    """`bin/review-notifier` in the clone sync updates: the one Claude Code's known_marketplaces.json
-    records, in `$CLAUDE_CONFIG_DIR` or else `~/.claude`, as the sync plugin finds it."""
+def marketplace_clone() -> Path:
     known = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "plugins/known_marketplaces.json"
     marketplaces = json.loads(known.read_text())
     if MARKETPLACE not in marketplaces:
         raise NotifierError(f"{known} has no {MARKETPLACE} marketplace: the job runs from its clone")
-    program = Path(marketplaces[MARKETPLACE]["installLocation"]) / "plugins/review-notifier/bin/review-notifier"
+    return Path(marketplaces[MARKETPLACE]["installLocation"])
+
+
+def marketplace_program() -> Path:
+    program = marketplace_clone() / "plugins/review-notifier/bin/review-notifier"
     if not program.exists():
         raise NotifierError(f"{program} is missing from the {MARKETPLACE} marketplace clone")
     return program

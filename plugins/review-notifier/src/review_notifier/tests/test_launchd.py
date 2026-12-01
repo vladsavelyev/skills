@@ -198,3 +198,18 @@ def test_the_job_runs_the_tools_install_finds_first_on_path(tmp_path, mac, monke
     path = job["EnvironmentVariables"]["PATH"]
     assert path == f"{intel}:{arm}:/usr/bin:/bin:/usr/sbin:/sbin"
     assert [shutil.which(tool, path=path) for tool in launchd.TOOLS] == [shutil.which(tool) for tool in launchd.TOOLS]
+
+
+SYNC_LIB = Path(__file__).parents[4] / "sync/scripts/lib.sh"
+
+
+@pytest.mark.parametrize("claude_config_dir", [None, "config"])
+def test_install_finds_the_clone_the_sync_plugin_updates(tmp_path, monkeypatch, claude_config_dir):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    if claude_config_dir:
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / claude_config_dir))
+    clone(tmp_path, tmp_path / (claude_config_dir or ".claude"))
+    sync_lookup = '. "$0"; marketplace_root "$MARKETPLACE"'
+    sync = subprocess.run(["sh", "-c", sync_lookup, SYNC_LIB], check=True, capture_output=True, text=True)
+    assert launchd.marketplace_clone() == Path(sync.stdout.strip())
