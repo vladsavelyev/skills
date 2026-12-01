@@ -343,13 +343,21 @@ def test_snapshot_reads_listed_and_recorded_prs_and_the_requested_teams_as_the_w
     assert calls[3][2]["variables"] == {"ids": [MY_TEAM, OTHER_TEAM], "login": ME}
 
 
-def test_a_graphql_call_that_fails_without_a_response_fails_the_poll(monkeypatch):
+@pytest.mark.parametrize("stdout", ["", "<html><h1>502 Bad Gateway</h1></html>", '{"message": "Bad Gateway"}', "[]"])
+def test_a_graphql_call_that_fails_without_a_graphql_response_fails_with_gh_s_stderr(monkeypatch, stdout):
     failed = subprocess.CompletedProcess(
-        ["gh", "api", "graphql"], 1, stdout="", stderr="gh: Bad credentials (HTTP 401)\n"
+        ["gh", "api", "graphql"], 1, stdout=stdout, stderr="gh: HTTP 502: Bad Gateway\n"
     )
     monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: failed)
-    with pytest.raises(NotifierError, match=r"^`gh api graphql` exited 1: gh: Bad credentials \(HTTP 401\)$"):
+    with pytest.raises(NotifierError, match=r"^`gh api graphql` exited 1: gh: HTTP 502: Bad Gateway$"):
         poll._graphql("query", {}, {})
+
+
+def test_a_graphql_call_that_fails_with_errors_returns_them(monkeypatch):
+    response = {"data": {"nodes": [None]}, "errors": [not_found(0)]}
+    failed = subprocess.CompletedProcess(["gh"], 1, stdout=json.dumps(response), stderr="gh: Could not resolve\n")
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: failed)
+    assert poll._graphql("query", {}, {}) == response
 
 
 def test_incomplete_search_results_abort_the_poll():

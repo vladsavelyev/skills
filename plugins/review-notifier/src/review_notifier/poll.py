@@ -183,13 +183,20 @@ def _for_you(reviewer: dict | None, login: str, your_teams: set[str]) -> bool:
 
 def _graphql(query: str, variables: dict, env: dict[str, str]) -> dict:
     """gh exits 1 when the response carries errors but still prints it, so the caller can tell a
-    PR GitHub no longer shows you from a failed read."""
+    PR GitHub no longer shows you from a failed read. It prints any other failed response's body
+    too, such as a gateway's HTML page."""
     body = json.dumps({"query": query, "variables": variables})
     done = command.run(["gh", "api", "graphql", "--input", "-"], env=env, input=body, check=False)
-    response = json.loads(done.stdout) if done.stdout.strip() else {}
-    if done.returncode != 0 and not response.get("errors"):
-        raise command.failed(done)
-    return response
+    if done.returncode == 0:
+        return json.loads(done.stdout)
+    try:
+        response = json.loads(done.stdout)
+    except json.JSONDecodeError:
+        raise command.failed(done) from None
+    match response:
+        case {"errors": [_, *_]}:
+            return response
+    raise command.failed(done)
 
 
 def notify(pr: PR) -> None:
