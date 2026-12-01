@@ -296,6 +296,20 @@ def test_a_listed_pr_github_does_not_show_fails_the_poll():
         poll.parse_nodes(response, ("PR_1",), required={"PR_1"})
 
 
+@pytest.mark.parametrize(
+    ("error", "node"),
+    [
+        ({"type": "FORBIDDEN", "path": ["nodes", 0], "message": "Resource protected by SAML enforcement"}, None),
+        ({"path": ["nodes", 0, "reviewRequests"], "message": "Something went wrong"}, {"url": "u"}),
+        ({"type": "NOT_FOUND", "path": ["nodes", 0, "reviewRequests"], "message": "Could not resolve"}, {"url": "u"}),
+        (not_found(0), {"url": "u"}),
+    ],
+)
+def test_any_error_but_a_recorded_pr_github_does_not_return_fails_the_poll(error, node):
+    with pytest.raises(NotifierError, match=error["message"]):
+        poll.parse_nodes({"data": {"nodes": [node]}, "errors": [error]}, ("PR_1",), required=set())
+
+
 def test_an_error_on_no_node_fails_the_poll():
     response = {"data": {"nodes": [{"url": "u"}]}, "errors": [{"type": "RATE_LIMITED", "message": "slow down"}]}
     with pytest.raises(NotifierError, match="slow down"):

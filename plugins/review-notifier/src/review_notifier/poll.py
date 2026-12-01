@@ -116,18 +116,19 @@ def parse_search(pages: list[dict]) -> list[str]:
 
 
 def parse_nodes(response: dict, ids: tuple[str, ...], required: set[str]) -> dict[str, dict]:
-    """The nodes a `nodes(ids:)` query returned, by id. A node GitHub won't show (deleted, or access
-    lost) is left out when it isn't required, and fails the poll when it is; any other error fails it."""
-    failed = {}
+    absent = {}
     for error in response.get("errors", []):
-        path = error.get("path", [])
-        if path[:1] != ["nodes"] or len(path) < 2 or ids[path[1]] in required:
-            raise NotifierError(f"GitHub GraphQL: {error['message']}")
-        failed[ids[path[1]]] = error["message"]
+        match error:
+            case {"type": "NOT_FOUND", "path": ["nodes", int(index)]} if (
+                response["data"]["nodes"][index] is None and ids[index] not in required
+            ):
+                absent[ids[index]] = error["message"]
+            case _:
+                raise NotifierError(f"GitHub GraphQL: {error['message']}")
     nodes = {}
     for id, node in zip(ids, response["data"]["nodes"], strict=True):
-        if id in failed:
-            log.info("forgetting %s: %s", id, failed[id])
+        if id in absent:
+            log.info("forgetting %s: %s", id, absent[id])
         elif node is None:
             raise NotifierError(f"GitHub GraphQL returned no node for {id}")
         else:
