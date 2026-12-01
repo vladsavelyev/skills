@@ -42,24 +42,27 @@ class Launchd:
         self.calls: list[list[str]] = []
         self.loaded = False
         self.lingering = 0
+        self.print_failure: tuple[int, str] | None = None
 
-    def run(self, argv: list[str]) -> int:
+    def run(self, argv: list[str]) -> tuple[int, str]:
         self.calls.append(argv)
         match argv[1]:
+            case "print" if self.print_failure:
+                return self.print_failure
             case "print" if self.loaded:
-                return 0
+                return 0, ""
             case "print" if self.lingering:
                 self.lingering -= 1
-                return 0
+                return 0, ""
             case "print":
-                return 113
+                return 113, f'Bad request.\nCould not find service "{argv[2]}" in domain for user gui: 501'
             case "bootout":
                 self.loaded = False
             case "bootstrap":
                 if self.loaded or self.lingering:
-                    return 5
+                    return 5, "Bootstrap failed: 5: Input/output error"
                 self.loaded = True
-        return 0
+        return 0, ""
 
 
 @pytest.fixture
@@ -77,7 +80,8 @@ def mac(tmp_path, monkeypatch):
             environ = os.environ if kwargs.get("env") is None else kwargs["env"]
             login = "token-user" if {"GH_TOKEN", "GITHUB_TOKEN"} & environ.keys() else "me"
             return subprocess.CompletedProcess(argv, 0, stdout=f"{login}\n", stderr="")
-        return subprocess.CompletedProcess(argv, launchctl.run(argv), stdout="", stderr="")
+        code, stderr = launchctl.run(argv)
+        return subprocess.CompletedProcess(argv, code, stdout="", stderr=stderr)
 
     monkeypatch.setattr(subprocess, "run", run)
     return launchctl
@@ -135,3 +139,11 @@ def test_reinstalling_fails_when_the_old_job_never_goes(tmp_path, mac, monkeypat
     with pytest.raises(NotifierError, match="still loaded 0.3 s after `launchctl bootout`"):
         launchd.install()
     assert "bootstrap" not in [argv[1] for argv in mac.calls]
+
+
+def test_install_fails_when_launchctl_print_fails_for_any_reason_but_a_missing_service(tmp_path, mac):
+    clone(tmp_path, tmp_path / ".claude")
+    mac.print_failure = (64, "Usage: launchctl print <service-target>")
+    with pytest.raises(NotifierError, match=r"^`launchctl print gui/\d+/\S+` exited 64: Usage: launchctl print"):
+        launchd.install()
+    assert [argv[1] for argv in mac.calls] == ["print"]

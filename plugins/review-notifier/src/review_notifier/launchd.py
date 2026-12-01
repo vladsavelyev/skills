@@ -18,6 +18,8 @@ LABEL = "com.github.vladsavelyev.review-notifier"
 MARKETPLACE = "vlad-skills"
 TOOLS = ("uv", "gh", "terminal-notifier")
 SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
+NO_SUCH_SERVICE = 113
+"""What `launchctl print` exits with for a service it can't find."""
 UNLOAD_TIMEOUT = 30
 """Seconds to wait for the old job to go: launchd gives a running poll 20 s to exit (ExitTimeOut)."""
 
@@ -70,7 +72,10 @@ def unload(service: str) -> None:
 
 
 def _loaded(service: str) -> bool:
-    return command.run(["launchctl", "print", service], check=False).returncode == 0
+    done = command.run(["launchctl", "print", service], check=False)
+    if done.returncode not in (0, NO_SUCH_SERVICE):
+        raise command.failed(done)
+    return done.returncode == 0
 
 
 def install() -> None:
