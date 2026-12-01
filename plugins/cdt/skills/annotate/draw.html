@@ -131,15 +131,14 @@ call that can't place every tag throws and draws none. Each call replaces what t
     return shot;
   }
 
-  function draw(mark) {
-    const outline = document.createElement("div");
-    outline.className = "outline";
-    Object.assign(outline.style, place(mark.outline), size(mark.outline));
+  function createMarkElements({ number, label, outline }) {
+    const box = document.createElement("div");
+    box.className = "outline";
+    Object.assign(box.style, place(outline), size(outline));
     const tag = document.createElement("div");
     tag.className = "tag";
-    tag.textContent = `${mark.number}. ${mark.label}`;
-    Object.assign(mark, { tag });
-    return [outline, tag];
+    tag.textContent = `${number}. ${label}`;
+    return { outline: box, tag };
   }
 
   const place = ({ left, top }) => ({ left: `${left}px`, top: `${top}px` });
@@ -179,23 +178,24 @@ call that can't place every tag throws and draws none. Each call replaces what t
     ].filter((spot) => contains(region, spot));
   }
 
-  function planTags(marks, region) {
-    for (const mark of marks) {
-      const { width, height } = mark.tag.getBoundingClientRect();
+  function planTags(tags, region) {
+    const placing = tags.map(({ label, outline, width, height }) => {
       if (width > region.width) {
-        throw new Error(`"${mark.label}": its tag is wider than the screenshot; shorten the label`);
+        throw new Error(`"${label}": its tag is wider than the screenshot; shorten the label`);
       }
-      mark.spots = candidateSpots(mark.outline, width, height, region).filter(
-        (spot) => !marks.some((other) => crossesBorder(spot, other.outline)),
+      const spots = candidateSpots(outline, width, height, region).filter(
+        (spot) => !tags.some((other) => crossesBorder(spot, other.outline)),
       );
-      if (!mark.spots.length) {
+      if (!spots.length) {
         throw new Error(
-          `"${mark.label}": no spot above, below or inside its outline fits its tag on the ` +
+          `"${label}": no spot above, below or inside its outline fits its tag on the ` +
             "screenshot without covering an outline; mark a tighter element, or fewer per screenshot",
         );
       }
-    }
-    for (const group of competingGroups(marks)) fitTogether(group);
+      return { label, spots };
+    });
+    for (const group of competingGroups(placing)) fitTogether(group);
+    return placing.map(({ spot }) => spot);
   }
 
   // Tags whose spots overlap, transitively, in request order. Fitted apart, a group that can't fit
@@ -250,10 +250,15 @@ call that can't place every tag throws and draws none. Each call replaces what t
     const frame = document.createElement("div");
     frame.className = "shot";
     Object.assign(frame.style, size(viewport));
-    frame.append(shot, ...marks.flatMap(draw));
+    const elements = marks.map(createMarkElements);
+    frame.append(shot, ...elements.flatMap(({ outline, tag }) => [outline, tag]));
     document.body.replaceChildren(frame);
-    planTags(marks, region);
-    for (const { tag, spot } of marks) Object.assign(tag.style, place(spot));
-    return marks.map(({ tag }) => tag.textContent);
+    const tags = marks.map(({ label, outline }, i) => {
+      const { width, height } = elements[i].tag.getBoundingClientRect();
+      return { label, outline, width, height };
+    });
+    const spots = planTags(tags, region);
+    elements.forEach(({ tag }, i) => Object.assign(tag.style, place(spots[i])));
+    return elements.map(({ tag }) => tag.textContent);
   }
 </script>
