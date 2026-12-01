@@ -267,7 +267,10 @@ def test_a_request_is_yours_when_it_names_you_or_a_team_you_are_in():
 
 
 def test_a_closed_pr_has_no_requests_for_you():
-    assert poll.parse_pr("PR_1", pr_node(1, user(ME), state="CLOSED"), frozenset({"RR_1_0"})).requests == frozenset()
+    assert (
+        poll.parse_pr("PR_1", pr_node(1, user(ME), state="CLOSED"), frozenset({"RR_1_0"})).your_request_ids
+        == frozenset()
+    )
 
 
 def test_an_unknown_kind_of_reviewer_fails_the_poll():
@@ -349,7 +352,7 @@ def test_a_team_you_are_in_counts_on_whichever_page_of_member_matches_has_you(mo
         return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"data": {"nodes": nodes}}), stderr="")
 
     monkeypatch.setattr(subprocess, "run", run)
-    assert poll.snapshot(ME, []).prs["PR_1"].requests == {"RR_1_0", "RR_1_1"}
+    assert poll.snapshot(ME, []).prs_read["PR_1"].your_request_ids == {"RR_1_0", "RR_1_1"}
     assert reads == [(["T_big", "T_first"], None), (["T_big"], "c1"), (["T_big"], "c2")]
 
 
@@ -372,8 +375,8 @@ def test_snapshot_reads_listed_and_recorded_prs_and_the_requested_teams_as_the_w
 
     monkeypatch.setattr(subprocess, "run", run)
     current = poll.snapshot(ME, ["PR_2", "PR_gone"])
-    assert current.listed == {"PR_1"}
-    assert {id: pr.requests for id, pr in current.prs.items()} == {"PR_1": {"RR_1_0"}, "PR_2": {"RR_2_0"}}
+    assert current.search_pr_ids == {"PR_1"}
+    assert {id: pr.your_request_ids for id, pr in current.prs_read.items()} == {"PR_1": {"RR_1_0"}, "PR_2": {"RR_2_0"}}
     assert calls[0][0] == ["gh", "auth", "token", "--user", ME]
     assert [env["GH_TOKEN"] for _, env, _ in calls[1:]] == ["token-of-me"] * 3
     assert calls[2][2]["variables"] == {"ids": ["PR_1", "PR_2", "PR_gone"]}

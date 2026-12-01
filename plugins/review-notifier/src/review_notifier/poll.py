@@ -93,16 +93,13 @@ class PR:
     repo: str
     number: int
     title: str
-    requests: frozenset[str]
-    """The ids of the PR's open review requests for you."""
+    your_request_ids: frozenset[str]
 
 
 @dataclass(frozen=True)
 class Snapshot:
-    listed: frozenset[str]
-    """The ids of the PRs search lists."""
-    prs: dict[str, PR]
-    """Each PR search lists or the last poll recorded, by id; one GitHub no longer shows you is missing."""
+    search_pr_ids: frozenset[str]
+    prs_read: dict[str, PR]
 
 
 def snapshot(login: str, known: Iterable[str]) -> Snapshot:
@@ -219,7 +216,7 @@ def parse_pr(id: str, node: dict, your_request_ids: frozenset[str]) -> PR:
         repo=node["repository"]["nameWithOwner"],
         number=node["number"],
         title=node["title"],
-        requests=your_request_ids if node["state"] == "OPEN" else frozenset(),
+        your_request_ids=your_request_ids if node["state"] == "OPEN" else frozenset(),
     )
 
 
@@ -273,25 +270,25 @@ def _poll(state: Path, fetch: Callable[[Iterable[str]], Snapshot], announce: Cal
     """
     recorded = json.loads(state.read_text()) if state.exists() else None
     current = fetch(recorded["requests"].keys() if recorded else ())
-    yours = {id: pr for id, pr in current.prs.items() if pr.requests}
-    unmatched = sorted(current.listed - yours.keys())
+    yours = {id: pr for id, pr in current.prs_read.items() if pr.your_request_ids}
+    unmatched = sorted(current.search_pr_ids - yours.keys())
     if recorded is None:
         log.info("first run: recording %d pending review requests without announcing them", len(yours))
-        _save(state, {id: sorted(pr.requests) for id, pr in yours.items()}, unmatched)
+        _save(state, {id: sorted(pr.your_request_ids) for id, pr in yours.items()}, unmatched)
         return
     announced = {
-        id: sorted(set(requests) & yours[id].requests)
+        id: sorted(set(requests) & yours[id].your_request_ids)
         for id, requests in recorded["requests"].items()
-        if id in yours and set(requests) & yours[id].requests
+        if id in yours and set(requests) & yours[id].your_request_ids
     }
     _save(state, announced, unmatched)
     for id, pr in yours.items():
-        if not pr.requests <= set(announced.get(id, ())):
+        if not pr.your_request_ids <= set(announced.get(id, ())):
             announce(pr)
             log.info("announced %s", pr.url)
-            announced[id] = sorted(pr.requests)
+            announced[id] = sorted(pr.your_request_ids)
             _save(state, announced, unmatched)
-    stuck = [current.prs[id].url for id in unmatched if id in recorded["unmatched"]]
+    stuck = [current.prs_read[id].url for id in unmatched if id in recorded["unmatched"]]
     if stuck:
         raise NotifierError(f"search lists {', '.join(stuck)} on two polls in a row with no review request for you")
 
