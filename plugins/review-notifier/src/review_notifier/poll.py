@@ -101,17 +101,14 @@ class PR:
     your_request_ids: frozenset[str]
 
     @property
-    def open(self) -> bool:
+    def reviewable(self) -> bool:
         return self.state == "OPEN" and not self.archived
 
 
 @dataclass
 class State:
-    """What the poll keeps between runs, in `<login>.json`: per PR, the ids of your requests it has
-    announced, and the PRs search listed with no request for you."""
-
     announced: dict[str, frozenset[str]]
-    unmatched: frozenset[str]
+    listed_not_yours: frozenset[str]
 
     @classmethod
     def load(cls, path: Path) -> Self | None:
@@ -120,13 +117,13 @@ class State:
         saved = json.loads(path.read_text())
         return cls(
             announced={id: frozenset(requests) for id, requests in saved["announced"].items()},
-            unmatched=frozenset(saved["unmatched"]),
+            listed_not_yours=frozenset(saved["listed_not_yours"]),
         )
 
     def save(self, path: Path) -> None:
         saved = {
             "announced": {id: sorted(requests) for id, requests in self.announced.items()},
-            "unmatched": sorted(self.unmatched),
+            "listed_not_yours": sorted(self.listed_not_yours),
         }
         new = path.with_name(f"{path.name}.new")
         with new.open("w") as file:
@@ -324,11 +321,13 @@ def _poll(path: Path, fetch: Callable[[Iterable[str]], Snapshot], announce: Call
     recorded = State.load(path)
     first_run = recorded is None
     if first_run:
-        recorded = State(announced={}, unmatched=frozenset())
+        recorded = State(announced={}, listed_not_yours=frozenset())
     current = fetch(recorded.announced.keys())
-    yours = {id: pr for id, pr in current.prs_read.items() if pr.open and pr.your_request_ids}
+    yours = {id: pr for id, pr in current.prs_read.items() if pr.reviewable and pr.your_request_ids}
     listed = [current.prs_read[id] for id in current.search_pr_ids]
-    state = State(announced={}, unmatched=frozenset(pr.id for pr in listed if pr.open and not pr.your_request_ids))
+    state = State(
+        announced={}, listed_not_yours=frozenset(pr.id for pr in listed if pr.reviewable and not pr.your_request_ids)
+    )
     for id, pr in current.prs_read.items():
         kept = pr.your_request_ids if first_run else recorded.announced.get(id, frozenset()) & pr.your_request_ids
         if kept and pr.state != "MERGED":
@@ -359,7 +358,7 @@ def _poll(path: Path, fetch: Callable[[Iterable[str]], Snapshot], announce: Call
         log.info("announced %s", pr.url)
     # Search can list a PR a little after your review deleted the request; one it lists that way two
     # polls in a row means the poll can't see a request it should.
-    stuck = [current.prs_read[id].url for id in sorted(state.unmatched & recorded.unmatched)]
+    stuck = [current.prs_read[id].url for id in sorted(state.listed_not_yours & recorded.listed_not_yours)]
     if stuck:
         failures.append(f"search lists {', '.join(stuck)} on two polls in a row with no review request for you")
     if failures:

@@ -94,13 +94,13 @@ def test_first_run_records_waiting_requests_without_popups(state):
     assert github.poll(state) == []
     assert json.loads(state.read_text()) == {
         "announced": {"PR_1": ["RR_1"], "PR_2": ["RR_2"]},
-        "unmatched": [],
+        "listed_not_yours": [],
     }
 
 
 def test_an_empty_state_is_not_a_first_run(state):
     state.parent.mkdir(parents=True)
-    state.write_text('{"announced": {}, "unmatched": []}')
+    state.write_text('{"announced": {}, "listed_not_yours": []}')
     github = GitHub()
     github.request(1)
     assert github.poll(state) == [1]
@@ -375,7 +375,7 @@ def test_a_save_that_dies_partway_leaves_the_previous_state(state):
     )
     died = subprocess.run([sys.executable, "-c", writer, str(state)], check=False, capture_output=True, text=True)
     assert "File too large" in died.stderr
-    assert json.loads(state.read_text()) == {"announced": {"PR_0": ["RR_0"]}, "unmatched": []}
+    assert json.loads(state.read_text()) == {"announced": {"PR_0": ["RR_0"]}, "listed_not_yours": []}
 
 
 @pytest.mark.parametrize("title", ["[WIP] Fix auth", "(draft) x", "{x}", '"quoted"', "- list", "-help", "-version"])
