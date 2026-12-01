@@ -51,7 +51,6 @@ def install() -> None:
     log.parent.mkdir(parents=True, exist_ok=True)
     plist.write_bytes(plistlib.dumps(job(program, login, tool_dirs, log)))
     domain = f"gui/{os.getuid()}"
-    # A nonzero exit means the job isn't loaded yet.
     probe = subprocess.run(["launchctl", "print", f"{domain}/{LABEL}"], check=False, capture_output=True)
     loaded = probe.returncode == 0
     if loaded:

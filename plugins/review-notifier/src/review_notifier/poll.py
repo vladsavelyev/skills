@@ -47,7 +47,6 @@ class PR:
 
 
 def waiting_prs(login: str) -> dict[str, PR]:
-    """The open PRs waiting on your review, by URL, as gh's account `login` sees them."""
     token = subprocess.run(["gh", "auth", "token", "--user", login], check=True, stdout=subprocess.PIPE, text=True)
     env = {**os.environ, "GH_TOKEN": token.stdout.strip()}
     pages = _gh(["search/issues", "--paginate", "--slurp", "-X", "GET", "-f", f"q={QUERY}", "-f", "per_page=100"], env)
@@ -59,7 +58,6 @@ def waiting_prs(login: str) -> dict[str, PR]:
 
 
 def parse_search(pages: list[dict]) -> list[str]:
-    # A partial result would drop PRs, and announce them again when they came back.
     if any(page["incomplete_results"] for page in pages):
         raise RuntimeError("GitHub search returned incomplete results")
     ids = list(dict.fromkeys(item["node_id"] for page in pages for item in page["items"]))
@@ -89,9 +87,7 @@ def _gh(args: list[str], env: dict[str, str], body: str | None = None):
 
 
 def notify(pr: PR) -> None:
-    """A macOS popup that opens the PR when clicked.
-
-    terminal-notifier parses option values as property lists, so a title starting with `[`, `(`,
+    """terminal-notifier parses option values as property lists, so a title starting with `[`, `(`,
     `{` or `"` is misread, and `-help` anywhere in argv prints the banner. The title goes on stdin,
     which it reads as the message; every argv value starts with a letter or digit (owner names do).
     """
@@ -122,15 +118,14 @@ def _poll(state: Path, current: dict[str, PR], announce: Callable[[PR], None]) -
         log.info("first run: recording %d pending review requests without announcing them", len(current))
         _save(state, {url: pr.your_last_review for url, pr in current.items()})
         return
-    # Forget PRs no longer waiting on you, so a re-request announces again.
-    known = {url: review for url, review in json.loads(state.read_text()).items() if url in current}
-    _save(state, known)
+    still_waiting = {url: review for url, review in json.loads(state.read_text()).items() if url in current}
+    _save(state, still_waiting)
     for url, pr in current.items():
-        if url not in known or known[url] != pr.your_last_review:
+        if url not in still_waiting or still_waiting[url] != pr.your_last_review:
             announce(pr)
             log.info("announced %s", url)
-            known[url] = pr.your_last_review
-            _save(state, known)  # per announcement, so a later failure doesn't repeat this one
+            still_waiting[url] = pr.your_last_review
+            _save(state, still_waiting)
 
 
 def _save(state: Path, requests: dict[str, str | None]) -> None:
