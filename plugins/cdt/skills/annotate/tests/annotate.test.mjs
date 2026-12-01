@@ -11,40 +11,51 @@ const FUNCTION = readFileSync(new URL("../annotate.js", import.meta.url), "utf8"
   .replace(/;$/, "");
 const CHROME = process.env.CHROME ?? "google-chrome";
 
-let chrome;
-let profile;
-let browserUrl;
-
+let browser;
 before(async () => {
-  profile = mkdtempSync(join(tmpdir(), "annotate-test."));
-  chrome = spawn(
+  browser = await launchChrome();
+});
+after(() => browser?.close());
+
+async function launchChrome() {
+  const profile = mkdtempSync(join(tmpdir(), "annotate-test."));
+  const chrome = spawn(
     CHROME,
     ["--headless=new", "--no-sandbox", `--user-data-dir=${profile}`, "--remote-debugging-port=0"],
     { stdio: ["ignore", "ignore", "pipe"] },
   );
-  browserUrl = await new Promise((resolve, reject) => {
-    let err = "";
-    chrome.stderr.on("data", (chunk) => {
-      err += chunk;
-      const m = err.match(/DevTools listening on (ws:\S+)/);
-      if (m) resolve(m[1]);
+  const exited = new Promise((resolve) => chrome.once("close", resolve));
+  const stop = async () => {
+    try {
+      chrome.kill();
+      await exited;
+    } finally {
+      rmSync(profile, { recursive: true });
+    }
+  };
+  try {
+    const url = await new Promise((resolve, reject) => {
+      let err = "";
+      chrome.stderr.on("data", (chunk) => {
+        err += chunk;
+        const m = err.match(/DevTools listening on (ws:\S+)/);
+        if (m) resolve(m[1]);
+      });
+      chrome.once("error", reject);
+      chrome.once("exit", (code) => reject(new Error(`Chrome exited with ${code}:\n${err}`)));
     });
-    chrome.on("exit", (code) => reject(new Error(`Chrome exited with ${code}:\n${err}`)));
-  });
-});
-
-after(async () => {
-  const exited = new Promise((resolve) => chrome.on("exit", resolve));
-  (await connect(browserUrl)).send("Browser.close");
-  await exited;
-  rmSync(profile, { recursive: true });
-});
+    return { url, close: stop };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}
 
 async function connect(url) {
   const ws = new WebSocket(url);
   await new Promise((resolve, reject) => {
     ws.onopen = resolve;
-    ws.onerror = reject;
+    ws.onerror = () => reject(new Error(`can't connect to ${url}`));
   });
   let id = 0;
   const pending = new Map();
@@ -56,6 +67,10 @@ async function connect(url) {
     if (msg.error) call.reject(new Error(msg.error.message));
     else call.resolve(msg.result);
   };
+  ws.onclose = () => {
+    for (const call of pending.values()) call.reject(new Error(`the socket to ${url} closed`));
+    pending.clear();
+  };
   const send = (method, params = {}) =>
     new Promise((resolve, reject) => {
       pending.set(++id, { resolve, reject });
@@ -66,7 +81,7 @@ async function connect(url) {
 
 // A fresh 800x600 tab showing `html`.
 async function page(html) {
-  const origin = `http://${new URL(browserUrl).host}`;
+  const origin = `http://${new URL(browser.url).host}`;
   const target = await (await fetch(`${origin}/json/new`, { method: "PUT" })).json();
   const { send, close } = await connect(target.webSocketDebuggerUrl);
 
