@@ -320,7 +320,7 @@ test("a page that draws no frame fails the measuring", async (t) => {
   await assert.rejects(p.measure("[a]"), /drew no frame in 5000 ms/);
 });
 
-for (const dpr of [1, 2]) {
+for (const dpr of [1, 2, 1.1]) {
   test(`the marked screenshot is the screenshot, with outlines on what was measured, at ${dpr}x`, async (t) => {
     const p = await page(
       `<body style="margin:0;background:rgb(0 128 255)">
@@ -343,7 +343,7 @@ for (const dpr of [1, 2]) {
     const marked = await d.shoot(`marked-${dpr}.png`);
     assert.deepEqual(pngSize(marked), pngSize(raw));
     assert.deepEqual(await d.paintedRgbAt(600, 500), away);
-    const [red, green] = await d.paintedRgbAt(195, 220);
+    const [red, green] = await d.paintedRgbAt(194.5, 220);
     assert.ok(red > 100 && green < 100, `the outline's border is red: ${[red, green]}`);
   });
 }

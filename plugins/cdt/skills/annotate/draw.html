@@ -92,15 +92,20 @@ call that can't place every tag throws and draws none. Each call replaces what t
     }
   }
 
+  // devicePixelRatio is a float32 read as a double: 1.1 reads 1.100000023841858, so 800 CSS px
+  // come to 880.0000190734863, where Chrome captures 880.
   function pixelSize({ width, height, dpr }) {
-    const [pixelWidth, pixelHeight] = [width * dpr, height * dpr];
-    if (!Number.isInteger(pixelWidth) || !Number.isInteger(pixelHeight)) {
-      throw new Error(
-        `a ${width}x${height} viewport at ${dpr}x isn't whole pixels; resize_page the page so ` +
-          "it is, and measure and shoot it again",
-      );
-    }
-    return { width: pixelWidth, height: pixelHeight };
+    const pixels = (css) => {
+      const whole = Math.round(css * dpr);
+      if (Math.abs(css * dpr - whole) > css * dpr * 2 ** -23) {
+        throw new Error(
+          `a ${width}x${height} viewport at ${dpr}x isn't whole pixels; resize_page the page so ` +
+            "it is, and measure and shoot it again",
+        );
+      }
+      return whole;
+    };
+    return { width: pixels(width), height: pixels(height) };
   }
 
   async function loadShot(path, pixels) {
