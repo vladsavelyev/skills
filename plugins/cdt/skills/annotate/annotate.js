@@ -1,6 +1,7 @@
 // Marks what changed on a page before a PR screenshot: a red outline around each element, with a
-// numbered tag beside it. Load it with cdt's evaluate_script (this file's text as `function`,
-// `format: "script"`); it defines `annotate` and `annotate.clear` on the page until it navigates.
+// numbered tag beside it. Load it with cdt's evaluate_script, this file's text as `function`: it
+// defines `annotate` and `annotate.clear` until the page navigates, in the frame of the element
+// whose uid is in `args` (to mark elements inside an iframe), else in the page.
 //
 //   annotate([el, "New: the folder and form name"], [el2, "New: the plan items it answers"])
 //   annotate([el, "Only the form code and field", 2])
@@ -13,7 +14,7 @@
 // above the page's own modal dialogs and popovers, and in its shadow root, out of the page's CSS.
 // They are drawn where each element sits in the viewport now, so scroll first and take a viewport
 // screenshot, not a full-page one.
-(() => {
+() => {
   const LAYER = "annotate-layer";
   const OUTLINE_COLOR = "rgb(220 38 38 / 0.6)";
   const OUTLINE_GLOW = "rgb(220 38 38 / 0.1)";
@@ -175,4 +176,4 @@
   };
 
   window.annotate = annotate;
-})();
+}

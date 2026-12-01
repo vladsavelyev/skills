@@ -14,9 +14,13 @@ exactly on the element, each tag in its element's font, above the app's modal di
    open: the before from the base branch's app, the after from the PR's, so the two line up side
    by side.
 2. **Load the script** once per page load (a navigation drops it): Read `annotate.js` from this
-   skill's base directory and pass its whole text to `evaluate_script` as `function`, with
-   `format: "script"`. Its `sourcePath` refuses files outside the session's workspace roots, and
-   this directory is outside them.
+   skill's base directory and pass its whole text to `evaluate_script` as `function`. Its
+   `sourcePath` refuses files outside the session's workspace roots, and this directory is
+   outside them. `evaluate_script` runs in the frame of the uids in its `args`, so to mark
+   elements inside an iframe, load it with one of them as `args`: it defines `annotate` and draws
+   in that frame. Then each call marks one frame's elements (the MCP refuses uids from two frames
+   at once), each frame numbers its own marks from 1 (set the numbers when the page has marks
+   too), and the clear in step 4 takes a uid of that frame too.
 3. **Mark.** `take_snapshot` for the uids of the changed elements (a text line's uid arrives as
    the element holding it), then `evaluate_script` with them as `args`:
 

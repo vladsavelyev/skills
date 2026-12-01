@@ -8,7 +8,9 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { inflateSync } from "node:zlib";
 
-const SOURCE = readFileSync(new URL("../annotate.js", import.meta.url), "utf8");
+const FUNCTION = readFileSync(new URL("../annotate.js", import.meta.url), "utf8")
+  .trimEnd()
+  .replace(/;$/, "");
 const CHROME = process.env.CHROME ?? "google-chrome";
 
 let chrome;
@@ -89,8 +91,9 @@ async function page(html) {
 
   return {
     run,
-    // Loads annotate.js the way the skill does, in `realm` (a window: the page's, or a frame's).
-    load: (realm = "window") => run(`${realm}.eval(${JSON.stringify(SOURCE)})`),
+    // Calls annotate.js as evaluate_script calls a `function`, in `realm`: the page's window, or
+    // a frame's, where the MCP runs it when `args` holds an element of that frame.
+    load: (realm = "window") => run(`${realm}.eval(${JSON.stringify(`(\n${FUNCTION}\n)()`)})`),
     // The [r, g, b] Chrome paints at (x, y).
     async pixel(x, y) {
       const clip = { x, y, width: 1, height: 1, scale: 1 };
@@ -223,4 +226,16 @@ test("a tag takes the font of the element it marks", async (t) => {
     `getComputedStyle(document.querySelector("annotate-layer").shadowRoot.children[1]).fontFamily`,
   );
   assert.equal(font, "monospace");
+});
+
+test("an element inside an iframe is marked in its frame", async (t) => {
+  const p = await page(`<iframe style="margin:100px" srcdoc="<button>Frame target</button>">`);
+  t.after(p.close);
+  const frame = "frames[0]";
+  await p.load(frame);
+  assert.deepEqual(
+    await p.run(`${frame}.annotate([${frame}.document.querySelector("button"), "Inside frame"])`),
+    ["1. Inside frame"],
+  );
+  assert.equal(await p.run(`${frame}.document.querySelectorAll("annotate-layer").length`), 1);
 });
