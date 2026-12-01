@@ -392,7 +392,7 @@ def test_a_title_never_reaches_terminal_notifiers_argv(monkeypatch, title):
     assert not [value for value in argv[2::2] if value[0] in "[({\"<'-"]
 
 
-def pr_node(n: int, *reviewers: dict | None, state: str = "OPEN") -> dict:
+def pr_node(n: int, *reviewers: dict | None, state: str = "OPEN", first: int = 0, after: str | None = None) -> dict:
     return {
         "url": URL.format(n),
         "number": n,
@@ -400,8 +400,8 @@ def pr_node(n: int, *reviewers: dict | None, state: str = "OPEN") -> dict:
         "state": state,
         "repository": {"nameWithOwner": "o/r", "isArchived": False},
         "reviewRequests": {
-            "totalCount": len(reviewers),
-            "nodes": [{"id": f"RR_{n}_{i}", "requestedReviewer": who} for i, who in enumerate(reviewers)],
+            "pageInfo": {"hasNextPage": after is not None, "endCursor": after},
+            "nodes": [{"id": f"RR_{n}_{first + i}", "requestedReviewer": who} for i, who in enumerate(reviewers)],
         },
     }
 
@@ -426,7 +426,7 @@ def test_a_request_is_yours_when_it_names_you_or_a_team_you_are_in():
         {"__typename": "Bot"},
         None,
     )
-    reviewers = poll.parse_reviewers(node)
+    reviewers = poll.parse_reviewers(node["reviewRequests"]["nodes"])
     assert {id for id, who in reviewers.items() if poll.is_yours(who, ME, {MY_TEAM})} == {"RR_1_0", "RR_1_2", "RR_1_4"}
 
 
@@ -437,14 +437,7 @@ def test_a_closed_pr_keeps_its_requests_for_you():
 
 def test_an_unknown_kind_of_reviewer_fails_the_poll():
     with pytest.raises(NotifierError, match="unknown kind of reviewer"):
-        poll.parse_reviewers(pr_node(1, {"__typename": "Robot"}))
-
-
-def test_more_review_requests_than_read_fail_the_poll():
-    node = pr_node(1, user(ME))
-    node["reviewRequests"]["totalCount"] = 101
-    with pytest.raises(NotifierError, match="101 review requests"):
-        poll.parse_reviewers(node)
+        poll.parse_reviewers(pr_node(1, {"__typename": "Robot"})["reviewRequests"]["nodes"])
 
 
 def not_found(index):
@@ -488,8 +481,8 @@ def members(*logins, after=None):
 
 
 def test_you_are_in_a_team_only_by_your_exact_login():
-    nodes = {"T_1": members("me2", ME), "T_2": members("me2", "some-me")}
-    assert poll.parse_teams(nodes, ME) == ({"T_1"}, {})
+    nodes = {"T_1": {"members": [{"login": "me2"}, {"login": ME}]}, "T_2": {"members": [{"login": "some-me"}]}}
+    assert poll.parse_teams(nodes, ME) == {"T_1"}
 
 
 def test_a_team_you_are_in_counts_on_whichever_page_of_member_matches_has_you(monkeypatch):
@@ -508,14 +501,34 @@ def test_a_team_you_are_in_counts_on_whichever_page_of_member_matches_has_you(mo
         else:
             variables = request["variables"]
             reads.append((variables["ids"], variables.get("after")))
-            nodes = [
-                pages[variables.get("after")] if id == "T_big" else members(ME, after="c9") for id in variables["ids"]
-            ]
+            nodes = [pages[variables.get("after")] if id == "T_big" else members(ME) for id in variables["ids"]]
         return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"data": {"nodes": nodes}}), stderr="")
 
     monkeypatch.setattr(subprocess, "run", run)
     assert poll.snapshot(ME, []).prs_read["PR_1"].your_request_ids == {"RR_1_0", "RR_1_1"}
     assert reads == [(["T_big", "T_first"], None), (["T_big"], "c1"), (["T_big"], "c2")]
+
+
+def test_a_request_for_you_past_the_first_100_on_a_pr_is_yours(monkeypatch):
+    reads = []
+
+    def run(argv, *, env=None, input=None, **kwargs):
+        if argv[1:3] == ["auth", "token"]:
+            return subprocess.CompletedProcess(argv, 0, stdout="token-of-me\n")
+        if argv[2] == "search/issues":
+            page = {"incomplete_results": False, "total_count": 1, "items": [{"node_id": "PR_1"}]}
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps([page]))
+        variables = json.loads(input)["variables"]
+        reads.append((variables["ids"], variables.get("after")))
+        if variables.get("after") is None:
+            node = pr_node(1, *[user(f"other{i}") for i in range(100)], after="c1")
+        else:
+            node = pr_node(1, user(ME), first=100)
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"data": {"nodes": [node]}}), stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert poll.snapshot(ME, []).prs_read["PR_1"].your_request_ids == {"RR_1_100"}
+    assert reads == [(["PR_1"], None), (["PR_1"], "c1")]
 
 
 def test_snapshot_reads_listed_and_recorded_prs_and_the_requested_teams_as_the_watched_account(monkeypatch):
@@ -541,7 +554,7 @@ def test_snapshot_reads_listed_and_recorded_prs_and_the_requested_teams_as_the_w
     assert {id: pr.your_request_ids for id, pr in current.prs_read.items()} == {"PR_1": {"RR_1_0"}, "PR_2": {"RR_2_0"}}
     assert calls[0][0] == ["gh", "auth", "token", "--user", ME]
     assert [env["GH_TOKEN"] for _, env, _ in calls[1:]] == ["token-of-me"] * 3
-    assert calls[2][2]["variables"] == {"ids": ["PR_1", "PR_2", "PR_gone"]}
+    assert calls[2][2]["variables"] == {"ids": ["PR_1", "PR_2", "PR_gone"], "after": None}
     assert calls[3][2]["variables"] == {"ids": [MY_TEAM, OTHER_TEAM], "login": ME, "after": None}
 
 

@@ -32,7 +32,7 @@ SEARCH_QUERY = "is:pr is:open archived:false review-requested:@me"
 STATE_DIR = Path.home() / "Library/Application Support/review-notifier"
 log = logging.getLogger(__name__)
 PULL_REQUESTS_QUERY = """
-query($ids: [ID!]!) {
+query($ids: [ID!]!, $after: String) {
   nodes(ids: $ids) {
     ... on PullRequest {
       url
@@ -40,8 +40,8 @@ query($ids: [ID!]!) {
       title
       state
       repository { nameWithOwner isArchived }
-      reviewRequests(first: 100) {
-        totalCount
+      reviewRequests(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
         nodes {
           id
           requestedReviewer {
@@ -154,10 +154,8 @@ def snapshot(login: str, known: Iterable[str]) -> Snapshot:
     search = ["gh", "api", "search/issues", "--paginate", "--slurp", "-X", "GET"]
     fields = ["-f", f"q={SEARCH_QUERY}", "-f", "per_page=100"]
     listed = parse_search(json.loads(command.run([*search, *fields], env=env).stdout))
-    nodes = {}
-    for ids in itertools.batched(dict.fromkeys([*listed, *known]), 100):
-        nodes |= parse_nodes(_graphql(PULL_REQUESTS_QUERY, {"ids": ids}, env), ids, required=set(listed))
-    reviewers = {id: parse_reviewers(node) for id, node in nodes.items()}
+    nodes = _read_nodes(PULL_REQUESTS_QUERY, dict.fromkeys([*listed, *known]), {}, "reviewRequests", set(listed), env)
+    reviewers = {id: parse_reviewers(node["reviewRequests"]) for id, node in nodes.items()}
     requested_teams = {who.id for pr in reviewers.values() for who in pr.values() if isinstance(who, Team)}
     your_teams = _your_teams(requested_teams, login, env)
     prs = {}
@@ -198,37 +196,37 @@ def parse_nodes(response: dict, ids: tuple[str, ...], required: set[str]) -> dic
     return nodes
 
 
-def _your_teams(teams: Iterable[str], login: str, env: dict[str, str]) -> set[str]:
-    yours = set()
-    reads = [(ids, None) for ids in itertools.batched(sorted(teams), 100)]
+def _read_nodes(
+    query: str, ids: Iterable[str], variables: dict, connection: str, required: set[str], env: dict[str, str]
+) -> dict[str, dict]:
+    """Each node of `ids` that `parse_nodes` keeps, its `connection` replaced by the nodes of all
+    its pages."""
+    nodes = {}
+    reads = [(batch, None) for batch in itertools.batched(ids, 100)]
     while reads:
-        ids, after = reads.pop(0)
-        response = _graphql(TEAM_MEMBERS_QUERY, {"ids": ids, "login": login, "after": after}, env)
-        found, more = parse_teams(parse_nodes(response, ids, required=set(ids)), login)
-        yours |= found
-        reads += [((id,), cursor) for id, cursor in more.items()]
-    return yours
+        batch, after = reads.pop(0)
+        response = _graphql(query, {**variables, "ids": batch, "after": after}, env)
+        for id, node in parse_nodes(response, batch, required if after is None else set(batch)).items():
+            page = node[connection]
+            nodes.setdefault(id, node | {connection: []})[connection] += page["nodes"]
+            if page["pageInfo"]["hasNextPage"]:
+                reads.append(((id,), page["pageInfo"]["endCursor"]))
+    return nodes
 
 
-def parse_teams(nodes: dict[str, dict], login: str) -> tuple[set[str], dict[str, str]]:
-    """The teams you're in, of those `TEAM_MEMBERS_QUERY` read a page of, and the cursor of the next
-    page for each other team with more. Its member search matches part of a login or a name, so a
-    member counts only by their exact login."""
-    yours, more = set(), {}
-    for id, team in nodes.items():
-        members = team["members"]
-        if any(member["login"] == login for member in members["nodes"]):
-            yours.add(id)
-        elif members["pageInfo"]["hasNextPage"]:
-            more[id] = members["pageInfo"]["endCursor"]
-    return yours, more
+def _your_teams(teams: Iterable[str], login: str, env: dict[str, str]) -> set[str]:
+    teams = sorted(teams)
+    return parse_teams(_read_nodes(TEAM_MEMBERS_QUERY, teams, {"login": login}, "members", set(teams), env), login)
 
 
-def parse_reviewers(node: dict) -> dict[str, Reviewer]:
-    requests = node["reviewRequests"]
-    if requests["totalCount"] > len(requests["nodes"]):
-        raise NotifierError(f"{node['url']} has {requests['totalCount']} review requests, over the 100 read")
-    return {request["id"]: _parse_reviewer(request["requestedReviewer"]) for request in requests["nodes"]}
+def parse_teams(nodes: dict[str, dict], login: str) -> set[str]:
+    """GitHub's member search matches part of a login or a name, so a member counts only by their
+    exact login."""
+    return {id for id, team in nodes.items() if any(member["login"] == login for member in team["members"])}
+
+
+def parse_reviewers(requests: list[dict]) -> dict[str, Reviewer]:
+    return {request["id"]: _parse_reviewer(request["requestedReviewer"]) for request in requests}
 
 
 def _parse_reviewer(reviewer: dict | None) -> Reviewer:
