@@ -22,10 +22,12 @@ says why it uses search and not notification threads.
   `log show --last 1h --predicate 'process == "usernoted"'` shows whether macOS displayed it. A
   request made while the Mac slept, and answered before it woke, never pops up.
 - **A test needs another person**: GitHub won't let the user request their own review. To see a
-  popup without one, delete a PR's entry from the `announced` in
-  `~/Library/Application Support/review-notifier/<login>.json` while search still lists it (the
-  key is the PR's GraphQL id: `gh api repos/<owner>/<repo>/pulls/<n> --jq .node_id`); the next
-  poll announces it.
+  popup without one, pick a PR search still lists and run
+  `review-notifier poll --login <login> --forget <id>`, with the PR's GraphQL id
+  (`gh api repos/<owner>/<repo>/pulls/<n> --jq .node_id`): it waits for any running poll, drops
+  what the state recorded for that PR, and polls, which announces it. Don't edit
+  `~/Library/Application Support/review-notifier/<login>.json` by hand: a running poll writes over
+  the edit.
 - **An `Error: search lists … on two polls in a row` line**: search counts that PR as waiting on
   the user, but none of its review requests names them or a team the poll finds them in. Compare
   `gh api repos/<owner>/<repo>/pulls/<n>/requested_reviewers` with the user's teams.

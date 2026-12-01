@@ -303,11 +303,28 @@ def notify(pr: PR) -> None:
     )  # fmt: skip
 
 
-def poll(path: Path, fetch: Callable[[Iterable[str]], Snapshot], announce: Callable[[PR], None] = notify) -> None:
+def poll(
+    path: Path,
+    fetch: Callable[[Iterable[str]], Snapshot],
+    announce: Callable[[PR], None] = notify,
+    forget: str | None = None,
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_name(f"{path.name}.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if forget is not None:
+            _forget(path, forget)
         _poll(path, fetch, announce)
+
+
+def _forget(path: Path, pr_id: str) -> None:
+    state = State.load(path)
+    if state is None or pr_id not in state.announced | state.closed:
+        raise NotifierError(f"{path} records no {pr_id}")
+    state.announced.pop(pr_id, None)
+    state.closed.pop(pr_id, None)
+    state.save(path)
+    log.info("forgot %s", pr_id)
 
 
 def _poll(path: Path, fetch: Callable[[Iterable[str]], Snapshot], announce: Callable[[PR], None]) -> None:

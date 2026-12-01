@@ -23,6 +23,11 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
     poll_command = commands.add_parser("poll", help="Poll once (what the launchd job runs)", description=poll.__doc__)
     poll_command.add_argument("--login", required=True, help="the GitHub account whose review requests to watch")
+    poll_command.add_argument(
+        "--forget",
+        metavar="PR_ID",
+        help="first drop what the state records for this PR (its GraphQL id), so it pops up",
+    )
     commands.add_parser("install", help="Install or refresh the launchd job", description=launchd.__doc__)
     args = parser.parse_args()
     handler = logging.StreamHandler()
@@ -30,7 +35,8 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, handlers=[handler])
     try:
         if args.command == "poll":
-            poll.poll(poll.STATE_DIR / f"{args.login}.json", functools.partial(poll.snapshot, args.login))
+            fetch = functools.partial(poll.snapshot, args.login)
+            poll.poll(poll.STATE_DIR / f"{args.login}.json", fetch, forget=args.forget)
         else:
             launchd.install()
     except Exception as exc:

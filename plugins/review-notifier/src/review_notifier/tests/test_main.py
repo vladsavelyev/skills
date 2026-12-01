@@ -63,7 +63,7 @@ def test_an_unexpected_failure_logs_an_error_line_and_its_traceback_all_timestam
 
 
 def test_a_runtime_error_the_code_did_not_raise_on_purpose_keeps_its_traceback(monkeypatch, caplog):
-    def poll(*args):
+    def poll(*args, **kwargs):
         raise RuntimeError("dictionary changed size during iteration")
 
     monkeypatch.setattr(review_notifier.poll, "poll", poll)

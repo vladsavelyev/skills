@@ -69,9 +69,9 @@ class GitHub:
             your_request_ids=self.yours(n),
         )
 
-    def poll(self, state, announce=None) -> list[int]:
+    def poll(self, state, announce=None, forget=None) -> list[int]:
         before = len(self.shown)
-        poll.poll(state, fetch=self.fetch, announce=announce or (lambda pr: self.shown.append(pr.number)))
+        poll.poll(state, self.fetch, announce or (lambda pr: self.shown.append(pr.number)), forget=forget)
         return self.shown[before:]
 
 
@@ -306,6 +306,38 @@ def test_two_polls_at_once_announce_a_request_once(github, state):
     github.poll(state)
     first.join()
     assert github.shown == [1]
+
+
+def test_forgetting_a_pr_announces_it_again(github, state):
+    github.request(1)
+    github.request(2)
+    github.poll(state)
+    assert github.poll(state, forget="PR_1") == [1]
+    assert github.poll(state) == []
+
+
+def test_forgetting_a_pr_while_a_poll_runs_takes_effect_after_it(github, state):
+    github.request(1)
+    github.poll(state)
+    github.request(2)
+    first_announcing = threading.Event()
+
+    def slow_announce(pr):
+        first_announcing.set()
+        time.sleep(0.3)
+        github.shown.append(pr.number)
+
+    first = threading.Thread(target=github.poll, args=(state, slow_announce))
+    first.start()
+    assert first_announcing.wait(5)
+    github.poll(state, forget="PR_1")
+    first.join()
+    assert github.shown == [1, 2, 1]
+
+
+def test_forgetting_a_pr_the_state_does_not_record_fails(github, state):
+    with pytest.raises(NotifierError, match="records no PR_9"):
+        github.poll(state, forget="PR_9")
 
 
 def test_a_save_that_dies_partway_leaves_the_previous_state(state):
