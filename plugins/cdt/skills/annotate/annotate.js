@@ -1,10 +1,11 @@
 // Marks what changed on a page before a PR screenshot: a red outline around each element, with a
 // numbered tag beside it. Load it with cdt's evaluate_script, this file's text as `function`: it
-// defines `annotate` and `annotate.clear` until the page navigates, in the frame of the element
-// whose uid is in `args` (to mark elements inside an iframe), else in the page.
+// defines `cdtAnnotate` and `cdtAnnotate.clear` until the page navigates, in the frame of the
+// element whose uid is in `args` (to mark elements inside an iframe), else in the page. The name is
+// one only this script uses, so a page's own `annotate` keeps working.
 //
-//   annotate([el, "New: the folder and form name"], [el2, "New: the plan items it answers"])
-//   annotate([el, "Only the form code and field", 2])
+//   cdtAnnotate([el, "New: the folder and form name"], [el2, "New: the plan items it answers"])
+//   cdtAnnotate([el, "Only the form code and field", 2])
 //
 // Tags number on from the highest number drawn so far, so calls can add marks one by one; a mark's
 // third item sets its number instead, to keep a before's mark on the number of its after's. A call
@@ -14,8 +15,8 @@
 // marks live in a manual popover, which puts them in the top layer, above the page's own modal
 // dialogs and popovers, and in its shadow root, whose own stylesheet keeps the page's CSS off them.
 // They are drawn where each element shows in the viewport now, as the page's next frame paints it
-// (so `annotate` returns a promise, which evaluate_script awaits): scroll first and take a viewport
-// screenshot, not a full-page one.
+// (so `cdtAnnotate` returns a promise, which evaluate_script awaits): scroll first and take a
+// viewport screenshot, not a full-page one.
 () => {
   const LAYER = Symbol.for("cdt annotate layer");
   const OUTLINE_PADDING = 6;
@@ -67,7 +68,7 @@
     }
   `;
 
-  const USAGE = "annotate([element, label, number?], ...)";
+  const USAGE = "cdtAnnotate([element, label, number?], ...)";
 
   function parseMark(mark) {
     if (!Array.isArray(mark)) throw new TypeError(USAGE);
@@ -326,5 +327,5 @@
     delete window[LAYER];
   };
 
-  window.annotate = annotate;
+  window.cdtAnnotate = annotate;
 }

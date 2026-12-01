@@ -18,16 +18,16 @@ icon), above the app's modal dialogs too.
    skill's base directory and pass its whole text to `evaluate_script` as `function`. Its
    `sourcePath` refuses files outside the session's workspace roots, and this directory is
    outside them. `evaluate_script` runs in the frame of the uids in its `args`, so to mark
-   elements inside an iframe, load it with one of them as `args`: it defines `annotate` and draws
-   in that frame. Then each call marks one frame's elements (the MCP refuses uids from two frames
-   at once), each frame numbers its own marks from 1 (set the numbers when the page has marks
-   too), and the clear in step 4 takes a uid of that frame too.
+   elements inside an iframe, load it with one of them as `args`: it defines `cdtAnnotate` and
+   draws in that frame. Then each call marks one frame's elements (the MCP refuses uids from two
+   frames at once), each frame numbers its own marks from 1 (set the numbers when the page has
+   marks too), and the clear in step 4 takes a uid of that frame too.
 3. **Mark.** `take_snapshot` for the uids of the changed elements (a text line's uid arrives as
    the element holding it), then `evaluate_script` with them as `args`:
 
    ```js
-   (a, b) => annotate([a, "New: folder, form name, how to check it in Rave"],
-                      [b, "New: the plan items it answers"])
+   (a, b) => cdtAnnotate([a, "New: folder, form name, how to check it in Rave"],
+                         [b, "New: the plan items it answers"])
    ```
 
    It returns the tags it drew, once the page has painted a frame (it reads what of each element
@@ -47,7 +47,7 @@ icon), above the app's modal dialogs too.
    `select_page` it to bring it to the front).
 4. **Shoot and clear.** `take_screenshot` with a `filePath` and no `fullPage` (the marks sit
    where the elements are in the viewport), then `evaluate_script` with
-   `() => annotate.clear()` before the page moves on.
+   `() => cdtAnnotate.clear()` before the page moves on.
 5. **Check** each PNG with Read: every mark sits on its change and covers nothing the reader
    needs. A tag goes below its outline, or inside its top, when the space above is off-screen or
    taken, and may sit inside a larger outline, over its element; if one hides something, mark a

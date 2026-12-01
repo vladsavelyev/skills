@@ -258,7 +258,7 @@ test("a tag with no room above or below its outline goes inside its top", async 
   const p = await page(`<div id=p style="position:fixed;top:0;bottom:0;left:100px;width:200px">`);
   t.after(p.close);
   await p.load();
-  assert.deepEqual(await p.run(`annotate([p, "Panel"])`), ["1. Panel"]);
+  assert.deepEqual(await p.run(`cdtAnnotate([p, "Panel"])`), ["1. Panel"]);
   await assertReadable(p);
 });
 
@@ -267,7 +267,7 @@ test("a tag that fits nowhere throws, and draws nothing", async (t) => {
     <button id=a style="top:550px">A</button><button id=b style="top:575px">B</button>`);
   t.after(p.close);
   await p.load();
-  await assert.rejects(p.run(`annotate([a, "Upper"], [b, "Lower"])`), /"Lower": .*tag/);
+  await assert.rejects(p.run(`cdtAnnotate([a, "Upper"], [b, "Lower"])`), /"Lower": .*tag/);
   assert.deepEqual(await p.marks(), []);
 });
 
@@ -276,9 +276,12 @@ test("a call that throws on a later mark draws none of its marks", async (t) => 
     <button id=b>Second</button>`);
   t.after(p.close);
   await p.load();
-  await assert.rejects(p.run(`annotate([a, "First"], [b, "Second"])`), /"Second": .*out of view/);
+  await assert.rejects(
+    p.run(`cdtAnnotate([a, "First"], [b, "Second"])`),
+    /"Second": .*out of view/,
+  );
   assert.deepEqual(await p.marks(), []);
-  assert.deepEqual(await p.run(`annotate([a, "First"])`), ["1. First"]);
+  assert.deepEqual(await p.run(`cdtAnnotate([a, "First"])`), ["1. First"]);
 });
 
 test("a call that fails placing its tags leaves the marks of earlier calls", async (t) => {
@@ -287,8 +290,8 @@ test("a call that fails placing its tags leaves the marks of earlier calls", asy
     <button id=a style="top:550px">A</button><button id=b style="top:575px">B</button>`);
   t.after(p.close);
   await p.load();
-  await p.run(`annotate([e, "Earlier"])`);
-  await assert.rejects(p.run(`annotate([a, "Upper"], [b, "Lower"])`), /"Lower": .*tag/);
+  await p.run(`cdtAnnotate([e, "Earlier"])`);
+  await assert.rejects(p.run(`cdtAnnotate([a, "Upper"], [b, "Lower"])`), /"Lower": .*tag/);
   assert.equal(await p.run(`${layerIn()}.isConnected`), true);
   assert.deepEqual(
     (await p.marks()).map((m) => m.text),
@@ -302,7 +305,7 @@ test("a tag avoids earlier tags as well as outlines", async (t) => {
   );
   t.after(p.close);
   await p.load();
-  await p.run(`annotate([a, "A long label that runs past its button"], [b, "Second"])`);
+  await p.run(`cdtAnnotate([a, "A long label that runs past its button"], [b, "Second"])`);
   await assertReadable(p);
 });
 
@@ -310,10 +313,10 @@ test("loading the script again keeps the drawn marks in the session", async (t) 
   const p = await page(`<button id=a style="margin:100px">A</button><button id=b>B</button>`);
   t.after(p.close);
   await p.load();
-  await p.run(`annotate([a, "x"])`);
+  await p.run(`cdtAnnotate([a, "x"])`);
   await p.load();
-  assert.deepEqual(await p.run(`annotate([b, "y"])`), ["2. y"]);
-  await p.run(`annotate.clear()`);
+  assert.deepEqual(await p.run(`cdtAnnotate([b, "y"])`), ["2. y"]);
+  await p.run(`cdtAnnotate.clear()`);
   assert.equal(await p.run(`${layerIn()}?.isConnected ?? "none"`), "none");
 });
 
@@ -323,9 +326,9 @@ test("marks drawn after the app opens a modal go above it", async (t) => {
       border:0;padding:0;background:blue"><button id=inside style="margin:100px">In</button>`);
   t.after(p.close);
   await p.load();
-  await p.run(`annotate([out, "Before modal"])`);
+  await p.run(`cdtAnnotate([out, "Before modal"])`);
   await p.run(`d.showModal()`);
-  await p.run(`annotate([inside, "Inside modal"])`);
+  await p.run(`cdtAnnotate([inside, "Inside modal"])`);
   const { left, top, bottom } = (await p.marks()).at(-1).tag;
   const [red, , blue] = await p.paintedRgbAt(left + 1, (top + bottom) / 2);
   assert.ok(red > 50 && blue < 200, `the tag's pixel is the dialog's blue: ${[red, blue]}`);
@@ -337,7 +340,7 @@ test("the app's CSS doesn't reach the marks", async (t) => {
     <button id=a style="margin:100px">A</button>`);
   t.after(p.close);
   await p.load();
-  await p.run(`annotate([a, "x"])`);
+  await p.run(`cdtAnnotate([a, "x"])`);
   const visible = await p.run(`[...${layerIn()}.shadowRoot.querySelectorAll(".outline, .tag")]
     .map((e) => e.checkVisibility({ opacityProperty: true, visibilityProperty: true })
       && e.getBoundingClientRect().width > 0)`);
@@ -349,7 +352,7 @@ test("a tag takes the font of the element it marks", async (t) => {
     <button id=a style="font:inherit;margin:100px">A</button>`);
   t.after(p.close);
   await p.load();
-  await p.run(`annotate([a, "x"])`);
+  await p.run(`cdtAnnotate([a, "x"])`);
   const font = await p.run(
     `getComputedStyle(${layerIn()}.shadowRoot.querySelector(".tag")).fontFamily`,
   );
@@ -361,7 +364,7 @@ test("a tag on an icon takes the font of the text around it", async (t) => {
     <span id=i style="font-family:'Material Icons'">delete</span></main>`);
   t.after(p.close);
   await p.load();
-  await p.run(`annotate([i, "Removed"])`);
+  await p.run(`cdtAnnotate([i, "Removed"])`);
   const tag = `${layerIn()}.shadowRoot.querySelector(".tag")`;
   assert.equal(await p.run(`getComputedStyle(${tag}).fontFamily`), "Georgia");
 });
@@ -372,7 +375,9 @@ test("an element inside an iframe is marked in its frame", async (t) => {
   const frame = "frames[0]";
   await p.load(frame);
   assert.deepEqual(
-    await p.run(`${frame}.annotate([${frame}.document.querySelector("button"), "Inside frame"])`),
+    await p.run(
+      `${frame}.cdtAnnotate([${frame}.document.querySelector("button"), "Inside frame"])`,
+    ),
     ["1. Inside frame"],
   );
   assert.equal(await p.run(`${layerIn(frame)}.ownerDocument === ${frame}.document`), true);
@@ -385,12 +390,12 @@ test("the page's own popovers, open or closed, are left alone", async (t) => {
   await p.run(`shown.showPopover()`);
   await p.load();
   const state = `[shown, hidden].map((e) => [e.isConnected, e.matches(":popover-open")])`;
-  assert.deepEqual(await p.run(`annotate([a, "x"])`), ["1. x"]);
+  assert.deepEqual(await p.run(`cdtAnnotate([a, "x"])`), ["1. x"]);
   assert.deepEqual(await p.run(state), [
     [true, true],
     [true, false],
   ]);
-  await p.run(`annotate.clear()`);
+  await p.run(`cdtAnnotate.clear()`);
   assert.deepEqual(await p.run(state), [
     [true, true],
     [true, false],
@@ -402,7 +407,7 @@ test("the page's ::backdrop rule doesn't shade the screenshot", async (t) => {
     <button id=a style="margin:100px">A</button>`);
   t.after(p.close);
   await p.load();
-  await p.run(`annotate([a, "x"])`);
+  await p.run(`cdtAnnotate([a, "x"])`);
   assert.deepEqual(await p.paintedRgbAt(5, 5), [255, 255, 255]);
 });
 
@@ -410,7 +415,7 @@ test("tags read left to right on a right-to-left page", async (t) => {
   const p = await page(`<html dir=rtl><button id=a style="margin:100px">A</button>`);
   t.after(p.close);
   await p.load();
-  await p.run(`annotate([a, "New: label"])`);
+  await p.run(`cdtAnnotate([a, "New: label"])`);
   const tag = `${layerIn()}.shadowRoot.querySelector(".tag")`;
   assert.equal(await p.run(`getComputedStyle(${tag}).direction`), "ltr");
 });
@@ -420,7 +425,7 @@ test("the outline sits on its element on a zoomed page", async (t) => {
     <button id=a style="position:fixed;left:100px;top:100px;width:40px;height:20px">A</button>`);
   t.after(p.close);
   await p.load();
-  await p.run(`annotate([a, "x"])`);
+  await p.run(`cdtAnnotate([a, "x"])`);
   assertAround(await p.marks(), [await p.run(boxOf("a"))]);
 });
 
@@ -429,7 +434,7 @@ test("an element scrolled out of its container's view is refused", async (t) => 
     <div style="height:200px"></div><button id=b>Below the fold</button></div><p>After the panel`);
   t.after(p.close);
   await p.load();
-  await assert.rejects(p.run(`annotate([b, "Not visible"])`), /"Not visible": .*out of view/);
+  await assert.rejects(p.run(`cdtAnnotate([b, "Not visible"])`), /"Not visible": .*out of view/);
   assert.deepEqual(await p.marks(), []);
 });
 
@@ -441,7 +446,7 @@ test("a positioned element shows past the clipping ancestors below its containin
     </div></div>`);
   t.after(p.close);
   await p.load();
-  assert.deepEqual(await p.run(`annotate([f, "Fixed"], [a, "Absolute"])`), [
+  assert.deepEqual(await p.run(`cdtAnnotate([f, "Fixed"], [a, "Absolute"])`), [
     "1. Fixed",
     "2. Absolute",
   ]);
@@ -453,7 +458,7 @@ test("a tag in a frame stays on the part of the frame the page shows", async (t)
   t.after(p.close);
   const frame = "frames[0]";
   await p.load(frame);
-  await p.run(`${frame}.annotate([${frame}.document.querySelector("button"), "Frame target"])`);
+  await p.run(`${frame}.cdtAnnotate([${frame}.document.querySelector("button"), "Frame target"])`);
   const [{ tag }] = await p.marks(frame);
   const frameTop = await p.run(`document.querySelector("iframe").getBoundingClientRect().top`);
   assert.ok(frameTop + tag.top >= 0, `the tag's top is at ${frameTop + tag.top} on the page`);
@@ -464,7 +469,7 @@ test("a tag stays clear of the page's scrollbar", async (t) => {
     <button id=a style="position:fixed;right:0;top:100px;margin:0">A</button>`);
   t.after(p.close);
   await p.load();
-  await p.run(`annotate([a, "By the scrollbar"])`);
+  await p.run(`cdtAnnotate([a, "By the scrollbar"])`);
   await assertReadable(p);
 });
 
@@ -472,7 +477,7 @@ test("a tag clamped to the right edge ends on it, though its width isn't whole",
   const p = await page(`<button id=a style="position:fixed;right:0;top:100px;margin:0">A</button>`);
   t.after(p.close);
   await p.load();
-  await p.run(`annotate([a, "ABCD"])`);
+  await p.run(`cdtAnnotate([a, "ABCD"])`);
   await assertReadable(p);
 });
 
@@ -481,7 +486,7 @@ test("a later mark's outline doesn't cross an earlier mark's tag", async (t) => 
     </style><button id=b style="top:125px">B</button><button id=a style="top:150px">A</button>`);
   t.after(p.close);
   await p.load();
-  await p.run(`annotate([a, "Lower field"], [b, "Upper field"])`);
+  await p.run(`cdtAnnotate([a, "Lower field"], [b, "Upper field"])`);
   await assertReadable(p);
 });
 
@@ -491,10 +496,10 @@ test("tags take the spots that fit them all, in either order", async (t) => {
     <div id=a style="top:66px;bottom:0;width:200px;background:#eee"></div>`);
   t.after(p.close);
   await p.load();
-  await p.run(`annotate([a, "Panel"], [b, "Header"])`);
+  await p.run(`cdtAnnotate([a, "Panel"], [b, "Header"])`);
   await assertReadable(p);
-  await p.run(`annotate.clear()`);
-  await p.run(`annotate([b, "Header"], [a, "Panel"])`);
+  await p.run(`cdtAnnotate.clear()`);
+  await p.run(`cdtAnnotate([b, "Header"], [a, "Panel"])`);
   await assertReadable(p);
 });
 
@@ -503,7 +508,7 @@ test("a mark inside a marked element gets its tag inside the outer outline", asy
     <button id=child>Child</button></div>`);
   t.after(p.close);
   await p.load();
-  assert.deepEqual(await p.run(`annotate([panel, "Panel"], [child, "Child"])`), [
+  assert.deepEqual(await p.run(`cdtAnnotate([panel, "Panel"], [child, "Child"])`), [
     "1. Panel",
     "2. Child",
   ]);
@@ -516,8 +521,8 @@ test("an outline that would cross a tag drawn earlier is refused", async (t) => 
     <button id=b style="top:70px;left:120px">B</button>`);
   t.after(p.close);
   await p.load();
-  await p.run(`annotate([a, "First"])`);
-  await assert.rejects(p.run(`annotate([b, "Second"])`), /"Second": .*cross tag 1/);
+  await p.run(`cdtAnnotate([a, "First"])`);
+  await assert.rejects(p.run(`cdtAnnotate([b, "Second"])`), /"Second": .*cross tag 1/);
   assert.deepEqual(
     (await p.marks()).map((m) => m.text),
     ["1. First"],
@@ -528,7 +533,7 @@ test("a label wider than the screen says so", async (t) => {
   const p = await page(`<button id=a style="margin:100px">A</button>`);
   t.after(p.close);
   await p.load();
-  await assert.rejects(p.run(`annotate([a, "wide ".repeat(40)])`), /wider than the screen/);
+  await assert.rejects(p.run(`cdtAnnotate([a, "wide ".repeat(40)])`), /wider than the screen/);
 });
 
 test("a number already drawn, or set twice in one call, is refused", async (t) => {
@@ -536,11 +541,11 @@ test("a number already drawn, or set twice in one call, is refused", async (t) =
     <p><button id=c>C</button></div>`);
   t.after(p.close);
   await p.load();
-  await p.run(`annotate([a, "x"], [b, "y"])`);
-  await assert.rejects(p.run(`annotate([c, "z", 2])`), /"z": number 2 is already drawn/);
-  await p.run(`annotate.clear()`);
+  await p.run(`cdtAnnotate([a, "x"], [b, "y"])`);
+  await assert.rejects(p.run(`cdtAnnotate([c, "z", 2])`), /"z": number 2 is already drawn/);
+  await p.run(`cdtAnnotate.clear()`);
   await assert.rejects(
-    p.run(`annotate([a, "x", 3], [b, "y", 3])`),
+    p.run(`cdtAnnotate([a, "x", 3], [b, "y", 3])`),
     /"y": number 3 is taken by an earlier mark in this call/,
   );
   assert.deepEqual(await p.marks(), []);
@@ -551,7 +556,7 @@ test("the layer going into the page doesn't move what it measured", async (t) =>
     <button id=b>Target</button>`);
   t.after(p.close);
   await p.load();
-  await p.run(`annotate([b, "Target"])`);
+  await p.run(`cdtAnnotate([b, "Target"])`);
   assertAround(await p.marks(), [await p.run(boxOf("b"))]);
 });
 
@@ -561,7 +566,7 @@ test("a modal dialog shows past the clipping ancestors around it", async (t) => 
   t.after(p.close);
   await p.run(`d.showModal()`);
   await p.load();
-  assert.deepEqual(await p.run(`annotate([b, "Dialog button"])`), ["1. Dialog button"]);
+  assert.deepEqual(await p.run(`cdtAnnotate([b, "Dialog button"])`), ["1. Dialog button"]);
   assertAround(await p.marks(), [await p.run(boxOf("b"))]);
 });
 
@@ -571,7 +576,7 @@ test("a box overflow doesn't apply to doesn't clip", async (t) => {
     <div style="display:contents;overflow:hidden"><button id=b style="margin:100px">B</button></div>`);
   t.after(p.close);
   await p.load();
-  assert.deepEqual(await p.run(`annotate([a, "Bold"], [b, "B"])`), ["1. Bold", "2. B"]);
+  assert.deepEqual(await p.run(`cdtAnnotate([a, "Bold"], [b, "B"])`), ["1. Bold", "2. B"]);
 });
 
 test("a clip under a transform is where it's painted", async (t) => {
@@ -580,7 +585,7 @@ test("a clip under a transform is where it's painted", async (t) => {
     <button id=b style="margin:5px 0 0 120px">Scaled</button></div>`);
   t.after(p.close);
   await p.load();
-  assert.deepEqual(await p.run(`annotate([b, "Scaled"])`), ["1. Scaled"]);
+  assert.deepEqual(await p.run(`cdtAnnotate([b, "Scaled"])`), ["1. Scaled"]);
   assertAround(await p.marks(), [await p.run(boxOf("b"))]);
 });
 
@@ -590,7 +595,7 @@ test("a clip on a zoomed page is where it's painted", async (t) => {
     <div style="height:400px"></div><button id=b>Below the fold</button></div>`);
   t.after(p.close);
   await p.load();
-  await assert.rejects(p.run(`annotate([b, "Hidden"])`), /"Hidden": .*out of view/);
+  await assert.rejects(p.run(`cdtAnnotate([b, "Hidden"])`), /"Hidden": .*out of view/);
   assert.deepEqual(await p.marks(), []);
 });
 
@@ -599,7 +604,7 @@ test("a fixed element is clipped by an ancestor will-change makes its containing
     <button id=b style="position:fixed;top:200px">Fixed</button></div>`);
   t.after(p.close);
   await p.load();
-  await assert.rejects(p.run(`annotate([b, "Fixed"])`), /"Fixed": .*out of view/);
+  await assert.rejects(p.run(`cdtAnnotate([b, "Fixed"])`), /"Fixed": .*out of view/);
   assert.deepEqual(await p.marks(), []);
 });
 
@@ -610,8 +615,8 @@ test("in a cross-origin frame, only what the page shows is marked, and its tags 
   t.after(p.close);
   const f = await p.crossOriginFrame();
   await f.load();
-  await assert.rejects(f.run(`annotate([hid, "Hidden"])`), /"Hidden": .*out of view/);
-  assert.deepEqual(await f.run(`annotate([vis, "Shown"])`), ["1. Shown"]);
+  await assert.rejects(f.run(`cdtAnnotate([hid, "Hidden"])`), /"Hidden": .*out of view/);
+  assert.deepEqual(await f.run(`cdtAnnotate([vis, "Shown"])`), ["1. Shown"]);
   const [{ tag }] = await f.marks();
   assert.ok(tag.top >= 100, `the tag's top is at ${tag.top - 100} on the page`);
 });
@@ -624,7 +629,7 @@ test("an outline in a scaled frame sits on its element in the frame", async (t) 
   const frame = "frames[0]";
   const button = `${frame}.document.querySelector("button")`;
   await p.load(frame);
-  await p.run(`${frame}.annotate([${button}, "Frame target"])`);
+  await p.run(`${frame}.cdtAnnotate([${button}, "Frame target"])`);
   assertAround(await p.marks(frame), [await p.run(boxOf(button))]);
 });
 
@@ -633,7 +638,7 @@ test("a zoomed page's outlines keep their painted glow clear of tags", async (t)
     <button id=a style="position:fixed;top:100px;left:100px;margin:0">Target</button>`);
   t.after(p.close);
   await p.load();
-  await p.run(`annotate([a, "Target"])`);
+  await p.run(`cdtAnnotate([a, "Target"])`);
   await assertReadable(p);
 });
 
@@ -643,7 +648,7 @@ test("a tag on an icon in a shadow root takes the font of the text around its ho
       "<span style=\\"font-family:'Material Icons'\\">check</span>";</script>`);
   t.after(p.close);
   await p.load();
-  await p.run(`annotate([h.shadowRoot.firstElementChild, "Check"])`);
+  await p.run(`cdtAnnotate([h.shadowRoot.firstElementChild, "Check"])`);
   const tag = `${layerIn()}.shadowRoot.querySelector(".tag")`;
   assert.equal(await p.run(`getComputedStyle(${tag}).fontFamily`), "Georgia");
 });
@@ -653,7 +658,7 @@ test("an icon with no text font around it is refused", async (t) => {
     <span id=i style="margin:100px;display:inline-block">delete</span>`);
   t.after(p.close);
   await p.load();
-  await assert.rejects(p.run(`annotate([i, "Removed"])`), /"Removed": no text font/);
+  await assert.rejects(p.run(`cdtAnnotate([i, "Removed"])`), /"Removed": no text font/);
   assert.deepEqual(await p.marks(), []);
 });
 
@@ -662,9 +667,19 @@ test("an element that paints nothing is refused", async (t) => {
     <div style="visibility:hidden"><button id=b style="margin:100px">Invisible</button></div>`);
   t.after(p.close);
   await p.load();
-  await assert.rejects(p.run(`annotate([a, "Transparent"])`), /"Transparent": .*isn't painted/);
-  await assert.rejects(p.run(`annotate([b, "Invisible"])`), /"Invisible": .*isn't painted/);
+  await assert.rejects(p.run(`cdtAnnotate([a, "Transparent"])`), /"Transparent": .*isn't painted/);
+  await assert.rejects(p.run(`cdtAnnotate([b, "Invisible"])`), /"Invisible": .*isn't painted/);
   assert.deepEqual(await p.marks(), []);
+});
+
+test("the page's own window.annotate is left alone", async (t) => {
+  const p = await page(`<button id=a style="margin:100px">A</button>
+    <script>window.annotate = () => "App callback";</script>`);
+  t.after(p.close);
+  await p.load();
+  await p.run(`cdtAnnotate([a, "x"])`);
+  await p.run(`cdtAnnotate.clear()`);
+  assert.equal(await p.run(`annotate()`), "App callback");
 });
 
 test("tags that can't all fit name only the marks that compete for their spots", async (t) => {
@@ -682,7 +697,7 @@ test("tags that can't all fit name only the marks that compete for their spots",
   const wide = "a label too wide for its row";
   const started = Date.now();
   await assert.rejects(
-    p.run(`annotate(...${marks}, [a, "A: ${wide}"], [b, "B: ${wide}"], [c, "C: ${wide}"])`),
+    p.run(`cdtAnnotate(...${marks}, [a, "A: ${wide}"], [b, "B: ${wide}"], [c, "C: ${wide}"])`),
     (error) => {
       assert.match(error.message, /"A: .*", "B: .*", "C: .*" don't all fit/);
       assert.doesNotMatch(error.message, /Apart/);
@@ -697,6 +712,6 @@ test("a page that draws no frame fails the call, and leaves no layer", async (t)
     <script>IntersectionObserver = class { observe() {} disconnect() {} };</script>`);
   t.after(p.close);
   await p.load();
-  await assert.rejects(p.run(`annotate([a, "x"])`), /drew no frame in 5000 ms/);
+  await assert.rejects(p.run(`cdtAnnotate([a, "x"])`), /drew no frame in 5000 ms/);
   assert.equal(await p.run(`${layerIn()}?.isConnected ?? "none"`), "none");
 });
