@@ -2072,3 +2072,14 @@ def test_a_long_non_ascii_branch_takes_its_lock():
     branch = "feature/" + "исправить-гонку-при-записи-состояния-фичи-из-двух-сессий"
     with feature.locked(branch):
         pass
+
+
+def test_a_command_that_never_reaches_github_runs_while_picking_the_account_would_fail(monkeypatch, tmp_path):
+    _in_session(monkeypatch, tmp_path)
+
+    def outage():
+        raise CommandFailed(1, ["gh", "api", "user/orgs"], "", "HTTP 503")
+
+    monkeypatch.setattr(github, "use_owner_account", outage)
+    cli.main(["round", "review", "--branch", "add-oauth"])
+    assert hold.held("s1") == [hold.Hold(branch="add-oauth", checkout="/repo")]
