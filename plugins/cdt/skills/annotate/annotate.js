@@ -64,24 +64,30 @@
     }
   `;
 
-  function check(mark) {
-    if (!Array.isArray(mark)) throw new TypeError("annotate([element, label, number?], ...)");
+  const USAGE = "annotate([element, label, number?], ...)";
+
+  function parseMark(mark) {
+    if (!Array.isArray(mark)) throw new TypeError(USAGE);
     const [element, label, number] = mark;
     if (!(element instanceof Element)) throw new TypeError(`not an element: ${element}`);
     if (typeof label !== "string" || !label.trim()) throw new TypeError("each mark needs a label");
     if (number !== undefined && !(Number.isInteger(number) && number > 0)) {
       throw new TypeError(`"${label}": the number must be a positive integer, not ${number}`);
     }
-    const box = element.getBoundingClientRect();
-    if (!box.width || !box.height) throw new Error(`"${label}": the element has no size`);
-    const shown = intersect(box, clipRegion(element));
+    return { element, label, number };
+  }
+
+  function measure(mark) {
+    const box = mark.element.getBoundingClientRect();
+    if (!box.width || !box.height) throw new Error(`"${mark.label}": the element has no size`);
+    const shown = intersect(box, clipRegion(mark.element));
     if (!shown.width || !shown.height) {
       throw new Error(
-        `"${label}": the element is out of view, off the screen or scrolled away inside its ` +
+        `"${mark.label}": the element is out of view, off the screen or scrolled away inside its ` +
           "container; scroll it into view first",
       );
     }
-    return { element, label, number, outline: inflate(shown, OUTLINE_PADDING) };
+    mark.outline = inflate(shown, OUTLINE_PADDING);
   }
 
   function intersect(a, b) {
@@ -173,8 +179,7 @@
     return layer;
   }
 
-  // Viewport rects as the layer's own CSS lengths, which a page's zoom scales.
-  function layerSpace(layer) {
+  function toLayerStyle(layer) {
     const origin = layer.getBoundingClientRect();
     const zoom = layer.currentCSSZoom;
     return (rect) => ({
@@ -185,27 +190,19 @@
     });
   }
 
-  function createMark(number, text, font, outline) {
-    const mark = document.createElement("div");
-    mark.className = "mark pending";
-    mark.dataset.number = number;
-    mark.append(createOutline(outline), createTag(text, font));
-    return mark;
-  }
-
-  function createOutline(box) {
+  function draw(mark, toStyle) {
     const outline = document.createElement("div");
     outline.className = "outline";
-    Object.assign(outline.style, box);
-    return outline;
-  }
-
-  function createTag(text, font) {
+    Object.assign(outline.style, toStyle(mark.outline));
     const tag = document.createElement("div");
     tag.className = "tag";
-    tag.textContent = text;
-    tag.style.fontFamily = font;
-    return tag;
+    tag.textContent = `${mark.number}. ${mark.label}`;
+    tag.style.fontFamily = textFont(mark.element);
+    const node = document.createElement("div");
+    node.className = "mark pending";
+    node.dataset.number = mark.number;
+    node.append(outline, tag);
+    Object.assign(mark, { node, tagNode: tag });
   }
 
   // The font of the element's text, or of the text around it when the element's is an icon font,
@@ -226,27 +223,27 @@
     };
   }
 
-  function numberMarks(requested, drawn) {
+  function numberMarks(marks, drawn) {
     const drawnNumbers = new Set(drawn.map((mark) => mark.number));
     const taken = new Set(drawnNumbers);
     let highest = Math.max(0, ...taken);
-    return requested.map(({ label, number }) => {
-      const n = number ?? highest + 1;
-      if (taken.has(n)) {
-        const by = drawnNumbers.has(n) ? "already drawn" : "taken by an earlier mark in this call";
-        throw new Error(`"${label}": number ${n} is ${by}`);
+    for (const mark of marks) {
+      mark.number ??= highest + 1;
+      if (taken.has(mark.number)) {
+        const by = drawnNumbers.has(mark.number)
+          ? "already drawn"
+          : "taken by an earlier mark in this call";
+        throw new Error(`"${mark.label}": number ${mark.number} is ${by}`);
       }
-      taken.add(n);
-      highest = Math.max(highest, n);
-      return n;
-    });
+      taken.add(mark.number);
+      highest = Math.max(highest, mark.number);
+    }
   }
 
   const overlaps = (a, b) =>
     a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 
-  // A rect crosses an outline when it covers the outline's border or glow; inside it is free.
-  const crosses = (rect, outline) =>
+  const crossesBorder = (rect, outline) =>
     overlaps(rect, inflate(outline, OUTLINE_GLOW)) &&
     !contains(inflate(outline, -OUTLINE_BORDER), rect);
 
@@ -260,56 +257,50 @@
     ].filter((spot) => contains(region, spot));
   }
 
-  // One spot per tag, in the order requested: every outline of the call and every drawn mark is
-  // reserved first, then the call's tags are fitted together, trying each tag's spots in turn.
-  function planTags(requested, sizes, drawn, region) {
-    const outlines = [...drawn, ...requested].map((mark) => mark.outline);
-    const options = requested.map(({ label, outline }, i) => {
-      const { width, height } = sizes[i];
+  function planTags(marks, drawn, region) {
+    const outlines = [...drawn, ...marks].map((mark) => mark.outline);
+    for (const mark of marks) {
+      const { width, height } = mark.size;
       if (width > region.width) {
-        throw new Error(`"${label}": its tag is wider than the screen; shorten the label`);
+        throw new Error(`"${mark.label}": its tag is wider than the screen; shorten the label`);
       }
-      const free = candidateSpots(outline, width, height, region).filter(
+      mark.spots = candidateSpots(mark.outline, width, height, region).filter(
         (spot) =>
-          !outlines.some((other) => crosses(spot, other)) &&
+          !outlines.some((other) => crossesBorder(spot, other)) &&
           !drawn.some(({ tag }) => overlaps(spot, tag)),
       );
-      if (!free.length) {
+      if (!mark.spots.length) {
         throw new Error(
-          `"${label}": no spot above, below or inside its outline fits its tag on screen without ` +
-            "covering another mark; mark a tighter element, or fewer marks per screenshot",
+          `"${mark.label}": no spot above, below or inside its outline fits its tag on screen ` +
+            "without covering another mark; mark a tighter element, or fewer marks per screenshot",
         );
       }
-      return free;
-    });
-    const chosen = [];
+    }
     const fit = (i) =>
-      i === options.length ||
-      options[i].some((spot) => {
-        if (chosen.some((other) => overlaps(spot, other))) return false;
-        chosen.push(spot);
-        if (fit(i + 1)) return true;
-        chosen.pop();
-        return false;
+      i === marks.length ||
+      marks[i].spots.some((spot) => {
+        if (marks.slice(0, i).some((other) => overlaps(spot, other.spot))) return false;
+        marks[i].spot = spot;
+        return fit(i + 1);
       });
     if (!fit(0)) {
-      const labels = requested.map(({ label }) => `"${label}"`).join(", ");
+      const labels = marks.map(({ label }) => `"${label}"`).join(", ");
       throw new Error(
         `the tags of ${labels} don't all fit without covering each other; mark fewer per screenshot`,
       );
     }
-    return chosen;
   }
 
-  function annotate(...marks) {
-    if (!marks.length) throw new TypeError("annotate([element, label, number?], ...)");
-    const requested = marks.map(check);
+  function annotate(...args) {
+    if (!args.length) throw new TypeError(USAGE);
+    const marks = args.map(parseMark);
+    marks.forEach(measure);
     const drawn = window[LAYER]?.isConnected
       ? [...window[LAYER].shadowRoot.children].map(readMark)
       : [];
-    const numbers = numberMarks(requested, drawn);
-    for (const { label, outline } of requested) {
-      const crossed = drawn.find(({ tag }) => crosses(tag, outline));
+    numberMarks(marks, drawn);
+    for (const { label, outline } of marks) {
+      const crossed = drawn.find(({ tag }) => crossesBorder(tag, outline));
       if (crossed) {
         throw new Error(
           `"${label}": its outline would cross tag ${crossed.number}, drawn earlier; mark a ` +
@@ -320,26 +311,23 @@
 
     const layer = raiseLayer();
     const root = layer.shadowRoot;
-    const toLayer = layerSpace(layer);
-    const added = requested.map(({ element, label, outline }, i) =>
-      createMark(numbers[i], `${numbers[i]}. ${label}`, textFont(element), toLayer(outline)),
-    );
-    root.append(...added);
-    const tags = added.map((mark) => mark.querySelector(".tag"));
+    const toStyle = toLayerStyle(layer);
+    for (const mark of marks) draw(mark, toStyle);
+    root.append(...marks.map(({ node }) => node));
     try {
-      const sizes = tags.map((tag) => tag.getBoundingClientRect());
-      const spots = planTags(requested, sizes, drawn, shownRegion(window));
-      tags.forEach((tag, i) => {
-        const { left, top } = toLayer(spots[i]);
-        Object.assign(tag.style, { left, top });
-      });
+      for (const mark of marks) mark.size = mark.tagNode.getBoundingClientRect();
+      planTags(marks, drawn, shownRegion(window));
+      for (const { tagNode, spot } of marks) {
+        const { left, top } = toStyle(spot);
+        Object.assign(tagNode.style, { left, top });
+      }
     } catch (error) {
-      for (const mark of added) mark.remove();
+      for (const { node } of marks) node.remove();
       if (!root.children.length) annotate.clear();
       throw error;
     }
-    for (const mark of added) mark.classList.remove("pending");
-    return tags.map((tag) => tag.textContent);
+    for (const { node } of marks) node.classList.remove("pending");
+    return marks.map(({ tagNode }) => tagNode.textContent);
   }
 
   annotate.clear = () => {
