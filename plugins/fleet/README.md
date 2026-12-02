@@ -62,7 +62,8 @@ What it covers:
   (a skill repo's link, a synced plugin) is drift. Codex doesn't get Claude Code's skills either: it reads every
   `SKILL.md` under `~/.codex/skills`. So fleet keeps `~/.codex/skills/claude-code/`, a folder of its
   own, holding a link to Claude Code's copy of each skill the rules name, and nothing else: a link
-  there the rules no longer name is removed. A `~/.claude/skills` entry is linked to as is, so Codex
+  there to a skill Codex no longer gets on that machine (the rules stopped naming it, or Claude Code
+  there lost it) is removed. A `~/.claude/skills` entry is linked to as is, so Codex
   follows wherever it leads, unless the entry holds a linked `SKILL.md`, which Codex doesn't follow:
   then the folder that `SKILL.md` is in, provided the file it links to is named `SKILL.md` too, the
   only name Codex reads. Codex reads every `SKILL.md` under a linked folder (outside dot folders), so

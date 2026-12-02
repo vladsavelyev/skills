@@ -400,15 +400,18 @@ def test_codex_skills_a_named_skill_claude_code_lacks_is_a_problem(tmp_path, mon
     assert not _codex_link(home, "navari-stack").exists()
 
 
-def test_codex_skills_keep_the_link_of_a_named_skill_claude_code_lacks_for_now(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("machine_skills", [[], ["navari-stack"]])
+def test_codex_skills_unlink_a_named_skill_claude_code_here_no_longer_has(
+    tmp_path, monkeypatch, capsys, machine_skills
+):
     home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
     (home / ".codex").mkdir()
     _claude_skill(home, tmp_path, "navari-stack")
-    _sync(apply=True)
+    _sync(apply=True, machine_skills=machine_skills)
     (home / fleet.SKILLS_DIR / "navari-stack").unlink()
-    assert _sync(apply=True).unresolved == 1
-    assert _codex_link(home, "navari-stack").is_symlink()
-    assert "which the rules don't name" not in capsys.readouterr().out
+    assert _sync(apply=True, machine_skills=machine_skills).unresolved == (0 if machine_skills else 1)
+    assert not _codex_link(home, "navari-stack").is_symlink()
+    assert "Codex has skill navari-stack, which Claude Code here doesn't have" in capsys.readouterr().out
 
 
 def test_codex_skills_another_machines_own_skill_is_only_noted(tmp_path, monkeypatch, capsys):
@@ -535,6 +538,26 @@ def test_codex_skills_a_host_lacking_a_skill_this_machine_has_is_drift_only_if_a
     out = capsys.readouterr().out
     assert report.unresolved == 1
     assert verdict in out
+
+
+@pytest.mark.parametrize(("brought", "unlinked"), [({"foo"}, False), (set(), True)])
+def test_codex_skills_on_a_check_keep_a_hosts_link_to_a_skill_apply_brings(
+    tmp_path, monkeypatch, capsys, brought, unlinked
+):
+    home = _home(tmp_path, monkeypatch, text="Load the `foo` skill.\n")
+    _claude_skill(home, tmp_path, "foo")
+    host = tmp_path / "host"
+    (host / ".claude").mkdir(parents=True)
+    (host / fleet.CLAUDE_MD).write_text((home / fleet.CLAUDE_MD).read_text())
+    _git("clone", "-q", str(tmp_path / "origin"), str((host / AGENTS).parent.parent), cwd=tmp_path)
+    (host / fleet.CODEX_FLEET_SKILLS).mkdir(parents=True)
+    (host / fleet.CODEX_FLEET_SKILLS / "foo").symlink_to(tmp_path / "clone" / "foo")
+    config = fleet.Config(hosts=["u@h"], agents_md=AGENTS)
+    plan = fleet.Plan(frozenset(brought), frozenset())
+    fleet.sync_agents_md([fleet.Machine(None), _LocalHost(host)], config, plan, False, fleet.Report())
+    assert (
+        "DRIFT   u@h: Codex has skill foo, which Claude Code here doesn't have" in capsys.readouterr().out
+    ) == unlinked
 
 
 def test_a_probe_that_cannot_reach_its_machine_raises():
