@@ -361,7 +361,8 @@ h2 { font-size: 16px; margin: 32px 0 4px; }
 p { color: var(--text-secondary); margin: 0 0 12px; max-width: 900px; }
 table { border-collapse: collapse; }
 th, td { padding: 4px 10px; border-bottom: 1px solid var(--rule); text-align: right; white-space: nowrap; }
-th { font-weight: 600; color: var(--text-secondary); background: var(--surface-2); }
+th { font-weight: 600; color: var(--text-secondary); background: var(--surface-2); white-space: normal;
+  vertical-align: bottom; max-width: 130px; }
 th:first-child, td:first-child { text-align: left; }
 td.share { min-width: 150px; }
 .bar { display: inline-block; vertical-align: middle; height: 8px; width: 60px; margin-left: 8px;
