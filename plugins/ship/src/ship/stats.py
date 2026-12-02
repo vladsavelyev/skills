@@ -3,11 +3,11 @@ from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from . import assess, gate, problems
+from . import assess, problems
 from .assess import Reviewer
 from .errors import Refusal
 from .feature import problems_among
-from .state import found, found_in, redesigns, repeats, split_counts
+from .state import found, found_in, redesigns, repeats
 
 OPEN = "open"
 
@@ -20,17 +20,27 @@ PENDING = "pending"
 
 
 @dataclass(frozen=True)
-class Find:
+class Problem:
+    """A problem the feature's rounds found, judged once for all of them: its severity is the one the last round
+    that found it filed it at."""
+
     number: int
     severity: str
     closed_as: str
     handed_off: bool
-    regressed: bool
-    repeats: int | None
 
     @property
     def serious(self) -> bool:
         return problems.is_serious(self.severity)
+
+
+@dataclass(frozen=True)
+class Find:
+    """A problem a round found, at the severity that round filed it at."""
+
+    number: int
+    severity: str
+    repeats: int | None
 
 
 @dataclass(frozen=True)
@@ -62,21 +72,15 @@ class Credited:
 
 
 @dataclass(frozen=True)
-class Counts:
-    serious: int
-    low: int
-
-
-@dataclass(frozen=True)
 class Round:
     run: int
     sha: str
-    # The round's new problems, None where they may not split by severity (`state.split_counts`).
-    counts: Counts | None
-    regressions: int
+    # How many new problems the round counted. Only its finds split them by severity: a round recorded before
+    # them can't be told from the one the schema-1 migration rebuilt, which counted every problem as high/med.
+    new: int
     grade: dict | None
     attribution: Roster | Credited
-    # None for a round recorded before ship kept its finds, which has only its counts.
+    # None for a round recorded before ship kept its finds.
     finds: tuple[Find, ...] | None
     decision: str
 
@@ -122,6 +126,7 @@ class Feature:
     outcome: str
     pr: PR | None
     redesigns: tuple[Redesign, ...]
+    problems: tuple[Problem, ...]
     rounds: tuple[Round | Unrecorded, ...]
 
 
@@ -140,6 +145,7 @@ def feature_record(
     whether an open PR proposes its branch again after its PR closed unmerged (`feature.reproposed`)."""
     history = state["review_history"]
     subs = problems_among(issue, state, {n: issues[n] for n in found_in(history)})
+    filed_at = {n: sev for entry in history for sev, numbers in (found(entry) or {}).items() for n in numbers}
     at = [i for i, e in enumerate(history) if "event" not in e]
     runs = [history[i]["run"] for i in at]
     redesigned = {r["run"] for r in redesigns(state)}
@@ -155,15 +161,8 @@ def feature_record(
         outcome=outcome,
         pr=linked,
         redesigns=tuple(Redesign(r["run"], r["reason"]) for r in redesigns(state)),
-        rounds=tuple(
-            _round(
-                history[i],
-                subs,
-                earlier=found_in(history[:i]),
-                decision=_decision(k, runs, redesigned, outcome),
-            )
-            for k, i in enumerate(at)
-        ),
+        problems=tuple(_problem(n, filed_at[n], subs[n]) for n in sorted(filed_at)),
+        rounds=tuple(_round(history[i], decision=_decision(k, runs, redesigned, outcome)) for k, i in enumerate(at)),
     )
 
 
@@ -200,7 +199,7 @@ def _decision(index: int, runs: list[int], redesigned: set[int], outcome: str) -
     return outcome
 
 
-def _round(entry: dict, subs: Mapping[int, dict | None], *, earlier: set[int], decision: str) -> Round | Unrecorded:
+def _round(entry: dict, *, decision: str) -> Round | Unrecorded:
     if entry.get("placeholder"):
         return Unrecorded(entry["run"], decision)
     by_severity = found(entry)
@@ -210,11 +209,10 @@ def _round(entry: dict, subs: Mapping[int, dict | None], *, earlier: set[int], d
     return Round(
         run=entry["run"],
         sha=entry["sha"],
-        counts=None if (split := split_counts(entry)) is None else Counts(*split),
-        regressions=entry["regressions"],
+        new=entry["new_blocking"] + entry["new_low"],
         grade=entry.get("grade"),
         attribution=_attribution(entry, credits),
-        finds=None if by_severity is None else _finds(entry, by_severity, subs, earlier=earlier),
+        finds=None if by_severity is None else _finds(entry, by_severity),
         decision=decision,
     )
 
@@ -225,24 +223,16 @@ def _attribution(entry: dict, credits: list[assess.Credit] | None) -> Roster | C
     return Credited(tuple(Credit(c.reviewer, tuple(sorted(c.found))) for c in credits))
 
 
-def _finds(
-    entry: dict, by_severity: dict[str, list[int]], subs: Mapping[int, dict | None], *, earlier: set[int]
-) -> tuple[Find, ...]:
-    regressed = set(gate.regressed(entry, problems.serious(by_severity), earlier=earlier))
+def _finds(entry: dict, by_severity: dict[str, list[int]]) -> tuple[Find, ...]:
     links = repeats(entry)
-    finds = [
-        _find(n, sev, subs[n], regressed=n in regressed, repeats=links.get(n))
-        for sev, numbers in by_severity.items()
-        for n in numbers
-    ]
+    finds = [Find(n, sev, links.get(n)) for sev, numbers in by_severity.items() for n in numbers]
     return tuple(sorted(finds, key=lambda f: f.number))
 
 
-def _find(number: int, severity: str, sub: dict | None, *, regressed: bool, repeats: int | None) -> Find:
+def _problem(number: int, severity: str, sub: dict | None) -> Problem:
     if sub is None:
-        return Find(number, severity, problems.UNKNOWN_CLOSE, handed_off=False, regressed=regressed, repeats=repeats)
-    closed_as = problems.closed_as(sub) or OPEN
-    return Find(number, severity, closed_as, problems.is_handed_off(sub), regressed=regressed, repeats=repeats)
+        return Problem(number, severity, problems.UNKNOWN_CLOSE, handed_off=False)
+    return Problem(number, severity, problems.closed_as(sub) or OPEN, problems.is_handed_off(sub))
 
 
 def dumps(feature: Feature) -> str:
@@ -276,6 +266,7 @@ def loads(line: str) -> Feature:
             **stored,
             "pr": None if stored["pr"] is None else PR(**stored["pr"]),
             "redesigns": tuple(Redesign(**r) for r in stored["redesigns"]),
+            "problems": tuple(Problem(**p) for p in stored["problems"]),
             "rounds": tuple(_load_round(r) for r in stored["rounds"]),
         }
     )
@@ -285,11 +276,10 @@ def _load_round(stored: dict) -> Round | Unrecorded:
     fields = {k: v for k, v in stored.items() if k != "recorded"}
     if not stored["recorded"]:
         return Unrecorded(**fields)
-    finds, counts = fields["finds"], fields["counts"]
+    finds = fields["finds"]
     return Round(
         **{
             **fields,
-            "counts": None if counts is None else Counts(**counts),
             "attribution": _load_attribution(fields["attribution"]),
             "finds": None if finds is None else tuple(Find(**f) for f in finds),
         }

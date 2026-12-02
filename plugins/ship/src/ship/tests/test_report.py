@@ -1,45 +1,57 @@
 from ship import report
 from ship.assess import Reviewer, SizeCeiling
 from ship.report import Mean, Median, Share
-from ship.stats import PR, Counts, Credit, Credited, Feature, Find, Redesign, Roster, Round
+from ship.stats import PR, Credit, Credited, Feature, Find, Problem, Redesign, Roster, Round
 
 SOL, OPUS, GEMINI = Reviewer("sol", False), Reviewer("opus", True), Reviewer("gemini", False)
 
 
 def _find(
     number: int, sev: str = "high", closed: str = "fixed", by: tuple[Reviewer, ...] = (SOL,)
-) -> tuple[Find, tuple[Reviewer, ...]]:
-    return Find(number, sev, closed, handed_off=False, regressed=False, repeats=None), by
+) -> tuple[Problem, tuple[Reviewer, ...]]:
+    return Problem(number, sev, closed, handed_off=False), by
 
 
 def _round(
     run: int,
-    finds: list[tuple[Find, tuple[Reviewer, ...]]] | None,
+    finds: list[tuple[Problem, tuple[Reviewer, ...]]] | None,
     *,
     reviewers=(SOL, OPUS),
     decision="merge",
     grade=None,
     credited=True,
-    counts: Counts | None = None,
-) -> Round:
-    if finds is not None:
-        counts = Counts(sum(f.serious for f, _ in finds), sum(not f.serious for f, _ in finds))
-    credits = tuple(Credit(r, tuple(f.number for f, by in finds or () if r in by)) for r in reviewers)
-    return Round(
+    new: int = 0,
+) -> tuple[Round, list[Problem]]:
+    """A round, and the problems it found as its feature judges them."""
+    credits = tuple(Credit(r, tuple(p.number for p, by in finds or () if r in by)) for r in reviewers)
+    round_ = Round(
         run=run,
         sha="s",
-        counts=counts,
-        regressions=0,
+        new=new if finds is None else len(finds),
         grade=grade,
         attribution=Credited(credits) if credited and finds is not None else Roster(reviewers),
-        finds=None if finds is None else tuple(f for f, _ in finds),
+        finds=None if finds is None else tuple(Find(p.number, p.severity, None) for p, _ in finds),
         decision=decision,
     )
+    return round_, [p for p, _ in finds or ()]
 
 
-def _feature(rounds: list[Round], *, files=3, lines=50, outcome="merge", redesigns=()) -> Feature:
+def _feature(rounds: list[tuple[Round, list[Problem]]], *, files=3, lines=50, outcome="merge", redesigns=()) -> Feature:
     pr = PR(1, "MERGED", lines, 0, files, created_at="c", merged_at="m", closed_at="m")
-    return Feature("o/r", 1, "t", "b", "main", "in-review", outcome, pr, tuple(redesigns), tuple(rounds))
+    judged = {p.number: p for _, found in rounds for p in found}
+    return Feature(
+        "o/r",
+        1,
+        "t",
+        "b",
+        "main",
+        "in-review",
+        outcome,
+        pr,
+        tuple(redesigns),
+        tuple(judged[n] for n in sorted(judged)),
+        tuple(r for r, _ in rounds),
+    )
 
 
 def _table(features: list[dict], title: str) -> report.Table:
@@ -112,12 +124,12 @@ def test_agreement_counts_finds_by_how_many_reviewers_found_each():
 def test_by_round_sets_each_features_round_n_beside_the_others_and_counts_what_came_after():
     features = [
         _feature([_round(1, [_find(1)], decision="review again"), _round(2, [], decision="merge")]),
-        _feature([_round(1, None, decision="redesign", counts=Counts(0, 0))]),
+        _feature([_round(1, None, decision="redesign")]),
     ]
     rows = _table(features, "By round").rows
-    assert rows[0][:6] == (1, 2, Mean(1, 2), Mean(0, 2), Share(1, 2), Share(1, 1))
-    assert rows[0][6:] == (1, 1, 0, 0, 0, 0)
-    assert rows[1][:5] == (2, 1, Mean(0, 1), Mean(0, 1), Share(1, 1))
+    assert rows[0][:7] == (1, 2, Mean(1, 2), Mean(1, 1), Mean(0, 1), Share(0, 1), Share(1, 1))
+    assert rows[0][7:] == (1, 1, 0, 0, 0, 0)
+    assert rows[1][:6] == (2, 1, Mean(0, 1), Mean(0, 1), Mean(0, 1), Share(1, 1))
 
 
 def test_by_size_buckets_features_as_the_pr_bodys_size_label_does():
@@ -145,7 +157,7 @@ def test_by_size_buckets_features_as_the_pr_bodys_size_label_does():
 
 
 def test_a_feature_with_a_round_that_kept_no_finds_has_no_density():
-    feature = _feature([_round(1, None, counts=Counts(1, 0)), _round(2, [_find(1)])])
+    feature = _feature([_round(1, None, new=1), _round(2, [_find(1)])])
     (row,) = _table([feature], "By PR size").rows
     assert row[5] == Median(())
 
@@ -205,16 +217,34 @@ def test_a_problem_found_again_in_a_later_round_counts_once_where_a_total_stands
     assert (size[4], size[5]) == (Mean(2, 2), Median((1.0,)))
 
 
-def test_a_round_that_kept_only_its_counts_counts_in_the_metrics_that_need_only_counts_if_they_split():
-    features = [
-        _feature([_round(1, None, counts=Counts(4, 2))]),
-        _feature([_round(1, [])]),
-        _feature([_round(1, None, counts=None)]),
+def test_a_round_that_kept_only_its_counts_counts_in_new_per_round_and_in_no_severity_metric_whatever_they_are():
+    counted = [_feature([_round(1, None, new=new)]) for new in (0, 0, 3, 3, 2)]
+    kept = [_feature([_round(1, [])]), _feature([_round(1, [_find(1), _find(2, sev="low")])])]
+    (row,) = _table([*counted, *kept], "By round").rows
+    assert row[:6] == (1, 7, Mean(10, 7), Mean(1, 2), Mean(1, 2), Share(1, 2))
+    (size,) = _table([*counted, *kept], "By PR size").rows
+    assert size[4] == Mean(1, 2)
+
+
+def test_a_problem_filed_at_another_severity_in_a_later_round_has_the_later_one_in_every_table():
+    rounds = [
+        _round(1, [_find(20), _find(21)], decision="review again"),
+        _round(2, [_find(20, sev="low", by=(OPUS,))]),
     ]
-    (row,) = _table(features, "By round").rows
-    assert row[:5] == (1, 3, Mean(4, 2), Mean(2, 2), Share(1, 2))
-    (size,) = _table(features, "By PR size").rows
-    assert size[4] == Mean(4, 2)
+    features = [_feature(rounds)]
+    assert _table(features, "Reviewer subsets").rows == [
+        ("opus /code-review + sol", Share(1, 1), Share(1, 1), 0),
+        ("opus /code-review", Share(0, 1), Share(1, 1), 0),
+        ("sol", Share(1, 1), Share(1, 1), 0),
+    ]
+    reviewers = {row[0]: row[2:4] for row in _table(features, "Reviewers").rows}
+    assert reviewers == {"sol": (1, 1), "opus /code-review": (0, 1)}
+    overview = dict(_table(features, "Overview").rows)
+    assert (overview["Problems found, high/med"], overview["Problems found, low"]) == (1, 1)
+    assert [row[3:5] for row in _table(features, "By round").rows] == [
+        (Mean(1, 1), Mean(1, 1)),
+        (Mean(0, 1), Mean(1, 1)),
+    ]
 
 
 def test_the_size_note_names_the_buckets_the_pr_body_labels_by(monkeypatch):

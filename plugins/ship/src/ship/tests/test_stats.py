@@ -7,7 +7,7 @@ from ship import github, stats
 from ship.assess import Reviewer
 from ship.problems import HANDED_OFF
 from ship.state import found_in, migrate, new_state, render_block
-from ship.stats import Counts, Credit, Credited, Find, Redesign, Roster, Unrecorded
+from ship.stats import Credit, Credited, Find, Problem, Redesign, Roster, Unrecorded
 from ship.tests.factories import problem
 
 PR = {
@@ -61,7 +61,7 @@ def _record(
 SOL, OPUS = Reviewer("sol", False), Reviewer("opus", True)
 
 
-def test_a_find_carries_its_severity_how_it_closed_and_every_reviewer_credited_with_it():
+def test_a_find_carries_its_severity_and_every_reviewer_credited_with_it_and_its_problem_how_it_closed():
     entry = _round(
         1,
         found={"high": [20], "low": [21, 22]},
@@ -72,11 +72,13 @@ def test_a_find_carries_its_severity_how_it_closed_and_every_reviewer_credited_w
         grade=GRADE,
     )
     subs = [problem(20, closed="fixed"), problem(21, "sev:low", closed="wontfix"), problem(22, "sev:low")]
-    (round_,) = _record([entry], subs=subs).rounds
-    assert round_.finds == (
-        Find(20, "high", "fixed", handed_off=False, regressed=False, repeats=None),
-        Find(21, "low", "wontfix", handed_off=False, regressed=False, repeats=None),
-        Find(22, "low", "open", handed_off=False, regressed=False, repeats=None),
+    record = _record([entry], subs=subs)
+    (round_,) = record.rounds
+    assert round_.finds == (Find(20, "high", None), Find(21, "low", None), Find(22, "low", None))
+    assert record.problems == (
+        Problem(20, "high", "fixed", handed_off=False),
+        Problem(21, "low", "wontfix", handed_off=False),
+        Problem(22, "low", "open", handed_off=False),
     )
     assert (round_.attribution, round_.grade) == (Credited((Credit(SOL, (20, 21)), Credit(OPUS, (20,)))), GRADE)
     assert [round_.attribution.found_by(f.number) for f in round_.finds] == [(SOL, OPUS), (SOL,), ()]
@@ -97,19 +99,24 @@ def test_one_model_as_both_reviewers_of_a_round_is_two_reviewers():
     assert [round_.attribution.found_by(f.number) for f in round_.finds] == [(claude, claude_cr), (claude_cr,)]
 
 
-def test_a_find_keeps_its_regression_its_repeat_and_its_hand_off():
-    entry = _round(2, found={"med": [30, 31]}, regressed=[30], repeats={"31": 9})
+def test_a_find_keeps_the_fixed_problem_it_repeats_and_its_problem_its_hand_off():
+    entry = _round(2, found={"med": [30, 31]}, repeats={"31": 9})
     subs = [problem(30, "sev:med", closed="fixed"), problem(31, "sev:med", labels=(HANDED_OFF,))]
-    finds = _record([entry], subs=subs).rounds[0].finds
-    assert [(f.regressed, f.repeats, f.handed_off, f.closed_as) for f in finds] == [
-        (True, None, False, "fixed"),
-        (False, 9, True, "open"),
-    ]
+    record = _record([entry], subs=subs)
+    assert [f.repeats for f in record.rounds[0].finds] == [None, 9]
+    assert [(p.handed_off, p.closed_as) for p in record.problems] == [(False, "fixed"), (True, "open")]
 
 
-def test_a_find_no_problem_issue_has_any_more_closed_unknown():
-    (find,) = _record([_round(1, found={"med": [40]})]).rounds[0].finds
-    assert find.closed_as == "unknown"
+def test_a_problem_found_again_at_another_severity_has_the_last_rounds_and_each_find_its_own():
+    history = [_round(1, found={"high": [20]}), _round(2, found={"low": [20]}), _round(3, found={})]
+    record = _record(history)
+    assert [p.severity for p in record.problems] == ["low"]
+    assert [[f.severity for f in r.finds] for r in record.rounds] == [["high"], ["low"], []]
+
+
+def test_a_problem_no_issue_has_any_more_closed_unknown():
+    (found,) = _record([_round(1, found={"med": [40]})]).problems
+    assert found.closed_as == "unknown"
 
 
 def test_a_find_unlinked_at_the_sub_issue_limit_closes_as_the_feature_recorded_it_till_linked_again():
@@ -117,8 +124,8 @@ def test_a_find_unlinked_at_the_sub_issue_limit_closes_as_the_feature_recorded_i
     unlinked = [[n, "sev:med", "fixed", "t"] for n in (40, 41)] + [[42, "sev:med", "wontfix", "t"]]
     reopened = {**problem(41, "sev:med"), "parent": None}
     relinked = problem(42, "sev:med", closed="fixed")
-    finds = _record(history, subs=[reopened, relinked], unlinked=unlinked).rounds[0].finds
-    assert [(f.number, f.closed_as) for f in finds] == [(40, "fixed"), (41, "fixed"), (42, "fixed")]
+    found = _record(history, subs=[reopened, relinked], unlinked=unlinked).problems
+    assert [(p.number, p.closed_as) for p in found] == [(40, "fixed"), (41, "fixed"), (42, "fixed")]
 
 
 def test_a_round_with_its_two_models_only_names_its_reviewers_but_credits_nobody():
@@ -139,28 +146,23 @@ def test_a_round_that_credits_its_reviewers_without_naming_its_finds_aborts_the_
         _record([entry])
 
 
-def test_a_round_counts_its_new_high_med_problems_as_serious_beside_its_low_ones():
-    (round_,) = _record([_round(1, new_blocking=2, new_low=1)]).rounds
-    assert round_.counts == Counts(serious=2, low=1)
+def test_a_round_from_before_finds_keeps_its_count_of_new_problems_whatever_it_counted_them_as():
+    def counted(**entry) -> tuple[int, None]:
+        (round_,) = _record([_round(1, **entry)]).rounds
+        return round_.new, round_.finds
+
+    assert counted(new_blocking=3) == (3, None)
+    assert counted(new_blocking=3, new_low=1) == (4, None)
+    assert counted() == (0, None)
 
 
-def test_a_round_that_kept_only_high_med_counts_doesnt_split_as_the_schema_1_migration_guessed_the_same():
-    def counts(**entry) -> Counts | None:
-        return _record([_round(1, **entry)]).rounds[0].counts
-
-    assert counts(new_blocking=3) is None
-    assert counts() == Counts(0, 0)
-    assert counts(new_blocking=3, new_low=1) == Counts(3, 1)
-    assert counts(new_blocking=1, found={"high": [20]}) == Counts(1, 0)
-
-
-def test_the_one_round_a_schema_1_migration_wrote_with_no_placeholder_before_it_doesnt_split():
+def test_the_round_a_schema_1_migration_rebuilt_counts_its_problems_without_finds():
     old = {"run": 1, "sha": "s", "new_problems": 4, "summary": "…"}
     state = migrate(
         {**new_state(branch="b", base="main", updated="t"), "schema": 1, "review_runs": 1, "last_review": old}
     )
     (round_,) = _record(state["review_history"]).rounds
-    assert round_.counts is None
+    assert (round_.new, round_.finds) == (4, None)
 
 
 def test_a_placeholder_round_is_unrecorded_and_base_advance_markers_are_not_rounds():
@@ -250,7 +252,7 @@ def test_export_writes_a_line_per_feature_ship_tracks_and_names_the_issues_it_le
     cli.main(["stats", "export", "--out", str(out)])
     (line,) = out.read_text().splitlines()
     record = stats.loads(line)
-    assert (record.issue, record.pr.number, record.rounds[0].finds[0].closed_as) == (9, 12, "fixed")
+    assert (record.issue, record.pr.number, record.problems[0].closed_as) == (9, 12, "fixed")
     err = capsys.readouterr().err
     assert "#3: No FEATURE-STATE block found in issue body" in err
     assert "#5: state block is schema 1, with no per-round detail" in err
@@ -293,11 +295,11 @@ def test_export_aborts_on_a_malformed_state_block_naming_its_issue_and_writes_no
 def test_export_aborts_on_a_round_it_cant_read_naming_its_feature_issue(monkeypatch, tmp_path):
     state = {
         **new_state(branch="b", base="main", updated="t"),
-        "review_history": [_round(1, found={"high": [20]}, regressions=1)],
+        "review_history": [_round(1, reviewers=[{"model": "sol", "code_review": False, "found": [20]}])],
     }
     issue = {"number": 4242, "title": "T", "state": "OPEN", "body": render_block(state)}
     out, export = _export_issues(monkeypatch, tmp_path, [issue])
-    with pytest.raises(ValueError, match="Run 1 recorded 1 regression") as exc:
+    with pytest.raises(ValueError, match="Run 1 credits its reviewers") as exc:
         export()
     assert "in feature issue #4242" in exc.value.__notes__
     assert not out.exists()
@@ -309,18 +311,6 @@ def test_export_aborts_on_a_schema_it_doesnt_speak_and_writes_nothing(monkeypatc
     with pytest.raises(SystemExit, match="#9's state block is schema 3"):
         export()
     assert not out.exists()
-
-
-def test_a_round_from_before_regressed_existed_names_the_regressions_its_count_recorded():
-    history = [_round(1, found={"high": [20]}), _round(2, found={"high": [20, 21]}, regressions=1)]
-    finds = _record(history).rounds[1].finds
-    assert [(f.number, f.regressed) for f in finds] == [(20, True), (21, False)]
-
-
-def test_a_round_whose_regressions_dont_add_up_aborts_the_export():
-    history = [_round(1, found={"high": [20]}), _round(2, found={"high": [21]}, regressions=1)]
-    with pytest.raises(ValueError, match="Run 2 recorded 1 regression"):
-        _record(history)
 
 
 def test_report_refuses_exports_that_repeat_a_feature_naming_the_files(tmp_path):
