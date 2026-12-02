@@ -95,21 +95,34 @@ def frontmatter_name(frontmatter: str) -> str | None:
     return name or None
 
 
-def skill_folders(machine: Machine, skill_roots: list[str]) -> list[SkillFolder]:
-    """The skills Claude Code loads from a plugin's skill paths: a path holding a SKILL.md is one, named by its
-    frontmatter's `name` or else after the folder; in any other, each folder holding a SKILL.md is one, named after
+def skill_folders(machine: Machine, skill_roots: list[str]) -> dict[str, list[SkillFolder]]:
+    """The skills Claude Code loads from each of a plugin's skill paths: a path holding a SKILL.md is one, named by
+    its frontmatter's `name` or else after the folder; in any other, each folder holding a SKILL.md is one, named after
     that folder."""
     probe = (
-        'for r; do if [ -f "$r/SKILL.md" ]; then printf "direct\\0%s\\0" "$r"; '
+        'for r; do if [ -f "$r/SKILL.md" ]; then printf "%s\\0direct\\0%s\\0" "$r" "$r"; '
         "sed -n '1{/^---[[:space:]]*$/!q;d;};/^---[[:space:]]*$/q;p' \"$r/SKILL.md\"; printf '\\0'; "
         'else for c in "$r"/* "$r"/.[!.]* "$r"/..?*; do '
-        'if [ -f "$c/SKILL.md" ]; then printf "child\\0%s\\0\\0" "$c"; fi; done; fi; done'
+        'if [ -f "$c/SKILL.md" ]; then printf "%s\\0child\\0%s\\0\\0" "$r" "$c"; fi; done; fi; done'
     )
     fields = machine.run(["sh", "-c", probe, "sh", *skill_roots]).stdout.split("\0")[:-1]
-    return [
-        SkillFolder((kind == "direct" and frontmatter_name(frontmatter)) or posixpath.basename(path), path)
-        for kind, path, frontmatter in zip(fields[0::3], fields[1::3], fields[2::3], strict=True)
-    ]
+    found: dict[str, list[SkillFolder]] = {}
+    for root, kind, path, frontmatter in zip(fields[0::4], fields[1::4], fields[2::4], fields[3::4], strict=True):
+        name = (kind == "direct" and frontmatter_name(frontmatter)) or posixpath.basename(path)
+        found.setdefault(root, []).append(SkillFolder(name, path))
+    return found
+
+
+def read_files(machine: Machine, paths: list[str]) -> list[str | None]:
+    """Each file's text, or None when it isn't there, in one command."""
+    probe = 'for f; do if [ -f "$f" ]; then printf y; cat "$f"; else printf n; fi; printf "\\0"; done'
+    fields = machine.run(["sh", "-c", probe, "sh", *paths]).stdout.split("\0")[:-1]
+    return [field[1:] if field[0] == "y" else None for field in fields]
+
+
+def loaded_from(plugin: dict) -> str | None:
+    """The folder Claude Code loads a plugin from: None for one built into it."""
+    return plugin.get("readFromFolder") or plugin.get("installPath")
 
 
 class ClaudeSkills:
@@ -132,12 +145,15 @@ class ClaudeSkills:
         return marketplaces(self.machine)
 
     @functools.cached_property
+    def enabled(self) -> list[dict]:
+        return [p for p in self.plugins.values() if p["enabled"]]
+
+    @functools.cached_property
     def plugin_skills(self) -> dict[SkillId, list[dict]]:
         """The enabled plugins giving each skill Claude Code has from one, by the id Claude Code lists it under."""
-        enabled = [p for p in self.plugins.values() if p["enabled"]]
-        details = plugin_details(self.machine, [p["id"] for p in enabled]) if enabled else {}
+        details = plugin_details(self.machine, [p["id"] for p in self.enabled]) if self.enabled else {}
         skills: dict[SkillId, list[dict]] = {}
-        for plugin in enabled:
+        for plugin in self.enabled:
             about = details[plugin["id"]]
             for name in about.skills:
                 # Claude Code lists a built-in plugin's skills without a `plugin:` prefix.
@@ -184,8 +200,8 @@ class ClaudeSkills:
             ids = " and ".join(sorted(p["id"] for p in plugins))
             return Unlinkable(f"plugins {ids} both give it, and fleet can't tell which one Claude Code loads")
         [plugin] = plugins
-        loaded_from = plugin.get("readFromFolder") or plugin.get("installPath")
-        if loaded_from is None:
+        loaded = loaded_from(plugin)
+        if loaded is None:
             return Unlinkable(f"plugin {plugin['id']} is built into Claude Code, with no files to link to")
         root = self.plugin_folder(plugin)
         if isinstance(root, Unlinkable):
@@ -198,7 +214,7 @@ class ClaudeSkills:
             )
         if folders:
             return self.codex_target(folders[0].path)
-        if root != loaded_from and any(f.name == skill.skill for f in self.skill_folders(loaded_from, plugin)):
+        if root != loaded and any(f.name == skill.skill for f in self.skill_folders(loaded, plugin)):
             return Unlinkable(
                 f"the version of plugin {plugin['id']} Claude Code has installed has it, but the plugin's folder {root} "
                 "doesn't: they disagree until `claude plugin marketplace update` and `claude plugin update` bring "
@@ -250,30 +266,63 @@ class ClaudeSkills:
         return root
 
     def skill_folders(self, root: str, plugin: dict) -> list[SkillFolder]:
-        """The skills Claude Code loads from a copy of `plugin` at `root`: from its `skills` folder and the paths its
-        manifest and its marketplace entry give under `skills`."""
-        if (root, plugin["id"]) not in self.folders:
-            manifest = self.machine.read(f"{root}/.claude-plugin/plugin.json")
+        """The skills Claude Code loads from a copy of `plugin` at `root`."""
+        self.read_skill_folders([(root, plugin)])
+        return self.folders[root, plugin["id"]]
+
+    def read_skill_folders(self, copies: list[tuple[str, dict]]) -> None:
+        """The skills Claude Code loads from each copy of a plugin, at a root: from its `skills` folder and the paths
+        its manifest and its marketplace entry give under `skills`. Two commands for all of them."""
+        todo = [(root, plugin) for root, plugin in copies if (root, plugin["id"]) not in self.folders]
+        if not todo:
+            return
+        manifests = read_files(self.machine, [f"{root}/.claude-plugin/plugin.json" for root, _ in todo])
+        roots_of = {}
+        for (root, plugin), manifest in zip(todo, manifests, strict=True):
             entry = self.catalog_entry(plugin)
             paths = [
                 "skills",
                 *as_list(json.loads(manifest).get("skills", []) if manifest is not None else []),
                 *as_list(entry.get("skills", []) if isinstance(entry, dict) else []),
             ]
-            skill_roots = list(dict.fromkeys(posixpath.normpath(posixpath.join(root, path)) for path in paths))
-            self.folders[root, plugin["id"]] = skill_folders(self.machine, skill_roots)
-        return self.folders[root, plugin["id"]]
+            roots_of[root, plugin["id"]] = list(
+                dict.fromkeys(posixpath.normpath(posixpath.join(root, path)) for path in paths)
+            )
+        found = skill_folders(self.machine, sorted({r for roots in roots_of.values() for r in roots}))
+        for key, roots in roots_of.items():
+            self.folders[key] = [folder for r in roots for folder in found.get(r, [])]
+
+    @functools.cached_property
+    def loaded_plugin_skills(self) -> list[str]:
+        """The folder of every plugin skill Claude Code loads, as Claude Code reaches it."""
+        copies = [(root, plugin) for plugin in self.enabled if (root := loaded_from(plugin))]
+        self.read_skill_folders(copies)
+        return [folder.path for root, plugin in copies for folder in self.folders[root, plugin["id"]]]
+
+    @functools.cached_property
+    def roots(self) -> list[str]:
+        """Every folder Claude Code keeps skills in or loads them from, every link followed: ~/.claude,
+        ~/.claude/skills, and each enabled plugin's folder and skills."""
+        paths = [
+            f"{self.home}/.claude",
+            f"{self.home}/{SKILLS_DIR}",
+            *(root for plugin in self.enabled if (root := loaded_from(plugin))),
+            *self.loaded_plugin_skills,
+        ]
+        probe = 'unset CDPATH; for p; do printf "%s\\0" "$(cd -P -- "$p" 2>/dev/null && pwd -P)"; done'
+        resolved = self.machine.run(["sh", "-c", probe, "sh", *paths]).stdout.split("\0")[:-1]
+        return list(dict.fromkeys(root for root in resolved if root))
 
     def entries_through(self, link: str) -> list[str]:
-        """The ~/.claude/skills entries whose SKILL.md resolves through `link`."""
+        """The folders of the skills Claude Code loads whose SKILL.md resolves through `link`."""
         return self.resolved_through.get(link, [])
 
     @functools.cached_property
     def resolved_through(self) -> dict[str, list[str]]:
-        """Every link the ~/.claude/skills entries' SKILL.md files resolve through, as a path with no link above it,
-        and the entries that do."""
+        """Every link the SKILL.md of a skill Claude Code loads resolves through, as a path with no link above it, and
+        the skill folders that do: every ~/.claude/skills entry's, and every plugin skill's."""
         probe = (
-            'for entry in "$(pwd)/$1"/*; do [ -e "$entry" ] || [ -L "$entry" ] || continue; '
+            'd=$1; shift; for entry in "$(pwd)/$d"/* "$@"; do [ -e "$entry" ] || [ -L "$entry" ] || continue; '
             'at=; rest=${entry#/}/SKILL.md; hops=0; while [ -n "$rest" ]; do '
             "case $rest in */*) part=${rest%%/*}; rest=${rest#*/} ;; *) part=$rest; rest= ;; esac; "
             'case $part in ""|.) continue ;; ..) at=${at%/*}; continue ;; esac; '
@@ -284,7 +333,7 @@ class ClaudeSkills:
             "else at=$at/$part; fi; done; done"
         )
         through: dict[str, list[str]] = {}
-        for line in self.machine.out(["sh", "-c", probe, "sh", SKILLS_DIR]).splitlines():
+        for line in self.machine.out(["sh", "-c", probe, "sh", SKILLS_DIR, *self.loaded_plugin_skills]).splitlines():
             link, entry = line.split("\t")
             through.setdefault(link, []).append(entry)
         return through

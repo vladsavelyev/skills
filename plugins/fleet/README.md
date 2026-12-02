@@ -85,9 +85,10 @@ What it covers:
   (Claude Code only: …)`` and isn't linked. The rest of `~/.codex/skills` is left alone, but once
   linked, fleet checks what Codex lists (`codex debug prompt-input`): a linked skill Codex doesn't
   list, or one it also gets from another copy under a name it shares, is a problem, and one it lists
-  under another name than the rules' is noted. fleet never writes its folder inside `~/.claude` (when
-  `~/.codex/skills` leads there), nor removes or replaces a link of its own that a `~/.claude/skills`
-  entry resolves through: both are problems for a human.
+  under another name than the rules' is noted. fleet never writes its folder inside one Claude Code
+  keeps skills in or loads them from (`~/.claude`, `~/.claude/skills`, each enabled plugin's folder
+  and skills, every link followed), nor removes or replaces a link of its own that the `SKILL.md` of
+  a skill Claude Code loads resolves through: both are problems for a human.
 - **`~/.claude/settings*.json`**: every key is copied except `machine_settings`. Values go over stdin
   and only key names are printed, since `env` often carries secrets.
 - **Reported only**: missing `helpers` (a missing one fails silently, e.g. a statusline segment just

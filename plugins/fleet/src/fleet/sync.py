@@ -562,10 +562,9 @@ def sync_codex_skills(
     if folder is None:
         report.problem(f"{machine.name}: ~/{CODEX_FLEET_SKILLS} isn't a folder; fleet keeps its Codex links there")
         return
-    claude = machine.resolved_dir(".claude")
-    if claude is not None and f"{folder}/".startswith(f"{claude}/"):
+    if claude := next((root for root in skills.roots if f"{folder}/".startswith(f"{root}/")), None):
         report.problem(
-            f"{machine.name}: ~/{CODEX_FLEET_SKILLS} is {folder}, inside Claude Code's ~/.claude, so fleet doesn't "
+            f"{machine.name}: ~/{CODEX_FLEET_SKILLS} is {folder}, inside Claude Code's {claude}, so fleet doesn't "
             "write there: make ~/.codex/skills a folder of Codex's own"
         )
         return

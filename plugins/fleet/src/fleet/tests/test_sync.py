@@ -513,7 +513,7 @@ def test_codex_skills_dont_write_into_claude_codes_skills(tmp_path, monkeypatch,
     (home / ".codex").mkdir()
     (home / ".codex" / "skills").symlink_to(home / SKILLS_DIR)
     assert _sync(apply=True).unresolved == 1
-    assert "inside Claude Code's ~/.claude, so fleet doesn't write there" in capsys.readouterr().out
+    assert f"inside Claude Code's {home / '.claude'}, so fleet doesn't write there" in capsys.readouterr().out
     assert sorted(p.name for p in (home / SKILLS_DIR).iterdir()) == ["navari-stack"]
 
 
@@ -966,6 +966,36 @@ def test_codex_skills_a_link_loop_in_a_plugin_stops_nothing(tmp_path, monkeypatc
     assert _sync(apply=True).unresolved == 1
     assert "Codex can't get skill cdt:loop: fleet can't walk its folder" in capsys.readouterr().out
     assert _codex_link(home, "cdt:annotate").readlink() == plugin / "skills" / "annotate"
+
+
+def test_codex_skills_dont_write_into_claude_codes_skills_wherever_they_lead(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
+    shared = home / "shared-skills"
+    shared.mkdir()
+    (home / SKILLS_DIR).symlink_to(shared)
+    _claude_skill(home, tmp_path, "navari-stack")
+    (home / ".codex").mkdir()
+    (home / ".codex" / "skills").symlink_to(home / SKILLS_DIR)
+    assert _sync(apply=True).unresolved == 1
+    assert f"inside Claude Code's {shared}, so fleet doesn't write there" in capsys.readouterr().out
+    assert sorted(p.name for p in shared.iterdir()) == ["navari-stack"]
+
+
+def test_codex_skills_leave_a_stale_link_a_plugins_skill_resolves_through(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch, text="No skills.\n")
+    (home / ".codex").mkdir()
+    (home / CODEX_FLEET_SKILLS).mkdir(parents=True)
+    _codex_link(home, "old-review").symlink_to(_skill(tmp_path / "clone", "review"))
+    plugin = home / SKILLS_DIR / "review-local"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / ".claude-plugin" / "plugin.json").write_text('{"name": "review-local"}')
+    (plugin / "skills").mkdir()
+    (plugin / "skills" / "review").symlink_to(_codex_link(home, "old-review"))
+    details = {"review-local@skills-dir": PluginDetails("review-local", ["review"])}
+    _claude(tmp_path, monkeypatch, [_installed("review-local@skills-dir", plugin)], tmp_path / "market", details)
+    assert _sync(apply=True).unresolved == 1
+    assert f"resolves through {_codex_link(home, 'old-review')}, so fleet leaves" in capsys.readouterr().out
+    assert (plugin / "skills" / "review" / "SKILL.md").is_file()
 
 
 def _claude_warning_first(tmp_path, monkeypatch) -> None:
