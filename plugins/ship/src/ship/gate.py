@@ -52,7 +52,7 @@ _NEXT_DECISION = (
     "as `wontfix` if it isn't relevant). The budget limits review rounds, not fixes, and nothing "
     "ships as debt. Then `feature escalate --reason '<what you recommend>'`, and a human decides "
     "whether to review the fixes in another round (`feature budget --set <n>`), merge with them "
-    "unreviewed, or split/redesign the PR."
+    "unreviewed, redesign the PR, or split it (move parts to new PRs, then `feature split --into <PR#>…`)."
 )
 # Why the run redesigns without asking: docs/motivation.md #15.
 _NEXT_REDESIGN = (

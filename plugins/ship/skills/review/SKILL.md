@@ -285,7 +285,10 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      unless the new repro answers the reason. Then `block` it. A problem disputed twice goes to the
      human: escalate with both sides.
    - Not caused by this PR → not a problem of this PR, so don't `problem add` it and it doesn't hold
-     the gate. If it survives the same verification, list it under `Pre-existing` in the report.
+     the gate. If it survives the same verification, list it under `Pre-existing` in the report,
+     with the merged PR that brought it in if `git log -L` or `git blame` on its lines finds one
+     (`gh pr list --state merged --search <commit>`): the ship run marks it as escaping that PR's
+     review.
    - Re-judge severity yourself, whatever a reviewer said: `high` = data loss, security hole, crash, or
      silently wrong result on a realistic path; `med` = real bug on a narrower path; `low` =
      everything else. Always pass `--sev`. Severity orders the work and feeds the churn trend; it
@@ -352,6 +355,6 @@ Did: <one line>
 Review: <provider> <model> for each reviewer, the /code-review one marked; graded risk <…> (<door> door, blast radius <…>), complexity <…>   (or not run: <why>, with the failing reviewer's error verbatim if it failed)
 Gate: <the gate line from `feature review record` or `feature gate`, its reasons included, or not run>
 Open: #<n> [sev] <title> — <file:line>, fix: <root-cause fix>   (every open problem, low included, one per line; or none)
-Pre-existing: [sev] <title> — <file:line>, <failure scenario>, fix: <root-cause fix>   (bugs this PR didn't cause, one per line; or none)
+Pre-existing: [sev] <title> — <file:line>, <failure scenario>, fix: <root-cause fix>, brought in by: <PR#, or unknown>   (bugs this PR didn't cause, one per line; or none)
 Blocked: <only when the round couldn't run: no PR, the PR's base isn't the tracked parent, the worktree outside this thread's checkout, a reviewer unavailable or failed; what it needs>
 ```

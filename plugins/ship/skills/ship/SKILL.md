@@ -124,7 +124,13 @@ the same way twice.
 - Pre-existing bugs (ones the review lists, a check that fails on the base too) aren't this PR's
   and don't hold its gate. Ask the user, for each, whether to fix it in a separate PR
   (`Skill(ship:start)` off the base branch) or file an issue for it (`gh issue create`, with the
-  failure scenario, `file:line` and the root-cause fix).
+  failure scenario, `file:line` and the root-cause fix). Either way the bug gets an issue, and if
+  a merged PR brought it in (`git log -L` or `git blame` on its lines, then `gh pr list --state
+  merged --search <commit>`), mark it: `feature escaped <issue#> --pr <that PR> --sev <sev>
+  --reason "<the commit and lines>"`. The review stats count it against that PR's review.
+- At `NEEDS_DECISION`, splitting the PR is one of the user's options. If they choose it, move the
+  parts to new PRs (`Skill(ship:start)`, stacked where one needs another), then `feature split
+  --into <PR#>… --reason "<what went where>"` on this PR's branch, which records it for the stats.
 - The CLI fails fast. Report its errors, don't work around them.
 
 ## Reply

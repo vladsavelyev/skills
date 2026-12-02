@@ -8,7 +8,7 @@ from .assess import Reviewer
 from .errors import Refusal
 from .feature import with_unlinked
 from .gitwiring import Size
-from .state import found, found_in, redesigns, repeats
+from .state import escalations, found, found_in, redesigns, repeats, splits
 
 OPEN = "open"
 
@@ -17,6 +17,7 @@ REDESIGN = "redesign"
 MERGE = "merge"
 CLOSE = "close"
 ESCALATE = "escalate"
+SPLIT = "split"
 PENDING = "pending"
 
 
@@ -102,6 +103,32 @@ class Redesign:
 
 
 @dataclass(frozen=True)
+class Escalation:
+    run: int
+    reason: str
+
+
+@dataclass(frozen=True)
+class Split:
+    run: int
+    into: tuple[int, ...]
+    reason: str
+
+
+@dataclass(frozen=True)
+class Escape:
+    """A bug that got past the review of the feature's merged PR (`feature escaped`)."""
+
+    issue: int
+    severity: str
+    closed_as: str
+
+    @property
+    def serious(self) -> bool:
+        return problems.is_serious(self.severity)
+
+
+@dataclass(frozen=True)
 class Feature:
     repo: str
     issue: int
@@ -112,20 +139,35 @@ class Feature:
     outcome: str
     pr: PR | None
     redesigns: tuple[Redesign, ...]
+    escalations: tuple[Escalation, ...]
+    splits: tuple[Split, ...]
+    escapes: tuple[Escape, ...]
     rounds: tuple[Round | Unrecorded, ...]
 
 
 def feature_record(
-    *, repo: str, issue: int, title: str, state: dict, pr: dict | None, problem_issues: Mapping[int, dict]
+    *,
+    repo: str,
+    issue: int,
+    title: str,
+    state: dict,
+    pr: dict | None,
+    problem_issues: Mapping[int, dict],
+    escaped: Iterable[dict] = (),
 ) -> Feature:
     """The stats record of feature `issue` of `repo`: its schema-2 `state`, its PR's facts (`github.pr_facts`,
-    None while no PR is linked) and the repo's problems by number (`github.problem_issues`), beside which the
-    feature's own records of the ones it unlinked (`feature.with_unlinked`) say how those closed."""
+    None while no PR is linked), the repo's problems by number (`github.problem_issues`), beside which the
+    feature's own records of the ones it unlinked (`feature.with_unlinked`) say how those closed, and the bugs
+    that got past its PR's review (`github.escaped_issues`, the ones that name its PR)."""
     subs = {s["number"]: s for s in with_unlinked(list(problem_issues.values()), state)}
     history = state["review_history"]
     at = [i for i, e in enumerate(history) if "event" not in e]
     runs = [history[i]["run"] for i in at]
-    redesigned = {r["run"] for r in redesigns(state)}
+    after = {
+        **{e["run"]: ESCALATE for e in escalations(state)},
+        **{r["run"]: REDESIGN for r in redesigns(state)},
+        **{s["run"]: SPLIT for s in splits(state)},
+    }
     linked = None if pr is None else _pr(pr)
     outcome = _outcome(state["status"], linked)
     return Feature(
@@ -138,13 +180,19 @@ def feature_record(
         outcome=outcome,
         pr=linked,
         redesigns=tuple(Redesign(r["run"], r["reason"]) for r in redesigns(state)),
+        escalations=tuple(Escalation(e["run"], e["reason"]) for e in escalations(state)),
+        splits=tuple(Split(s["run"], tuple(s["into"]), s["reason"]) for s in splits(state)),
+        escapes=tuple(
+            Escape(e["number"], problems.severity(e).removeprefix("sev:"), _closed_as(e))
+            for e in sorted(escaped, key=lambda e: e["number"])
+        ),
         rounds=tuple(
             _round(
                 history[i],
                 subs,
                 earlier=found_in(history[:i]),
                 after_placeholder=i > 0 and bool(history[i - 1].get("placeholder")),
-                decision=_decision(k, runs, redesigned, outcome),
+                decision=_decision(k, runs, after, outcome),
             )
             for k, i in enumerate(at)
         ),
@@ -177,9 +225,11 @@ def _outcome(status: str, pr: PR | None) -> str:
     return PENDING
 
 
-def _decision(index: int, runs: list[int], redesigned: set[int], outcome: str) -> str:
-    if runs[index] in redesigned:
-        return REDESIGN
+def _decision(index: int, runs: list[int], after: Mapping[int, str], outcome: str) -> str:
+    """What came after the round: what the run recorded after it (a split before a redesign before an escalation,
+    each a later choice than the one it outranks), else another round, else how the feature ended."""
+    if (recorded := after.get(runs[index])) is not None:
+        return recorded
     if index + 1 < len(runs):
         return REVIEW_AGAIN
     return outcome
@@ -287,6 +337,9 @@ def loads(line: str) -> Feature:
             **stored,
             "pr": None if stored["pr"] is None else PR(**stored["pr"]),
             "redesigns": tuple(Redesign(**r) for r in stored["redesigns"]),
+            "escalations": tuple(Escalation(**e) for e in stored["escalations"]),
+            "splits": tuple(Split(**{**s, "into": tuple(s["into"])}) for s in stored["splits"]),
+            "escapes": tuple(Escape(**e) for e in stored["escapes"]),
             "rounds": tuple(_load_round(r) for r in stored["rounds"]),
         }
     )

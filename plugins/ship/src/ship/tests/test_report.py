@@ -46,9 +46,25 @@ def _round(
     )
 
 
-def _feature(rounds: list[Round], *, files=3, lines=50, outcome="merge", redesigns=()) -> Feature:
+def _feature(
+    rounds: list[Round], *, files=3, lines=50, outcome="merge", redesigns=(), escapes=(), splits=()
+) -> Feature:
     pr = PR(1, "MERGED", lines, 0, files, created_at="c", merged_at="m", closed_at="m")
-    return Feature("o/r", 1, "t", "b", "main", "in-review", outcome, pr, tuple(redesigns), tuple(rounds))
+    return Feature(
+        "o/r",
+        1,
+        "t",
+        "b",
+        "main",
+        "in-review",
+        outcome,
+        pr,
+        tuple(redesigns),
+        (),
+        tuple(splits),
+        tuple(escapes),
+        tuple(rounds),
+    )
 
 
 def _table(features: list[dict], title: str) -> report.Table:
@@ -111,7 +127,7 @@ def test_by_round_sets_each_features_round_n_beside_the_others_and_counts_what_c
     ]
     rows = _table(features, "By round").rows
     assert rows[0][:6] == (1, 2, Mean(1, 2), Mean(0, 2), Share(1, 2), Share(1, 1))
-    assert rows[0][6:] == (1, 1, 0, 0, 0, 0)
+    assert rows[0][6:] == (1, 1, 0, 0, 0, 0, 0)
     assert rows[1][:5] == (2, 1, Mean(0, 1), Mean(0, 1), Share(1, 1))
 
 
@@ -133,7 +149,9 @@ def test_by_size_buckets_features_as_the_pr_bodys_size_label_does():
         Median((0.0,)),
         Share(0, 1),
         Share(0, 1),
+        Share(0, 1),
         Share(1, 1),
+        Mean(0, 1),
     )
     assert rows[1][:6] == ("L", 1, Median((1000,), digits=0), Mean(2, 1), Mean(2, 2), Median((2.0,)))
     assert rows[1][6] == Share(1, 1)
@@ -178,7 +196,7 @@ def test_the_overview_and_the_outcome_tables_count_the_features_outcome():
     features = [_feature([_round(1, [])], outcome=o) for o in ("merge", "escalate", "pending", "close")]
     assert ("Features merged", 1) in _table(features, "Overview").rows
     (row,) = _table(features, "By PR size").rows
-    assert row[7:] == (Share(1, 4), Share(1, 4))
+    assert row[8:10] == (Share(1, 4), Share(1, 4))
 
 
 def test_the_finds_of_a_feature_closed_unmerged_are_neither_confirmed_nor_dismissed():

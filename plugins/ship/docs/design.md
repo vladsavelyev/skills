@@ -492,7 +492,9 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature problem block <number> --reason <why>` | Reopen a closed problem, dropping `wontfix`, so it holds the merge again: a regression of a fixed problem, or a `wontfix` reason a new repro answers. A problem unlinked at the sub-issue limit is linked again first. If a round found it, then rewrites the PR's ship block, which takes that round's row out. Run on an open problem, which already blocks, it only rewrites the block. |
 | `feature problem list [--open]` | List the feature's problems, the ones unlinked at the sub-issue limit too, with severity and whether each is blocking (open), handed off, or how it closed (`problems.closed_as`): `fixed`, `wontfix`, or the reason GitHub gives for a close by hand (`not planned`, `duplicate`). |
 | `feature budget [--set <n> \| --auto] [--branch <b>]` | Show the review-round budget and how much of it is used; `--set` pins it, `--auto` returns to diff-sizing. |
-| `feature escalate --reason <text> [--problem <#> …] [--branch <b>]` | Park the feature at `needs-decision` and post the gate state + your recommendation for a human, and release this session's hold (see "Driving the loop to the end"). Refuses while an open problem isn't named with `--problem` (each named one gets the question posted on it), while the gate is `REVIEW_AGAIN` or `REDESIGN` and no problem is named; and at `OPEN` or `MERGED`. |
+| `feature escalate --reason <text> [--problem <#> …] [--branch <b>]` | Park the feature at `needs-decision`, record the escalation in `escalations` (the run it came after, the reason and the problems it names), post the gate state + your recommendation for a human, and release this session's hold (see "Driving the loop to the end"). Refuses while an open problem isn't named with `--problem` (each named one gets the question posted on it), while the gate is `REVIEW_AGAIN` or `REDESIGN` and no problem is named; and at `OPEN` or `MERGED`. |
+| `feature split --into <PR#> … --reason <text> [--branch <b>]` | Record in `splits` that parts of the feature's PR moved to the PRs named, after the last recorded run, and say so on the tracking issue. The PR goes on smaller or closes, and the gate is unchanged: this is the record the review stats read a split from. Refuses a feature with no PR, the PR itself as one of its parts, and a number that is no PR. |
+| `feature escaped <issue#> --pr <PR#> --sev <high\|med\|low> --reason <text>` | Mark an issue as a bug that got past the review of merged PR `<PR#>`: write `Escaped the review of #<PR#>.` into its body (`problems.with_escape`), label it `escaped` and its severity, and post the reason. The stats export counts it against the feature whose PR that is, as a bug every reviewer of it missed. Refuses a PR that hasn't merged and an issue already marked. |
 | `feature redesign --reason <text> [--branch <b>]` | Record the redesign a `REDESIGN` gate asked for, on the tracking issue, and pin the budget at one round more than used so a review covers it. Refuses unless the gate is `REDESIGN`, every problem is closed, a commit since the last review is there to review, and the branch is pushed (the PR's head). |
 | `feature round <review\|fix> [--branch <b>]` | Hold the branch for the Claude session driving the ship run, and print the description to give the round's background subagent, by which the Stop hook knows it runs (see "Driving the loop to the end"). Refuses a command outside a Claude session. |
 | `feature release --branch <b> --reason <text>` | Let this session end its turn with the gate still shut: posts the reason and the gate on the tracking issue, then drops the hold. For a user who stopped the run, or a review that can't run. A branch with no tracking issue (a round blocked before `feature adopt`) has no record: its hold just goes, with nothing posted. Refuses a branch the session doesn't hold. `--branch` is required: the held branch is the PR's, and a run blocked before it enters the PR's worktree is on another one. |
@@ -520,8 +522,11 @@ reviewer's false positives mostly never reach a problem: the review drops a find
 hold up against the code before filing it, so wontfix is rare and every confirmed share sits near
 100%. That is why each round counts, per reviewer, the findings it dropped and why
 (`assess.DROP_REASONS`), which the report reads as how much of what each reviewer reported held up;
-a round from before then has no counts and is left out of that table. What the report still can't
-weigh is the bugs every reviewer missed. Its shares are of what the reviewers found between them, never of the bugs in the PR. A
+a round from before then has no counts and is left out of that table. The bugs every reviewer
+missed show up only once someone finds them after the merge and marks the issue with `feature
+escaped`, which names the PR: the export counts each against that PR's feature, and the report per
+merged PR. Until a bug is marked it counts nowhere, so the reviewers' shares are still of what they
+found between them, never of the bugs in the PR. A
 feature closed unmerged closes its open problems as `wontfix` because they never landed, not because
 someone judged them, so none of its finds counts as confirmed or dismissed. A round recorded before ship kept its finds still has its
 counts, high/med and low, which the per-round counts read; only the round the schema-1 migration wrote
@@ -530,7 +535,10 @@ round keeps the PR's size when it reviewed it (`size`, its diff from where it le
 wrote since the round before (`since_last`, its own non-merge commits, so a merge of its base doesn't count as
 the fix round's work) and the gate's verdict after it (`verdict`); a round from before then has none of them,
 and the per-feature tables size it by the PR's size now. The decision after a round is read back from the
-history (a round after it, a redesign it answered) and, for the last round, from the feature's outcome.
+history: what the run recorded after the round (a split, then a redesign, then an escalation, each a later
+choice than the one after it, so the one that outranks it is what came of the round), else a round after it,
+else, for the last round, the feature's outcome. A feature from before `escalations` and `splits` were recorded
+has neither, so its escalations show only as its outcome while it is still parked.
 
 ## The ship run
 

@@ -18,6 +18,7 @@ LABELS = [
     ("sev:low", "0e8a16", "Low severity problem (blocks the merge gate until closed)"),
     ("wontfix", "ffffff", "Not relevant, closed as not planned (reason on the issue)"),
     ("handed-off", "1d76db", "Open problem of a merged PR, handed to a separate fix PR or kept as an issue"),
+    ("escaped", "5319e7", "A bug that got past a merged PR's review (the body names the PR)"),
 ]
 
 
@@ -391,6 +392,12 @@ def problem_issues() -> dict[int, dict]:
     feature's sub-issues in turn."""
     nodes = _labelled_issues("problem", "number title state stateReason labels(first:50){nodes{name}}")
     return {n["number"]: _problem(n) for n in nodes}
+
+
+def escaped_issues() -> list[dict]:
+    """Every `escaped`-labelled issue in the repo, open and closed, as problems (`_problem`) with their `body`."""
+    nodes = _labelled_issues("escaped", "number title state stateReason body labels(first:50){nodes{name}}")
+    return [{**_problem(n), "body": n["body"]} for n in nodes]
 
 
 def _labelled_issues(label: str, fields: str) -> list[dict]:

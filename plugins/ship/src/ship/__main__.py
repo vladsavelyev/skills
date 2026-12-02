@@ -55,8 +55,10 @@ from .state import (
     new_state,
     parse_block_raw,
     render_block,
+    record_escalation,
     record_fix,
     record_redesign,
+    record_split,
     record_review,
     record_unlinked,
     relink,
@@ -929,6 +931,7 @@ def _escalate(args: argparse.Namespace, branch: str, change: feature.Draft) -> N
     for number in args.problem:
         github.comment(number, f"⏸ Waiting on the user's call: {args.reason}")
     set_status(state, "needs-decision")
+    record_escalation(state, reason=args.reason, problems=args.problem, at=_now())
     _save(change, published="the question on each problem" if args.problem else None)
     asked = f"Needs the user's call: {', '.join(f'#{n}' for n in args.problem)}\n\n" if args.problem else ""
     github.comment(
@@ -939,6 +942,44 @@ def _escalate(args: argparse.Namespace, branch: str, change: feature.Draft) -> N
         f"Open problems, every one blocking: {len(blocking)} — {feature.blocking_refs(blocking)}\n\n"
         f"Next: {decision.next_step}",
     )
+
+
+def cmd_split(args: argparse.Namespace) -> None:
+    """Record that parts of the feature's PR moved to the PRs `--into`, so the review stats count the split as
+    what came after its last round. The PR itself goes on (smaller) or closes; this changes neither, nor the gate."""
+    branch = args.branch or current_branch()
+    with feature.changing(branch) as change:
+        issue, state = change.issue, change.state
+        if state["pr"] is None:
+            sys.exit(f"Refusing to record a split of #{issue}: no PR is linked, so nothing was split.")
+        into = sorted(set(args.into))
+        if state["pr"] in into:
+            sys.exit(f"Refusing to record a split of #{issue}: PR #{state['pr']} is the one split, not a part of it.")
+        github.pr_states(into)  # fails on a number that is no PR
+        record_split(state, into=into, reason=args.reason, at=_now())
+        _save(change)
+    parts = ", ".join(f"#{n}" for n in into)
+    github.comment(issue, f"✂️ **Split** after run {state['review_runs']} into {parts}. {args.reason}")
+    print(f"Recorded the split of PR #{state['pr']} into {parts} on #{issue}")
+
+
+def cmd_escaped(args: argparse.Namespace) -> None:
+    """Mark issue `args.issue` as a bug that got past the review of merged PR `args.pr`: the review stats count it
+    against that PR's feature, as a find every reviewer of it missed."""
+    if (state := github.pr_state(args.pr)) != "MERGED":
+        sys.exit(
+            f"Refusing to mark #{args.issue} escaped: PR #{args.pr} is {state.lower()}, and a bug only gets past a merged PR's review."
+        )
+    body = github.get_issue_body(args.issue)
+    if (named := problems.escaped_from(body)) is not None:
+        sys.exit(f"#{args.issue} is already marked as escaping the review of #{named}.")
+    # A repo onboarded on an older CLI may lack the labels; creating them is idempotent.
+    github.init_labels()
+    github.set_issue_body(args.issue, problems.with_escape(body, args.pr))
+    github.add_label(args.issue, problems.ESCAPED)
+    github.add_label(args.issue, SEV_LABELS[args.sev])
+    github.comment(args.issue, f"🕳️ Got past the review of #{args.pr}: {args.reason}")
+    print(f"Marked #{args.issue} as escaping the review of PR #{args.pr}")
 
 
 def cmd_redesign(args: argparse.Namespace) -> None:
@@ -1209,6 +1250,11 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
         tracked.append((row, state))
     prs = github.pr_facts([state["pr"] for _, state in tracked if state["pr"] is not None])
     problem_issues = github.problem_issues()
+    escaped: dict[int, list[dict]] = {}
+    for bug in github.escaped_issues():
+        if (pr := problems.escaped_from(bug["body"])) is None:
+            sys.exit(f"Refusing to export: #{bug['number']} is labelled escaped but names no PR it got past.")
+        escaped.setdefault(pr, []).append(bug)
     records = [
         stats.feature_record(
             repo=repo,
@@ -1217,12 +1263,19 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
             state=state,
             pr=None if state["pr"] is None else prs[state["pr"]],
             problem_issues=problem_issues,
+            escaped=escaped.get(state["pr"], ()),
         )
         for row, state in sorted(tracked, key=lambda t: t[0]["number"])
     ]
     Path(args.out).write_text("".join(f"{stats.dumps(r)}\n" for r in records))
     rounds = sum(len(r.rounds) for r in records)
     print(f"Wrote {len(records)} feature(s) of {repo}, {rounds} review round(s), to {args.out}")
+    if untracked := sorted(pr for pr in escaped if pr not in {state["pr"] for _, state in tracked}):
+        print(
+            f"Bugs that got past PRs no feature tracks, so no feature counts them: "
+            f"{', '.join(f'#{b["number"]} (PR #{pr})' for pr in untracked for b in escaped[pr])}",
+            file=sys.stderr,
+        )
     if skipped:
         print(f"Not exported, {len(skipped)} feature issue(s):", file=sys.stderr)
         for number, why in skipped:
@@ -1706,6 +1759,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     c.add_argument("--branch")
     c.set_defaults(func=cmd_escalate)
+
+    c = sub.add_parser("split", help="Record that parts of the feature's PR moved to other PRs")
+    c.add_argument("--into", type=int, nargs="+", required=True, metavar="PR", help="The PRs the parts moved to")
+    c.add_argument("--reason", required=True, help="Why the PR was split, and what went where")
+    c.add_argument("--branch")
+    c.set_defaults(func=cmd_split)
+
+    c = sub.add_parser("escaped", help="Mark an issue as a bug that got past a merged PR's review")
+    c.add_argument("issue", type=int, help="The bug's issue")
+    c.add_argument("--pr", type=int, required=True, help="The merged PR that brought the bug in")
+    c.add_argument(
+        "--sev", required=True, choices=list(SEV_LABELS), help="The bug's severity, as a review would grade it"
+    )
+    c.add_argument("--reason", required=True, help="How the PR brought it in: the commit, and the lines")
+    c.set_defaults(func=cmd_escaped)
 
     c = sub.add_parser(
         "redesign", help="Record the redesign a recurring bug asked for, and buy the round that reviews it"

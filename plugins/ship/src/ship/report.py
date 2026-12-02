@@ -12,7 +12,15 @@ from .stats import Feature, Find, Round
 
 CONFIRMED = "confirmed"
 DISMISSED = "dismissed"
-DECISIONS = (stats.REVIEW_AGAIN, stats.REDESIGN, stats.MERGE, stats.CLOSE, stats.ESCALATE, stats.PENDING)
+DECISIONS = (
+    stats.REVIEW_AGAIN,
+    stats.REDESIGN,
+    stats.SPLIT,
+    stats.ESCALATE,
+    stats.MERGE,
+    stats.CLOSE,
+    stats.PENDING,
+)
 
 
 @dataclass(frozen=True)
@@ -136,6 +144,9 @@ def _overview(features: list[Feature], rounds: list[Round | stats.Unrecorded]) -
         ("Problems found, low", sum(not f.serious for f in finds)),
         *((_CLOSE_LABELS.get(how, f"Problems closed as {how}"), count) for how, count in closes.most_common()),
         ("Problems confirmed (fixed, of those judged)", _confirmed(finds)),
+        ("Bugs that got past a merged PR's review, high/med", sum(e.serious for f in features for e in f.escapes)),
+        ("Bugs that got past a merged PR's review, low", sum(not e.serious for f in features for e in f.escapes)),
+        ("PRs split", sum(bool(f.splits) for f in features)),
     ]
     note = (
         "Every repo in the exports together. A feature is merged when its PR merged, or `feature merge --force` "
@@ -296,6 +307,7 @@ def _size(feature: Feature) -> str:
 
 def _outcome_row(label: str, features: list[Feature]) -> tuple:
     split = _split(r for f in features for r in f.rounds)
+    merged = [f for f in features if f.outcome == stats.MERGE]
     return (
         label,
         len(features),
@@ -304,8 +316,10 @@ def _outcome_row(label: str, features: list[Feature]) -> tuple:
         Mean(sum(r.new_blocking for r in split), len(split)),
         Median(tuple(_serious_per_1000_lines(f) for f in features if _every_round_recorded_finds(f))),
         Share(sum(bool(f.redesigns) for f in features), len(features)),
+        Share(sum(bool(f.splits) for f in features), len(features)),
         Share(sum(f.outcome == stats.ESCALATE for f in features), len(features)),
         Share(sum(f.outcome == stats.MERGE for f in features), len(features)),
+        Mean(sum(e.serious for f in merged for e in f.escapes), len(merged)),
     )
 
 
@@ -328,8 +342,10 @@ _OUTCOME_COLUMNS = (
     "High/med per round",
     "Median high/med per 1000 lines",
     "Redesigned",
+    "Split",
     "Waiting on a decision",
     "Merged",
+    "High/med bugs escaped per merged PR",
 )
 
 
