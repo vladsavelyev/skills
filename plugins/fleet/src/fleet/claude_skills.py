@@ -37,6 +37,8 @@ type ClaudeSkill = Linkable | Unlinkable
 # A plugin `source` Claude Code resolves under the marketplace's `metadata.pluginRoot`; any other is relative to the
 # marketplace's root.
 BARE_SOURCE = re.compile(r"[A-Za-z0-9][-A-Za-z0-9._]*")
+# The plugin's namespace on a line of its own, then its indented fields, `Source` among them.
+DETAILS_HEADER = re.compile(r"(?P<namespace>\S+)\n(?:  .*\n)*?  Source: (?P<source>\S+)\n")
 DETAILS_SKILLS = re.compile(r"^  Skills \((?P<count>\d+)\)(?:  (?P<names>.+))?$", re.MULTILINE)
 
 
@@ -51,20 +53,21 @@ def plugin_details(machine: Machine, plugin_ids: list[str]) -> dict[str, PluginD
     ids, and the skills Claude Code loads from it. All of them in parallel, in one command."""
     probe = (
         "d=$(mktemp -d) || exit 1; i=0; for id; do i=$((i + 1)); "
-        '(claude plugin details "$id" > "$d/$i" 2>&1; echo $? > "$d/$i.rc") & done; wait; i=0; '
-        'for id; do i=$((i + 1)); printf "%s\\0" "$(cat "$d/$i.rc")"; cat "$d/$i"; printf "\\0"; done; rm -r "$d"'
+        '(claude plugin details "$id" > "$d/$i.out" 2> "$d/$i.err"; echo $? > "$d/$i.rc") & done; wait; i=0; '
+        'for id; do i=$((i + 1)); printf "%s\\0" "$(cat "$d/$i.rc")"; cat "$d/$i.out"; printf "\\0"; '
+        'cat "$d/$i.err"; printf "\\0"; done; rm -r "$d"'
     )
     fields = machine.run(["sh", "-c", probe, "sh", *plugin_ids]).stdout.split("\0")[:-1]
     details = {}
-    for plugin_id, code, text in zip(plugin_ids, fields[0::2], fields[1::2], strict=True):
+    for plugin_id, code, text, errors in zip(plugin_ids, fields[0::3], fields[1::3], fields[2::3], strict=True):
         if code != "0":
-            raise RuntimeError(f"{machine.name}: `claude plugin details {plugin_id}` failed (exit {code}): {text}")
-        lines = text.splitlines()
-        match = DETAILS_SKILLS.search(text)
-        names = match["names"].split(", ") if match and match["names"] else []
-        if not lines or match is None or f"  Source: {plugin_id}" not in lines or len(names) != int(match["count"]):
+            raise RuntimeError(f"{machine.name}: `claude plugin details {plugin_id}` failed (exit {code}): {errors}")
+        header = DETAILS_HEADER.match(text)
+        listed = DETAILS_SKILLS.search(text)
+        names = listed["names"].split(", ") if listed and listed["names"] else []
+        if header is None or header["source"] != plugin_id or listed is None or len(names) != int(listed["count"]):
             raise RuntimeError(f"{machine.name}: unrecognised `claude plugin details {plugin_id}` output:\n{text}")
-        details[plugin_id] = PluginDetails(lines[0].split(" ")[0], names)
+        details[plugin_id] = PluginDetails(header["namespace"], names)
     return details
 
 

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from fleet import sync as fleet
-from fleet.claude_skills import SKILLS_DIR, PluginDetails
+from fleet.claude_skills import SKILLS_DIR, PluginDetails, plugin_details
 from fleet.codex import CODEX_AGENTS_MD, CODEX_DIR, CODEX_FLEET_SKILLS
 from fleet.machine import Dir, File, Link, Machine, Missing
 
@@ -886,3 +886,25 @@ def test_codex_skills_leave_a_dotfile_in_their_folder_alone(tmp_path, monkeypatc
     (home / CODEX_FLEET_SKILLS / ".DS_Store").write_text("finder")
     assert _sync(apply=True).unresolved == 0
     assert (home / CODEX_FLEET_SKILLS / ".DS_Store").is_file()
+
+
+def _claude_warning_first(tmp_path, monkeypatch) -> None:
+    """Wrap `_claude`'s command in one that prints a warning on stderr first, as Node does."""
+    (tmp_path / "bin" / "claude").rename(tmp_path / "claude-quiet")
+    warn = 'echo "(node:1234) ExperimentalWarning: something" >&2'
+    _command(tmp_path, monkeypatch, "claude", f'#!/bin/sh\n{warn}\nexec "{tmp_path / "claude-quiet"}" "$@"\n')
+
+
+def test_plugin_details_reads_what_claude_prints_not_its_warnings(tmp_path, monkeypatch):
+    _home(tmp_path, monkeypatch)
+    _cdt_plugin(tmp_path, monkeypatch, "annotate")
+    _claude_warning_first(tmp_path, monkeypatch)
+    assert plugin_details(Machine(None), ["cdt@mk"]) == {"cdt@mk": PluginDetails("cdt", ["annotate"])}
+
+
+def test_plugin_details_of_a_plugin_claude_cant_show_says_why(tmp_path, monkeypatch):
+    _home(tmp_path, monkeypatch)
+    _cdt_plugin(tmp_path, monkeypatch, "annotate")
+    _claude_warning_first(tmp_path, monkeypatch)
+    with pytest.raises(RuntimeError, match=r"(?s)details gone@mk` failed \(exit 1\):.*No such file"):
+        plugin_details(Machine(None), ["gone@mk"])
