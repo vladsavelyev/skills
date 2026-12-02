@@ -29,11 +29,12 @@ import re
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from enum import Enum, auto
 from pathlib import Path
 
 from . import mirrors
 from .codex import Codex, NoEntry, Target, Unusable, skill_target
-from .machine import Dir, File, Link, Machine, Missing, shown
+from .machine import Dir, Entry, File, Link, Locked, Machine, Missing, Unreachable, described, shown
 from .mirrors import Mirror
 from .shell import out, try_out
 
@@ -195,17 +196,24 @@ def default_branch(machine: Machine, repo: str) -> str:
     return ref.stdout.strip().removeprefix("origin/")
 
 
-def sync_repo(machine: Machine, repo: str, url: str, apply: bool, report: Report) -> bool:
-    """Returns whether the clone is now at its default branch's tip."""
+class Clone(Enum):
+    AT_TIP = auto()
+    LEFT_TO_APPLY = auto()
+    STUCK = auto()
+
+
+def sync_repo(machine: Machine, repo: str, url: str, apply: bool, report: Report) -> Clone:
+    """Whether the clone is now at its default branch's tip, is drift a check leaves to --apply, or is stuck where a
+    human has to move it."""
     where = f"{machine.name}: ~/{repo}"
     # `.git` is a directory in a clone and a file in a linked worktree.
     if not machine.test("-e", f"{repo}/.git"):
         report.drift(f"{where} is not cloned", apply)
         if not apply:
-            return False
+            return Clone.LEFT_TO_APPLY
         machine.run(["git", "clone", "-q", url, repo])
         report.fixed(f"{where}: cloned {url}")
-        return True
+        return Clone.AT_TIP
     machine.run(["git", "-C", repo, "fetch", "-q", "origin"])
     branch = default_branch(machine, repo)
     current = machine.out(["git", "-C", repo, "rev-parse", "--abbrev-ref", "HEAD"])
@@ -213,39 +221,101 @@ def sync_repo(machine: Machine, repo: str, url: str, apply: bool, report: Report
     ahead, behind = (int(n) for n in counts.split())
     if current != branch:
         report.problem(f"{where} is on {current}, not {branch}: its files are that branch's, not {branch}'s")
-        return False
+        return Clone.STUCK
     if ahead:
         report.problem(f"{where} has {ahead} commit(s) not on origin/{branch}: push or drop them")
-        return False
+        return Clone.STUCK
     if not behind:
         report.ok(f"{where} at origin/{branch}")
-        return True
+        return Clone.AT_TIP
     if machine.out(["git", "-C", repo, "status", "--porcelain", "--untracked-files=no"]):
         report.problem(f"{where} is {behind} behind origin/{branch} but has uncommitted changes")
-        return False
+        return Clone.STUCK
     report.drift(f"{where} is {behind} commit(s) behind origin/{branch}", apply)
-    if apply:
-        machine.run(["git", "-C", repo, "merge", "-q", "--ff-only", f"origin/{branch}"])
-        report.fixed(f"{where} fast-forwarded to origin/{branch}")
-    return apply
+    if not apply:
+        return Clone.LEFT_TO_APPLY
+    machine.run(["git", "-C", repo, "merge", "-q", "--ff-only", f"origin/{branch}"])
+    report.fixed(f"{where} fast-forwarded to origin/{branch}")
+    return Clone.AT_TIP
+
+
+@dataclass(frozen=True)
+class MakeLink:
+    @property
+    def drift(self) -> str:
+        return "is not linked"
+
+
+@dataclass(frozen=True)
+class ReplaceLink:
+    target: str
+
+    @property
+    def drift(self) -> str:
+        return f"is a link to {self.target}, which leads to nothing"
+
+
+type LinkRepair = MakeLink | ReplaceLink
+
+
+def skill_link_repair(entry: Entry) -> LinkRepair | None:
+    """What --apply does to a host's ~/.claude/skills entry for a synced skill."""
+    match entry:
+        case Missing():
+            return MakeLink()
+        case Link(target, Missing()):
+            return ReplaceLink(target)
+    return None
+
+
+# The entry is checked in the command that links it, so ln acts on what the check saw: $3 is still nothing, or still
+# a link to $4 leading to nothing.
+RELINK = r"""
+case $1 in
+make) if [ -e "$3" ] || [ -L "$3" ]; then exit 3; fi; mkdir -p "${3%/*}"; ln -sn "$2" "$3" ;;
+replace) if [ -e "$3" ] || [ ! -L "$3" ] || [ "$(readlink "$3")" != "$4" ]; then exit 3; fi; ln -sfn "$2" "$3" ;;
+esac
+"""
+RELINK_CHANGED = 3
+
+
+def relink(machine: Machine, repair: LinkRepair, want: str, link: str) -> bool:
+    """Links `link` to `want` as `repair` says. False when the entry is no longer what the repair was for."""
+    match repair:
+        case MakeLink():
+            args = ["make", want, link]
+        case ReplaceLink(target):
+            args = ["replace", want, link, target]
+    proc = machine.run(["sh", "-c", RELINK, "sh", *args], check=False)
+    if proc.returncode not in (0, RELINK_CHANGED):
+        raise RuntimeError(f"{machine.name}: can't link {link} to {want}: {proc.stderr.strip()}")
+    return proc.returncode == 0
 
 
 def sync_skill_link(machine: Machine, source: SkillSource, apply: bool, report: Report) -> None:
     link = f"{SKILLS_DIR}/{source.name}"
     want = f"{source.repo}/{source.skill_dir}"
-    resolved = machine.resolved_dir(link)
-    expected = machine.resolved_dir(want)
-    if resolved and resolved == expected:
-        report.ok(f"{machine.name}: skill {source.name} -> ~/{want}")
+    where = f"{machine.name}: skill {source.name}"
+    entry = machine.entry(link)
+    if (repair := skill_link_repair(entry)) is not None:
+        report.drift(f"{where} {repair.drift}", apply)
+        if not apply:
+            return
+        if relink(machine, repair, f"{machine.out(['pwd'])}/{want}", link):
+            report.fixed(f"{machine.name}: linked skill {source.name} -> ~/{want}")
+        else:
+            report.problem(f"{where} changed while fleet was linking it, so fleet left it: run fleet again")
         return
-    if resolved:
-        report.problem(f"{machine.name}: skill {source.name} is {resolved}, not ~/{want}")
-        return
-    report.drift(f"{machine.name}: skill {source.name} is not linked", apply)
-    if apply:
-        machine.run(["mkdir", "-p", SKILLS_DIR])
-        machine.run(["ln", "-s", f"{machine.out(['pwd'])}/{want}", link])
-        report.fixed(f"{machine.name}: linked skill {source.name} -> ~/{want}")
+    match entry:
+        case Link(_, Dir(resolved)) | Dir(resolved):
+            if resolved == machine.resolved_dir(want):
+                report.ok(f"{where} -> ~/{want}")
+            else:
+                report.problem(f"{where} is {resolved}, not ~/{want}")
+        case File():
+            report.problem(f"{where} isn't a link: move it out of the way")
+        case Link() | Locked() | Unreachable():
+            report.problem(f"{where} is {described(entry)}, not ~/{want}")
 
 
 def sync_skills(machines: list[Machine], config: Config, apply: bool, report: Report) -> frozenset[str]:
@@ -464,10 +534,18 @@ def codex_agents_md(agents_md: str, rules: str, own: str) -> str:
     return f"{header}\n\n{rules.strip()}\n\n{own.strip()}\n"
 
 
-def sync_rules_repo(machine: Machine, agents_md: str, apply: bool, report: Report) -> bool:
+def read_at_tip(machine: Machine, repo: str, path: str) -> str | None:
+    """A file's text at the tip of the clone's default branch, as fetched, or None when it isn't there."""
+    if not machine.out(["git", "-C", repo, "ls-tree", "--name-only", "origin/HEAD", "--", path]):
+        return None
+    return machine.run(["git", "-C", repo, "show", f"origin/HEAD:{path}"]).stdout
+
+
+def sync_rules_repo(machine: Machine, agents_md: str, apply: bool, report: Report) -> str | None:
     """Every machine reads the rules from its own clone of the repo they live in, so the clones must all be at
     its default branch: a clone with local changes has rules no other machine has, and one behind has old rules
-    (and Codex's copy is generated from it). Returns False when the clone's rules aren't the repo's to copy."""
+    (and Codex's copy is generated from it). Returns the rules the clone has once --apply has run, or None when its
+    rules aren't the repo's to copy."""
     folder = posixpath.dirname(agents_md)
     cdup = machine.run(["git", "-C", folder, "rev-parse", "--show-cdup"], check=False)
     if cdup.returncode != 0:
@@ -482,14 +560,24 @@ def sync_rules_repo(machine: Machine, agents_md: str, apply: bool, report: Repor
         )
         for line in changes.splitlines():
             report.note(line)
-        return False
-    return sync_repo(machine, repo, machine.out(["git", "-C", repo, "remote", "get-url", "origin"]), apply, report)
+        return None
+    match sync_repo(machine, repo, machine.out(["git", "-C", repo, "remote", "get-url", "origin"]), apply, report):
+        case Clone.STUCK:
+            return None
+        case Clone.AT_TIP:
+            rules = machine.read(agents_md)
+        case Clone.LEFT_TO_APPLY:
+            rules = read_at_tip(machine, repo, posixpath.relpath(agents_md, repo))
+    if rules is None:
+        report.problem(f"{machine.name}: ~/{agents_md} is gone from its repo's default branch: update `agents_md`")
+    return rules
 
 
 def sync_agents_md(machines: list[Machine], config: Config, apply: bool, report: Report) -> dict[str, str]:
     """The file CLAUDE.md imports has to exist everywhere: a missing `@` import loads nothing, without a
     word, and every session runs without its rules. It has to be the same everywhere too, so its clone is
-    checked (`sync_rules_repo`). Returns the rules of each machine whose clone has its repo's, by name, for Codex."""
+    checked (`sync_rules_repo`). Returns, by name for Codex, the rules each machine whose clone has its repo's has once
+    --apply has run."""
     path = config.agents_md
     if path is None:
         return {}
@@ -509,13 +597,8 @@ def sync_agents_md(machines: list[Machine], config: Config, apply: bool, report:
                 "`claude plugin marketplace update <name>`)"
             )
             continue
-        if not sync_rules_repo(machine, path, apply, report):
-            continue
-        rules = machine.read(path)
-        if rules is None:
-            report.problem(f"{machine.name}: ~/{path} is gone from its repo's default branch: update `agents_md`")
-            continue
-        current[machine.name] = rules
+        if (rules := sync_rules_repo(machine, path, apply, report)) is not None:
+            current[machine.name] = rules
     return current
 
 
@@ -536,8 +619,14 @@ def sync_codex_agents_md(codex: Codex, agents_md: str, rules: str, apply: bool, 
         report.ok(f"{machine.name}: {shown(codex.agents_md)} current")
         return
     match entry:
-        case Dir():
+        case Dir() | Locked():
             report.problem(f"{machine.name}: {shown(codex.agents_md)} is a folder, not the file Codex reads")
+            return
+        case Link(written, Dir() | Locked()):
+            report.problem(f"{machine.name}: {shown(codex.agents_md)} is a link to the folder {written}, not a file")
+            return
+        case Unreachable(why):
+            report.problem(f"{machine.name}: {shown(codex.agents_md)} can't be reached: {why}")
             return
         case Link(written):
             report.drift(f"{machine.name}: {shown(codex.agents_md)} is a link to {written}", apply)
@@ -548,6 +637,7 @@ def sync_codex_agents_md(codex: Codex, agents_md: str, rules: str, apply: bool, 
             for line in difflib.unified_diff(current.splitlines(), new.splitlines(), "now", "generated", lineterm=""):
                 report.note(line)
     if apply:
+        machine.run(["mkdir", "-p", codex.home])
         backup = machine.write(codex.agents_md, new)
         report.fixed(f"{machine.name}: generated {shown(codex.agents_md)}{kept(backup)}")
 
@@ -575,10 +665,10 @@ def sync_codex_skill_link(codex: Codex, folder: str, name: str, target: str, app
     machine = codex.machine
     link = f"{codex.fleet_skills}/{name}"
     match machine.entry(link):
-        case Link(_, resolved) if resolved == target:
+        case Link(_, Dir(resolved)) if resolved == target:
             report.ok(f"{machine.name}: Codex skill {name} -> {target}")
             return
-        case Dir() | File():
+        case Dir() | File() | Locked() | Unreachable():
             report.problem(f"{machine.name}: {shown(link)} isn't a link fleet made: move it out of the way")
             return
         case Link(written):
@@ -612,6 +702,9 @@ def sync_codex_skills(codex: Codex, config: Config, synced_skills: frozenset[str
     unwanted = {}
     for name in config.codex_skills:
         entry = f"{SKILLS_DIR}/{name}"
+        if name in synced_skills and not apply and skill_link_repair(machine.entry(entry)) is not None:
+            report.drift(f"{machine.name}: Codex gets skill {name} once --apply links {shown(entry)}", apply)
+            continue
         match skill_target(machine, entry):
             case Target(target):
                 sync_codex_skill_link(codex, folder, name, target, apply, report)
@@ -620,8 +713,6 @@ def sync_codex_skills(codex: Codex, config: Config, synced_skills: frozenset[str
             case NoEntry() if name in config.machine_skills:
                 report.note(f"{machine.name}: no {shown(entry)}, a machine's own skill (machine_skills)")
                 unwanted[name] = "a machine's own skill this machine doesn't have"
-            case NoEntry() if name in synced_skills and not apply:
-                report.drift(f"{machine.name}: no {shown(entry)} for Codex yet, which --apply brings", apply)
             case NoEntry():
                 report.problem(f"{machine.name}: codex_skills names {name}, but there is no {shown(entry)} here")
     listed = [] if isinstance(machine.entry(codex.fleet_skills), Missing) else machine.entries(codex.fleet_skills)
@@ -653,10 +744,25 @@ def sync_codex(
     report.section("Codex")
     for machine in machines:
         codex = Codex.on(machine)
-        if not machine.test("-d", codex.home):
-            report.ok(f"{machine.name}: no Codex ({shown(codex.home)}), nothing to generate or link")
-            continue
-        report.note(f"{machine.name}: Codex's home is {shown(codex.home)}")
+        match machine.entry(codex.home):
+            case Dir() | Link(_, Dir()):
+                report.note(f"{machine.name}: Codex's home is {shown(codex.home)}")
+            case Locked() | Link(_, Locked()) as home:
+                report.problem(f"{machine.name}: Codex's home {shown(codex.home)} is {described(home)}")
+                continue
+            case _ if not codex.on_path:
+                report.ok(f"{machine.name}: no Codex ({shown(codex.home)}), nothing to generate or link")
+                continue
+            case Missing():
+                report.note(
+                    f"{machine.name}: Codex is installed but has no {shown(codex.home)} yet, which --apply makes "
+                    "only to put something there"
+                )
+            case home:
+                report.problem(
+                    f"{machine.name}: Codex is on PATH, but its home {shown(codex.home)} is {described(home)}"
+                )
+                continue
         if config.agents_md is not None and machine.name in rules:
             sync_codex_agents_md(codex, config.agents_md, rules[machine.name], apply, report)
         if config.codex_skills or not isinstance(machine.entry(codex.fleet_skills), Missing):
