@@ -612,7 +612,8 @@ def sync_codex_skills(
 
 def check_codex_lists(machine: Machine, codex: CodexHome, linked: dict[SkillId, str], report: Report) -> None:
     """Codex names a skill from its SKILL.md's frontmatter and the plugin.json above it, reads a file once whatever
-    path reaches it, and skips one it can't parse: what it lists is the only word on all three."""
+    path reaches it, and skips one it can't parse or its config disables: what it lists is the only word on all of
+    them."""
     listed = codex_skills(machine)
     if listed is None:
         report.problem(f"{machine.name}: no `codex` command, so fleet can't check which of its links Codex lists")
@@ -624,7 +625,7 @@ def check_codex_lists(machine: Machine, codex: CodexHome, linked: dict[SkillId, 
         if not names:
             report.problem(
                 f"{machine.name}: Codex doesn't list skill {skill}, though {shown(codex.fleet_skills)}/{skill} links to "
-                f"it: it can't read the frontmatter of {real}"
+                f"{real}"
             )
             continue
         if names[0] != str(skill):

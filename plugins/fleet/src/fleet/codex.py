@@ -4,11 +4,14 @@ import json
 import posixpath
 import re
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from .machine import Dir, Link, Machine, Missing
 
 CODEX_ROOT = re.compile(r"^- `(r\d+)` = `([^`]+)`$", re.MULTILINE)
-CODEX_SKILL = re.compile(r"^- (\S+?): [\s\S]*? \(file: (r\d+)/([^\n]+?)\)$", re.MULTILINE)
+# An entry of Codex's list of skills: its name, up to the first `: `, and its file, at the end, by a root's short name or
+# by absolute path. The description between them can run over lines.
+CODEX_ENTRY = re.compile(r"- (?P<name>[^\n]+?): (?:.*? )?\(file: (?P<file>[^\n]+)\)", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -45,6 +48,56 @@ class CodexSkill:
     real_path: str
 
 
+class ListedSkill(NamedTuple):
+    name: str
+    file: str
+
+
+def listed_skill_files(prompt: str, where: str) -> list[ListedSkill]:
+    """The skills in the developer message `codex debug prompt-input` opens with `<skills_instructions>`, and the
+    SKILL.md Codex gives for each."""
+    blocks = [
+        part["text"]
+        for item in json.loads(prompt)
+        if item.get("role") == "developer"
+        for part in item.get("content", [])
+        if part.get("text", "").startswith("<skills_instructions>")
+    ]
+    if len(blocks) != 1:
+        raise RuntimeError(
+            f"{where}: `codex debug prompt-input` has {len(blocks)} skills blocks, not the one fleet reads"
+        )
+    head, sep, available = (
+        blocks[0].rstrip().removesuffix("</skills_instructions>").partition("\n### Available skills\n")
+    )
+    if not sep:
+        raise RuntimeError(f"{where}: Codex's skills block has no `### Available skills`:\n{blocks[0]}")
+    roots = dict(CODEX_ROOT.findall(head))
+    entries: list[str] = []
+    for line in available.rstrip("\n").split("\n"):
+        if line.startswith("### "):
+            break
+        if line.startswith("- ") or not entries:
+            entries.append(line)
+        else:
+            entries[-1] += f"\n{line}"
+    listed = []
+    for entry in entries:
+        match = CODEX_ENTRY.fullmatch(entry)
+        if match is None:
+            raise RuntimeError(f"{where}: fleet can't read Codex's entry {entry!r}")
+        file = match["file"]
+        if not file.startswith("/"):
+            root, _, below = file.partition("/")
+            if root not in roots:
+                raise RuntimeError(
+                    f"{where}: Codex lists {match['name']} under root {root}, which its table of skill roots lacks"
+                )
+            file = f"{roots[root]}/{below}"
+        listed.append(ListedSkill(match["name"], file))
+    return listed
+
+
 def codex_skills(machine: Machine) -> list[CodexSkill] | None:
     """The skills Codex lists, as `codex debug prompt-input` renders them for the model, run in an empty folder of its
     own so the folder Codex runs in adds none. None when there is no `codex` command."""
@@ -57,20 +110,10 @@ def codex_skills(machine: Machine) -> list[CodexSkill] | None:
         return None
     if proc.returncode != 0:
         raise RuntimeError(f"{machine.name}: `codex debug prompt-input` failed (exit {proc.returncode}): {proc.stderr}")
-    texts = [
-        part["text"]
-        for item in json.loads(proc.stdout)
-        for part in item.get("content", [])
-        if "<skills_instructions>" in part.get("text", "")
-    ]
-    roots, sep, available = texts[0].partition("### Available skills") if len(texts) == 1 else ("", "", "")
-    if not sep:
-        raise RuntimeError(f"{machine.name}: `codex debug prompt-input` has no list of skills where fleet looks")
-    paths = {root: path for root, path in CODEX_ROOT.findall(roots)}
-    entries = [(name, f"{paths[root]}/{file}") for name, root, file in CODEX_SKILL.findall(available)]
+    listed = listed_skill_files(proc.stdout, machine.name)
     probe = 'for f; do realpath "$f"; done'
-    reals = machine.out(["sh", "-c", probe, "sh", *(path for _, path in entries)]).splitlines() if entries else []
-    return [CodexSkill(name, real) for (name, _), real in zip(entries, reals, strict=True)]
+    reals = machine.out(["sh", "-c", probe, "sh", *(entry.file for entry in listed)]).splitlines() if listed else []
+    return [CodexSkill(entry.name, real) for entry, real in zip(listed, reals, strict=True)]
 
 
 def fleet_folder(machine: Machine, codex: CodexHome) -> str | None:

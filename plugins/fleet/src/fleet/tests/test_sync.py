@@ -539,6 +539,34 @@ def test_codex_skills_a_link_reaching_the_skill_another_way_is_current(tmp_path,
     assert _sync(apply=False).unresolved == 0
 
 
+def test_codex_skills_a_skill_codex_lists_under_a_name_with_spaces_is_listed(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch, text="Load the `my-tool` skill.\n")
+    (home / ".codex").mkdir()
+    _claude_skill(home, tmp_path, "my-tool")
+    (tmp_path / "clone" / "my-tool" / "SKILL.md").write_text("---\nname: My Tool\n---\n")
+    assert _sync(apply=True).unresolved == 0
+    assert "Codex lists skill my-tool as My Tool" in capsys.readouterr().out
+
+
+def test_codex_skills_rules_that_mention_codexs_skills_block_are_only_rules(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch, text="Codex lists skills in <skills_instructions>. The `navari-stack` skill.\n")
+    (home / ".codex").mkdir()
+    _claude_skill(home, tmp_path, "navari-stack")
+    assert _sync(apply=True).unresolved == 0
+
+
+def test_codex_skills_a_skill_codex_doesnt_list_is_reported_without_a_guess_at_why(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
+    (home / ".codex").mkdir()
+    _claude_skill(home, tmp_path, "navari-stack")
+    skill_md = tmp_path / "clone" / "navari-stack" / "SKILL.md"
+    (home / ".codex" / "config.toml").write_text(f'[[skills.config]]\npath = "{skill_md}"\nenabled = false\n')
+    assert _sync(apply=True).unresolved == 1
+    out = capsys.readouterr().out
+    link = f"~/{CODEX_FLEET_SKILLS}/navari-stack"
+    assert f"Codex doesn't list skill navari-stack, though {link} links to {skill_md}\n" in out
+
+
 def test_codex_skills_and_rules_go_where_codex_home_says(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
     _claude_skill(home, tmp_path, "navari-stack")
