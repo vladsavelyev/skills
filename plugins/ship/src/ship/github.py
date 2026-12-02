@@ -203,9 +203,20 @@ _PR_BATCH = 50
 
 
 def pr_states(numbers: list[int]) -> dict[int, str]:
-    """Map PR number → `OPEN` | `MERGED` | `CLOSED`, batched into aliased GraphQL queries.
+    """Map PR number → `OPEN` | `MERGED` | `CLOSED` (`_prs`)."""
+    return {n: pr["state"] for n, pr in _prs(numbers, "state").items()}
 
-    Batched because the reconcile sweep asks about every tracked feature at once, and a
+
+def pr_facts(numbers: list[int]) -> dict[int, dict]:
+    """Map PR number → its `state`, `additions`, `deletions`, `changedFiles`, `createdAt`, `mergedAt` and
+    `closedAt` (`_prs`): what the review stats keep of each feature's PR."""
+    return _prs(numbers, "state additions deletions changedFiles createdAt mergedAt closedAt")
+
+
+def _prs(numbers: list[int], fields: str) -> dict[int, dict]:
+    """Map PR number → its GraphQL `fields` (and `number`), batched into aliased GraphQL queries.
+
+    Batched because the reconcile sweep and the stats export ask about every tracked feature at once, and a
     `gh pr view` per PR turns a one-second command into a minute of round trips. A number with no
     such PR makes the whole query fail (GraphQL reports it as an error) rather than reading as an
     absent PR — a state block pointing at a PR that doesn't exist is corruption, not a normal case.
@@ -214,10 +225,12 @@ def pr_states(numbers: list[int]) -> dict[int, str]:
     if not unique:
         return {}  # nothing to ask about; don't even resolve the repo
     owner, name = _owner_repo()
-    states: dict[int, str] = {}
+    prs: dict[int, dict] = {}
     for start in range(0, len(unique), _PR_BATCH):
-        fields = " ".join(f"p{n}: pullRequest(number:{n}){{number state}}" for n in unique[start : start + _PR_BATCH])
-        q = f"query($o:String!,$r:String!){{repository(owner:$o,name:$r){{{fields}}}}}"
+        aliased = " ".join(
+            f"p{n}: pullRequest(number:{n}){{number {fields}}}" for n in unique[start : start + _PR_BATCH]
+        )
+        q = f"query($o:String!,$r:String!){{repository(owner:$o,name:$r){{{aliased}}}}}"
         out = _gh(
             [
                 "gh",
@@ -234,8 +247,8 @@ def pr_states(numbers: list[int]) -> dict[int, str]:
             ]
         )
         for pr in json.loads(out).values():
-            states[pr["number"]] = pr["state"]
-    return states
+            prs[pr["number"]] = pr
+    return prs
 
 
 def pr_state(number: int) -> str:
@@ -369,11 +382,24 @@ def feature_issues() -> list[dict]:
     uses this workflow, and a sweep that silently stops at 100 would leave the oldest ones orphaned
     forever.
     """
+    return _labelled_issues("feature", "number title state body")
+
+
+def problem_issues() -> dict[int, dict]:
+    """Every `problem`-labelled issue in the repo, by number, as problems (`_problem`): open and closed,
+    linked to a feature or not. One sweep for the stats export, which would otherwise ask for every
+    feature's sub-issues in turn."""
+    nodes = _labelled_issues("problem", "number title state stateReason labels(first:50){nodes{name}}")
+    return {n["number"]: _problem(n) for n in nodes}
+
+
+def _labelled_issues(label: str, fields: str) -> list[dict]:
+    """The GraphQL `fields` of every issue labelled `label`, open and closed, every page of them."""
     owner, name = _owner_repo()
     q = (
         "query($o:String!,$r:String!,$endCursor:String){repository(owner:$o,name:$r)"
-        '{issues(first:50,labels:["feature"],after:$endCursor){'
-        "pageInfo{hasNextPage,endCursor} nodes{number title state body}}}}"
+        f'{{issues(first:50,labels:["{label}"],after:$endCursor){{'
+        f"pageInfo{{hasNextPage,endCursor}} nodes{{{fields}}}}}}}}}"
     )
     out = _gh(
         [

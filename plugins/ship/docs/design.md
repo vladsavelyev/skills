@@ -501,7 +501,27 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature merge [--branch <b>] [--force]` | Final transition: verify **that the PR actually merged**, record what the gate still had outstanding, set status `merged`, close the feature issue (or just comment, if the PR's `Closes` reference already closed it). Does not merge the PR itself; `--force` records a feature that shipped without its PR merging. |
 | `feature tidy [--branch <b>] [--accept <path> …]` | Once the PR has merged, remove the feature's checkout and local branch, if they hold nothing the PR doesn't: no modified or untracked file, no commit the PR lacks, no repository inside it and no ignored path that neither the main checkout has nor a cache explains (unless `--accept`ed), and no folder you can't empty (checked before anything is removed). Keeps a branch another is stacked on. |
 | `feature reconcile [--branch <b>] [--dry-run]` | Repo-wide sweep for features the close-out never reached: closes out every feature whose PR merged, closes as `abandoned` those whose PR was closed unmerged (unless the branch has a newer open PR, which it reports instead), and repairs ship's block on still-open PRs (a stale reference, or duplicate blocks merged into one). GitHub-only (no git), so it reaches features whose branch is long deleted. |
+| `feature stats export --out <file>` | Write every feature of this repo as one JSON line (`stats.feature_record`): its PR's size, dates and outcome, its redesigns, and each review round with its grade, its reviewers and the problems credited to each, and its finds, each with its severity, how it closed, whether it regressed or repeats a fixed problem, and which reviewers found it, and the decision after the round (`review again`, `redesign`, then the feature's outcome: `merge`, `close`, `escalate`, or `pending` while it is in flight). GitHub-only, in three sweeps (the feature issues, the `problem` issues, the PRs). A `feature`-labelled issue with no state block (the label also marks feature requests) and a schema-1 block, which kept no per-round detail, are named on stderr, not exported. See "Review stats". |
+| `feature stats report <export> … --out <file.html>` | Render one HTML page from exports of one repo or several (`report.py`): the reviewers, their agreement, what each subset of a set of reviewers that ran together would have found alone, and the rounds, PR sizes and grades against what the review found and how the feature ended. See "Review stats". |
 | `feature sync [--branch <b>] [--stack]` | Sync the branch with its base via `git town sync` (recursive over ancestors; `--stack` for the whole stack). If a merge of the base since the last review resolved code by hand (rerun it after resolving a conflict it stopped at), invalidates that review so the gate reopens and a fresh review + `review record` is required. Delegates to git-town; does not auto-resolve conflicts. |
+
+## Review stats
+
+The stats are for choosing how to ship a PR: how big to make it, which reviewers to run and how many.
+Almost everything they need is already recorded as the run goes (each round in `review_history`, each
+find's close on its problem issue, the outcome in `status`), spread over every feature issue of every
+repo. `feature stats export`, run in a checkout of each repo, joins them into one file per repo, and
+`feature stats report` reads any number of those files into one page.
+
+The reviewers find blind, each on the same commit range, so a round already holds what any subset of
+its reviewers would have found alone: the finds credited to at least one of them. That is why the
+report can weigh dropping a reviewer, or keeping one, without running a round to find out. What it
+can't weigh: the findings a round dropped as unconfirmed before filing (so wontfix, the only false
+positive recorded, is rare and every confirmed share sits near 100%), and the bugs every reviewer
+missed. Its shares are of what the reviewers found between them, never of the bugs in the PR. The
+PR's size is its size now, not at each round, and the decision after a round is read back from the
+history (a round after it, a redesign it answered) and, for the last round, from the feature's
+outcome: the gate's own verdict isn't stored per round.
 
 ## The ship run
 

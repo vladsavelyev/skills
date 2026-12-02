@@ -17,7 +17,7 @@ from enum import Enum, auto
 from pathlib import Path
 from time import monotonic, sleep
 
-from . import account, assess, feature, gate, github, hold, problems, reviewer, tidy
+from . import account, assess, feature, gate, github, hold, problems, report, reviewer, stats, tidy
 from .errors import Refusal
 from .shell import run, try_run
 from .gitwiring import (
@@ -1161,6 +1161,51 @@ def _abandoned_note(pr: int, blocking: list[dict]) -> str:
     return note + _handed_off_line(blocking)
 
 
+def cmd_stats_export(args: argparse.Namespace) -> None:
+    """Write a stats record (`stats.feature_record`) per feature of this repo, one JSON line each. A
+    `feature`-labelled issue with no state block isn't one ship tracks (the label also marks feature
+    requests), and a schema-1 block kept no per-round detail: both are named on stderr, not exported."""
+    repo = github.current_repo()
+    tracked: list[tuple[dict, dict]] = []
+    skipped: list[tuple[int, str]] = []
+    for row in github.feature_issues():
+        try:
+            state = parse_block_raw(row["body"])
+        except ValueError as exc:
+            skipped.append((row["number"], str(exc)))
+            continue
+        if state.get("schema") != SCHEMA:
+            skipped.append((row["number"], f"state block is schema {state.get('schema')!r}, with no per-round detail"))
+            continue
+        tracked.append((row, state))
+    prs = github.pr_facts([state["pr"] for _, state in tracked if state["pr"] is not None])
+    problem_issues = github.problem_issues()
+    records = [
+        stats.feature_record(
+            repo=repo,
+            issue=row["number"],
+            title=row["title"],
+            state=state,
+            pr=None if state["pr"] is None else prs[state["pr"]],
+            problem_issues=problem_issues,
+        )
+        for row, state in sorted(tracked, key=lambda t: t[0]["number"])
+    ]
+    Path(args.out).write_text("".join(f"{json.dumps(r)}\n" for r in records))
+    rounds = sum(len(r["rounds"]) for r in records)
+    print(f"Wrote {len(records)} feature(s) of {repo}, {rounds} review round(s), to {args.out}")
+    if skipped:
+        print(f"Not exported, {len(skipped)} feature issue(s):", file=sys.stderr)
+        for number, why in skipped:
+            print(f"  #{number}: {why}", file=sys.stderr)
+
+
+def cmd_stats_report(args: argparse.Namespace) -> None:
+    features = [json.loads(line) for path in args.exports for line in Path(path).read_text().splitlines()]
+    Path(args.out).write_text(report.render(features))
+    print(f"Wrote the report on {len(features)} feature(s) to {args.out}")
+
+
 def cmd_reconcile(args: argparse.Namespace) -> None:
     """Sweep the repo for features whose PR merged without anyone running `feature merge`.
 
@@ -1657,6 +1702,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="An ignored path tidy can't explain, or a repository inside the checkout, that the user OKs deleting (repeatable)",
     )
     c.set_defaults(func=cmd_tidy)
+
+    c = sub.add_parser("stats", help="Review statistics: export each feature's rounds, and report on the exports")
+    ssub = c.add_subparsers(dest="stats_cmd", required=True)
+    se = ssub.add_parser(
+        "export", help="Write every feature of this repo, its rounds, finds and outcome, as JSON lines"
+    )
+    se.add_argument("--out", required=True, help="The file to write")
+    se.set_defaults(func=cmd_stats_export)
+    sr = ssub.add_parser("report", help="Render an HTML report from exports, of one repo or several")
+    sr.add_argument("exports", nargs="+", help="Files `feature stats export` wrote")
+    sr.add_argument("--out", required=True, help="The HTML file to write")
+    sr.set_defaults(func=cmd_stats_report)
 
     c = sub.add_parser(
         "reconcile",
