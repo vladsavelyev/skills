@@ -68,9 +68,10 @@ class Machine:
         return self.run(argv).stdout.strip()
 
     def test(self, flag: str, path: str) -> bool:
-        """`test <flag> <path>`. Failing to run it (ssh's exit 255) raises, rather than reading as false."""
+        """`test <flag> <path>`. Any exit but test's answer (0 or 1) raises, rather than reading as false: ssh's 255,
+        a signal's negative code."""
         proc = self.run(["test", flag, path], check=False)
-        if proc.returncode > 1:
+        if proc.returncode not in (0, 1):
             raise RuntimeError(
                 f"{self.name}: `test {flag} {path}` failed (exit {proc.returncode}): {proc.stderr.strip()}"
             )

@@ -531,13 +531,16 @@ def test_agents_md_names_for_codex_the_skills_the_readmes_config_gives_it():
     assert for_every_agent == set(sample["codex_skills"])
 
 
-def test_a_probe_that_cannot_reach_its_machine_raises():
-    class Unreachable(Machine):
+@pytest.mark.parametrize(
+    ("returncode", "stderr"), [(255, "ssh: connect to host h: Connection timed out"), (-15, ""), (2, "test: bad")]
+)
+def test_a_probe_that_gives_no_answer_raises(returncode, stderr):
+    class Unanswered(Machine):
         def run(self, argv, input=None, check=True):
-            return subprocess.CompletedProcess(argv, 255, "", "ssh: connect to host h: Connection timed out")
+            return subprocess.CompletedProcess(argv, returncode, "", stderr)
 
-    with pytest.raises(RuntimeError, match="exit 255"):
-        Unreachable("u@h").test("-d", ".codex")
+    with pytest.raises(RuntimeError, match=f"exit {returncode}"):
+        Unanswered("u@h").test("-d", ".codex")
 
 
 def test_entry_tells_each_kind_of_path_apart_with_cdpath_exported(tmp_path, monkeypatch):
