@@ -419,11 +419,20 @@ def test_the_popup_names_the_prs_author(monkeypatch):
         ({"login": "jdoe", "name": ""}, "jdoe"),
         ({"login": "jdoe", "name": None}, "jdoe"),
         ({"login": "dependabot"}, "dependabot"),
+        ({"login": "mona-imported", "name": "Mona Lisa"}, "Mona Lisa"),
         (None, "ghost"),
     ],
 )
 def test_the_author_is_their_name_else_their_login(author, shown):
     assert poll.parse_author(author) == shown
+
+
+def test_the_query_reads_the_name_of_every_kind_of_author_that_has_one():
+    """A PR brought over by a migration is authored by a Mannequin, which carries the imported
+    author's name; a Bot has none."""
+    [author] = re.findall(r"^ *author \{.*\}$", poll.PULL_REQUESTS_QUERY, re.MULTILINE)
+    assert "... on User { name }" in author
+    assert "... on Mannequin { name }" in author
 
 
 def pr_node(n: int, *reviewers: dict | None, state: str = "OPEN", first: int = 0, after: str | None = None) -> dict:

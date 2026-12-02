@@ -39,7 +39,7 @@ query($ids: [ID!]!, $after: String) {
       number
       title
       state
-      author { login ... on User { name } }
+      author { login ... on User { name } ... on Mannequin { name } }
       repository { nameWithOwner isArchived }
       reviewRequests(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
