@@ -117,6 +117,7 @@ def _issue_node(
         "title": f"problem {number}",
         "state": "CLOSED",
         "stateReason": "COMPLETED",
+        "closedAt": "2026-11-02T09:00:00Z",
         "labels": _labels(*labels),
         "parent": None if parent is None else {"number": parent, "repository": {"id": parent_repo}},
     }
@@ -144,7 +145,12 @@ def test_problems_by_number_reads_an_issue_whatever_its_labels_and_none_for_one_
     calls = _graphql_failing(monkeypatch, repository, [gone])
     got = github.problems_by_number([99, 77, 78, 77])
     assert got[99] is None
-    assert (got[77]["labels"], closed_as(got[77]), got[77]["parent"]) == ([], "fixed", None)
+    assert (got[77]["labels"], closed_as(got[77]), got[77]["closed_at"], got[77]["parent"]) == (
+        [],
+        "fixed",
+        "2026-11-02T09:00:00Z",
+        None,
+    )
     assert got[78]["parent"] == 7
     assert len(calls) == 2
 

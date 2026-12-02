@@ -520,7 +520,9 @@ can't weigh: the findings a round dropped as unconfirmed before filing (so wontf
 positive recorded, is rare and every confirmed share sits near 100%), and the bugs every reviewer
 missed. Its shares are of what the reviewers found between them, never of the bugs in the PR. A
 feature closed unmerged closes its open problems as `wontfix` because they never landed, not because
-someone judged them, so its `wontfix` finds count as neither confirmed nor dismissed; a find it fixed
+someone judged them, so a `wontfix` it closed once its PR had counts as neither confirmed nor dismissed;
+a `wontfix` from before the PR closed is a dismissal, and one whose time the record lacks (unlinked at
+the sub-issue limit) is neither; a find it fixed
 before is still confirmed. Each problem is judged once, for every round that found it and every
 table: how its issue closed, and the severity the last round that found it filed it at, so a problem
 relabelled between rounds is one problem, never a high in one table and a low in the next. A round

@@ -4,12 +4,17 @@ from ship.report import Mean, Median, Share
 from ship.stats import PR, Credit, Credited, Feature, Find, Problem, Redesign, Roster, Round
 
 SOL, OPUS, GEMINI = Reviewer("sol", False), Reviewer("opus", True), Reviewer("gemini", False)
+CLOSED_AT = "2026-11-20T00:00:00Z"
 
 
 def _find(
-    number: int, sev: str = "high", closed: str = "fixed", by: tuple[Reviewer, ...] = (SOL,)
+    number: int,
+    sev: str = "high",
+    closed: str = "fixed",
+    by: tuple[Reviewer, ...] = (SOL,),
+    closed_at: str | None = None,
 ) -> tuple[Problem, tuple[Reviewer, ...]]:
-    return Problem(number, sev, closed, handed_off=False), by
+    return Problem(number, sev, closed, closed_at=closed_at, handed_off=False), by
 
 
 def _round(
@@ -37,7 +42,7 @@ def _round(
 
 
 def _feature(rounds: list[tuple[Round, list[Problem]]], *, files=3, lines=50, outcome="merge", redesigns=()) -> Feature:
-    pr = PR(1, "MERGED", lines, 0, files, created_at="c", merged_at="m", closed_at="m")
+    pr = PR(1, "MERGED", lines, 0, files, created_at="2026-11-01T00:00:00Z", merged_at=CLOSED_AT, closed_at=CLOSED_AT)
     judged = {p.number: p for _, found in rounds for p in found}
     return Feature(
         "o/r",
@@ -203,6 +208,18 @@ def test_a_feature_closed_unmerged_keeps_its_fixed_finds_confirmed_and_its_wontf
     features = [_feature([_round(1, finds)], outcome="close")]
     assert _table(features, "Reviewers").rows[0][:5] == ("sol", 1, 3, 0, Share(1, 2))
     assert ("Problems confirmed (fixed, of those judged)", Share(1, 2)) in _table(features, "Overview").rows
+    assert [row[3] for row in _table(features, "Reviewer subsets").rows] == [1, 0, 1]
+
+
+def test_a_wontfix_of_a_feature_closed_unmerged_is_a_dismissal_only_if_it_closed_before_the_pr():
+    finds = [
+        _find(30, closed="wontfix", closed_at="2026-11-10T00:00:00Z"),
+        _find(31, closed="wontfix", closed_at=CLOSED_AT),
+        _find(32, closed="wontfix", closed_at="2026-11-21T00:00:00Z"),
+        _find(33, closed="wontfix"),
+    ]
+    features = [_feature([_round(1, finds)], outcome="close")]
+    assert _table(features, "Reviewers").rows[0][4] == Share(0, 1)
     assert [row[3] for row in _table(features, "Reviewer subsets").rows] == [1, 0, 1]
 
 

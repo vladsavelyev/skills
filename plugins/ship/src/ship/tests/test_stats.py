@@ -53,7 +53,8 @@ def _record(
         title="T",
         state=state,
         pr=pr,
-        issues={n: None for n in found_in(history)} | {s["number"]: {"parent": 7, **s} for s in subs},
+        issues={n: None for n in found_in(history)}
+        | {s["number"]: {"parent": 7, "closed_at": None, **s} for s in subs},
         reproposed=reproposed,
     )
 
@@ -76,9 +77,9 @@ def test_a_find_carries_its_severity_and_every_reviewer_credited_with_it_and_its
     (round_,) = record.rounds
     assert round_.finds == (Find(20, "high", None), Find(21, "low", None), Find(22, "low", None))
     assert record.problems == (
-        Problem(20, "high", "fixed", handed_off=False),
-        Problem(21, "low", "wontfix", handed_off=False),
-        Problem(22, "low", "open", handed_off=False),
+        Problem(20, "high", "fixed", closed_at=None, handed_off=False),
+        Problem(21, "low", "wontfix", closed_at=None, handed_off=False),
+        Problem(22, "low", "open", closed_at=None, handed_off=False),
     )
     assert (round_.attribution, round_.grade) == (Credited((Credit(SOL, (20, 21)), Credit(OPUS, (20,)))), GRADE)
     assert [round_.attribution.found_by(f.number) for f in round_.finds] == [(SOL, OPUS), (SOL,), ()]
@@ -255,13 +256,16 @@ def test_export_writes_a_line_per_feature_ship_tracks_and_names_the_issues_it_le
     monkeypatch.setattr(github, "feature_issues", lambda: issues)
     monkeypatch.setattr(github, "pr_facts", lambda numbers: {12: PR} if numbers == [12] else {})
     monkeypatch.setattr(
-        github, "problems_by_number", lambda numbers: {20: {**problem(20, closed="fixed"), "parent": 9}}
+        github,
+        "problems_by_number",
+        lambda numbers: {20: {**problem(20, closed="fixed"), "closed_at": "2026-11-02T09:00:00Z", "parent": 9}},
     )
     out = tmp_path / "o-r.jsonl"
     cli.main(["stats", "export", "--out", str(out)])
     (line,) = out.read_text().splitlines()
     record = stats.loads(line)
     assert (record.issue, record.pr.number, record.problems[0].closed_as) == (9, 12, "fixed")
+    assert record.problems[0].closed_at == "2026-11-02T09:00:00Z"
     err = capsys.readouterr().err
     assert "#3: No FEATURE-STATE block found in issue body" in err
     assert "#5: state block is schema 1, with no per-round detail" in err

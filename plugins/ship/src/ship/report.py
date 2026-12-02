@@ -86,14 +86,24 @@ class _Feature:
 def _verdict(feature: Feature, problem: stats.Problem) -> str | None:
     """`CONFIRMED` for a fixed problem, `DISMISSED` for one closed without a fix (`wontfix`, not planned, a
     duplicate), and None for one nobody judged: one still open, one whose issue is gone, and a `wontfix` one of a
-    feature closed unmerged, as its close-out wontfixes every problem it leaves open."""
+    feature closed unmerged that didn't close before its PR did, as the close-out wontfixes every problem left open
+    because it never landed."""
     if problem.closed_as in (stats.OPEN, problems.UNKNOWN_CLOSE):
         return None
     if problem.closed_as == problems.FIXED:
         return CONFIRMED
-    if feature.outcome == stats.CLOSE and problem.closed_as == problems.WONTFIX:
+    if (
+        feature.outcome == stats.CLOSE
+        and problem.closed_as == problems.WONTFIX
+        and not _before_pr_closed(feature, problem)
+    ):
         return None
     return DISMISSED
+
+
+def _before_pr_closed(feature: Feature, problem: stats.Problem) -> bool:
+    closed = None if feature.pr is None else feature.pr.closed_at
+    return problem.closed_at is not None and closed is not None and problem.closed_at < closed
 
 
 def _judged(feature: Feature) -> _Feature:
@@ -478,8 +488,8 @@ _INTRO = (
     "merged the duplicates. High/med counts every severity but low, and a problem has one severity on the page: the "
     "one the last round that found it filed it at. Confirmed: fixed, of the finds judged (a find "
     "closed without a fix, as wontfix, not planned or a duplicate, is dismissed). A find still open, one whose issue "
-    "is gone, and a wontfix one of a feature closed unmerged, as its close-out wontfixes every problem it leaves "
-    "open, are not judged either way. What a round dropped before filing isn't recorded, and neither is a bug "
+    "is gone, and a wontfix one of a feature closed unmerged that closed only once its PR had, as its close-out "
+    "wontfixes every problem it leaves open, are not judged either way. What a round dropped before filing isn't recorded, and neither is a bug "
     "every reviewer missed, so a reviewer's share is of what the reviewers found between them, not of the bugs in "
     "the PR."
 )

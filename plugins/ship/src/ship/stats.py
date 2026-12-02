@@ -27,6 +27,9 @@ class Problem:
     number: int
     severity: str
     closed_as: str
+    # When its issue closed, None while it is open, and for one whose issue is gone or that the feature unlinked at
+    # the sub-issue limit, whose record keeps no time.
+    closed_at: str | None
     handed_off: bool
 
     @property
@@ -232,8 +235,14 @@ def _finds(entry: dict, by_severity: dict[str, list[int]]) -> tuple[Find, ...]:
 
 def _problem(number: int, severity: str, sub: dict | None) -> Problem:
     if sub is None:
-        return Problem(number, severity, problems.UNKNOWN_CLOSE, handed_off=False)
-    return Problem(number, severity, problems.closed_as(sub) or OPEN, problems.is_handed_off(sub))
+        return Problem(number, severity, problems.UNKNOWN_CLOSE, closed_at=None, handed_off=False)
+    return Problem(
+        number,
+        severity,
+        problems.closed_as(sub) or OPEN,
+        closed_at=sub["closed_at"],
+        handed_off=problems.is_handed_off(sub),
+    )
 
 
 def dumps(feature: Feature) -> str:

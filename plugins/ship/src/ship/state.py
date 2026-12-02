@@ -200,8 +200,9 @@ def _records(state: dict) -> list[list]:
 
 def unlinked(state: dict) -> list[dict]:
     """The problems unlinked from the feature at GitHub's sub-issue limit, each as `github.sub_issues` read it just
-    before, as far as the feature's readers look (`record_unlinked`): closed, and never read from GitHub again, so an
-    issue deleted or moved since changes nothing."""
+    before, as far as the feature's readers look (`record_unlinked`): closed, at a time the record doesn't keep
+    (`closed_at`, as `github.problems_by_number` reads it), and never read from GitHub again, so an issue deleted or
+    moved since changes nothing."""
     return [
         {
             "number": number,
@@ -209,6 +210,7 @@ def unlinked(state: dict) -> list[dict]:
             "state": "CLOSED",
             "state_reason": "COMPLETED" if closed == problems.FIXED else closed.upper().replace(" ", "_"),
             "labels": [sev, *([problems.WONTFIX] if closed == problems.WONTFIX else [])],
+            "closed_at": None,
         }
         for number, sev, closed, title in _records(state)
     ]

@@ -412,15 +412,16 @@ def feature_issues() -> list[dict]:
 
 
 def problems_by_number(numbers: list[int]) -> dict[int, dict | None]:
-    """Map issue number → that issue as a problem (`_problem`) with `parent`, the number of the issue of this repo
-    it is a sub-issue of (None for none, and for one of another repo, as GitHub allows), or None where the repo has
+    """Map issue number → that issue as a problem (`_problem`) with `closed_at` (None while open) and `parent`, the
+    number of the issue of this repo it is a sub-issue of (None for none, and for one of another repo, as GitHub
+    allows), or None where the repo has
     no issue of that number (deleted, or transferred out). Looked up by number, so a problem whose label someone
     removed still reads as how it closed. Batched into aliased GraphQL queries, as `_prs` is."""
     unique = sorted(set(numbers))
     if not unique:
         return {}
     owner, name = _owner_repo()
-    fields = f"number title state stateReason {_LABELS} parent{{number repository{{id}}}}"
+    fields = f"number title state stateReason closedAt {_LABELS} parent{{number repository{{id}}}}"
     problems: dict[int, dict | None] = {}
     for start in range(0, len(unique), _BATCH):
         aliases = {f"i{n}": n for n in unique[start : start + _BATCH]}
@@ -431,7 +432,10 @@ def problems_by_number(numbers: list[int]) -> dict[int, dict | None]:
         )
         for alias, n in aliases.items():
             node = found[alias]
-            problems[n] = None if node is None else {**_problem(node), "parent": _parent_in(found["id"], node)}
+            if node is None:
+                problems[n] = None
+                continue
+            problems[n] = {**_problem(node), "closed_at": node["closedAt"], "parent": _parent_in(found["id"], node)}
     return problems
 
 
