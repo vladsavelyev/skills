@@ -332,7 +332,7 @@ _OUTCOME_COLUMNS = (
 
 def _buckets() -> str:
     ceilings = ", ".join(
-        f"{name} up to {files} files and {lines} changed lines" for name, files, lines in assess.SIZE_CEILINGS
+        f"{c.name} up to {c.max_files} files and {c.max_lines} changed lines" for c in assess.SIZE_CEILINGS
     )
     return f"{ceilings}, {assess.BEYOND} beyond"
 

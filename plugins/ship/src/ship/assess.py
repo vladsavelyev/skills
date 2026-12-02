@@ -12,8 +12,9 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from fnmatch import fnmatch
 from functools import partial
+from typing import NamedTuple
 
-from . import problems
+from . import budget, problems
 from .state import found, found_in
 
 LEVELS = ("low", "med", "high")
@@ -21,17 +22,26 @@ LEVELS = ("low", "med", "high")
 # a one-way door can't (stored data rewritten, data sent out, a cutover others now depend on).
 DOORS = ("one-way", "two-way")
 
-# (max files, max changed lines) per size bucket; anything beyond L is XL (`BEYOND`). M's ceiling matches
-# budget.py's "large diff" threshold, so the size label and the extra review round agree.
-SIZE_CEILINGS = (("S", 5, 100), ("M", 15, 500), ("L", 40, 1500))
+
+class SizeCeiling(NamedTuple):
+    name: str
+    max_files: int
+    max_lines: int
+
+
+SIZE_CEILINGS = (
+    SizeCeiling("S", 5, 100),
+    SizeCeiling("M", budget.LARGE_FILES, budget.LARGE_LINES),
+    SizeCeiling("L", 40, 1500),
+)
 BEYOND = "XL"
-SIZES = (*(name for name, _, _ in SIZE_CEILINGS), BEYOND)
+SIZES = (*(c.name for c in SIZE_CEILINGS), BEYOND)
 
 
 def size_bucket(changed_files: int, changed_lines: int) -> str:
-    for name, max_files, max_lines in SIZE_CEILINGS:
-        if changed_files <= max_files and changed_lines <= max_lines:
-            return name
+    for ceiling in SIZE_CEILINGS:
+        if changed_files <= ceiling.max_files and changed_lines <= ceiling.max_lines:
+            return ceiling.name
     return BEYOND
 
 
