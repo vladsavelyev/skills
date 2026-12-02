@@ -837,7 +837,7 @@ class ClaudeSkills:
             'at=; rest=${entry#/}/SKILL.md; hops=0; while [ -n "$rest" ]; do '
             "case $rest in */*) part=${rest%%/*}; rest=${rest#*/} ;; *) part=$rest; rest= ;; esac; "
             'case $part in ""|.) continue ;; ..) at=${at%/*}; continue ;; esac; '
-            'if [ -L "$at/$part" ]; then printf "%s\t%s\n" "$at/$part" "$entry"; hops=$((hops + 1)); '
+            'if [ -L "$at/$part" ]; then printf "%s\\t%s\\n" "$at/$part" "$entry"; hops=$((hops + 1)); '
             # Linux's MAXSYMLINKS: past it, the kernel gives up on the path too (ELOOP).
             '[ "$hops" -le 40 ] || { echo "$entry: too many levels of links" >&2; exit 1; }; '
             'target=$(readlink "$at/$part"); case $target in /*) at= ;; esac; rest=${target#/}${rest:+/$rest}; '
@@ -929,8 +929,8 @@ def sync_codex_skills(
 ) -> None:
     """Codex reads skills from anywhere under ~/.codex/skills, and nothing of Claude Code's reaches it. So fleet keeps
     a folder there holding a link to Claude Code's copy of each skill the rules name for every agent that Codex can
-    get here, and nothing else: any other entry in it is a link fleet made before. One `pending` on --apply is kept
-    for it to bring."""
+    get here, and nothing else: any other entry in it is a link fleet made before. A link to a skill in `pending`,
+    which --apply brings, is kept."""
     machine = skills.machine
     for skill in named.claude_code_only:
         report.note(f"{machine.name}: skill {skill} is Claude Code only, per the rules, so Codex doesn't get it")
