@@ -1,4 +1,6 @@
+import errno
 import json
+from pathlib import Path
 
 import pytest
 
@@ -365,3 +367,35 @@ def test_report_refuses_to_write_over_one_of_its_exports(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="o-r.jsonl is one of the exports it reads"):
         cli.main(["stats", "report", str(export), "--out", "./o-r.jsonl"])
     assert export.read_text() == line
+
+
+def test_a_report_whose_write_fails_leaves_the_file_it_would_replace(tmp_path, monkeypatch):
+    export, out = tmp_path / "o-r.jsonl", tmp_path / "r.html"
+    export.write_text(f"{stats.dumps(_record([_round(1)]))}\n")
+    out.write_text("yesterday's report")
+    opened = Path.open
+
+    class DiskFull:
+        def __init__(self, f):
+            self.f = f
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.f.close()
+
+        def write(self, text: str):
+            self.f.write(text[:10])
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    def open_full(path, mode="r", *args, **kwargs):
+        f = opened(path, mode, *args, **kwargs)
+        return f if "r" in mode else DiskFull(f)
+
+    monkeypatch.setattr(Path, "open", open_full)
+    with pytest.raises(OSError, match="No space left on device"):
+        cli.main(["stats", "report", str(export), "--out", str(out)])
+    monkeypatch.undo()
+    assert out.read_text() == "yesterday's report"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["o-r.jsonl", "r.html"]
