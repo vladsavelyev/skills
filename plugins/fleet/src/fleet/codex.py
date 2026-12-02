@@ -52,21 +52,20 @@ class Codex:
 
     def fleet_folder(self) -> str | None:
         """Where fleet's folder in Codex's skills is, or would be once made, every link followed. None when it can't
-        be a folder."""
-        for path, below in (
-            (self.fleet_skills, []),
-            (self.skills, ["claude-code"]),
-            (self.home, ["skills", "claude-code"]),
-        ):
+        be a folder: it's a link, or something but a folder is where it or a folder above it would be."""
+        path, below = self.fleet_skills, []
+        while True:
             match self.machine.entry(path):
-                case Missing():
-                    continue
                 case Dir(resolved):
-                    return posixpath.join(resolved, *below)
-                case Link(_, resolved) if resolved is not None and below:
-                    return posixpath.join(resolved, *below)
-            return None
-        raise RuntimeError(f"{self.machine.name}: no {self.home}, though Codex is installed")
+                    return posixpath.join(resolved, *reversed(below))
+                case Link(_, Dir(resolved)) if below:
+                    return posixpath.join(resolved, *reversed(below))
+                case Missing():
+                    path, name = posixpath.split(path)
+                    path = path or "."
+                    below.append(name)
+                case _:
+                    return None
 
 
 @dataclass(frozen=True)

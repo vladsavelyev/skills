@@ -28,6 +28,8 @@ TOOLS = [
     "pwd",
 ]
 
+SKIP_AS_ROOT = pytest.mark.skipif(os.geteuid() == 0, reason="root reads and enters a folder whatever its mode")
+
 # The login shell the tests run: /bin/sh reading the home folder's .profile and none of the system's profiles (macOS's
 # path_helper, Ubuntu's /etc/profile.d), which would put the developer's own folders back on PATH.
 LOGIN_SHELL = """#!/bin/sh
