@@ -631,9 +631,9 @@ def sync_codex(
     report: Report,
 ) -> None:
     """Codex reads nothing of Claude Code's: wherever it's installed, it gets the rules as its AGENTS.md and the
-    skills in `codex_skills` as links, both in its home. `rules` are each machine's, by name, from sync_agents_md."""
-    if config.agents_md is None and not config.codex_skills:
-        return
+    skills in `codex_skills` as links, both in its home. `rules` are each machine's, by name, from sync_agents_md.
+    The links are kept wherever a name is wanted or fleet's folder of them is there, so emptying `codex_skills`
+    removes them."""
     report.section("Codex")
     for machine in machines:
         codex = Codex.on(machine)
@@ -643,7 +643,9 @@ def sync_codex(
         report.note(f"{machine.name}: Codex's home is {shown(codex.home)}")
         if config.agents_md is not None and machine.name in rules:
             sync_codex_agents_md(codex, config.agents_md, rules[machine.name], apply, report)
-        sync_codex_skills(codex, config, synced_skills if machine is not machines[0] else frozenset(), apply, report)
+        if config.codex_skills or not isinstance(machine.entry(codex.fleet_skills), Missing):
+            here = synced_skills if machine is not machines[0] else frozenset()
+            sync_codex_skills(codex, config, here, apply, report)
 
 
 # --- settings ---

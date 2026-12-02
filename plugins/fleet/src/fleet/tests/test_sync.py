@@ -407,6 +407,30 @@ def test_codex_skills_unlink_only_fleets_own_links_and_touch_nothing_outside_the
     assert (tmp_path / "old" / "dropped" / "SKILL.md").is_file()
 
 
+def test_codex_skills_emptied_remove_the_links_with_no_agents_md_either(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch)
+    (home / ".codex").mkdir()
+    _linked_skill(home, tmp_path, "navari-stack")
+    for codex_skills, unresolved in ((["navari-stack"], 0), ([], 0)):
+        report = fleet.Report()
+        fleet.sync_codex(
+            [Machine(None)], fleet.Config(hosts=["u@h"], codex_skills=codex_skills), {}, frozenset(), True, report
+        )
+        assert report.unresolved == unresolved
+    assert "removed ~/.codex/skills/claude-code/navari-stack" in capsys.readouterr().out
+    assert not (home / CODEX_FLEET_SKILLS / "navari-stack").is_symlink()
+
+
+def test_codex_skills_none_wanted_and_none_linked_leave_a_codex_skills_inside_claude_alone(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    (home / fleet.SKILLS_DIR).mkdir()
+    (home / ".codex").mkdir()
+    (home / ".codex" / "skills").symlink_to(home / fleet.SKILLS_DIR)
+    assert _sync(apply=False).unresolved == 1
+    assert _sync(apply=True).unresolved == 0
+    assert list((home / fleet.SKILLS_DIR).iterdir()) == []
+
+
 def test_codex_skills_an_unreadable_folder_of_links_raises(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch)
     (home / ".codex").mkdir()
