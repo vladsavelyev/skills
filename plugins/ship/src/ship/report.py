@@ -55,11 +55,15 @@ class _Judged(Find):
 
 def _verdict(feature: Feature, find: Find) -> str | None:
     """`CONFIRMED` for a fixed find, `DISMISSED` for one closed without a fix (`wontfix`, not planned, a duplicate),
-    and None for a find nobody judged: one still open, one whose issue is gone, and every find of a feature closed
-    unmerged, whose close-out closes its open problems as `wontfix` because its PR never landed them."""
-    if feature.outcome == stats.CLOSE or find.closed_as in (stats.OPEN, problems.UNKNOWN_CLOSE):
+    and None for a find nobody judged: one still open, one whose issue is gone, and a `wontfix` one of a feature
+    closed unmerged, as its close-out wontfixes every problem it leaves open."""
+    if find.closed_as in (stats.OPEN, problems.UNKNOWN_CLOSE):
         return None
-    return CONFIRMED if find.closed_as == problems.FIXED else DISMISSED
+    if find.closed_as == problems.FIXED:
+        return CONFIRMED
+    if feature.outcome == stats.CLOSE and find.closed_as == problems.WONTFIX:
+        return None
+    return DISMISSED
 
 
 def _judged(feature: Feature) -> Feature:
@@ -433,9 +437,10 @@ _INTRO = (
     "A find is a problem a review round filed, after it checked each reviewer's findings against the code and "
     "merged the duplicates. High/med counts every severity but low. Confirmed: fixed, of the finds judged (a find "
     "closed without a fix, as wontfix, not planned or a duplicate, is dismissed). A find still open, one whose issue "
-    "is gone, and every find of a feature closed unmerged, whose close-out closes its open problems as wontfix "
-    "because its PR never landed them, are not judged either way. What a round dropped before filing isn't recorded, and neither is a bug every reviewer "
-    "missed, so a reviewer's share is of what the reviewers found between them, not of the bugs in the PR."
+    "is gone, and a wontfix one of a feature closed unmerged, as its close-out wontfixes every problem it leaves "
+    "open, are not judged either way. What a round dropped before filing isn't recorded, and neither is a bug "
+    "every reviewer missed, so a reviewer's share is of what the reviewers found between them, not of the bugs in "
+    "the PR."
 )
 
 

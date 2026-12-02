@@ -172,12 +172,12 @@ def test_the_overview_and_the_outcome_tables_count_the_features_outcome():
     assert row[7:] == (Share(1, 4), Share(1, 4))
 
 
-def test_the_finds_of_a_feature_closed_unmerged_are_neither_confirmed_nor_dismissed():
-    finds = [_find(30, closed="wontfix", by=(SOL,)), _find(31, by=(SOL, OPUS))]
+def test_a_feature_closed_unmerged_keeps_its_fixed_finds_confirmed_and_its_wontfix_ones_unjudged():
+    finds = [_find(30, closed="wontfix", by=(SOL,)), _find(31, by=(SOL, OPUS)), _find(32, closed="duplicate")]
     features = [_feature([_round(1, finds)], outcome="close")]
-    assert _table(features, "Reviewers").rows[0][:5] == ("sol", 1, 2, 0, Share(0, 0))
-    assert ("Problems confirmed (fixed, of those judged)", Share(0, 0)) in _table(features, "Overview").rows
-    assert [row[3] for row in _table(features, "Reviewer subsets").rows] == [0, 0, 0]
+    assert _table(features, "Reviewers").rows[0][:5] == ("sol", 1, 3, 0, Share(1, 2))
+    assert ("Problems confirmed (fixed, of those judged)", Share(1, 2)) in _table(features, "Overview").rows
+    assert [row[3] for row in _table(features, "Reviewer subsets").rows] == [1, 0, 1]
 
 
 def test_a_problem_found_again_in_a_later_round_counts_once_where_a_total_stands_for_problems():

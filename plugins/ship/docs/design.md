@@ -520,7 +520,8 @@ can't weigh: the findings a round dropped as unconfirmed before filing (so wontf
 positive recorded, is rare and every confirmed share sits near 100%), and the bugs every reviewer
 missed. Its shares are of what the reviewers found between them, never of the bugs in the PR. A
 feature closed unmerged closes its open problems as `wontfix` because they never landed, not because
-someone judged them, so none of its finds counts as confirmed or dismissed. A round recorded before ship kept its finds still has its
+someone judged them, so its `wontfix` finds count as neither confirmed nor dismissed; a find it fixed
+before is still confirmed. A round recorded before ship kept its finds still has its
 counts, high/med and low, which the per-round counts read; only the round the schema-1 migration wrote
 after its placeholders is left out of the split, as it counted every problem as high/med (`state.migrate`). The
 PR's size is its size now, not at each round, and the decision after a round is read back from the
