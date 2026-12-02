@@ -313,7 +313,7 @@ def test_named_skills_skip_plurals_and_longer_words():
 def test_skill_ids_name_distinct_codex_directories():
     plugin, plain = fleet.SkillId.parse("cdt:annotate"), fleet.SkillId.parse("cdt-annotate")
     assert (plugin.plugin, plugin.skill, plain.plugin, plain.skill) == ("cdt", "annotate", None, "cdt-annotate")
-    assert plugin.codex_dir != plain.codex_dir
+    assert str(plugin) != str(plain)
 
 
 def _skill(root, name: str):

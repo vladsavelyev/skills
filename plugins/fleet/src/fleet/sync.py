@@ -684,10 +684,6 @@ class SkillId:
     def __str__(self) -> str:
         return f"{self.plugin}:{self.skill}" if self.plugin else self.skill
 
-    @property
-    def codex_dir(self) -> str:
-        return str(self)
-
 
 class NamedSkills(NamedTuple):
     for_every_agent: list[SkillId]
@@ -867,7 +863,7 @@ def sync_codex_skills(machine: Machine, named: NamedSkills, skills: ClaudeSkills
             )
         sync_codex_skill_link(machine, skill, found.target, apply, report)
     listing = machine.out(["sh", "-c", 'if [ -d "$1" ]; then ls "$1"; fi', "sh", CODEX_FLEET_SKILLS])
-    for name in sorted(set(listing.splitlines()) - {skill.codex_dir for skill in named.for_every_agent}):
+    for name in sorted(set(listing.splitlines()) - {str(skill) for skill in named.for_every_agent}):
         path = f"{CODEX_FLEET_SKILLS}/{name}"
         if not isinstance(machine.entry(path), Link):
             report.problem(f"{machine.name}: ~/{path} isn't a link fleet made: move it out of ~/{CODEX_FLEET_SKILLS}")
@@ -881,7 +877,7 @@ def sync_codex_skills(machine: Machine, named: NamedSkills, skills: ClaudeSkills
 def sync_codex_skill_link(machine: Machine, skill: SkillId, target: str, apply: bool, report: Report) -> None:
     """A link that reaches the same directory as `target` is current, whatever it says: through a link Claude
     Code's own goes through, say."""
-    link = f"{CODEX_FLEET_SKILLS}/{skill.codex_dir}"
+    link = f"{CODEX_FLEET_SKILLS}/{skill}"
     match machine.entry(link):
         case Link(_, now) if now is not None and now == machine.entry(target).dir:
             report.ok(f"{machine.name}: Codex skill {skill} -> {target}")
