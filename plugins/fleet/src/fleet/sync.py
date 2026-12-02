@@ -601,12 +601,12 @@ def sync_agents_md(machines: list[Machine], config: Config, apply: bool, report:
             continue
         named = named_skills(rules)
         skills = source_skills if machine is machines[0] else ClaudeSkills(machine)
-        check_named_skills(machine, named, skills, source_skills, config, apply, report)
+        check_named_skills(named, skills, source_skills, config, apply, report)
         if not machine.test("-d", CODEX_DIR):
             report.ok(f"{machine.name}: no Codex (~/{CODEX_DIR}), nothing to generate or link")
             continue
         sync_codex_agents_md(machine, path, rules, apply, report)
-        sync_codex_skills(machine, named, skills, apply, report)
+        sync_codex_skills(named, skills, apply, report)
 
 
 def sync_rules_repo(machine: Machine, agents_md: str, apply: bool, report: Report) -> bool:
@@ -814,16 +814,11 @@ def as_list(paths: str | list[str] | None) -> list[str]:
 
 
 def check_named_skills(
-    machine: Machine,
-    named: NamedSkills,
-    skills: ClaudeSkills,
-    source: ClaudeSkills,
-    config: Config,
-    apply: bool,
-    report: Report,
+    named: NamedSkills, skills: ClaudeSkills, source: ClaudeSkills, config: Config, apply: bool, report: Report
 ) -> None:
     """Claude Code reads the rules too, so it needs every skill they name, Claude Code only or not. A host lacking one
     `source` has is drift the earlier steps fix: `sync_skills` links it, `sync_plugins` installs its plugin."""
+    machine = skills.machine
     for skill in dict.fromkeys([*named.for_every_agent, *named.claude_code_only]):
         if skills.find(skill) is not None:
             report.ok(f"{machine.name}: Claude Code has skill {skill}")
@@ -842,10 +837,11 @@ def check_named_skills(
             report.problem(f"{machine.name}: the rules name skill {skill}, which Claude Code here doesn't have")
 
 
-def sync_codex_skills(machine: Machine, named: NamedSkills, skills: ClaudeSkills, apply: bool, report: Report) -> None:
+def sync_codex_skills(named: NamedSkills, skills: ClaudeSkills, apply: bool, report: Report) -> None:
     """Codex reads skills from anywhere under ~/.codex/skills, and nothing of Claude Code's reaches it. So fleet keeps
     a folder there holding a link to Claude Code's copy of each skill the rules name for every agent, and nothing
     else: any other entry in it is a link fleet made for rules that named that skill before."""
+    machine = skills.machine
     for skill in named.claude_code_only:
         report.note(f"{machine.name}: skill {skill} is Claude Code only, per the rules, so Codex doesn't get it")
     if not isinstance(machine.entry(CODEX_FLEET_SKILLS), Dir | Missing):
