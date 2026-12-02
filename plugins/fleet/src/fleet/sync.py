@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import mirrors
-from .codex import CodexHome, NoEntry, Target, Unusable, codex_home, fleet_folder, skill_target
+from .codex import Codex, NoEntry, Target, Unusable, skill_target
 from .machine import Dir, File, Link, Machine, Missing, shown
 from .mirrors import Mirror
 from .shell import out, try_out
@@ -250,7 +250,7 @@ def sync_skill_link(machine: Machine, source: SkillSource, apply: bool, report: 
 
 
 def sync_skills(machines: list[Machine], config: Config, apply: bool, report: Report) -> frozenset[str]:
-    """Returns the names of the skills it links on the hosts."""
+    """Returns the names of the skills it keeps on the hosts."""
     report.section("Skill repos")
     sources = skill_sources(config, report)
     repos = {s.repo: s.url for s in sources}
@@ -523,9 +523,8 @@ def sync_agents_md(machines: list[Machine], config: Config, apply: bool, report:
 # --- Codex ---
 
 
-def sync_codex_agents_md(
-    machine: Machine, codex: CodexHome, agents_md: str, rules: str, apply: bool, report: Report
-) -> None:
+def sync_codex_agents_md(codex: Codex, agents_md: str, rules: str, apply: bool, report: Report) -> None:
+    machine = codex.machine
     claude_md = machine.read(CLAUDE_MD)
     if claude_md is None:
         report.problem(f"{machine.name}: has Codex but no ~/{CLAUDE_MD}, so Codex gets no machine instructions")
@@ -554,9 +553,8 @@ def sync_codex_agents_md(
         report.fixed(f"{machine.name}: generated {shown(codex.agents_md)}{kept(backup)}")
 
 
-def sync_codex_skill_link(
-    machine: Machine, codex: CodexHome, name: str, target: str, apply: bool, report: Report
-) -> None:
+def sync_codex_skill_link(codex: Codex, name: str, target: str, apply: bool, report: Report) -> None:
+    machine = codex.machine
     link = f"{codex.fleet_skills}/{name}"
     match machine.entry(link):
         case Link(_, resolved) if resolved == target:
@@ -580,13 +578,11 @@ def sync_codex_skill_link(
 LIST_ENTRIES = 'for e in "$1"/*; do if [ -e "$e" ] || [ -L "$e" ]; then printf "%s\\0" "${e##*/}"; fi; done'
 
 
-def sync_codex_skills(
-    machine: Machine, codex: CodexHome, config: Config, brought: frozenset[str], apply: bool, report: Report
-) -> None:
+def sync_codex_skills(codex: Codex, config: Config, synced_skills: frozenset[str], apply: bool, report: Report) -> None:
     """Codex reads every SKILL.md under its home's `skills`, and nothing of Claude Code's. So fleet keeps a folder of
-    its own there, holding a link for each of `codex_skills` and nothing else, and touches nothing outside it.
-    `brought` are the skills --apply links into ~/.claude/skills here."""
-    folder = fleet_folder(machine, codex)
+    its own there, holding a link for each of `codex_skills` and nothing else, and touches nothing outside it."""
+    machine = codex.machine
+    folder = codex.fleet_folder()
     if folder is None:
         report.problem(f"{machine.name}: {shown(codex.fleet_skills)} isn't a folder; fleet keeps its Codex links there")
         return
@@ -602,13 +598,13 @@ def sync_codex_skills(
         entry = f"{SKILLS_DIR}/{name}"
         match skill_target(machine, entry):
             case Target(target):
-                sync_codex_skill_link(machine, codex, name, target, apply, report)
+                sync_codex_skill_link(codex, name, target, apply, report)
             case Unusable(why):
                 report.problem(f"{machine.name}: Codex can't get skill {name}: {why}")
             case NoEntry() if name in config.machine_skills:
                 report.note(f"{machine.name}: no {shown(entry)}, a machine's own skill (machine_skills)")
                 unwanted[name] = "a machine's own skill this machine doesn't have"
-            case NoEntry() if name in brought and not apply:
+            case NoEntry() if name in synced_skills and not apply:
                 report.drift(f"{machine.name}: no {shown(entry)} for Codex yet, which --apply brings", apply)
             case NoEntry():
                 report.problem(f"{machine.name}: codex_skills names {name}, but there is no {shown(entry)} here")
@@ -625,23 +621,26 @@ def sync_codex_skills(
 
 
 def sync_codex(
-    machines: list[Machine], config: Config, rules: dict[str, str], brought: frozenset[str], apply: bool, report: Report
+    machines: list[Machine],
+    config: Config,
+    rules: dict[str, str],
+    synced_skills: frozenset[str],
+    apply: bool,
+    report: Report,
 ) -> None:
     """Codex reads nothing of Claude Code's: wherever it's installed, it gets the rules as its AGENTS.md and the
-    skills in `codex_skills` as links, both in its home. `rules` are each machine's, by name, from sync_agents_md;
-    `brought` the skills --apply links on the hosts."""
+    skills in `codex_skills` as links, both in its home. `rules` are each machine's, by name, from sync_agents_md."""
     if config.agents_md is None and not config.codex_skills:
         return
     report.section("Codex")
     for machine in machines:
-        codex = codex_home(machine)
-        if not machine.test("-d", codex.path):
-            report.ok(f"{machine.name}: no Codex ({shown(codex.path)}), nothing to generate or link")
+        codex = Codex.on(machine)
+        if not machine.test("-d", codex.home):
+            report.ok(f"{machine.name}: no Codex ({shown(codex.home)}), nothing to generate or link")
             continue
         if config.agents_md is not None and machine.name in rules:
-            sync_codex_agents_md(machine, codex, config.agents_md, rules[machine.name], apply, report)
-        here = brought if machine is not machines[0] else frozenset()
-        sync_codex_skills(machine, codex, config, here, apply, report)
+            sync_codex_agents_md(codex, config.agents_md, rules[machine.name], apply, report)
+        sync_codex_skills(codex, config, synced_skills if machine is not machines[0] else frozenset(), apply, report)
 
 
 # --- settings ---
@@ -773,11 +772,11 @@ def sync(apply: bool) -> int:
     machines = [Machine(None), *(Machine(h) for h in config.hosts)]
     report = Report()
     sync_claude_code(machines, apply, report)
-    brought = sync_skills(machines, config, apply, report)
+    synced_skills = sync_skills(machines, config, apply, report)
     sync_plugins(machines, apply, report)
     sync_claude_md(machines, apply, report)
     rules = sync_agents_md(machines, config, apply, report)
-    sync_codex(machines, config, rules, brought, apply, report)
+    sync_codex(machines, config, rules, synced_skills, apply, report)
     sync_settings(machines, config, apply, report)
     check_helpers(machines, config, report)
     check_t3(machines, report)

@@ -160,7 +160,7 @@ def _sync(
     codex_skills: list[str] | None = None,
     machine_skills: list[str] | None = None,
     machines: list[Machine] | None = None,
-    brought: frozenset[str] = frozenset(),
+    synced_skills: frozenset[str] = frozenset(),
 ) -> fleet.Report:
     report = fleet.Report()
     config = fleet.Config(
@@ -168,7 +168,7 @@ def _sync(
     )
     machines = machines or [Machine(None)]
     rules = fleet.sync_agents_md(machines, config, apply, report)
-    fleet.sync_codex(machines, config, rules, brought, apply, report)
+    fleet.sync_codex(machines, config, rules, synced_skills, apply, report)
     return report
 
 
@@ -517,14 +517,14 @@ class _LocalHost(Machine):
 
 
 @pytest.mark.parametrize(
-    ("brought", "verdict"),
+    ("synced_skills", "verdict"),
     [
         ({"foo"}, "DRIFT   u@h: no ~/.claude/skills/foo for Codex yet, which --apply brings"),
         (set(), "PROBLEM u@h: codex_skills names foo, but there is no ~/.claude/skills/foo here"),
     ],
 )
 def test_codex_skills_a_host_without_one_on_a_check_is_drift_only_if_apply_brings_it_and_keeps_its_link(
-    tmp_path, monkeypatch, capsys, brought, verdict
+    tmp_path, monkeypatch, capsys, synced_skills, verdict
 ):
     home = _home(tmp_path, monkeypatch)
     _claude_skill(home, tmp_path, "foo")
@@ -533,7 +533,7 @@ def test_codex_skills_a_host_without_one_on_a_check_is_drift_only_if_apply_bring
     (host / CODEX_FLEET_SKILLS / "foo").symlink_to(tmp_path / "clone" / "foo")
     report = fleet.Report()
     config = fleet.Config(hosts=["u@h"], codex_skills=["foo"])
-    fleet.sync_codex([Machine(None), _LocalHost(host)], config, {}, frozenset(brought), False, report)
+    fleet.sync_codex([Machine(None), _LocalHost(host)], config, {}, frozenset(synced_skills), False, report)
     assert verdict in capsys.readouterr().out
     assert report.unresolved == 1
     assert (host / CODEX_FLEET_SKILLS / "foo").is_symlink()

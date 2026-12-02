@@ -8,50 +8,50 @@ from .machine import Dir, Link, Machine, Missing, shown
 
 
 @dataclass(frozen=True)
-class CodexHome:
-    """Codex's home on a machine (CODEX_HOME, else ~/.codex), relative to the home folder when it's in it, as the
-    paths Machine takes are."""
+class Codex:
+    """Codex on a machine, at its home (CODEX_HOME, else ~/.codex): relative to the home folder when it's in it, as
+    the paths Machine takes are."""
 
-    path: str
+    machine: Machine
+    home: str
+
+    @classmethod
+    def on(cls, machine: Machine) -> "Codex":
+        probe = (
+            'h=${CODEX_HOME:-$HOME/.codex}; case $h in /*) ;; *) echo "CODEX_HOME is $h, not an absolute path" >&2; '
+            'exit 1 ;; esac; case $h in "$HOME"/*) h=${h#"$HOME"/} ;; esac; printf "%s" "$h"'
+        )
+        return cls(machine, machine.run(["sh", "-c", probe]).stdout)
 
     @property
     def agents_md(self) -> str:
-        return f"{self.path}/AGENTS.md"
+        return f"{self.home}/AGENTS.md"
 
     @property
     def skills(self) -> str:
-        return f"{self.path}/skills"
+        return f"{self.home}/skills"
 
     @property
     def fleet_skills(self) -> str:
-        return f"{self.path}/skills/claude-code"
+        return f"{self.home}/skills/claude-code"
 
-
-def codex_home(machine: Machine) -> CodexHome:
-    probe = (
-        'h=${CODEX_HOME:-$HOME/.codex}; case $h in /*) ;; *) echo "CODEX_HOME is $h, not an absolute path" >&2; '
-        'exit 1 ;; esac; case $h in "$HOME"/*) h=${h#"$HOME"/} ;; esac; printf "%s" "$h"'
-    )
-    return CodexHome(machine.run(["sh", "-c", probe]).stdout)
-
-
-def fleet_folder(machine: Machine, codex: CodexHome) -> str | None:
-    """Where fleet's folder in Codex's skills is, or would be once made, every link followed. None when it can't be a
-    folder."""
-    for path, below in (
-        (codex.fleet_skills, []),
-        (codex.skills, ["claude-code"]),
-        (codex.path, ["skills", "claude-code"]),
-    ):
-        match machine.entry(path):
-            case Missing():
-                continue
-            case Dir(resolved):
-                return posixpath.join(resolved, *below)
-            case Link(_, resolved) if resolved is not None and below:
-                return posixpath.join(resolved, *below)
-        return None
-    raise RuntimeError(f"{machine.name}: no {codex.path}, though Codex is installed")
+    def fleet_folder(self) -> str | None:
+        """Where fleet's folder in Codex's skills is, or would be once made, every link followed. None when it can't
+        be a folder."""
+        for path, below in (
+            (self.fleet_skills, []),
+            (self.skills, ["claude-code"]),
+            (self.home, ["skills", "claude-code"]),
+        ):
+            match self.machine.entry(path):
+                case Missing():
+                    continue
+                case Dir(resolved):
+                    return posixpath.join(resolved, *below)
+                case Link(_, resolved) if resolved is not None and below:
+                    return posixpath.join(resolved, *below)
+            return None
+        raise RuntimeError(f"{self.machine.name}: no {self.home}, though Codex is installed")
 
 
 @dataclass(frozen=True)
