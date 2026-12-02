@@ -831,3 +831,18 @@ def test_skill_link_on_a_host_that_cant_be_followed_now_is_a_problem_left_alone(
     assert report.unresolved == 1
     assert f"skill navari-stack is a link to {tmp_path / 'locked'}, which fleet can't follow" in capsys.readouterr().out
     assert (host / fleet.SKILLS_DIR / "navari-stack").readlink() == tmp_path / "locked"
+
+
+def test_skill_link_on_a_host_written_since_the_probe_saw_none_is_left_alone(tmp_path):
+    class Racing(Host):
+        def entry(self, path):
+            found = super().entry(path)
+            (self.home / path).write_text("written meanwhile\n")
+            return found
+
+    host = tmp_path / "host"
+    source = _source(host)
+    (host / fleet.SKILLS_DIR).mkdir(parents=True)
+    with pytest.raises(RuntimeError, match="File exists"):
+        fleet.sync_skill_link(Racing("u@h", host), source, True, fleet.Report())
+    assert (host / fleet.SKILLS_DIR / "navari-stack").read_text() == "written meanwhile\n"

@@ -233,7 +233,8 @@ def sync_repo(machine: Machine, repo: str, url: str, apply: bool, report: Report
 def sync_skill_link(machine: Machine, source: SkillSource, apply: bool, report: Report) -> None:
     link = f"{SKILLS_DIR}/{source.name}"
     want = f"{source.repo}/{source.skill_dir}"
-    match machine.entry(link):
+    entry = machine.entry(link)
+    match entry:
         case Link(target=target, dangling=True):
             report.drift(f"{machine.name}: skill {source.name} is a link to {target}, which leads to nothing", apply)
         case Link(target=target, resolved_dir=None):
@@ -252,7 +253,9 @@ def sync_skill_link(machine: Machine, source: SkillSource, apply: bool, report: 
             report.drift(f"{machine.name}: skill {source.name} is not linked", apply)
     if apply:
         machine.run(["mkdir", "-p", SKILLS_DIR])
-        machine.run(["ln", "-sfn", f"{machine.out(['pwd'])}/{want}", link])
+        # Only the dangling link the probe saw is replaced: anything else there by now makes ln fail.
+        flags = "-sfn" if isinstance(entry, Link) else "-sn"
+        machine.run(["ln", flags, f"{machine.out(['pwd'])}/{want}", link])
         report.fixed(f"{machine.name}: linked skill {source.name} -> ~/{want}")
 
 
