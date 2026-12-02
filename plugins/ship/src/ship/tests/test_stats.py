@@ -122,6 +122,12 @@ def test_a_round_from_before_finds_credits_and_the_split_risk_has_none_of_them()
     assert (round_.finds, round_.reviewers, round_.credited, round_.grade) == (None, (), False, grade)
 
 
+def test_the_round_the_schema_1_migration_wrote_after_its_placeholders_has_a_guessed_split():
+    history = [{"run": 1, "placeholder": True, "summary": "…"}, _round(2, new_blocking=3), _round(3)]
+    assert [r.split_guessed for r in _record(history).rounds[1:]] == [True, False]
+    assert _record([_round(1)]).rounds[0].split_guessed is False
+
+
 def test_a_placeholder_round_is_unrecorded_and_base_advance_markers_are_not_rounds():
     history = [{"run": 1, "placeholder": True, "summary": "…"}, {"event": "base-advanced", "sha": "x"}, _round(2)]
     rounds = _record(history).rounds

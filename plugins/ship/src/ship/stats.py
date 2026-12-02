@@ -40,6 +40,9 @@ class Round:
     new_blocking: int
     new_low: int
     regressions: int
+    # The round the schema-1 migration wrote after its placeholders (`state.migrate`), whose `new_blocking` counted
+    # every problem of the round and `new_low` none: they add up, but don't split by severity.
+    split_guessed: bool
     grade: dict | None
     reviewers: tuple[Reviewer, ...]
     # Whether each find names the reviewers that found it: rounds recorded before the credits only name their
@@ -122,6 +125,7 @@ def feature_record(
                 history[i],
                 subs,
                 earlier=found_in(history[:i]),
+                after_placeholder=i > 0 and bool(history[i - 1].get("placeholder")),
                 decision=_decision(k, runs, redesigned, outcome),
             )
             for k, i in enumerate(at)
@@ -163,7 +167,9 @@ def _decision(index: int, runs: list[int], redesigned: set[int], outcome: str) -
     return outcome
 
 
-def _round(entry: dict, subs: Mapping[int, dict], *, earlier: set[int], decision: str) -> Round | Unrecorded:
+def _round(
+    entry: dict, subs: Mapping[int, dict], *, earlier: set[int], after_placeholder: bool, decision: str
+) -> Round | Unrecorded:
     if entry.get("placeholder"):
         return Unrecorded(entry["run"], decision)
     by_severity = found(entry)
@@ -174,6 +180,7 @@ def _round(entry: dict, subs: Mapping[int, dict], *, earlier: set[int], decision
         new_blocking=entry["new_blocking"],
         new_low=entry["new_low"],
         regressions=entry["regressions"],
+        split_guessed=after_placeholder,
         grade=entry.get("grade"),
         reviewers=tuple(assess.reviewers(entry)),
         credited=credits is not None,

@@ -118,6 +118,10 @@ def _recorded(rounds: Iterable[Round | stats.Unrecorded]) -> list[Round]:
     return [r for r in rounds if isinstance(r, Round)]
 
 
+def _split(rounds: Iterable[Round | stats.Unrecorded]) -> list[Round]:
+    return [r for r in _recorded(rounds) if not r.split_guessed]
+
+
 def _with_finds(rounds: Iterable[Round | stats.Unrecorded]) -> list[Round]:
     return [r for r in _recorded(rounds) if r.finds is not None]
 
@@ -276,23 +280,25 @@ def _by_round(rounds: list[Round | stats.Unrecorded]) -> Table:
     rows = []
     for run in sorted(by_run):
         all_ = by_run[run]
-        known = _with_finds(all_)
+        recorded = _recorded(all_)
+        split = _split(all_)
         decided = Counter(r.decision for r in all_)
         rows.append(
             (
                 run,
                 len(all_),
-                Mean(sum(sum(f.serious for f in r.finds) for r in known), len(known)),
-                Mean(sum(sum(not f.serious for f in r.finds) for r in known), len(known)),
-                Share(sum(not any(f.serious for f in r.finds) for r in known), len(known)),
-                _confirmed(f for r in known for f in r.finds),
+                Mean(sum(r.new_blocking for r in split), len(split)),
+                Mean(sum(r.new_low for r in split), len(split)),
+                Share(sum(not r.new_blocking for r in recorded), len(recorded)),
+                _confirmed(f for r in _with_finds(all_) for f in r.finds),
                 *(decided[d] for d in DECISIONS),
             )
         )
     return Table(
         "By round",
         "Each feature's round n beside every other feature's round n: what a further round still finds, and what "
-        "came after it. Clean: rounds that found no high/med problem.",
+        "came after it. Clean: rounds that found no high/med problem. The counts are every recorded round's, but for "
+        "the round the schema-1 migration wrote, which didn't split its count by severity.",
         (
             "Round",
             "Rounds",
@@ -312,14 +318,13 @@ def _size(feature: Feature) -> str:
 
 def _outcome_row(label: str, features: list[Feature]) -> tuple:
     """A group of features: how many review rounds they took, what those found, and how they ended."""
-    known = _with_finds(r for f in features for r in f.rounds)
-    serious = sum(x.serious for r in known for x in r.finds)
+    split = _split(r for f in features for r in f.rounds)
     return (
         label,
         len(features),
         Median(tuple(f.pr.lines for f in features if f.pr is not None), digits=0),
         Mean(sum(len(f.rounds) for f in features), len(features)),
-        Mean(serious, len(known)),
+        Mean(sum(r.new_blocking for r in split), len(split)),
         Median(tuple(d for f in features if (d := _density(f)) is not None)),
         Share(sum(bool(f.redesigns) for f in features), len(features)),
         Share(sum(f.outcome == stats.ESCALATE for f in features), len(features)),
