@@ -77,7 +77,7 @@ To ask a colleague of mine at AstraZeneca to review a PR, take their GitHub logi
 
 ### Issue tracker
 
-In every project, Matt Pocock's engineering skills (wayfinder, to-tickets, to-spec, triage) track work in the GitHub Issues of the project's own repo, with its triage labels, following `~/.claude/plugins/marketplaces/vlad-skills/agents/issue-tracker.md`; no per-repo `/setup-matt-pocock-skills` is needed. A project whose `CLAUDE.md` or `AGENTS.md` has its own `## Agent skills` block follows that block instead.
+In every project, Matt Pocock's engineering skills track work in the GitHub Issues of the project's own repo, with its triage labels, following `~/.claude/plugins/marketplaces/vlad-skills/agents/issue-tracker.md`: the `mattpocock-skills:wayfinder` skill (Claude Code only: like the other three, its plugin's only copy is the version Claude Code installs, which Codex can't keep a link to), the `mattpocock-skills:to-tickets` skill (Claude Code only), the `mattpocock-skills:to-spec` skill (Claude Code only) and the `mattpocock-skills:triage` skill (Claude Code only). No per-repo `/setup-matt-pocock-skills` is needed. A project whose `CLAUDE.md` or `AGENTS.md` has its own `## Agent skills` block follows that block instead.
 
 ### Fleet of machines
 
