@@ -98,18 +98,31 @@ def test_pr_states_batches_into_one_aliased_query(monkeypatch):
     assert "p2506: pullRequest(number:2506)" in query
 
 
-def _issue_node(number: int, *, labels: tuple[str, ...] = ("problem", "sev:high"), parent: int | None = None) -> dict:
+REPO_ID = "R_navari"
+
+
+def _labels(*names: str) -> dict:
+    return {"totalCount": len(names), "nodes": [{"name": name} for name in names]}
+
+
+def _issue_node(
+    number: int,
+    *,
+    labels: tuple[str, ...] = ("problem", "sev:high"),
+    parent: int | None = None,
+    parent_repo: str = REPO_ID,
+) -> dict:
     return {
         "number": number,
         "title": f"problem {number}",
         "state": "CLOSED",
         "stateReason": "COMPLETED",
-        "labels": {"nodes": [{"name": label} for label in labels]},
-        "parent": None if parent is None else {"number": parent},
+        "labels": _labels(*labels),
+        "parent": None if parent is None else {"number": parent, "repository": {"id": parent_repo}},
     }
 
 
-def _graphql_failing(monkeypatch, repository: dict, errors: list[dict]) -> list[list[str]]:
+def _graphql_failing(monkeypatch, repository: dict | None, errors: list[dict], *, stdout: str | None = None):
     """Stub `gh` as GraphQL answers a query some of whose aliases fail: exit 1, the data it has on stdout."""
     calls: list[list[str]] = []
 
@@ -117,8 +130,9 @@ def _graphql_failing(monkeypatch, repository: dict, errors: list[dict]) -> list[
         calls.append(cmd)
         if cmd[:3] == ["gh", "repo", "view"]:
             return "acme\tnavari"
-        stdout = json.dumps({"data": {"repository": repository}, "errors": errors})
-        raise CommandFailed(1, cmd, stdout, "gh: " + "; ".join(e["message"] for e in errors))
+        data = None if repository is None else {"id": REPO_ID, **repository}
+        answer = json.dumps({"data": {"repository": data}, "errors": errors}) if stdout is None else stdout
+        raise CommandFailed(1, cmd, answer, "gh: " + "; ".join(e["message"] for e in errors))
 
     monkeypatch.setattr(github, "run", fake_run)
     return calls
@@ -140,6 +154,42 @@ def test_problems_by_number_fails_on_any_other_graphql_error(monkeypatch):
     _graphql_failing(monkeypatch, {"i77": None}, [denied])
     with pytest.raises(CommandFailed, match="Resource not accessible"):
         github.problems_by_number([77])
+
+
+@pytest.mark.parametrize(
+    ("repository", "errors", "stdout"),
+    [
+        ({"i77": None}, [{"message": "502 Bad Gateway"}], "<html>502</html>"),
+        ({"i77": None}, [{"message": "Something went wrong"}], None),
+        (None, [{"type": "NOT_FOUND", "path": ["repository"], "message": "Could not resolve to a Repository"}], None),
+        ({"i77": None}, [{"type": "NOT_FOUND", "path": ["repository", "i78"], "message": "Not asked"}], None),
+    ],
+)
+def test_problems_by_number_fails_as_gh_did_unless_only_issues_it_asked_for_are_missing(
+    monkeypatch, repository, errors, stdout
+):
+    _graphql_failing(monkeypatch, repository, errors, stdout=stdout)
+    with pytest.raises(CommandFailed, match=errors[0]["message"]):
+        github.problems_by_number([77])
+
+
+def test_a_problem_under_an_issue_of_another_repo_has_no_parent_here(monkeypatch):
+    repository = {
+        "i20": _issue_node(20, parent=7, parent_repo="R_other"),
+        "i21": _issue_node(21, parent=7),
+        "i22": None,
+    }
+    _graphql_failing(monkeypatch, repository, [{"type": "NOT_FOUND", "path": ["repository", "i22"], "message": "x"}])
+    got = github.problems_by_number([20, 21, 22])
+    assert (got[20]["parent"], got[21]["parent"], got[22]) == (None, 7, None)
+
+
+def test_a_problem_with_more_labels_than_one_page_is_refused(monkeypatch):
+    node = {**_issue_node(20), "labels": {"totalCount": 101, "nodes": _labels(*map(str, range(100)))["nodes"]}}
+    missing = [{"type": "NOT_FOUND", "path": ["repository", "i21"], "message": "x"}]
+    _graphql_failing(monkeypatch, {"i20": node, "i21": None}, missing)
+    with pytest.raises(ValueError, match="Issue #20 has 101 labels, more than the 100"):
+        github.problems_by_number([20, 21])
 
 
 def test_pr_states_asks_nothing_when_given_nothing(monkeypatch):
@@ -167,7 +217,7 @@ def test_feature_issues_flattens_paginated_pages(monkeypatch):
 
 
 def test_sub_issues_say_how_each_problem_was_closed(monkeypatch):
-    node = {"number": 5, "title": "A", "state": "CLOSED", "stateReason": "NOT_PLANNED", "labels": {"nodes": []}}
+    node = {"number": 5, "title": "A", "state": "CLOSED", "stateReason": "NOT_PLANNED", "labels": _labels()}
 
     def fake_run(cmd, **kwargs):
         if cmd[:3] == ["gh", "repo", "view"]:
