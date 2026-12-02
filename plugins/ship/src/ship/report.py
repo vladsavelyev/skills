@@ -266,11 +266,11 @@ def _reviewer_sets(credited: list[_CreditedRound]) -> Iterator[Table]:
         if len(reviewers) < 2:
             continue
         finds = [c for round_ in rounds for c in round_.finds]
+        every = _distinct(c.judged for c in finds)
         rows = []
         for size in range(len(reviewers), 0, -1):
             for subset in combinations(reviewers, size):
-                kept = [c.judged for c in finds if set(c.found_by) & set(subset)]
-                every = [c.judged for c in finds]
+                kept = _distinct(c.judged for c in finds if set(c.found_by) & set(subset))
                 rows.append(
                     (
                         _names(subset),
@@ -281,9 +281,10 @@ def _reviewer_sets(credited: list[_CreditedRound]) -> Iterator[Table]:
                 )
         yield Table(
             f"Reviewer subsets: {len(rounds)} round(s) run by {_names(reviewers)}",
-            "What each subset of these reviewers would have found in these rounds by itself. Confirmed high/med: of "
-            "the high/med finds the whole set found and that were confirmed, the share this subset found. Dismissed: "
-            "finds this subset would still have filed that were judged not relevant, the noise it costs.",
+            "What each subset of these reviewers would have found in these rounds by itself. Each problem counts "
+            "once, however many of these rounds found it. Confirmed high/med: of the confirmed high/med problems the "
+            "whole set found, the share this subset found. Dismissed: problems this subset would still have filed "
+            "that were judged not relevant, the noise it costs.",
             ("Reviewers", "Confirmed high/med kept", "Confirmed low kept", "Dismissed filed"),
             rows,
         )

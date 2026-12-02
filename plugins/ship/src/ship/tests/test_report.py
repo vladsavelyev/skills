@@ -75,6 +75,20 @@ def test_rounds_run_by_different_sets_of_reviewers_get_a_subset_table_each():
     ]
 
 
+def test_a_reviewer_subset_counts_a_problem_found_again_in_later_rounds_once():
+    again = [_round(run, [_find(1, by=(SOL,))], decision="review again") for run in (2, 3)]
+    first = _round(1, [_find(1, by=(SOL,)), _find(2, by=(OPUS,)), _find(3, closed="wontfix", by=(SOL,))])
+    again.append(_round(4, [_find(3, closed="wontfix", by=(SOL,))]))
+    features = [_feature([first, *again])]
+    subsets = _table(features, "Reviewer subsets")
+    assert [(row[0], row[1], row[3]) for row in subsets.rows] == [
+        ("opus /code-review + sol", Share(2, 2), 1),
+        ("opus /code-review", Share(1, 2), 0),
+        ("sol", Share(1, 2), 1),
+    ]
+    assert "Each problem counts once" in subsets.note
+
+
 def test_a_reviewer_is_scored_on_its_finds_how_many_closed_fixed_and_the_ones_only_it_found():
     finds = [_find(1, by=(SOL, OPUS)), _find(2, by=(SOL,)), _find(3, sev="low", closed="wontfix", by=(SOL,))]
     rows = {row[0]: row[1:] for row in _table([_feature([_round(1, finds)])], "Reviewers").rows}
