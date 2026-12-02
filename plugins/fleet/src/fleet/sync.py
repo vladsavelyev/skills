@@ -63,6 +63,12 @@ class Config:
     mirrors: list[Mirror] = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        for key in ("hosts", "machine_settings", "machine_skills", "helpers", "codex_skills"):
+            value = getattr(self, key)
+            if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                raise RuntimeError(f"{CONFIG_PATH}: `{key}` is {value!r}, not a list of strings")
+        if self.agents_md is not None and not isinstance(self.agents_md, str):
+            raise RuntimeError(f"{CONFIG_PATH}: `agents_md` is {self.agents_md!r}, not a string")
         for name in self.codex_skills:
             if not SKILL_NAME.fullmatch(name):
                 raise RuntimeError(

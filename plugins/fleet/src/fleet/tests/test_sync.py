@@ -494,6 +494,22 @@ def test_codex_skills_and_rules_go_where_codex_home_says(tmp_path, monkeypatch):
     assert list((home / ".codex").iterdir()) == []
 
 
+@pytest.mark.parametrize(
+    ("toml", "error"),
+    [
+        ('hosts = ["u@h"]\ncodex_skills = "review"\n', "`codex_skills` is 'review', not a list of strings"),
+        ('hosts = "u@h"\n', "`hosts` is 'u@h', not a list of strings"),
+        ('hosts = ["u@h"]\nmachine_skills = [1]\n', "`machine_skills` is [1], not a list of strings"),
+        ('hosts = ["u@h"]\nagents_md = ["a"]\n', "`agents_md` is ['a'], not a string"),
+    ],
+)
+def test_load_config_refuses_a_value_of_the_wrong_type(toml, error):
+    fleet.CONFIG_PATH.parent.mkdir(parents=True)
+    fleet.CONFIG_PATH.write_text(toml)
+    with pytest.raises(RuntimeError, match=re.escape(error)):
+        fleet.load_config()
+
+
 def test_config_refuses_a_codex_skill_that_isnt_a_folder_name():
     with pytest.raises(RuntimeError, match="codex_skills has '../x', which isn't the name of a ~/.claude/skills"):
         fleet.Config(hosts=["u@h"], codex_skills=["../x"])
