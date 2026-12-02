@@ -660,8 +660,6 @@ def sync_codex_agents_md(machine: Machine, agents_md: str, rules: str, apply: bo
         report.fixed(f"{machine.name}: generated ~/{CODEX_AGENTS_MD}{kept(backup)}")
 
 
-# --- Codex skills ---
-
 CODEX_FLEET_SKILLS = ".codex/skills/claude-code"
 SKILL_MENTION = re.compile(
     r"\b(?i:the)\s+`(?P<id>[a-z0-9-]+(?::[a-z0-9-]+)?)`\s+skill(?![\w-])"
@@ -710,8 +708,6 @@ class ClaudeSkill:
 
 
 class ClaudeSkills:
-    """The skills a machine's Claude Code has. What it reads to tell is read once per machine."""
-
     def __init__(self, machine: Machine):
         self.machine = machine
         self.found: dict[SkillId, ClaudeSkill | None] = {}
@@ -873,8 +869,6 @@ def sync_codex_skills(named: NamedSkills, skills: ClaudeSkills, apply: bool, rep
 
 
 def sync_codex_skill_link(machine: Machine, skill: SkillId, target: str, apply: bool, report: Report) -> None:
-    """A link that reaches the same directory as `target` is current, whatever it says: through a link Claude
-    Code's own goes through, say."""
     link = f"{CODEX_FLEET_SKILLS}/{skill}"
     match machine.entry(link):
         case Link(_, now) if now is not None and now == machine.entry(target).dir:
