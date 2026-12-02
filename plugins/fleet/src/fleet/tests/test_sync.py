@@ -446,6 +446,34 @@ def test_codex_skills_link_the_folder_a_linked_skill_md_is_in(tmp_path, monkeypa
     assert _sync(apply=False).unresolved == 0
 
 
+def test_codex_skills_a_skill_md_linked_to_a_file_otherwise_named_is_a_problem_not_a_link(
+    tmp_path, monkeypatch, capsys
+):
+    home = _home(tmp_path, monkeypatch, text="Load the `linked-md` skill.\n")
+    (home / ".codex").mkdir()
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "repo" / "navari.md").write_text("---\nname: linked-md\n---\n")
+    (home / fleet.SKILLS_DIR / "linked-md").mkdir(parents=True)
+    (home / fleet.SKILLS_DIR / "linked-md" / "SKILL.md").symlink_to(tmp_path / "repo" / "navari.md")
+    assert _sync(apply=True).unresolved == 1
+    assert "Codex can't get skill linked-md: its SKILL.md is a link to" in capsys.readouterr().out
+    assert not _codex_link(home, "linked-md").is_symlink()
+
+
+def test_codex_skills_a_folder_holding_other_skills_too_is_a_problem_not_a_link(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch, text="Load the `parent` skill.\n")
+    (home / ".codex").mkdir()
+    parent = _skill(tmp_path / "clone", "parent")
+    _skill(parent / "examples", "nested")
+    _skill(parent / ".hidden", "ignored")
+    _link_claude_skill(home, parent)
+    assert _sync(apply=True).unresolved == 1
+    out = capsys.readouterr().out
+    assert "Codex can't get skill parent: its folder" in out
+    assert "examples/nested/SKILL.md" in out and ".hidden" not in out
+    assert not _codex_link(home, "parent").is_symlink()
+
+
 def test_codex_skills_keep_claude_codes_link_through_a_hand_installed_codex_skill(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
     (home / ".codex" / "skills").mkdir(parents=True)

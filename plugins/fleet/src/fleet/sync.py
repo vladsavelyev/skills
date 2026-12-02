@@ -867,15 +867,21 @@ class ClaudeSkills:
     def codex_target(self, folder: str) -> ClaudeSkill:
         """The folder Codex links to for a skill whose SKILL.md is in `folder`: `folder` itself, so a link to it
         follows wherever Claude Code's link there goes, unless its SKILL.md is a link: Codex doesn't follow that, so
-        the folder the link reaches instead."""
+        the folder the link reaches instead. Codex reads every SKILL.md under a folder outside dot folders, so that
+        folder must hold no other."""
         probe = (
-            'if [ -L "$1/SKILL.md" ]; then f=$(realpath "$1/SKILL.md") && dirname "$f"; '
-            'elif [ -f "$1/SKILL.md" ]; then echo "$1"; fi'
+            'unset CDPATH; d=$1; if [ -L "$d/SKILL.md" ]; then f=$(realpath "$d/SKILL.md") || exit 1; d=${f%/*}; '
+            '[ "${f##*/}" = SKILL.md ] || { printf "named\\0%s\\0" "$f"; exit 0; }; fi; '
+            '[ -f "$d/SKILL.md" ] || exit 3; printf "dir\\0%s\\0" "$d"; '
+            'cd -- "$d" && find -L . -name ".?*" -prune -o -name SKILL.md ! -path ./SKILL.md -print'
         )
-        target = self.machine.out(["sh", "-c", probe, "sh", folder])
-        if not target:
-            raise RuntimeError(f"{self.machine.name}: {folder} has no SKILL.md")
-        return Linkable(target)
+        kind, path, others = self.machine.run(["sh", "-c", probe, "sh", folder]).stdout.split("\0")
+        if kind == "named":
+            return Unlinkable(f"its SKILL.md is a link to {path}, and Codex reads only a file named SKILL.md")
+        if others:
+            nested = ", ".join(posixpath.normpath(f"{path}/{other}") for other in others.splitlines())
+            return Unlinkable(f"its folder {path} holds other skills too ({nested}), which Codex would get with it")
+        return Linkable(path)
 
 
 def check_named_skills(

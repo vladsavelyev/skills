@@ -64,7 +64,9 @@ What it covers:
   own, holding a link to Claude Code's copy of each skill the rules name, and nothing else: a link
   there the rules no longer name is removed. A `~/.claude/skills` entry is linked to as is, so Codex
   follows wherever it leads, unless the entry holds a linked `SKILL.md`, which Codex doesn't follow:
-  then the folder that `SKILL.md` is in. Claude Code has a plugin's skill when `claude plugin details`
+  then the folder that `SKILL.md` is in, provided the file it links to is named `SKILL.md` too, the
+  only name Codex reads. Codex reads every `SKILL.md` under a linked folder (outside dot folders), so
+  a folder holding other skills too isn't linked: both are problems. Claude Code has a plugin's skill when `claude plugin details`
   lists it, from the installed version it loads. Codex's link goes to the plugin's own folder instead:
   in its marketplace's clone, which the marketplace update at session start keeps current, not the
   installed version, which the next plugin update deletes (or the folder Claude Code reads a
