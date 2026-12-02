@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from fleet import sync as fleet
-from fleet.claude_skills import SKILLS_DIR
+from fleet.claude_skills import SKILLS_DIR, PluginDetails
 from fleet.codex import CODEX_AGENTS_MD, CODEX_DIR, CODEX_FLEET_SKILLS
 from fleet.machine import Dir, File, Link, Machine, Missing
 
@@ -631,12 +631,12 @@ def test_entry_tells_each_kind_of_path_apart_with_cdpath_exported(tmp_path, monk
     assert machine.entry("missing") == Missing()
 
 
-def _loaded(plugin: dict) -> tuple[str, list[str]]:
+def _loaded(plugin: dict) -> PluginDetails:
     """What `claude plugin details` reports by default: the plugin's name, and its installed copy's skill folders."""
     root = plugin.get("installPath")
     folders = [] if root is None else Path(root).rglob("SKILL.md")
     names = [f.parent.name for f in folders if not any(p.startswith(".") for p in f.relative_to(root).parts)]
-    return plugin["id"].split("@")[0], sorted(names)
+    return PluginDetails(plugin["id"].split("@")[0], sorted(names))
 
 
 def _claude(tmp_path, monkeypatch, plugins: list[dict], market, details: dict | None = None) -> None:
@@ -647,10 +647,10 @@ def _claude(tmp_path, monkeypatch, plugins: list[dict], market, details: dict | 
     markets.write_text(json.dumps([{"name": "mk", "installLocation": str(market)}]))
     about.mkdir(exist_ok=True)
     for plugin in plugins:
-        namespace, names = (details or {}).get(plugin["id"]) or _loaded(plugin)
-        skills = f"  Skills ({len(names)})" + (f"  {', '.join(names)}" if names else "")
+        given = (details or {}).get(plugin["id"]) or _loaded(plugin)
+        skills = f"  Skills ({len(given.skills)})" + (f"  {', '.join(given.skills)}" if given.skills else "")
         (about / plugin["id"]).write_text(
-            f"{namespace}\n  Source: {plugin['id']}\n\nComponent inventory\n{skills}\n  Agents (0)\n"
+            f"{given.namespace}\n  Source: {plugin['id']}\n\nComponent inventory\n{skills}\n  Agents (0)\n"
         )
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -727,7 +727,13 @@ def test_codex_skills_find_a_plugin_skill_in_the_folders_its_marketplace_entry_n
     (home / ".codex").mkdir()
     market = _market(tmp_path, {"name": "matt", "source": "./matt", "skills": ["./engineering/tdd"]})
     _skill(market / "matt" / "engineering", "tdd")
-    _claude(tmp_path, monkeypatch, [_installed("matt@mk", tmp_path / "cache")], market, {"matt@mk": ("matt", ["tdd"])})
+    _claude(
+        tmp_path,
+        monkeypatch,
+        [_installed("matt@mk", tmp_path / "cache")],
+        market,
+        {"matt@mk": PluginDetails("matt", ["tdd"])},
+    )
     assert _sync(apply=True).unresolved == 0
     assert os.readlink(_codex_link(home, "matt:tdd")) == str(market / "matt" / "engineering" / "tdd")
     assert "Codex lists skill matt:tdd as tdd" in capsys.readouterr().out
@@ -749,7 +755,7 @@ def test_codex_skills_a_built_in_plugins_skill_is_one_claude_code_has_and_codex_
     home = _home(tmp_path, monkeypatch, text="The `plugin-authoring` skill, the `nonexistent` skill.\n")
     (home / ".codex").mkdir()
     built_in = {"id": "cc-plugin-plugin-authoring@builtin", "scope": "user", "enabled": True, "version": "unknown"}
-    details = {built_in["id"]: ("cc-plugin-plugin-authoring", ["plugin-authoring"])}
+    details = {built_in["id"]: PluginDetails("cc-plugin-plugin-authoring", ["plugin-authoring"])}
     _claude(tmp_path, monkeypatch, [built_in], tmp_path / "market", details)
     assert _sync(apply=True).unresolved == 2
     out = capsys.readouterr().out
@@ -822,7 +828,7 @@ def test_codex_skills_take_a_plugin_skills_id_and_folder_from_claude_code_not_th
     (market / "entry" / "skills" / "tool" / "SKILL.md").write_text("---\nname: test-driven\n---\n")
     installed = tmp_path / "cache"
     shutil.copytree(market / "entry", installed)
-    details = {"review-entry@mk": ("review-prefix", ["skills", "tool"])}
+    details = {"review-entry@mk": PluginDetails("review-prefix", ["skills", "tool"])}
     _claude(tmp_path, monkeypatch, [_installed("review-entry@mk", installed)], market, details)
     assert _sync(apply=True).unresolved == 1
     assert _codex_link(home, "review-prefix:tool").readlink() == market / "entry" / "skills" / "tool"
@@ -847,7 +853,7 @@ def test_codex_skills_a_plugins_command_is_one_claude_code_has_and_codex_cant_ge
     plugin = _cdt_plugin(tmp_path, monkeypatch, "measure")
     (plugin / "commands").mkdir()
     (plugin / "commands" / "mail.md").write_text("mail\n")
-    details = {"cdt@mk": ("cdt", ["mail", "measure"])}
+    details = {"cdt@mk": PluginDetails("cdt", ["mail", "measure"])}
     _claude(
         tmp_path, monkeypatch, [_installed("cdt@mk", tmp_path / "cache" / "cdt" / "1")], tmp_path / "market", details
     )

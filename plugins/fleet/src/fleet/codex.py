@@ -3,6 +3,7 @@
 import json
 import posixpath
 import re
+from dataclasses import dataclass
 
 from .machine import Dir, Machine, Missing
 
@@ -14,9 +15,15 @@ CODEX_ROOT = re.compile(r"^- `(r\d+)` = `([^`]+)`$", re.MULTILINE)
 CODEX_SKILL = re.compile(r"^- (\S+?): [\s\S]*? \(file: (r\d+)/([^\n]+?)\)$", re.MULTILINE)
 
 
-def codex_skills(machine: Machine) -> list[tuple[str, str]] | None:
-    """The skills Codex lists, by name and the real path of their SKILL.md, as `codex debug prompt-input` renders
-    them for the model. None when there is no `codex` command."""
+@dataclass(frozen=True)
+class CodexSkill:
+    name: str
+    real_path: str
+
+
+def codex_skills(machine: Machine) -> list[CodexSkill] | None:
+    """The skills Codex lists, as `codex debug prompt-input` renders them for the model. None when there is no `codex`
+    command."""
     proc = machine.run(
         ["sh", "-c", "command -v codex > /dev/null || exit 127; exec codex debug prompt-input"], check=False
     )
@@ -37,7 +44,7 @@ def codex_skills(machine: Machine) -> list[tuple[str, str]] | None:
     entries = [(name, f"{paths[root]}/{file}") for name, root, file in CODEX_SKILL.findall(available)]
     probe = 'for f; do realpath "$f"; done'
     reals = machine.out(["sh", "-c", probe, "sh", *(path for _, path in entries)]).splitlines() if entries else []
-    return [(name, real) for (name, _), real in zip(entries, reals, strict=True)]
+    return [CodexSkill(name, real) for (name, _), real in zip(entries, reals, strict=True)]
 
 
 def codex_folder(machine: Machine) -> str | None:

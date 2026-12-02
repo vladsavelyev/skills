@@ -614,7 +614,7 @@ def check_codex_lists(machine: Machine, linked: dict[SkillId, str], report: Repo
     probe = 'for d; do realpath "$d/SKILL.md"; done'
     reals = machine.out(["sh", "-c", probe, "sh", *linked.values()]).splitlines()
     for skill, real in zip(linked, reals, strict=True):
-        names = [name for name, path in listed if path == real]
+        names = [listing.name for listing in listed if listing.real_path == real]
         if not names:
             report.problem(
                 f"{machine.name}: Codex doesn't list skill {skill}, though ~/{CODEX_FLEET_SKILLS}/{skill} links to "
@@ -623,11 +623,11 @@ def check_codex_lists(machine: Machine, linked: dict[SkillId, str], report: Repo
             continue
         if names[0] != str(skill):
             report.note(f"{machine.name}: Codex lists skill {skill} as {names[0]}")
-        for name, path in listed:
-            if name == names[0] and path != real:
+        for listing in listed:
+            if listing.name == names[0] and listing.real_path != real:
                 report.problem(
-                    f"{machine.name}: Codex gets skill {name} twice, from ~/{CODEX_FLEET_SKILLS}/{skill} and from "
-                    f"{path}, another copy: remove that one"
+                    f"{machine.name}: Codex gets skill {listing.name} twice, from ~/{CODEX_FLEET_SKILLS}/{skill} and "
+                    f"from {listing.real_path}, another copy: remove that one"
                 )
 
 

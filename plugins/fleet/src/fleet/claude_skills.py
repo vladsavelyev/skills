@@ -41,9 +41,15 @@ BARE_SOURCE = re.compile(r"[A-Za-z0-9][-A-Za-z0-9._]*")
 DETAILS_SKILLS = re.compile(r"^  Skills \((?P<count>\d+)\)(?:  (?P<names>.+))?$", re.MULTILINE)
 
 
-def plugin_details(machine: Machine, plugin_ids: list[str]) -> dict[str, tuple[str, list[str]]]:
-    """Each plugin's namespace (the `<namespace>:` of its skills' ids) and the skills Claude Code loads from it, as
-    `claude plugin details` reports them from the installed copy. All of them in parallel, in one command."""
+@dataclass(frozen=True)
+class PluginDetails:
+    namespace: str
+    skills: list[str]
+
+
+def plugin_details(machine: Machine, plugin_ids: list[str]) -> dict[str, PluginDetails]:
+    """What `claude plugin details` reports of each plugin, from the installed copy: the `<namespace>:` of its skills'
+    ids, and the skills Claude Code loads from it. All of them in parallel, in one command."""
     probe = (
         "d=$(mktemp -d) || exit 1; i=0; for id; do i=$((i + 1)); "
         '(claude plugin details "$id" > "$d/$i" 2>&1; echo $? > "$d/$i.rc") & done; wait; i=0; '
@@ -59,7 +65,7 @@ def plugin_details(machine: Machine, plugin_ids: list[str]) -> dict[str, tuple[s
         names = match["names"].split(", ") if match and match["names"] else []
         if not lines or match is None or f"  Source: {plugin_id}" not in lines or len(names) != int(match["count"]):
             raise RuntimeError(f"{machine.name}: unrecognised `claude plugin details {plugin_id}` output:\n{text}")
-        details[plugin_id] = (lines[0].split(" ")[0], names)
+        details[plugin_id] = PluginDetails(lines[0].split(" ")[0], names)
     return details
 
 
@@ -88,10 +94,10 @@ class ClaudeSkills:
         details = plugin_details(self.machine, [p["id"] for p in enabled]) if enabled else {}
         skills: dict[SkillId, dict] = {}
         for plugin in enabled:
-            namespace, names = details[plugin["id"]]
-            for name in names:
+            about = details[plugin["id"]]
+            for name in about.skills:
                 # Claude Code lists a built-in plugin's skills without a `plugin:` prefix.
-                skill = SkillId(None if plugin["id"].endswith("@builtin") else namespace, name)
+                skill = SkillId(None if plugin["id"].endswith("@builtin") else about.namespace, name)
                 if skills.setdefault(skill, plugin) is not plugin:
                     raise RuntimeError(
                         f"{self.machine.name}: plugins {skills[skill]['id']} and {plugin['id']} both give skill {skill}"
