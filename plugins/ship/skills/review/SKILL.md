@@ -56,7 +56,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    checkout that has the branch, or the one to make.
    - It refuses, changing nothing: this thread's checkout is another repo's, or the worktree isn't
      inside it, so a reviewer's `cd` into it wouldn't hold. Don't review, and report it as blocked
-     with its message, which says which thread to ship the PR from, and the PR's URL.
+     with its message, whose `Ship from:` lines say where to ship the PR from, and the PR's URL.
    - `Worktree to make`: `git worktree add --detach <the worktree>`, then `gh pr checkout <PR#>`
      inside it.
    - Untracked branch (`feature status` says so): `feature adopt`. It links the open PR and takes the PR's base as the parent, or refuses if

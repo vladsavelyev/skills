@@ -480,7 +480,7 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature start <name> --body <motivation> [--base <branch>] [--title <t>] [--allow-local-base]` | Create the branch (git-town parent `--base`, else main) off the freshly fetched `origin/<base>` (the base must be on origin), a worktree under `.claude/worktrees/<name>/`, an empty first commit pushed with upstream, and a draft PR against the base. No tracking issue: that waits for `adopt` at ship time. Aborts if the base has local-only commits (they'd leak into the PR diff, which is against the *remote* base) unless `--allow-local-base` is given, in which case it branches off the local base. |
 | `feature describe --body-file <f\|-> [--title <t>] [--branch <b>]` | Replace the PR description (and optionally the title). The input may carry ship's block or not; the body gets exactly one, rendered fresh (see "The PR body"). `ship` runs it on a branch's first ship, because `feature start` wrote the description before any code existed. |
 | `feature adopt [--branch <b>] [--base <branch>] [--title <t>]` | Wire an *existing* branch into tracking (no new branch/worktree): opens the tracking issue, titled `--title`, else the open PR's title, else words from the branch name, and links the open PR. The `review` skill runs it on a feature's first ship, and it works the same for a branch never started with `feature start`. |
-| `feature worktree --branch <b> --repo <OWNER/NAME> --inside <checkout>` | Print the worktree a review round reads the branch in: the one that has it checked out, else the one to make, flat under the main checkout as `feature start` makes them. Refuses, changing nothing, a `<checkout>` none of whose remotes is the PR's repository `<OWNER/NAME>`, and one that isn't on disk inside `<checkout>`, the thread's, where every reviewer starts (both through `realpath`, which follows a symlinked `.claude`; whole components, so `~/skills-old/x` isn't in `~/skills`). |
+| `feature worktree --branch <b> --repo <OWNER/NAME> --inside <checkout>` | Print the worktree a review round reads the branch in: the one that has it checked out, else the one to make, flat under the main checkout as `feature start` makes them. Refuses, changing nothing, a `<checkout>` that isn't a git checkout or none of whose remotes is the PR's repository `<OWNER/NAME>`, and one that isn't on disk inside `<checkout>`, the thread's, where every reviewer starts (both through `realpath`, which follows a symlinked `.claude`; whole components, so `~/skills-old/x` isn't in `~/skills`). The refusal ends with `Ship from:` lines, ship's handover reads them: `worktree <w> (project root <root>)` and `root <root>` for each checkout that holds it, `a checkout of <OWNER/NAME>` for another repo's checkout, or `none`. |
 | `feature pr <number>` | Link an existing PR number to the current branch: record it in the state block and move status to `in-review`. (Open the PR yourself with `gh`/`git town propose`; `adopt` auto-links an already-open PR.) |
 | `feature status [--branch <b>] [--json]` | Print reconstructed state for a branch (used by the SessionStart hook). |
 | `feature prompt <text>` | Record the latest prompt into the state block. |
@@ -494,7 +494,7 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature budget [--set <n> \| --auto] [--branch <b>]` | Show the review-round budget and how much of it is used; `--set` pins it, `--auto` returns to diff-sizing. |
 | `feature escalate --reason <text> [--problem <#> …] [--branch <b>]` | Park the feature at `needs-decision` and post the gate state + your recommendation for a human, and release this session's hold (see "Driving the loop to the end"). Refuses while an open problem isn't named with `--problem` (each named one gets the question posted on it), while the gate is `REVIEW_AGAIN` or `REDESIGN` and no problem is named; and at `OPEN` or `MERGED`. |
 | `feature redesign --reason <text> [--branch <b>]` | Record the redesign a `REDESIGN` gate asked for, on the tracking issue, and pin the budget at one round more than used so a review covers it. Refuses unless the gate is `REDESIGN`, every problem is closed, a commit since the last review is there to review, and the branch is pushed (the PR's head). |
-| `feature round <review\|fix> [--branch <b>]` | Hold the branch for the Claude session driving the ship run, and print the description to give the round's background subagent, by which the Stop hook knows it runs (see "Driving the loop to the end"). Refuses a command outside a Claude session. |
+| `feature round <review\|fix> [--branch <b>] --repo <OWNER/NAME> --inside <checkout>` | Refuse, holding nothing, as `feature worktree` does, where the thread's checkout can't hold the PR; else hold the branch for the Claude session driving the ship run, and print the description to give the round's background subagent, by which the Stop hook knows it runs (see "Driving the loop to the end"). Refuses a command outside a Claude session. |
 | `feature release --branch <b> --reason <text>` | Let this session end its turn with the gate still shut: posts the reason and the gate on the tracking issue, then drops the hold. For a user who stopped the run, or a review that can't run. A branch with no tracking issue (a round blocked before `feature adopt`) has no record: its hold just goes, with nothing posted. Refuses a branch the session doesn't hold. `--branch` is required: the held branch is the PR's, and a run blocked before it enters the PR's worktree is on another one. |
 | `feature migrate [--branch <b>]` | The upgrade path for a repo onboarded on an older CLI: (re-)creates the workflow labels (`wontfix` is newer than the original set, and `gh issue edit --add-label` hard-fails on a label the repo lacks) and upgrades the state block one-way. |
 | `feature gate [--branch <b>]` | Print the verdict and the next step. Exit 0 = `OPEN`, 10 = `REVIEW_AGAIN`, 20 = `NEEDS_DECISION`, 30 = `MERGED` (1 and 2 stay "the command itself failed"). |
@@ -537,9 +537,9 @@ Skill(ship:ship), in the caller's session
 ```
 
 It ends only at an end state: `READY`, `MERGED`, `NEEDS_DECISION` escalated, a question for the
-user's call, the run handed to a thread on the PR's worktree or project when this thread's checkout
-can't hold it (`HANDED OVER`: the caller starts that thread itself, since the user asked for the PR
-to be shipped, not for a pointer to where it could be), or a run released on the record (`feature release`: the user stopped it, or the
+user's call, the run handed to a thread on a checkout that can hold the PR when this thread's can't:
+another repo's, or one the PR's worktree is outside (`HANDED OVER`: the caller starts that thread
+itself, since the user asked for the PR to be shipped, not for a pointer to where it could be), or a run released on the record (`feature release`: the user stopped it, or the
 reviewer can't run). The caller drives the loop and the forks do the heavy work, so the caller's
 thread keeps their reports, not their reading. The finders, the triager and the fixer are separate
 agents: the reviewers (three by default, two when the user names one), and any the user adds for the run, start each round, each in a new thread with the PR, a fresh fork merges,
@@ -579,7 +579,11 @@ the plugin holds the session instead (`hold.py`):
 
 - `feature round`, run as each round starts, holds the branch for the Claude session driving the
   run (`CLAUDE_CODE_SESSION_ID`, which Claude Code gives every Bash command of a session, its
-  subagents, background ones included, and forked skills too). It is the only command that holds:
+  subagents, background ones included, and forked skills too). It first makes `feature worktree`'s
+  check (below) and refuses, holding nothing, where this thread's checkout can't hold the PR: a hold
+  taken there would be the branch of the wrong repo, or of the right one with the run about to move,
+  and releasing it put "Ship run stopped" on that feature's issue, an unrelated one when a navari
+  branch shared the skills PR's name. So the handover has nothing to release. It is the only command that holds:
   the rounds' own commands (`feature review record`, `feature problem resolve`) run under the same
   session id but hold nobody, so a review the user asks for alone, outside a run, holds nobody to
   fixing. The hold is a file per session under `$XDG_STATE_HOME/ship/holds/`, naming each branch
@@ -849,9 +853,13 @@ it: run so on #457, a finding cited the review skill's `Blocked:` line, outside 
 343, its number in the PR's worktree (344 on `main`). So step 1, before it changes anything,
 runs `feature worktree --repo <the PR's repository> --inside <this thread's checkout>` (`t3_worktree_status`: its
 `worktreePath` when attached, else its `projectWorkspaceRoot`), which refuses a PR whose worktree
-is outside it, or a checkout of another repo than the PR's, and says which thread to ship it from; the `pwd -P`
-check catches what that misses. Without `--repo` it looked the branch up in whatever repo the thread was on, so
-from a navari thread it proposed a navari worktree for a skills branch.
+is outside it, or a checkout of another repo than the PR's (or of none), and says in `Ship from:` lines which
+checkouts can hold it; the `pwd -P` check catches what that misses. Without `--repo` it looked the branch up in
+whatever repo the thread was on, so from a navari thread it proposed a navari worktree for a skills branch.
+ship's handover starts a thread only on a checkout those lines name (or, for another repo's checkout, one a second
+`feature worktree` accepts), never on the thread's own: from a thread on a project root whose `.claude` is a
+symlink out of it, a handover that fell back to the root would start a thread refused the same way, which
+would start another.
 A worktree step 1 makes goes under the main checkout, `.claude/worktrees/<branch>`, as `feature
 start`'s do (`new_worktree_path`): made under a thread attached to another T3 worktree, it would
 nest inside that feature's checkout, where `feature tidy` refuses to remove the outer one once it
