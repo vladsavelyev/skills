@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -383,32 +384,36 @@ def test_a_save_that_dies_partway_leaves_the_previous_state(state):
     assert json.loads(state.read_text()) == {"announced": {"PR_0": ["RR_0"]}, "listed_not_yours": []}
 
 
-@pytest.mark.parametrize("title", ["[WIP] Fix auth", "(draft) x", "{x}", '"quoted"', "- list", "-help", "-version"])
-def test_a_title_never_reaches_terminal_notifiers_argv(monkeypatch, title):
+@pytest.fixture
+def notified(monkeypatch) -> Callable[[PR], tuple[list[str], str]]:
+    """Pops up a PR, returning the argv terminal-notifier ran with and the stdin it read."""
     runs = []
 
     def run(argv, **kwargs):
-        runs.append((argv, kwargs))
+        runs.append((argv, kwargs["input"]))
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", run)
-    poll.notify(PR("PR_1", URL.format(1), "o/r", 1, title, title, "OPEN", False, frozenset()))
-    [(argv, kwargs)] = runs
+
+    def notify(pr: PR) -> tuple[list[str], str]:
+        poll.notify(pr)
+        [shown] = runs
+        runs.clear()
+        return shown
+
+    return notify
+
+
+@pytest.mark.parametrize("title", ["[WIP] Fix auth", "(draft) x", "{x}", '"quoted"', "- list", "-help", "-version"])
+def test_a_title_never_reaches_terminal_notifiers_argv(notified, title):
+    argv, stdin = notified(PR("PR_1", URL.format(1), "o/r", 1, title, title, "OPEN", False, frozenset()))
     assert title not in argv
-    assert kwargs["input"] == title
+    assert stdin == title
     assert not [value for value in argv[2::2] if value[0] in "[({\"<'-"]
 
 
-def test_the_popup_names_the_prs_author(monkeypatch):
-    runs = []
-
-    def run(argv, **kwargs):
-        runs.append(argv)
-        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", run)
-    poll.notify(poll.parse_pr("PR_7", pr_node(7, user(ME)), frozenset({"RR_7_0"})))
-    [argv] = runs
+def test_the_popup_names_the_prs_author(notified):
+    argv, _ = notified(poll.parse_pr("PR_7", pr_node(7, user(ME)), frozenset({"RR_7_0"})))
     assert argv[argv.index("-subtitle") + 1] == "o/r#7 by Jane Doe"
 
 
