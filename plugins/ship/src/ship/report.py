@@ -17,7 +17,7 @@ import html
 import statistics
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, replace
 from itertools import combinations
 from operator import itemgetter
 
@@ -25,7 +25,8 @@ from . import assess, problems, stats
 from .assess import Reviewer
 from .stats import Feature, Find, Round
 
-_STILL = (stats.OPEN, problems.UNKNOWN_CLOSE)
+CONFIRMED = "confirmed"
+DISMISSED = "dismissed"
 SIZES = ("S", "M", "L", "XL")
 DECISIONS = (stats.REVIEW_AGAIN, stats.REDESIGN, stats.MERGE, stats.CLOSE, stats.ESCALATE, stats.PENDING)
 
@@ -67,8 +68,36 @@ def render(features: list[Feature]) -> str:
     return _page(f"Review stats: {', '.join(repos)}", tables(features))
 
 
+@dataclass(frozen=True)
+class _Judged(Find):
+    verdict: str | None
+
+
+def _verdict(feature: Feature, find: Find) -> str | None:
+    """`CONFIRMED` for a fixed find, `DISMISSED` for one closed without a fix (`wontfix`, not planned, a duplicate),
+    and None for a find nobody judged: one still open, one whose issue is gone, and every find of a feature closed
+    unmerged, whose close-out closes its open problems as `wontfix` because its PR never landed them."""
+    if feature.outcome == stats.CLOSE or find.closed_as in (stats.OPEN, problems.UNKNOWN_CLOSE):
+        return None
+    return CONFIRMED if find.closed_as == problems.FIXED else DISMISSED
+
+
+def _judged(feature: Feature) -> Feature:
+    def judged(round_: Round | stats.Unrecorded) -> Round | stats.Unrecorded:
+        if not isinstance(round_, Round) or round_.finds is None:
+            return round_
+        found = [
+            {fl.name: getattr(f, fl.name) for fl in fields(Find)} | {"verdict": _verdict(feature, f)}
+            for f in round_.finds
+        ]
+        return replace(round_, finds=tuple(_Judged(**f) for f in found))
+
+    return replace(feature, rounds=tuple(judged(r) for r in feature.rounds))
+
+
 def tables(features: list[Feature]) -> list[Table]:
     """The report's tables, in page order."""
+    features = [_judged(f) for f in features]
     rounds = [r for f in features for r in f.rounds]
     credited = [r for r in rounds if _credited(r)]
     return [
@@ -95,13 +124,9 @@ def _credited(round_: Round | stats.Unrecorded) -> bool:
     return isinstance(round_, Round) and round_.credited and round_.finds is not None
 
 
-def _closed(finds: Iterable[Find]) -> list[Find]:
-    return [f for f in finds if f.closed_as not in _STILL]
-
-
-def _confirmed(finds: Iterable[Find]) -> Share:
-    closed = _closed(finds)
-    return Share(sum(f.closed_as == problems.FIXED for f in closed), len(closed))
+def _confirmed(finds: Iterable[_Judged]) -> Share:
+    judged = [f for f in finds if f.verdict is not None]
+    return Share(sum(f.verdict == CONFIRMED for f in judged), len(judged))
 
 
 _CLOSE_LABELS = {stats.OPEN: "Finds still open", problems.UNKNOWN_CLOSE: "Finds whose issue is gone"}
@@ -119,7 +144,7 @@ def _overview(features: list[Feature], rounds: list[Round | stats.Unrecorded]) -
         ("Finds, high/med", sum(f.serious for f in finds)),
         ("Finds, low", sum(not f.serious for f in finds)),
         *((_CLOSE_LABELS.get(how, f"Finds closed as {how}"), count) for how, count in closes.most_common()),
-        ("Finds confirmed (fixed, of those closed)", _confirmed(finds)),
+        ("Finds confirmed (fixed, of those judged)", _confirmed(finds)),
     ]
     note = (
         "Every repo in the exports together. A feature is merged when its PR merged, or `feature merge --force` "
@@ -134,7 +159,7 @@ def _reviewers(credited: list[Round]) -> Table:
     caught: Counter[Reviewer] = Counter()  # the round's fixed high/med finds this reviewer was credited with
     catchable: Counter[Reviewer] = Counter()  # the fixed high/med finds of the rounds it ran in
     for round_ in credited:
-        serious_fixed = [f for f in round_.finds if f.serious and f.closed_as == problems.FIXED]
+        serious_fixed = [f for f in round_.finds if f.serious and f.verdict == CONFIRMED]
         for reviewer in round_.reviewers:
             ran[reviewer] += 1
             catchable[reviewer] += len(serious_fixed)
@@ -152,23 +177,23 @@ def _reviewers(credited: list[Round]) -> Table:
                 sum(not f.serious for f in mine),
                 _confirmed(mine),
                 Share(caught[reviewer], catchable[reviewer]),
-                sum(f.serious and f.closed_as == problems.FIXED for f in alone),
+                sum(f.serious and f.verdict == CONFIRMED for f in alone),
                 _confirmed(alone),
             )
         )
     return Table(
         "Reviewers",
-        "Rounds that credit each find to its reviewers. Confirmed: fixed, of its finds that closed. Fixed high/med "
-        "caught: of the fixed high/med finds of the rounds it ran in, the share it found. Unique: found by no other "
-        "reviewer of the round.",
+        "Rounds that credit each find to its reviewers. Confirmed: fixed, of its finds judged. Confirmed high/med "
+        "caught: of the confirmed high/med finds of the rounds it ran in, the share it found. Unique: found by no "
+        "other reviewer of the round.",
         (
             "Reviewer",
             "Rounds",
             "High/med finds",
             "Low finds",
             "Confirmed",
-            "Fixed high/med caught",
-            "Unique fixed high/med",
+            "Confirmed high/med caught",
+            "Unique confirmed high/med",
             "Unique confirmed",
         ),
         rows,
@@ -216,24 +241,24 @@ def _reviewer_sets(credited: list[Round]) -> Iterator[Table]:
                         _names(subset),
                         Share(*_kept(kept, finds, serious=True)),
                         Share(*_kept(kept, finds, serious=False)),
-                        sum(f.closed_as != problems.FIXED and f.closed_as not in _STILL for f in kept),
+                        sum(f.verdict == DISMISSED for f in kept),
                     )
                 )
         yield Table(
             f"Reviewer subsets: {len(rounds)} round(s) run by {_names(reviewers)}",
-            "What each subset of these reviewers would have found in these rounds by itself. Fixed high/med: of the "
-            "high/med finds the whole set found and fixed, the share this subset found. Dismissed: finds this subset "
-            "would still have filed that closed without a fix, the noise it costs.",
-            ("Reviewers", "Fixed high/med kept", "Fixed low kept", "Dismissed filed"),
+            "What each subset of these reviewers would have found in these rounds by itself. Confirmed high/med: of "
+            "the high/med finds the whole set found and that were confirmed, the share this subset found. Dismissed: "
+            "finds this subset would still have filed that were judged not relevant, the noise it costs.",
+            ("Reviewers", "Confirmed high/med kept", "Confirmed low kept", "Dismissed filed"),
             rows,
         )
 
 
-def _kept(kept: list[Find], finds: list[Find], *, serious: bool) -> tuple[int, int]:
-    def fixed(fs: list[Find]) -> int:
-        return sum(f.closed_as == problems.FIXED and f.serious == serious for f in fs)
+def _kept(kept: list[_Judged], finds: list[_Judged], *, serious: bool) -> tuple[int, int]:
+    def confirmed(fs: list[_Judged]) -> int:
+        return sum(f.verdict == CONFIRMED and f.serious == serious for f in fs)
 
-    return fixed(kept), fixed(finds)
+    return confirmed(kept), confirmed(finds)
 
 
 def _by_round(rounds: list[Round | stats.Unrecorded]) -> Table:
@@ -409,9 +434,10 @@ def _table(t: Table) -> str:
 
 _INTRO = (
     "A find is a problem a review round filed, after it checked each reviewer's findings against the code and "
-    "merged the duplicates. High/med counts every severity but low. Confirmed: fixed, of the finds that closed "
-    "(a find closed without a fix, as wontfix, not planned or a duplicate, is dismissed; one still open isn't "
-    "counted either way). What a round dropped before filing isn't recorded, and neither is a bug every reviewer "
+    "merged the duplicates. High/med counts every severity but low. Confirmed: fixed, of the finds judged (a find "
+    "closed without a fix, as wontfix, not planned or a duplicate, is dismissed). A find still open, one whose issue "
+    "is gone, and every find of a feature closed unmerged, whose close-out closes its open problems as wontfix "
+    "because its PR never landed them, are not judged either way. What a round dropped before filing isn't recorded, and neither is a bug every reviewer "
     "missed, so a reviewer's share is of what the reviewers found between them, not of the bugs in the PR."
 )
 

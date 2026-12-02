@@ -518,7 +518,9 @@ its reviewers would have found alone: the finds credited to at least one of them
 report can weigh dropping a reviewer, or keeping one, without running a round to find out. What it
 can't weigh: the findings a round dropped as unconfirmed before filing (so wontfix, the only false
 positive recorded, is rare and every confirmed share sits near 100%), and the bugs every reviewer
-missed. Its shares are of what the reviewers found between them, never of the bugs in the PR. The
+missed. Its shares are of what the reviewers found between them, never of the bugs in the PR. A
+feature closed unmerged closes its open problems as `wontfix` because they never landed, not because
+someone judged them, so none of its finds counts as confirmed or dismissed. The
 PR's size is its size now, not at each round, and the decision after a round is read back from the
 history (a round after it, a redesign it answered) and, for the last round, from the feature's
 outcome: the gate's own verdict isn't stored per round.

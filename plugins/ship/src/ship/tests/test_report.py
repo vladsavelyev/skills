@@ -160,3 +160,11 @@ def test_the_overview_and_the_outcome_tables_count_the_features_outcome():
     assert ("Features merged", 1) in _table(features, "Overview").rows
     (row,) = _table(features, "By PR size").rows
     assert row[7:] == (Share(1, 4), Share(1, 4))
+
+
+def test_the_finds_of_a_feature_closed_unmerged_are_neither_confirmed_nor_dismissed():
+    finds = [_find(30, closed="wontfix", by=(SOL,)), _find(31, by=(SOL, OPUS))]
+    features = [_feature([_round(1, finds)], outcome="close")]
+    assert _table(features, "Reviewers").rows[0][:5] == ("sol", 1, 2, 0, Share(0, 0))
+    assert ("Finds confirmed (fixed, of those judged)", Share(0, 0)) in _table(features, "Overview").rows
+    assert [row[3] for row in _table(features, "Reviewer subsets").rows] == [0, 0, 0]
