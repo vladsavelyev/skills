@@ -246,7 +246,9 @@ def test_a_record_reads_back_as_it_was_written():
 def test_export_writes_a_line_per_feature_ship_tracks_and_names_the_issues_it_leaves_out(monkeypatch, tmp_path, capsys):
     tracked = {**new_state(branch="b", base="main", updated="t"), "pr": 12}
     tracked["review_history"] = [_round(1, found={"high": [20]})]
-    schema1 = {**tracked, "schema": 1}
+    last = {"run": 2, "sha": "s2", "new_problems": 3, "summary": "…"}
+    schema1 = {"schema": 1, "branch": "old", "base": "main", "pr": None, "status": "merged", "review_runs": 2}
+    schema1 |= {"last_review": last, "last_prompt": None, "updated": "t"}
     issues = [
         {"number": 9, "title": "Tracked", "state": "OPEN", "body": f"intro\n\n{render_block(tracked)}"},
         {"number": 3, "title": "A feature request", "state": "OPEN", "body": "Please add dark mode."},
@@ -262,13 +264,18 @@ def test_export_writes_a_line_per_feature_ship_tracks_and_names_the_issues_it_le
     )
     out = tmp_path / "o-r.jsonl"
     cli.main(["stats", "export", "--out", str(out)])
-    (line,) = out.read_text().splitlines()
-    record = stats.loads(line)
+    old, record = (stats.loads(line) for line in out.read_text().splitlines())
     assert (record.issue, record.pr.number, record.problems[0].closed_as) == (9, 12, "fixed")
     assert record.problems[0].closed_at == "2026-11-02T09:00:00Z"
-    err = capsys.readouterr().err
-    assert "#3: No FEATURE-STATE block found in issue body" in err
-    assert "#5: state block is schema 1, with no per-round detail" in err
+    assert (old.issue, old.outcome, old.pr) == (5, "merge", None)
+    assert [(type(r).__name__, r.run, getattr(r, "new", None), getattr(r, "finds", None)) for r in old.rounds] == [
+        ("Unrecorded", 1, None, None),
+        ("Round", 2, 3, None),
+    ]
+    assert (
+        capsys.readouterr().err
+        == "Not exported, 1 feature issue(s):\n  #3: No FEATURE-STATE block found in issue body\n"
+    )
 
 
 def test_export_reads_a_closed_pr_whose_branch_is_proposed_again_as_reconcile_does(monkeypatch, tmp_path):
@@ -321,8 +328,21 @@ def test_export_aborts_on_a_round_it_cant_read_naming_its_feature_issue(monkeypa
 def test_export_aborts_on_a_schema_it_doesnt_speak_and_writes_nothing(monkeypatch, tmp_path):
     body = render_block({**new_state(branch="b", base="main", updated="t"), "schema": 3})
     out, export = _export_issues(monkeypatch, tmp_path, [{"number": 9, "title": "T", "state": "OPEN", "body": body}])
-    with pytest.raises(SystemExit, match="#9's state block is schema 3"):
+    with pytest.raises(ValueError, match="Cannot migrate feature state from schema 3") as exc:
         export()
+    assert "in feature issue #9" in exc.value.__notes__
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("missing", ["pr", "review_history"])
+def test_export_aborts_on_a_state_block_missing_what_it_reads_naming_its_issue(monkeypatch, tmp_path, missing):
+    state = new_state(branch="b", base="main", updated="t")
+    del state[missing]
+    issue = {"number": 42, "title": "T", "state": "OPEN", "body": render_block(state)}
+    out, export = _export_issues(monkeypatch, tmp_path, [issue])
+    with pytest.raises(KeyError) as exc:
+        export()
+    assert "in feature issue #42" in exc.value.__notes__
     assert not out.exists()
 
 

@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from enum import Enum, auto
 from pathlib import Path
 from time import monotonic, sleep
+from typing import NamedTuple
 
 from . import account, assess, feature, gate, github, hold, problems, report, reviewer, stats, tidy
 from .errors import Refusal
@@ -1168,41 +1169,34 @@ def _abandoned_note(pr: int, blocking: list[dict]) -> str:
 def cmd_stats_export(args: argparse.Namespace) -> None:
     """Write a stats record (`stats.feature_record`) per feature of this repo, one JSON line each. A
     `feature`-labelled issue with no state block isn't one ship tracks (the label also marks feature
-    requests), and a schema-1 block kept no per-round detail: both are named on stderr, not exported. Any
-    other block it can't read (malformed, or a schema this CLI doesn't speak) aborts the export before it
-    writes the file: a report on what's left would read as the whole repo."""
+    requests): it is named on stderr, not exported. A schema-1 block is read as `migrate` upgrades it, in memory
+    only, so its rounds are the placeholders and the one count it rebuilds. Any other block it can't read
+    (malformed, or a schema this CLI doesn't speak) aborts the export before it writes the file: a report on
+    what's left would read as the whole repo."""
     repo = github.current_repo()
-    tracked: list[tuple[dict, dict]] = []
+    tracked: list[_Tracked] = []
     skipped: list[tuple[int, str]] = []
     for row in github.feature_issues():
-        try:
-            with _of_feature_issue(row["number"]):
-                state = parse_block_raw(row["body"])
-        except NoStateBlock as exc:
-            skipped.append((row["number"], str(exc)))
-            continue
-        if state.get("schema") == 1:
-            skipped.append((row["number"], "state block is schema 1, with no per-round detail"))
-            continue
-        if state.get("schema") != SCHEMA:
-            sys.exit(
-                f"Refusing to export: feature issue #{row['number']}'s state block is schema "
-                f"{state.get('schema')!r}, and this CLI reads schema {SCHEMA}."
-            )
-        tracked.append((row, state))
-    prs = github.pr_facts([state["pr"] for _, state in tracked if state["pr"] is not None])
-    issues = github.problems_by_number([n for _, state in tracked for n in found_in(state["review_history"])])
-    records: list[stats.Feature] = []
-    for row, state in sorted(tracked, key=lambda t: t[0]["number"]):
         with _of_feature_issue(row["number"]):
+            try:
+                state = migrate(parse_block_raw(row["body"]))
+            except NoStateBlock as exc:
+                skipped.append((row["number"], str(exc)))
+                continue
+            tracked.append(_Tracked(row, state, state["pr"], found_in(state["review_history"])))
+    prs = github.pr_facts([t.pr for t in tracked if t.pr is not None])
+    issues = github.problems_by_number([n for t in tracked for n in t.found])
+    records: list[stats.Feature] = []
+    for t in sorted(tracked, key=lambda t: t.row["number"]):
+        with _of_feature_issue(t.row["number"]):
             record = stats.feature_record(
                 repo=repo,
-                issue=row["number"],
-                title=row["title"],
-                state=state,
-                pr=None if state["pr"] is None else prs[state["pr"]],
+                issue=t.row["number"],
+                title=t.row["title"],
+                state=t.state,
+                pr=None if t.pr is None else prs[t.pr],
                 issues=issues,
-                reproposed=_reproposed(state, prs),
+                reproposed=_reproposed(t.state, prs),
             )
         records.append(record)
     Path(args.out).write_text("".join(f"{stats.dumps(r)}\n" for r in records))
@@ -1212,6 +1206,15 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
         print(f"Not exported, {len(skipped)} feature issue(s):", file=sys.stderr)
         for number, why in skipped:
             print(f"  #{number}: {why}", file=sys.stderr)
+
+
+class _Tracked(NamedTuple):
+    """A feature issue the export reads: its row, its state (`migrate`d), and what the export asks GitHub about."""
+
+    row: dict
+    state: dict
+    pr: int | None
+    found: set[int]
 
 
 def _reproposed(state: dict, prs: dict[int, dict]) -> bool:
