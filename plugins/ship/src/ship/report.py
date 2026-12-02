@@ -365,7 +365,6 @@ def _outcome_row(label: str, features: list[_Feature]) -> tuple:
 
 
 def _serious_per_1000_lines(feature: _Feature) -> float | None:
-    """None for a feature with no changed lines, no round, or a round that kept no finds."""
     pr, rounds = feature.feature.pr, feature.rounds
     if pr is None or not pr.lines or not rounds or len(_with_finds(rounds)) != len(rounds):
         return None

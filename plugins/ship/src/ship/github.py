@@ -198,8 +198,6 @@ def create_draft_pr(*, branch: str, base: str, title: str, body: str, cwd: str) 
     )
 
 
-# How many PRs or issues to ask about per aliased GraphQL query. Well under any complexity limit, and it
-# keeps a repo with hundreds of tracked features to a handful of round trips.
 _BATCH = 50
 
 

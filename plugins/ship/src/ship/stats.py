@@ -176,8 +176,6 @@ def _pr(pr: dict) -> PR:
 
 
 def _outcome(status: str, pr: PR | None, *, reproposed: bool) -> str:
-    """How the feature ended, as `feature merge` or `reconcile` records it once run, or `pending` while it hasn't.
-    `feature merge --force` records `merged` for a feature that shipped some other way than its PR."""
     if (pr is not None and pr.state == "MERGED") or status == "merged":
         return MERGE
     if (pr is not None and pr.state == "CLOSED" and not reproposed) or status == "abandoned":

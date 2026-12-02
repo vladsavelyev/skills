@@ -1221,8 +1221,6 @@ class _Tracked(NamedTuple):
 
 @contextmanager
 def _of_feature_issue(number: int) -> Iterator[None]:
-    """Name feature issue `number` on whatever error reading it raises: a sweep of the repo stops at one issue,
-    and its error alone doesn't say which."""
     try:
         yield
     except Exception as exc:
