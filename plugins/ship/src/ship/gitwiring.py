@@ -5,6 +5,8 @@ All per-branch wiring lives in git config so a fresh session reconstructs it exa
   branch.<branch>.feature-issue     -> feature issue number (owned by us)
 """
 
+import os
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,21 +30,16 @@ def repo_root(cwd: str | None = None) -> str:
     return run(["git", "rev-parse", "--show-toplevel"], cwd=cwd)
 
 
-def is_work_tree(path: str) -> bool:
-    """Whether `path` is in a git work tree. Only git's "not a git repository" means no; any other failure raises."""
-    try:
-        return run(["git", "rev-parse", "--is-inside-work-tree"], cwd=path) == "true"
-    except CommandFailed as failed:
-        if "not a git repository" in failed.stderr:
-            return False
-        raise
-
-
-def remote_repos(cwd: str | None = None) -> set[str]:
-    """`OWNER/NAME` of each GitHub repo a remote of the checkout points at, lowercased."""
-    remotes = run(["git", "remote"], cwd=cwd).split()
-    urls = (run(["git", "remote", "get-url", remote], cwd=cwd) for remote in remotes)
-    return {repo.lower() for url in urls if (repo := account.remote_repo(url))}
+def probe(cmd: list[str], cwd: str | None = None) -> str | None:
+    """Run a git command where there may be no repository: its output, or None when git says there is none (a folder
+    outside any repository, or a `.git` file pointing nowhere). Any other failure raises. In the C locale, since git
+    words that answer in the user's language."""
+    result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=os.environ | {"LC_ALL": "C"})
+    if result.returncode == 0:
+        return result.stdout.strip()
+    if result.returncode == 128 and ("not a git repository" in result.stderr or "invalid gitfile" in result.stderr):
+        return None
+    raise CommandFailed(result.returncode, cmd, result.stdout, result.stderr)
 
 
 def main_checkout_root(cwd: str | None = None) -> str:

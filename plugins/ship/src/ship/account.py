@@ -8,7 +8,7 @@ first of them picks the account; outside it they do nothing, and the hooks pick 
 import json
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from urllib.parse import urlsplit
 
@@ -16,20 +16,23 @@ from .errors import Refusal
 from .shell import run
 
 # `ssh.github.com` is GitHub's SSH over port 443, for networks that block port 22.
-_GITHUB_HOSTS = {"github.com", "ssh.github.com"}
-_SCP_LIKE_RE = re.compile(r"^(?:[^@/]+@)?(?P<host>[^:/]+):(?P<path>[^/].*)$")
+_GITHUB_HOSTS = {"github.com", "www.github.com", "ssh.github.com"}
+_SCP_LIKE_RE = re.compile(r"^(?:[^@/]+@)?(?P<host>[^:/]+):(?P<path>.+)$")
 
 
-def remote_repo(url: str) -> str | None:
+def remote_repo(url: str, *, ssh_hostname: Callable[[str], str] | None = None) -> str | None:
     """`OWNER/NAME` of a GitHub remote URL, a scheme URL whatever its port or git's scp-like
-    `user@host:path`, or None for a remote on another host."""
+    `user@host:path`, or None for a remote on another host. `ssh_hostname` gives the host an SSH
+    remote's host stands for (a `Host` alias in `~/.ssh/config`)."""
     if "://" in url:
         parts = urlsplit(url)
-        host, path = parts.hostname, parts.path
+        host, path, ssh = parts.hostname, parts.path, parts.scheme in {"ssh", "git+ssh"}
     elif m := _SCP_LIKE_RE.match(url):
-        host, path = m["host"].lower(), m["path"]
+        host, path, ssh = m["host"].lower(), m["path"], True
     else:
         return None
+    if ssh and ssh_hostname is not None and host not in _GITHUB_HOSTS:
+        host = ssh_hostname(host).lower()
     segments = path.strip("/").removesuffix(".git").split("/")
     if host not in _GITHUB_HOSTS or len(segments) != 2 or not all(segments):
         return None

@@ -21,12 +21,17 @@ them, `unwatch_pull_request` if you watched the PR.
 - `YOUR CALL`: something only the user can decide, asked with its options and your recommendation.
 - `MERGED`: the PR is in; `Skill(ship:close)` closes it out.
 - `HANDED OVER`: this thread's checkout can't hold the PR (it's another repo's, or the PR's
-  worktree is outside it), so the run goes on in a thread this run started on one that can
-  (**Handover**).
-- `STOPPED`: a reviewer can't run, no checkout can hold the PR, the fix waits on something only
-  the user has, or the user stopped the run; released on the record (`feature release --branch
-  <the PR's head branch> --reason "…"`, run from wherever you are: a round blocked before step 1's
-  `EnterWorktree` leaves you on another branch) when this session holds the branch.
+  worktree is outside it), so the run goes on in a thread this run started on one that can,
+  released on the record (**Handover**).
+- `STOPPED`: a reviewer can't run, no T3 project's checkout can hold the PR, the fix waits on
+  something only the user has, or the user stopped the run; released on the record (`feature
+  release --repo <OWNER/NAME> --branch <the PR's head branch> --reason "…"`, from wherever you are).
+
+The **run** is the PR's repository, `OWNER/NAME` from its URL, and its head branch: pass both as
+`--repo <OWNER/NAME> --branch <the PR's head branch>` to every `feature round`, `feature release`,
+`feature escalate` and `feature handover`. **This thread's checkout** is the folder every reviewer
+starts in: `t3_worktree_status` gives it, its `worktreePath` when `attached`, else its
+`projectWorkspaceRoot`.
 
 **Never ship debt.** Every problem, at every severity including `low`, is fixed or, if it isn't
 relevant, closed as `wontfix` with the reason. A spent budget limits review rounds, never fixes.
@@ -38,11 +43,9 @@ yourself. Called here, a round would block this thread until it returned, and th
 would go unread until then. Use the `Agent` tool even under T3, whose instructions send background
 work to `delegate_task`: a child thread per round clutters the user's thread list.
 
-1. **Hold the branch.** `feature round review` (or `fix`) `--branch <the PR's head branch> --repo
-   <the PR's OWNER/NAME, from its URL> --inside <this thread's checkout>` (`t3_worktree_status`:
-   its `worktreePath` when `attached`, else its `projectWorkspaceRoot`). It prints the round's
-   description, or refuses, holding nothing, when this thread's checkout can't hold the PR: hand
-   the run over (**Handover**).
+1. **Hold the run.** `feature round review` (or `fix`) `<the run> --inside <this thread's
+   checkout>`. It prints the round's description. Exit 3: this thread's checkout can't hold the
+   PR, and it holds nothing: **Handover**.
 2. **Start it.** `Agent` with `run_in_background: true`, `description` exactly as printed, and
    `prompt: "Run Skill(ship:review) with args: <args>. Reply with only its report, verbatim."`
    (`ship:fix` for a fix round). The Stop hook knows the round runs by that description.
@@ -55,30 +58,25 @@ the same way twice.
 
 ## Handover
 
-`feature round` refused: this thread's checkout can't hold the PR. Start a thread on one that can
-and hand it the run yourself. Don't ask the user to start it: shipping the PR is their request for
-that thread, whatever T3's rule on new threads says. Start it only on a checkout `feature
-worktree` named as able to hold the PR, never on this thread's own: any other would refuse too
-and hand over again, without end.
+This thread's checkout can't hold the PR. Start a thread on one that can and hand it the run
+yourself: shipping the PR is the user's request for that thread, whatever T3's rule on new threads
+says. Don't ask them to start it.
 
-1. **Where.** Read the refusal's `Ship from:` lines:
-   - `worktree <w> (project root <root>)` or `root <root>`: take the first.
-   - `a checkout of <OWNER/NAME>`: the `workspaceRoot` of the project in `t3_project_list` whose
-     `repositoryIdentity` `owner` and `name` are the PR's, ignoring case; with none, the folder
-     `git/<NAME>` in your home, cloned there when it doesn't exist (`t3_project_clone`, `provider`
-     `github`, `repository` `<OWNER/NAME>`, `destinationPath` absolute). Run `feature worktree
-     --branch <the PR's head branch> --repo <OWNER/NAME> --inside <that folder>`: `Worktree…` makes
-     it `root <that folder>`; a refusal, its own `Ship from:` lines, read as above.
-   - `none`, or `a checkout of` from that second `feature worktree`: end `STOPPED` with the
-     refusal's message.
-2. **Project.** The one in `t3_project_list` whose `workspaceRoot` is `<root>`; with none,
-   register `<root>` with `t3_project_create` (`title` `<NAME>`).
-3. **Launch.** `t3_thread_launch` with that `projectId`, `title` `ship <OWNER/NAME>#<PR#>`,
-   `workspaceStrategy` `{type: "existing_worktree", worktreePath: "<w>"}` for a worktree, else
-   `{type: "root"}`, and `message` `ship <the PR's URL>`, then what the user asked of the run and
-   what you know that the code and the PR don't say. If it fails, end `STOPPED` with its error.
-4. End `HANDED OVER` with the new thread's `link`. Without T3's tools, end `STOPPED` with the
-   refusal's message.
+1. **Where.** Read `t3_project_list` page by page, passing each reply's `nextCursor` as the next
+   `cursor` until a reply has none, and collect every page's `projects` into one JSON array. Pipe it
+   to `feature handover <the run> --inside <this thread's checkout> --projects-file -`. It prints
+   the launch as JSON: `projectId`, `workspaceStrategy`, `clientRequestId` and `checkout`, a
+   checkout `feature round` accepts that isn't this thread's, so the new thread can't hand over
+   again. A refusal: no project's checkout can hold it, so end `STOPPED` with its message.
+2. **Launch.** `t3_thread_launch` with `projectId`, `workspaceStrategy` and `clientRequestId` as
+   printed, `title` `ship <OWNER/NAME>#<PR#>`, and `message` `ship <the PR's URL>`, then what the
+   user asked of the run and what you know that the code and the PR don't say. On an error or no
+   reply, call it again with the same arguments, which T3 makes one thread. If that fails too, end
+   `STOPPED`, saying a thread with that `clientRequestId` may have started.
+3. **Release.** `feature release <the run> --handed-over <the new thread's link>`, and end `HANDED
+   OVER` with the link.
+
+Without T3's tools, end `STOPPED` with the refusal's message.
 
 ## The run
 
@@ -90,10 +88,9 @@ and hand over again, without end.
    - `Blocked:` no PR, or its base isn't the tracked parent: open a draft against the parent (`gh
      pr create --draft --base <parent>`) or retarget it (`gh pr edit <PR#> --base <parent>`), and
      review again.
-   - `Blocked:` a reviewer unavailable or failed: end `STOPPED` with its error, releasing the
-     branch if this session holds it.
-   - `Blocked:` the worktree outside this thread's checkout, or the checkout of another repo:
-     something moved since `feature round` checked it. End `STOPPED` with its message.
+   - `Blocked:` a reviewer unavailable or failed: end `STOPPED` with its error.
+   - `Blocked:` this thread's checkout can't hold the PR: something moved since `feature round`
+     checked it. **Handover**.
    - `Gate: MERGED`: end `MERGED`.
    - Any other: `EnterWorktree` with `path: <worktree>` from the report (never `name:`), unless
      you're in it, and go on. At `Gate: REDESIGN`, step 3's fix round is a redesign.
@@ -126,8 +123,8 @@ and hand over again, without end.
    thread. Done when every open problem is resolved, `wontfix`, or has its question.
 4. **Gate.** `feature gate`:
    - `MERGED`: end `MERGED`.
-   - A problem left for the user: `feature escalate --problem <#>… --reason "<question, options,
-     recommendation>"`, and end `YOUR CALL`.
+   - A problem left for the user: `feature escalate <the run> --problem <#>… --reason "<question,
+     options, recommendation>"`, and end `YOUR CALL`.
    - `REVIEW_AGAIN`: step 1.
    - `REDESIGN`: step 3, as a redesign.
    - `NEEDS_DECISION`: once step 3 has closed every open problem, follow its next step and end

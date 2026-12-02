@@ -28,6 +28,8 @@ def test_remote_repo_parses_https_and_ssh_with_or_without_dot_git():
         "ssh://git@github.com:22/vladsavelyev/skills.git",
         "https://GitHub.com/vladsavelyev/skills/",
         "github.com:vladsavelyev/skills",
+        "git@github.com:/vladsavelyev/skills.git",
+        "https://www.github.com/vladsavelyev/skills",
     ],
 )
 def test_remote_repo_takes_github_whatever_the_port_or_case_of_its_host(url):
@@ -46,6 +48,21 @@ def test_remote_repo_takes_github_whatever_the_port_or_case_of_its_host(url):
 )
 def test_remote_repo_refuses_other_hosts_even_when_their_url_contains_github_com(url):
     assert account.remote_repo(url) is None
+
+
+@pytest.mark.parametrize(
+    "url", ["git@github-personal:vladsavelyev/skills.git", "ssh://git@github-personal/vladsavelyev/skills.git"]
+)
+def test_remote_repo_takes_an_ssh_host_alias_for_github(url):
+    """#666: a `Host github-personal` alias in ~/.ssh/config, for a second account's key, read as another host."""
+    assert account.remote_repo(url) is None
+    assert account.remote_repo(url, ssh_hostname={"github-personal": "github.com"}.__getitem__) == "vladsavelyev/skills"
+
+
+def test_remote_repo_resolves_no_alias_for_an_https_remote():
+    assert (
+        account.remote_repo("https://github-personal/vladsavelyev/skills", ssh_hostname=lambda h: "github.com") is None
+    )
 
 
 def test_is_work_repo_by_active_account_or_its_orgs():
