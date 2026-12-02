@@ -3,6 +3,7 @@
 import posixpath
 import re
 from dataclasses import dataclass
+from enum import IntEnum
 
 from .machine import Dir, Link, Machine, Missing, shown
 
@@ -77,18 +78,21 @@ type SkillTarget = Target | NoEntry | Unusable
 # A top-level `name:` or `description:` with a value, on its line or indented below it.
 FRONTMATTER_KEY = re.compile(r"^(?P<key>name|description):(?:[ \t]*[^\s#]|[ \t]*\n[ \t]+\S)", re.MULTILINE)
 
-# $1 is a skill folder. Exit 3: there is nothing there. Exit 4: it leads to no SKILL.md file. Otherwise it prints, each
-# ended by a NUL, the real path of its SKILL.md, the frontmatter, and every other SKILL.md under that file's folder
-# outside dot folders, which Codex would read as skills too.
-SKILL_PROBE = """
+
+class ProbeExit(IntEnum):
+    NO_ENTRY = 3
+    NO_SKILL_MD = 4
+    UNWALKABLE = 5
+
+
+SKILL_PROBE = f"""
 unset CDPATH
-if [ ! -e "$1" ] && [ ! -L "$1" ]; then exit 3; fi
-f=$(realpath "$1/SKILL.md" 2>/dev/null) && [ -f "$f" ] || exit 4
+if [ ! -e "$1" ] && [ ! -L "$1" ]; then exit {ProbeExit.NO_ENTRY}; fi
+f=$(realpath "$1/SKILL.md" 2>/dev/null) && [ -f "$f" ] || exit {ProbeExit.NO_SKILL_MD}
 printf '%s\\0' "$f"
-sed -n '1{/^---[[:space:]]*$/!q;d;};/^---[[:space:]]*$/q;p' "$f" || exit 5
+sed -n '1{{/^---[[:space:]]*$/!q;d;}};/^---[[:space:]]*$/q;p' "$f" || exit 1
 printf '\\0'
-cd "${f%/*}" || exit 5
-find -L . -name '.?*' -prune -o -name SKILL.md ! -path ./SKILL.md -print || exit 6
+cd "${{f%/*}}" && find -L . -name '.?*' -prune -o -name SKILL.md ! -path ./SKILL.md -print0 || exit {ProbeExit.UNWALKABLE}
 """
 
 
@@ -98,23 +102,24 @@ def skill_target(machine: Machine, entry: str) -> SkillTarget:
     every SKILL.md under the folder it's given."""
     proc = machine.run(["sh", "-c", SKILL_PROBE, "sh", entry], check=False)
     match proc.returncode:
-        case 3:
+        case 0 | ProbeExit.UNWALKABLE:
+            skill_md, frontmatter, *nested = proc.stdout.split("\0")[:-1]
+        case ProbeExit.NO_ENTRY:
             return NoEntry()
-        case 4:
+        case ProbeExit.NO_SKILL_MD:
             return Unusable(f"{shown(entry)} leads to no SKILL.md file")
-        case 0 | 6:
-            pass
         case _:
             raise RuntimeError(f"{machine.name}: can't read the skill at {entry}: {proc.stderr.strip()}")
-    skill_md, frontmatter, others = proc.stdout.split("\0")
     folder, name = posixpath.split(skill_md)
     if name != "SKILL.md":
         return Unusable(f"its SKILL.md is a link to {skill_md}, and Codex reads only a file named SKILL.md")
-    if proc.returncode == 6:
+    if proc.returncode == ProbeExit.UNWALKABLE:
         return Unusable(f"fleet can't walk its folder {folder}, as Codex would: {proc.stderr.strip()}")
     if lacking := {"name", "description"} - {m["key"] for m in FRONTMATTER_KEY.finditer(frontmatter)}:
         return Unusable(f"{skill_md} has no {' or '.join(sorted(lacking))} in its frontmatter, so Codex skips it")
-    if others:
-        nested = ", ".join(posixpath.normpath(f"{folder}/{other}") for other in others.splitlines())
-        return Unusable(f"its folder {folder} holds other skills too ({nested}), which Codex would get with it")
+    if nested:
+        return Unusable(
+            f"its folder {folder} holds other skills too "
+            f"({', '.join(posixpath.normpath(f'{folder}/{path}') for path in nested)}), which Codex would get with it"
+        )
     return Target(folder)

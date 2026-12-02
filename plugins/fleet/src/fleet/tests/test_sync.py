@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from fleet import sync as fleet
-from fleet.codex import Codex, Target, skill_target
+from fleet.codex import Codex, Target, Unusable, skill_target
 from fleet.machine import Dir, File, Link, Machine, Missing
 from fleet.tests.conftest import Host
 
@@ -692,3 +692,12 @@ def test_skill_target_with_cdpath_exported_is_the_skills_real_folder(tmp_path, m
     real = _linked_skill(home, tmp_path, "navari-stack")
     monkeypatch.setenv("CDPATH", f"{tmp_path}:.")
     assert skill_target(Machine(None), f"{fleet.SKILLS_DIR}/navari-stack") == Target(str(real))
+
+
+def test_skill_target_names_a_nested_skill_whose_path_holds_a_newline(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch, rules=False)
+    real = _linked_skill(home, tmp_path, "parent")
+    _skill(real, "two\nlines")
+    assert skill_target(Machine(None), f"{fleet.SKILLS_DIR}/parent") == Unusable(
+        f"its folder {real} holds other skills too ({real}/two\nlines/SKILL.md), which Codex would get with it"
+    )
