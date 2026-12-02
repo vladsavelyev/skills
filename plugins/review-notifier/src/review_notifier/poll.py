@@ -267,10 +267,10 @@ def parse_pr(id: str, node: dict, your_request_ids: frozenset[str]) -> PR:
 
 
 def parse_author(author: dict | None) -> str:
-    """The author's name, else their login (bots and users who set no name have none). GitHub
-    shows a deleted account as `ghost`."""
+    """The author's name, else their login: a bot has no name, nor does a user who set none. A
+    deleted account is GitHub's `ghost` user, named `Deleted user`."""
     if author is None:
-        return "ghost"
+        raise NotifierError("GitHub GraphQL returned a PR with no author")
     return author.get("name") or author["login"]
 
 

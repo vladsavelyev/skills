@@ -420,11 +420,16 @@ def test_the_popup_names_the_prs_author(monkeypatch):
         ({"login": "jdoe", "name": None}, "jdoe"),
         ({"login": "dependabot"}, "dependabot"),
         ({"login": "mona-imported", "name": "Mona Lisa"}, "Mona Lisa"),
-        (None, "ghost"),
+        ({"login": "ghost", "name": "Deleted user"}, "Deleted user"),
     ],
 )
 def test_the_author_is_their_name_else_their_login(author, shown):
     assert poll.parse_author(author) == shown
+
+
+def test_a_pr_with_no_author_stops_the_poll():
+    with pytest.raises(NotifierError, match="no author"):
+        poll.parse_author(None)
 
 
 def test_the_query_reads_the_name_of_every_kind_of_author_that_has_one():
