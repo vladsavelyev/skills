@@ -84,7 +84,7 @@ What it covers:
   problem, until the rules mark them Claude Code only. fleet sees the skills in `~/.claude/skills` and
   in plugins, not the ones built into Claude Code itself (`/code-review`), so the rules don't name
   those in the skill form. A skill that needs a tool only Claude Code has is written ``the `x` skill
-  (Claude Code only: …)`` and isn't linked. The rest of `~/.codex/skills` is left alone, but once
+  (Claude Code only: …)``, with its reason (a bare ``(Claude Code only)`` is a problem), and isn't linked. The rest of `~/.codex/skills` is left alone, but once
   linked, fleet checks what Codex lists (`codex debug prompt-input`): a linked skill Codex doesn't
   list, or one it also gets from another copy under a name it shares, is a problem, and one it lists
   under another name than the rules' is noted. fleet never writes its folder inside one Claude Code

@@ -13,7 +13,7 @@ from typing import NamedTuple
 SKILL_ID = re.compile(r"[a-z0-9-]+(?::[a-z0-9-]+)?")
 BEFORE_MENTION = re.compile(r"\b(?i:the)\s+$")
 AFTER_MENTION = re.compile(r"\s+skill(?![\w-])")
-CLAUDE_CODE_ONLY = re.compile(r"\s+\(Claude\s+Code\s+only\b")
+CLAUDE_CODE_ONLY = re.compile(r"\s+\(Claude\s+Code\s+only\b(?P<why>\s*:\s*[^\s)])?")
 
 QUOTE = re.compile(r" {0,3}> ?")
 LIST_ITEM = re.compile(r"(?P<lead> {0,3})(?P<marker>[-+*]|(?P<number>\d{1,9})[.)])(?P<gap> *)(?P<text>.*)")
@@ -64,7 +64,12 @@ def named_skills(rules: str) -> NamedSkills:
                 why = "isn't a skill id fleet reads (lowercase letters, digits and hyphens, `<plugin>:` before a plugin's)"
                 unreadable.append(Unreadable(f"the `{parts[i]}` skill", why))
                 continue
-            mentions.append((SkillId.parse(parts[i]), bool(CLAUDE_CODE_ONLY.match(parts[i + 1], after.end()))))
+            only = CLAUDE_CODE_ONLY.match(parts[i + 1], after.end())
+            if only and not only["why"]:
+                why = "is marked Claude Code only without saying why: write (Claude Code only: <why>)"
+                unreadable.append(Unreadable(f"the `{parts[i]}` skill (Claude Code only)", why))
+                continue
+            mentions.append((SkillId.parse(parts[i]), bool(only)))
     claude_code_only = list(dict.fromkeys(skill for skill, only in mentions if only))
     every = [skill for skill in dict.fromkeys(skill for skill, _ in mentions) if skill not in claude_code_only]
     return NamedSkills(every, claude_code_only, unreadable)

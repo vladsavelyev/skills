@@ -78,6 +78,10 @@ def test_named_skills_read_prose_in_lists_and_quotes():
 
 
 def test_named_skills_report_a_mention_fleet_cant_take():
-    named = named_skills("Load the `my_skill` skill, and the `Tool.x` skill.\n")
+    named = named_skills("Load the `my_skill` skill, the `Tool.x` skill, and the `bare` skill (Claude Code only).\n")
     assert (named.for_every_agent, named.claude_code_only) == ([], [])
-    assert [u.mention for u in named.unreadable] == ["the `my_skill` skill", "the `Tool.x` skill"]
+    assert [u.mention for u in named.unreadable] == [
+        "the `my_skill` skill",
+        "the `Tool.x` skill",
+        "the `bare` skill (Claude Code only)",
+    ]
