@@ -21,8 +21,10 @@ them, `unwatch_pull_request` if you watched the PR.
 - `YOUR CALL`: something only the user can decide, asked with its options and your recommendation.
 - `MERGED`: the PR is in; `Skill(ship:close)` closes it out.
 - `HANDED OVER`: this thread's checkout can't hold the PR (it's another repo's, or the PR's
-  worktree is outside it), so the run goes on in a thread this run started on one that can,
-  released on the record (**Handover**).
+  worktree is outside it), so the run goes on in a thread this run started on one that can
+  (**Handover**). What an earlier round of this session held is released, with the new thread's
+  link on the tracking issue; a run handed over at its first round held nothing, so nothing goes
+  on record.
 - `STOPPED`: a reviewer can't run, no T3 project's checkout can hold the PR, the fix waits on
   something only the user has, or the user stopped the run; released on the record (`feature
   release --repo <OWNER/NAME> --branch <the PR's head branch> --reason "…"`, from wherever you are).
@@ -73,8 +75,8 @@ says. Don't ask them to start it.
    user asked of the run and what you know that the code and the PR don't say. On an error or no
    reply, call it again with the same arguments, which T3 makes one thread. If that fails too, end
    `STOPPED`, saying a thread with that `clientRequestId` may have started.
-3. **Release.** `feature release <the run> --handed-over <the new thread's link>`, and end `HANDED
-   OVER` with the link.
+3. **Release.** `feature release <the run> --handed-over <the new thread's link>`, which drops
+   what an earlier round held, and end `HANDED OVER` with the link.
 
 Without T3's tools, end `STOPPED` with the refusal's message.
 
