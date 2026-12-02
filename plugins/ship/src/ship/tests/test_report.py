@@ -142,7 +142,7 @@ def test_a_feature_with_a_round_that_kept_no_finds_has_no_density():
 
 
 def test_by_grade_groups_features_by_their_last_rounds_grade():
-    grade = {"risk": "high", "complexity": "low", "door": None, "blast_radius": None}
+    grade = {"risk": "high", "complexity": "low", "why": "…"}
     feature = _feature([_round(1, [], grade={**grade, "risk": "low"}), _round(2, [], grade=grade)])
     assert [row[0] for row in _table([feature], "By risk").rows] == ["high"]
     assert _table([feature], "By door").rows == []

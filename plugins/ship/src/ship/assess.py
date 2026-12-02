@@ -250,6 +250,12 @@ class Review:
     closes: Mapping[int, str | None]
 
 
+def door(grade: dict) -> str | None:
+    """The door `grade` says the PR is (`DOORS`). A grade recorded before the door and blast radius existed carries
+    neither, and has None: kept ON PURPOSE, as those are already written into feature issues of PRs in flight."""
+    return grade.get("door")
+
+
 def _grade_lines(review: Review) -> list[str]:
     grade = review.grade
     risk, why = _SPELLED[grade["risk"]], grade["why"].strip()
@@ -257,12 +263,13 @@ def _grade_lines(review: Review) -> list[str]:
         f"**Complexity:** {_SPELLED[grade['complexity']]}, size {review.size} "
         f"({review.changed_files} files, {review.changed_lines} lines)"
     )
-    if "door" not in grade:
-        # Grades recorded before the door and blast radius existed carry neither. Kept ON PURPOSE:
-        # they are already written into feature issues of PRs in flight.
+    if door(grade) is None:
         return [f"**Risk: {risk}**: {why}", complexity]
-    door = f"**Risk: {risk}**, {grade['door']} door: {why}"
-    return [door, f"**Blast radius:** {grade['blast_radius'].strip()}", complexity]
+    return [
+        f"**Risk: {risk}**, {door(grade)} door: {why}",
+        f"**Blast radius:** {grade['blast_radius'].strip()}",
+        complexity,
+    ]
 
 
 def _shown(review: Review) -> list[dict]:

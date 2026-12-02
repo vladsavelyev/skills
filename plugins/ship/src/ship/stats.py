@@ -93,22 +93,10 @@ def _round(entry: dict, problem_issues: Mapping[int, dict], *, earlier: set[int]
         "new_blocking": entry["new_blocking"],
         "new_low": entry["new_low"],
         "regressions": entry["regressions"],
-        "grade": _grade(entry.get("grade")),
+        "grade": entry.get("grade"),
         "reviewers": reviewers,
         "finds": None if found is None else _finds(entry, found, reviewers, problem_issues, earlier=earlier),
         "decision": decision,
-    }
-
-
-def _grade(grade: dict | None) -> dict | None:
-    """A grade from before the risk was split into its door and blast radius has neither: None for both."""
-    if grade is None:
-        return None
-    return {
-        "risk": grade["risk"],
-        "complexity": grade["complexity"],
-        "door": grade.get("door"),
-        "blast_radius": grade.get("blast_radius"),
     }
 
 

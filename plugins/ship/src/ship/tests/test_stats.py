@@ -83,12 +83,7 @@ def test_a_find_carries_its_severity_how_it_closed_and_every_reviewer_credited_w
             "found_by": [],
         },
     ]
-    assert round_["grade"] == {
-        "risk": "low",
-        "complexity": "med",
-        "door": "two-way",
-        "blast_radius": "ship's PR bodies",
-    }
+    assert round_["grade"] == GRADE
 
 
 def test_a_find_keeps_its_regression_its_repeat_and_its_hand_off():
@@ -117,9 +112,9 @@ def test_a_round_with_its_two_models_only_names_its_reviewers_but_credits_nobody
 
 
 def test_a_round_from_before_finds_credits_and_the_split_risk_has_none_of_them():
-    (round_,) = _record([_round(1, grade={"risk": "high", "complexity": "low", "why": "…"})])["rounds"]
-    assert (round_["finds"], round_["reviewers"]) == (None, None)
-    assert round_["grade"] == {"risk": "high", "complexity": "low", "door": None, "blast_radius": None}
+    grade = {"risk": "high", "complexity": "low", "why": "…"}
+    (round_,) = _record([_round(1, grade=grade)])["rounds"]
+    assert (round_["finds"], round_["reviewers"], round_["grade"]) == (None, None, grade)
 
 
 def test_a_placeholder_round_is_unrecorded_and_base_advance_markers_are_not_rounds():

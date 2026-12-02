@@ -16,9 +16,10 @@ in the PR.
 import html
 import statistics
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from itertools import combinations
+from operator import itemgetter
 
 from . import assess, stats
 
@@ -77,7 +78,7 @@ def tables(features: list[dict]) -> list[Table]:
         *_reviewer_sets(credited),
         _by_round(rounds),
         _by_size(features),
-        *(_by_grade(features, field) for field in ("risk", "complexity", "door")),
+        *(_by_grade(features, field, read) for field, read in _GRADED.items()),
     ]
 
 
@@ -332,12 +333,19 @@ def _by_size(features: list[dict]) -> Table:
     )
 
 
-def _by_grade(features: list[dict], field: str) -> Table:
+_GRADED: dict[str, Callable[[dict], str | None]] = {
+    "risk": itemgetter("risk"),
+    "complexity": itemgetter("complexity"),
+    "door": assess.door,
+}
+
+
+def _by_grade(features: list[dict], field: str, read: Callable[[dict], str | None]) -> Table:
     groups = defaultdict(list)
     for f in features:
         graded = [r["grade"] for r in f["rounds"] if r.get("grade") is not None]
-        if graded and graded[-1][field] is not None:
-            groups[graded[-1][field]].append(f)
+        if graded and (value := read(graded[-1])) is not None:
+            groups[value].append(f)
     order = (*assess.LEVELS, *assess.DOORS)
     return Table(
         f"By {field}",
