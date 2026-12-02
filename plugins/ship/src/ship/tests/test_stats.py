@@ -231,7 +231,20 @@ def test_export_aborts_on_a_malformed_state_block_naming_its_issue_and_writes_no
     out, export = _export_issues(monkeypatch, tmp_path, [{"number": 9, "title": "T", "state": "OPEN", "body": body}])
     with pytest.raises(json.JSONDecodeError) as exc:
         export()
-    assert "in the state block of feature issue #9" in exc.value.__notes__
+    assert "in feature issue #9" in exc.value.__notes__
+    assert not out.exists()
+
+
+def test_export_aborts_on_a_round_it_cant_read_naming_its_feature_issue(monkeypatch, tmp_path):
+    state = {
+        **new_state(branch="b", base="main", updated="t"),
+        "review_history": [_round(1, found={"high": [20]}, regressions=1)],
+    }
+    issue = {"number": 4242, "title": "T", "state": "OPEN", "body": render_block(state)}
+    out, export = _export_issues(monkeypatch, tmp_path, [issue])
+    with pytest.raises(ValueError, match="Run 1 recorded 1 regression") as exc:
+        export()
+    assert "in feature issue #4242" in exc.value.__notes__
     assert not out.exists()
 
 

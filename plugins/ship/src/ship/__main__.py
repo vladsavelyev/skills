@@ -11,6 +11,8 @@ import json
 import os
 import sys
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum, auto
@@ -1173,13 +1175,11 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
     skipped: list[tuple[int, str]] = []
     for row in github.feature_issues():
         try:
-            state = parse_block_raw(row["body"])
+            with _of_feature_issue(row["number"]):
+                state = parse_block_raw(row["body"])
         except NoStateBlock as exc:
             skipped.append((row["number"], str(exc)))
             continue
-        except ValueError as exc:
-            exc.add_note(f"in the state block of feature issue #{row['number']}")
-            raise
         if state.get("schema") == 1:
             skipped.append((row["number"], "state block is schema 1, with no per-round detail"))
             continue
@@ -1191,17 +1191,18 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
         tracked.append((row, state))
     prs = github.pr_facts([state["pr"] for _, state in tracked if state["pr"] is not None])
     problem_issues = github.problem_issues()
-    records = [
-        stats.feature_record(
-            repo=repo,
-            issue=row["number"],
-            title=row["title"],
-            state=state,
-            pr=None if state["pr"] is None else prs[state["pr"]],
-            problem_issues=problem_issues,
-        )
-        for row, state in sorted(tracked, key=lambda t: t[0]["number"])
-    ]
+    records: list[stats.Feature] = []
+    for row, state in sorted(tracked, key=lambda t: t[0]["number"]):
+        with _of_feature_issue(row["number"]):
+            record = stats.feature_record(
+                repo=repo,
+                issue=row["number"],
+                title=row["title"],
+                state=state,
+                pr=None if state["pr"] is None else prs[state["pr"]],
+                problem_issues=problem_issues,
+            )
+        records.append(record)
     Path(args.out).write_text("".join(f"{stats.dumps(r)}\n" for r in records))
     rounds = sum(len(r.rounds) for r in records)
     print(f"Wrote {len(records)} feature(s) of {repo}, {rounds} review round(s), to {args.out}")
@@ -1209,6 +1210,17 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
         print(f"Not exported, {len(skipped)} feature issue(s):", file=sys.stderr)
         for number, why in skipped:
             print(f"  #{number}: {why}", file=sys.stderr)
+
+
+@contextmanager
+def _of_feature_issue(number: int) -> Iterator[None]:
+    """Name feature issue `number` on whatever error reading it raises: a sweep of the repo stops at one issue,
+    and its error alone doesn't say which."""
+    try:
+        yield
+    except Exception as exc:
+        exc.add_note(f"in feature issue #{number}")
+        raise
 
 
 def cmd_stats_report(args: argparse.Namespace) -> None:
