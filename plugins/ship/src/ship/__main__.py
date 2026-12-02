@@ -1189,14 +1189,15 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
     records: list[stats.Feature] = []
     for t in sorted(tracked, key=lambda t: t.row["number"]):
         with _of_feature_issue(t.row["number"]):
+            pr = None if t.pr is None else prs[t.pr]
             record = stats.feature_record(
                 repo=repo,
                 issue=t.row["number"],
                 title=t.row["title"],
                 state=t.state,
-                pr=None if t.pr is None else prs[t.pr],
+                pr=pr,
                 issues=issues,
-                reproposed=_reproposed(t.state, prs),
+                reproposed=feature.reproposed(t.state, None if pr is None else pr["state"]) is not None,
             )
         records.append(record)
     Path(args.out).write_text("".join(f"{stats.dumps(r)}\n" for r in records))
@@ -1215,13 +1216,6 @@ class _Tracked(NamedTuple):
     state: dict
     pr: int | None
     found: set[int]
-
-
-def _reproposed(state: dict, prs: dict[int, dict]) -> bool:
-    """Whether the PR of a feature `reconcile` hasn't closed yet closed unmerged, and an open PR proposes its branch
-    again (`feature.reproposed`): `reconcile` leaves that feature alive."""
-    closed = state["pr"] is not None and prs[state["pr"]]["state"] == "CLOSED"
-    return closed and state["status"] not in TERMINAL_STATUS and feature.reproposed(state) is not None
 
 
 @contextmanager
@@ -1357,18 +1351,16 @@ def _decide(row: dict, state: dict, pr_state: str) -> _Decision:
         # Whether the body actually needs an edit is only knowable by reading it, which is what
         # the real run does — so a dry run doesn't claim a count it can't know.
         return _Decision(Outcome.REPAIRED, f"{subject}: PR #{pr} open → block repaired if stale{_stale(state)}")
-    if pr_state == "CLOSED":
-        # Closed unmerged: the work never landed, so this ends as `abandoned`, never `merged`.
-        # First rule out the one case where the feature is alive anyway — the branch was
-        # re-proposed under a new PR the state block doesn't know about. Closing that feature
-        # would bury work in flight, so hand it back with the number to link instead.
-        successor = feature.reproposed(state)
-        if successor is not None:
-            return _Decision(
-                Outcome.HUMAN,
-                f"{subject}: PR #{pr} was closed unmerged, but branch '{state['branch']}' has open PR "
-                f"#{successor} — run `feature pr {successor}`",
-            )
+    # Closed unmerged: the work never landed, so this ends as `abandoned`, never `merged`. First rule out
+    # the one case where the feature is alive anyway — the branch was re-proposed under a new PR the state
+    # block doesn't know about. Closing that feature would bury work in flight, so hand it back with the
+    # number to link instead.
+    if (successor := feature.reproposed(state, pr_state)) is not None:
+        return _Decision(
+            Outcome.HUMAN,
+            f"{subject}: PR #{pr} was closed unmerged, but branch '{state['branch']}' has open PR "
+            f"#{successor} — run `feature pr {successor}`",
+        )
     blocking = _blocking(row["number"], state)
     # Every open problem needs a decision first, merged or abandoned alike: once the feature is
     # closed nothing would ever come back to an undecided one.

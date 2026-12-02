@@ -28,7 +28,17 @@ from .gitwiring import (
     remote_ref,
     sensitive_patterns,
 )
-from .state import budget_run, fixes, parse_block, parse_block_raw, redesigns, render_block, replace_block, unlinked
+from .state import (
+    TERMINAL_STATUS,
+    budget_run,
+    fixes,
+    parse_block,
+    parse_block_raw,
+    redesigns,
+    render_block,
+    replace_block,
+    unlinked,
+)
 from .statedir import ship_state_dir
 
 # GitHub refuses an issue body longer than this many characters.
@@ -58,9 +68,12 @@ def problems_of(issue: int, state: dict) -> list[dict]:
     return with_unlinked(github.sub_issues(issue), state)
 
 
-def reproposed(state: dict) -> int | None:
-    """The open PR that proposes the branch of a feature again after its linked PR closed unmerged, or None. A
-    feature with one is alive, under the PR `feature pr` should link; one without has ended unmerged."""
+def reproposed(state: dict, pr_state: str | None) -> int | None:
+    """The open PR that proposes the branch of a feature again, where its linked PR (in `pr_state`) closed unmerged
+    and the feature isn't closed out, or None. A feature with one is alive, under the PR `feature pr` should link;
+    one without has ended unmerged."""
+    if pr_state != "CLOSED" or state["status"] in TERMINAL_STATUS:
+        return None
     return github.open_pr_for_branch(state["branch"])
 
 
