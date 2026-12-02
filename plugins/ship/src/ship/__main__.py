@@ -176,7 +176,9 @@ def _adopt(args: argparse.Namespace, name: str) -> None:
     # Adopting is the first thing that needs the labels, and creating them is idempotent, so make
     # sure of them every time instead of asking the agent to guess whether this repo has them.
     github.init_labels()
-    feat = _open_feature_issue(name, base, args.title, pr)
+    # The PR's title reads as a sentence; a branch name, the fallback, only as words.
+    title = args.title or (github.pr_title(pr) if pr is not None else None)
+    feat = _open_feature_issue(name, base, title, pr)
     if pr is not None:
         _publish_block(feat, done=f"feature issue #{feat.issue}")
         github.comment(feat.issue, f"🔗 Linked PR #{pr}.")
@@ -1436,7 +1438,7 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser("adopt", help="Wire an EXISTING branch into tracking (no new worktree)")
     c.add_argument("--branch", help="Branch to adopt (default: current)")
     c.add_argument("--base", help="Base branch (default: git-town parent, else the open PR's base, else main)")
-    c.add_argument("--title", help="Issue title (default: derived from branch name)")
+    c.add_argument("--title", help="Issue title (default: the open PR's title, else derived from branch name)")
     c.set_defaults(func=cmd_adopt)
 
     c = sub.add_parser("prompt", help="Record the latest prompt")
