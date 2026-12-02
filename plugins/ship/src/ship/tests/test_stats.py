@@ -9,7 +9,8 @@ from ship import github, stats
 from ship.assess import Reviewer
 from ship.problems import HANDED_OFF
 from ship.state import escalate, found_in, migrate, new_state, record_review, render_block
-from ship.stats import Credit, Credited, Find, Problem, Redesign, Roster, Unrecorded
+from ship.assess import Credit
+from ship.stats import Credited, Find, Problem, Redesign, Roster, Unrecorded
 from ship.tests.factories import problem
 
 PR = {
@@ -83,7 +84,10 @@ def test_a_find_carries_its_severity_and_every_reviewer_credited_with_it_and_its
         Problem(21, "low", "wontfix", closed_at=None, handed_off=False),
         Problem(22, "low", "open", closed_at=None, handed_off=False),
     )
-    assert (round_.attribution, round_.grade) == (Credited((Credit(SOL, (20, 21)), Credit(OPUS, (20,)))), GRADE)
+    assert (round_.attribution, round_.grade) == (
+        Credited((Credit(SOL, frozenset({20, 21})), Credit(OPUS, frozenset({20})))),
+        GRADE,
+    )
     assert [round_.attribution.found_by(f.number) for f in round_.finds] == [(SOL, OPUS), (SOL,), ()]
     assert round_.attribution.reviewers == (SOL, OPUS)
 

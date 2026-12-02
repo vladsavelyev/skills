@@ -1,7 +1,8 @@
 from ship import report
 from ship.assess import Reviewer, SizeCeiling
 from ship.report import Mean, Median, Share
-from ship.stats import PR, Credit, Credited, Feature, Find, Problem, Redesign, Roster, Round
+from ship.assess import Credit
+from ship.stats import PR, Credited, Feature, Find, Problem, Redesign, Roster, Round
 
 SOL, OPUS, GEMINI = Reviewer("sol", False), Reviewer("opus", True), Reviewer("gemini", False)
 CLOSED_AT = "2026-11-20T00:00:00Z"
@@ -28,7 +29,7 @@ def _round(
     new: int = 0,
 ) -> tuple[Round, list[Problem]]:
     """A round, and the problems it found as its feature judges them."""
-    credits = tuple(Credit(r, tuple(p.number for p, by in finds or () if r in by)) for r in reviewers)
+    credits = tuple(Credit(r, frozenset(p.number for p, by in finds or () if r in by)) for r in reviewers)
     round_ = Round(
         run=run,
         sha="s",

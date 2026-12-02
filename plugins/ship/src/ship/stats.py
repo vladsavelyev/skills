@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from . import assess, problems
-from .assess import Reviewer
+from .assess import Credit, Reviewer
 from .errors import Refusal
 from .feature import problems_among
 from .state import escalations, found, found_in, redesigns, repeats
@@ -55,15 +55,7 @@ class Roster:
 
 
 @dataclass(frozen=True)
-class Credit:
-    reviewer: Reviewer
-    found: tuple[int, ...]
-
-
-@dataclass(frozen=True)
 class Credited:
-    """Each reviewer of a round, with the finds credited to it."""
-
     credits: tuple[Credit, ...]
 
     @property
@@ -221,10 +213,10 @@ def _round(entry: dict, *, decision: str) -> Round | Unrecorded:
     )
 
 
-def _attribution(entry: dict, credits: list[assess.Credit] | None) -> Roster | Credited:
+def _attribution(entry: dict, credits: list[Credit] | None) -> Roster | Credited:
     if credits is None:
         return Roster(tuple(assess.reviewers(entry)))
-    return Credited(tuple(Credit(c.reviewer, tuple(sorted(c.found))) for c in credits))
+    return Credited(tuple(credits))
 
 
 def _finds(entry: dict, by_severity: dict[str, list[int]]) -> tuple[Find, ...]:
@@ -248,8 +240,15 @@ def _problem(number: int, severity: str, sub: dict | None) -> Problem:
 def dumps(feature: Feature) -> str:
     """`feature` as one line of an export, which `loads` reads back."""
     stored = asdict(feature)
-    stored["rounds"] = [{"recorded": isinstance(r, Round), **asdict(r)} for r in feature.rounds]
+    stored["rounds"] = [_dump_round(r) for r in feature.rounds]
     return json.dumps(stored)
+
+
+def _dump_round(round_: Round | Unrecorded) -> dict:
+    stored = {"recorded": isinstance(round_, Round), **asdict(round_)}
+    if isinstance(round_, Round) and isinstance(round_.attribution, Credited):
+        stored["attribution"] = {"credits": [c.stored() for c in round_.attribution.credits]}
+    return stored
 
 
 def read(exports: Iterable[str]) -> list[Feature]:
@@ -299,4 +298,4 @@ def _load_round(stored: dict) -> Round | Unrecorded:
 def _load_attribution(stored: dict) -> Roster | Credited:
     if "credits" not in stored:
         return Roster(tuple(Reviewer(**r) for r in stored["reviewers"]))
-    return Credited(tuple(Credit(Reviewer(**c["reviewer"]), tuple(c["found"])) for c in stored["credits"]))
+    return Credited(tuple(Credit.parse(c) for c in stored["credits"]))
