@@ -14,7 +14,7 @@ from fnmatch import fnmatch
 from functools import partial
 
 from . import problems
-from .state import found_in
+from .state import found, found_in
 
 LEVELS = ("low", "med", "high")
 # Whether reverting the PR undoes what a bug in it did: a two-way door can be walked back through,
@@ -102,9 +102,6 @@ class Credit:
         return {"model": self.reviewer.model, "code_review": self.reviewer.code_review, "found": sorted(self.found)}
 
 
-_UNKNOWN = "unknown"
-
-
 def _refs(numbers: list[int]) -> str:
     return ", ".join(f"#{n}" for n in numbers)
 
@@ -114,11 +111,15 @@ def _severity_group(sev: str, reported: list[int], closes: Mapping[int, str | No
     `linked`, the counts stand without the numbers: `1/2 low (1 fixed, 1 wontfix)`, or `2 low`."""
     by_close: dict[str, list[int]] = {}
     for n in reported:
-        by_close.setdefault(closes.get(n, _UNKNOWN), []).append(n)
+        by_close.setdefault(closes.get(n, problems.UNKNOWN_CLOSE), []).append(n)
     fixed = by_close.get(problems.FIXED, [])
     if len(fixed) == len(reported):
         return f"{len(reported)} {sev}" + (f" ({_refs(fixed)})" if linked else "")
-    order = [*problems.CLOSE_ORDER, *sorted(by_close.keys() - {*problems.CLOSE_ORDER, _UNKNOWN}), _UNKNOWN]
+    order = [
+        *problems.CLOSE_ORDER,
+        *sorted(by_close.keys() - {*problems.CLOSE_ORDER, problems.UNKNOWN_CLOSE}),
+        problems.UNKNOWN_CLOSE,
+    ]
     groups = ", ".join(
         f"{len(by_close[c])} {c}" + (f": {_refs(by_close[c])}" if linked else "") for c in order if c in by_close
     )
@@ -136,11 +137,9 @@ def _tally(
 
 
 def _problems_cell(entry: dict, closes: Mapping[int, str | None], unlinked: AbstractSet[str]) -> str:
-    if "found" in entry:
-        tally = _tally(entry["found"], found_in([entry]), closes, unlinked)
+    if (by_severity := found(entry)) is not None:
+        tally = _tally(by_severity, found_in([entry]), closes, unlinked)
     else:
-        # Rounds recorded before `--found` existed carry only their counts. Kept ON PURPOSE: those
-        # rounds are already written into feature issues of PRs in flight.
         counts = (("blocking", entry["new_blocking"]), ("low", entry["new_low"]))
         tally = ", ".join(f"{n} {kind}" for kind, n in counts if n) or "none"
     if tally == "none":
@@ -156,16 +155,18 @@ _FOUND_BY_AT_LEAST = 2
 _DIDNT_RUN = "—"
 
 
-def _credits(entry: dict) -> list[Credit]:
-    return [Credit.parse(r) for r in entry["reviewers"]]
+def credits(entry: dict) -> list[Credit] | None:
+    """The reviewers of a round, each with the problems credited to it, or None for a round recorded before the
+    credits existed, which `reviewers` still names."""
+    return [Credit.parse(r) for r in entry["reviewers"]] if "reviewers" in entry else None
 
 
-def _reviewers(entry: dict) -> list[Reviewer]:
+def reviewers(entry: dict) -> list[Reviewer]:
     """The reviewers of a round. Rounds recorded before `reviewers` existed keep their two models under
     `models`, and rounds from before that name none. Kept ON PURPOSE: both are already written into
     feature issues of PRs in flight."""
-    if "reviewers" in entry:
-        return [c.reviewer for c in _credits(entry)]
+    if (credited := credits(entry)) is not None:
+        return [c.reviewer for c in credited]
     if "models" in entry:
         return [Reviewer(entry["models"]["reviewer"], False), Reviewer(entry["models"]["code_review"], True)]
     return []
@@ -213,7 +214,7 @@ def _reviewer_cell(finds: _Finds | None, show: Callable[[AbstractSet[int]], str]
 
 def _rounds_table(shown: list[dict], closes: Mapping[int, str | None], unlinked: AbstractSet[str]) -> list[str]:
     """A row per round of `shown`, each cell numbering its problems but those of an `unlinked` severity."""
-    columns = sorted(dict.fromkeys(r for e in shown for r in _reviewers(e)), key=lambda r: r.code_review)
+    columns = sorted(dict.fromkeys(r for e in shown for r in reviewers(e)), key=lambda r: r.code_review)
     headings = [c.heading for c in columns]
     rows = [
         ["#", "Problems (fixed/reported)", *headings, f"Found by ≥{_FOUND_BY_AT_LEAST}"],
@@ -223,12 +224,12 @@ def _rounds_table(shown: list[dict], closes: Mapping[int, str | None], unlinked:
         if entry.get("placeholder"):
             rows.append([str(entry["run"]), *[_NOT_RECORDED] * (len(columns) + 2)])
             continue
-        if "reviewers" not in entry:
-            ran = _reviewers(entry) or columns
+        if (credited := credits(entry)) is None:
+            ran = reviewers(entry) or columns
             cells = [_NOT_RECORDED if c in ran else _DIDNT_RUN for c in columns]
             rows.append([str(entry["run"]), _problems_cell(entry, closes, unlinked), *cells, _NOT_RECORDED])
             continue
-        round_finds = _RoundFinds.of(_credits(entry))
+        round_finds = _RoundFinds.of(credited)
         show = partial(_tally, entry["found"], closes=closes, unlinked=unlinked)
         cells = [_reviewer_cell(round_finds.by_reviewer.get(c), show) for c in columns]
         found_by = show(round_finds.found_by_several)

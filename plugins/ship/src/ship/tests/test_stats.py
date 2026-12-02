@@ -4,8 +4,10 @@ import pytest
 
 from ship import __main__ as cli
 from ship import github, stats
+from ship.assess import Reviewer
 from ship.problems import HANDED_OFF
 from ship.state import new_state, render_block
+from ship.stats import Find, Redesign, Unrecorded
 from ship.tests.factories import problem
 
 PR = {
@@ -33,7 +35,7 @@ def _record(
     subs=(),
     pr=PR,
     unlinked: list[list] | None = None,
-) -> dict:
+) -> stats.Feature:
     state = {
         "schema": 2,
         "branch": "b",
@@ -49,6 +51,9 @@ def _record(
     )
 
 
+SOL, OPUS = Reviewer("sol", False), Reviewer("opus", True)
+
+
 def test_a_find_carries_its_severity_how_it_closed_and_every_reviewer_credited_with_it():
     entry = _round(
         1,
@@ -60,110 +65,116 @@ def test_a_find_carries_its_severity_how_it_closed_and_every_reviewer_credited_w
         grade=GRADE,
     )
     subs = [problem(20, closed="fixed"), problem(21, "sev:low", closed="wontfix"), problem(22, "sev:low")]
-    (round_,) = _record([entry], subs=subs)["rounds"]
-    assert round_["finds"] == [
-        {
-            "number": 20,
-            "severity": "high",
-            "closed_as": "fixed",
-            "handed_off": False,
-            "regressed": False,
-            "repeats": None,
-            "found_by": ["sol", "opus"],
-        },
-        {
-            "number": 21,
-            "severity": "low",
-            "closed_as": "wontfix",
-            "handed_off": False,
-            "regressed": False,
-            "repeats": None,
-            "found_by": ["sol"],
-        },
-        {
-            "number": 22,
-            "severity": "low",
-            "closed_as": "open",
-            "handed_off": False,
-            "regressed": False,
-            "repeats": None,
-            "found_by": [],
-        },
-    ]
-    assert round_["grade"] == GRADE
+    (round_,) = _record([entry], subs=subs).rounds
+    assert round_.finds == (
+        Find(20, "high", "fixed", handed_off=False, regressed=False, repeats=None, found_by=(SOL, OPUS)),
+        Find(21, "low", "wontfix", handed_off=False, regressed=False, repeats=None, found_by=(SOL,)),
+        Find(22, "low", "open", handed_off=False, regressed=False, repeats=None, found_by=()),
+    )
+    assert (round_.reviewers, round_.credited, round_.grade) == ((SOL, OPUS), True, GRADE)
+
+
+def test_one_model_as_both_reviewers_of_a_round_is_two_reviewers():
+    claude, claude_cr = Reviewer("Claude", False), Reviewer("Claude", True)
+    entry = _round(
+        1,
+        found={"high": [10], "low": [11]},
+        reviewers=[
+            {"model": "Claude", "code_review": False, "found": [10]},
+            {"model": "Claude", "code_review": True, "found": [10, 11]},
+        ],
+    )
+    (round_,) = _record([entry]).rounds
+    assert [f.found_by for f in round_.finds] == [(claude, claude_cr), (claude_cr,)]
 
 
 def test_a_find_keeps_its_regression_its_repeat_and_its_hand_off():
     entry = _round(2, found={"med": [30, 31]}, regressed=[30], repeats={"31": 9})
     subs = [problem(30, "sev:med", closed="fixed"), problem(31, "sev:med", labels=(HANDED_OFF,))]
-    finds = _record([entry], subs=subs)["rounds"][0]["finds"]
-    assert [(f["regressed"], f["repeats"], f["handed_off"], f["closed_as"]) for f in finds] == [
+    finds = _record([entry], subs=subs).rounds[0].finds
+    assert [(f.regressed, f.repeats, f.handed_off, f.closed_as) for f in finds] == [
         (True, None, False, "fixed"),
         (False, 9, True, "open"),
     ]
 
 
 def test_a_find_no_problem_issue_has_any_more_closed_unknown():
-    (find,) = _record([_round(1, found={"med": [40]})])["rounds"][0]["finds"]
-    assert find["closed_as"] == "unknown"
+    (find,) = _record([_round(1, found={"med": [40]})]).rounds[0].finds
+    assert find.closed_as == "unknown"
 
 
 def test_a_find_unlinked_at_the_sub_issue_limit_closes_as_the_feature_recorded_it():
     history = [_round(1, found={"med": [40, 41]})]
     unlinked = [[40, "sev:med", "fixed", "t"], [41, "sev:med", "wontfix", "t"]]
-    finds = _record(history, subs=[problem(41, "sev:med", closed="fixed")], unlinked=unlinked)["rounds"][0]["finds"]
-    assert [(f["number"], f["closed_as"]) for f in finds] == [(40, "fixed"), (41, "fixed")]
+    finds = _record(history, subs=[problem(41, "sev:med", closed="fixed")], unlinked=unlinked).rounds[0].finds
+    assert [(f.number, f.closed_as) for f in finds] == [(40, "fixed"), (41, "fixed")]
 
 
 def test_a_round_with_its_two_models_only_names_its_reviewers_but_credits_nobody():
     entry = _round(1, found={"med": [50]}, models={"reviewer": "sol", "code_review": "opus"})
-    (round_,) = _record([entry], subs=[problem(50, "sev:med", closed="fixed")])["rounds"]
-    assert round_["reviewers"] == [
-        {"model": "sol", "code_review": False, "found": None},
-        {"model": "opus", "code_review": True, "found": None},
-    ]
-    assert round_["finds"][0]["found_by"] is None
+    (round_,) = _record([entry], subs=[problem(50, "sev:med", closed="fixed")]).rounds
+    assert (round_.reviewers, round_.credited, round_.finds[0].found_by) == ((SOL, OPUS), False, None)
 
 
 def test_a_round_from_before_finds_credits_and_the_split_risk_has_none_of_them():
     grade = {"risk": "high", "complexity": "low", "why": "…"}
-    (round_,) = _record([_round(1, grade=grade)])["rounds"]
-    assert (round_["finds"], round_["reviewers"], round_["grade"]) == (None, None, grade)
+    (round_,) = _record([_round(1, grade=grade)]).rounds
+    assert (round_.finds, round_.reviewers, round_.credited, round_.grade) == (None, (), False, grade)
 
 
 def test_a_placeholder_round_is_unrecorded_and_base_advance_markers_are_not_rounds():
     history = [{"run": 1, "placeholder": True, "summary": "…"}, {"event": "base-advanced", "sha": "x"}, _round(2)]
-    rounds = _record(history)["rounds"]
-    assert rounds[0] == {"run": 1, "recorded": False, "decision": "review again"}
-    assert [r["run"] for r in rounds] == [1, 2]
+    rounds = _record(history).rounds
+    assert rounds[0] == Unrecorded(1, "review again")
+    assert [r.run for r in rounds] == [1, 2]
 
 
 def test_each_round_is_followed_by_another_review_a_redesign_or_the_features_outcome():
     history = [_round(1), _round(2), _round(3)]
     record = _record(history, redesigns=[{"run": 2, "chains": [5], "reason": "why"}])
-    assert [r["decision"] for r in record["rounds"]] == ["review again", "redesign", "merge"]
-    assert record["redesigns"] == [{"run": 2, "reason": "why"}]
+    assert [r.decision for r in record.rounds] == ["review again", "redesign", "merge"]
+    assert record.redesigns == (Redesign(2, "why"),)
 
 
 def test_the_last_round_reads_the_outcome_off_the_status():
-    last = {
-        s: _record([_round(1)], status=s)["rounds"][0]["decision"] for s in ("abandoned", "needs-decision", "in-review")
-    }
+    last = {s: _record([_round(1)], status=s).rounds[0].decision for s in ("abandoned", "needs-decision", "in-review")}
     assert last == {"abandoned": "close", "needs-decision": "escalate", "in-review": "pending"}
 
 
 def test_the_pr_is_its_size_and_dates_and_none_before_one_is_linked():
-    assert _record([])["pr"] == {
-        "number": 12,
-        "state": "MERGED",
-        "additions": 120,
-        "deletions": 30,
-        "changed_files": 4,
-        "created_at": "2026-11-01T10:00:00Z",
-        "merged_at": "2026-11-02T10:00:00Z",
-        "closed_at": "2026-11-02T10:00:00Z",
-    }
-    assert _record([], pr=None)["pr"] is None
+    assert _record([]).pr == stats.PR(
+        number=12,
+        state="MERGED",
+        additions=120,
+        deletions=30,
+        changed_files=4,
+        created_at="2026-11-01T10:00:00Z",
+        merged_at="2026-11-02T10:00:00Z",
+        closed_at="2026-11-02T10:00:00Z",
+    )
+    assert _record([], pr=None).pr is None
+
+
+def test_a_record_reads_back_as_it_was_written():
+    history = [
+        {"run": 1, "placeholder": True, "summary": "…"},
+        _round(2, grade={"risk": "high", "complexity": "low", "why": "…"}),
+        _round(3, found={"med": [50]}, models={"reviewer": "sol", "code_review": "opus"}),
+        _round(
+            4,
+            found={"high": [60], "low": [61]},
+            reviewers=[
+                {"model": "sol", "code_review": False, "found": [60]},
+                {"model": "opus", "code_review": True, "found": [60, 61]},
+            ],
+            grade=GRADE,
+        ),
+    ]
+    record = _record(
+        history, redesigns=[{"run": 2, "chains": [5], "reason": "why"}], subs=[problem(60, closed="fixed")]
+    )
+    assert stats.loads(stats.dumps(record)) == record
+    assert stats.loads(stats.dumps(_record([], pr=None))) == _record([], pr=None)
 
 
 def test_export_writes_a_line_per_feature_ship_tracks_and_names_the_issues_it_leaves_out(monkeypatch, tmp_path, capsys):
@@ -182,8 +193,8 @@ def test_export_writes_a_line_per_feature_ship_tracks_and_names_the_issues_it_le
     out = tmp_path / "o-r.jsonl"
     cli.main(["stats", "export", "--out", str(out)])
     (line,) = out.read_text().splitlines()
-    record = json.loads(line)
-    assert (record["issue"], record["pr"]["number"], record["rounds"][0]["finds"][0]["closed_as"]) == (9, 12, "fixed")
+    record = stats.loads(line)
+    assert (record.issue, record.pr.number, record.rounds[0].finds[0].closed_as) == (9, 12, "fixed")
     err = capsys.readouterr().err
     assert "#3: No FEATURE-STATE block found in issue body" in err
     assert "#5: state block is schema 1, with no per-round detail" in err
@@ -217,8 +228,8 @@ def test_export_aborts_on_a_schema_it_doesnt_speak_and_writes_nothing(monkeypatc
 
 def test_a_round_from_before_regressed_existed_names_the_regressions_its_count_recorded():
     history = [_round(1, found={"high": [20]}), _round(2, found={"high": [20, 21]}, regressions=1)]
-    finds = _record(history)["rounds"][1]["finds"]
-    assert [(f["number"], f["regressed"]) for f in finds] == [(20, True), (21, False)]
+    finds = _record(history).rounds[1].finds
+    assert [(f.number, f.regressed) for f in finds] == [(20, True), (21, False)]
 
 
 def test_a_round_whose_regressions_dont_add_up_aborts_the_export():

@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from . import assess, budget, problems
-from .state import found_in
+from .state import found, found_in, repeats
 
 # What to do next, per verdict — the gate's most useful output for an agent driving the loop.
 _NEXT_OPEN = "Human merges the PR, then close it out with `Skill(ship:close)`."
@@ -146,7 +146,7 @@ def rounds_since_invalidation(history: list[dict]) -> list[dict]:
 
 def _links(history: list[dict]) -> dict[int, int]:
     """Every `--repeats` link the recorded rounds of `history` keep: a problem -> the fixed one it repeats."""
-    return {int(problem): repeated for entry in history for problem, repeated in entry.get("repeats", {}).items()}
+    return {problem: repeated for entry in history for problem, repeated in repeats(entry).items()}
 
 
 def chain_root(problem: int, history: list[dict]) -> int:
@@ -166,16 +166,13 @@ def recurrences(history: list[dict], *, dismissed: frozenset[int]) -> dict[int, 
 
     Like the trend, it reads high/med finds only (`problems.serious`): a nit back again is not evidence
     the design is wrong. A low find's link still counts in the chains it bridges (`chain_root`).
-    Rounds recorded before `repeats` existed name no repeat, so none recurs through one: kept ON PURPOSE,
-    as they are written into feature issues of PRs in flight.
     """
     rounds = rounds_since_invalidation(history)
     if not rounds:
         return {}
     entry = rounds[-1]
-    links = entry.get("repeats", {})
-    serious = problems.serious(entry.get("found", {}))
-    back = {int(problem): repeated for problem, repeated in links.items() if int(problem) in serious}
+    serious = problems.serious(found(entry) or {})
+    back = {problem: repeated for problem, repeated in repeats(entry).items() if problem in serious}
     back |= {problem: problem for problem in regressed(entry, serious, earlier=found_in(history[:-1]))}
     return {problem: back[problem] for problem in sorted(back) if problem not in dismissed}
 

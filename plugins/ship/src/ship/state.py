@@ -205,11 +205,23 @@ def relink(state: dict, number: int) -> None:
     state["unlinked"] = [r for r in _records(state) if r[0] != number]
 
 
+def found(entry: dict) -> dict[str, list[int]] | None:
+    """The problems review round `entry` found, by severity, or None for a round recorded before `found` existed,
+    which kept only their counts (and for a placeholder or a marker, which keep none): kept ON PURPOSE, as those
+    are in the feature issues of PRs in flight."""
+    return entry.get("found")
+
+
 def found_in(history: list[dict]) -> set[int]:
-    """Every problem the recorded rounds of `history` found (their `found`). Rounds from before `found` existed, and
-    placeholders and markers, name none: kept ON PURPOSE, as they are in the feature issues of PRs
-    in flight."""
-    return {n for entry in history for nums in entry.get("found", {}).values() for n in nums}
+    """Every problem the recorded rounds of `history` found (`found`)."""
+    return {n for entry in history for nums in (found(entry) or {}).values() for n in nums}
+
+
+def repeats(entry: dict) -> dict[int, int]:
+    """The problems review round `entry` filed as repeating a fixed one (`problem add --repeats`), each with the one it
+    repeats. A round recorded before `repeats` existed names none: kept ON PURPOSE, as those are in the feature issues
+    of PRs in flight."""
+    return {int(problem): repeated for problem, repeated in entry.get("repeats", {}).items()}
 
 
 def review_entry(*, run: int, sha: str, new_blocking: int, new_low: int, regressions: int, summary: str) -> dict:

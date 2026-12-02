@@ -1,49 +1,35 @@
 from ship import report
+from ship.assess import Reviewer
 from ship.report import Mean, Median, Share
+from ship.stats import PR, Feature, Find, Redesign, Round
+
+SOL, OPUS, GEMINI = Reviewer("sol", False), Reviewer("opus", True), Reviewer("gemini", False)
 
 
-def _find(number: int, sev: str = "high", closed: str = "fixed", by: tuple[str, ...] = ("sol",)) -> dict:
-    return {
-        "number": number,
-        "severity": sev,
-        "closed_as": closed,
-        "handed_off": False,
-        "regressed": False,
-        "repeats": None,
-        "found_by": list(by),
-    }
+def _find(number: int, sev: str = "high", closed: str = "fixed", by: tuple[Reviewer, ...] = (SOL,)) -> Find:
+    return Find(number, sev, closed, handed_off=False, regressed=False, repeats=None, found_by=by)
 
 
-def _round(run: int, finds: list[dict] | None, *, models=("sol", "opus"), decision="merge", grade=None) -> dict:
-    reviewers = [
-        {"model": m, "code_review": m == "opus", "found": [f["number"] for f in finds or () if m in f["found_by"]]}
-        for m in models
-    ]
-    return {
-        "run": run,
-        "recorded": True,
-        "sha": "s",
-        "new_blocking": 0,
-        "new_low": 0,
-        "regressions": 0,
-        "grade": grade,
-        "reviewers": reviewers,
-        "finds": finds,
-        "decision": decision,
-    }
+def _round(
+    run: int, finds: list[Find] | None, *, reviewers=(SOL, OPUS), decision="merge", grade=None, credited=True
+) -> Round:
+    return Round(
+        run=run,
+        sha="s",
+        new_blocking=0,
+        new_low=0,
+        regressions=0,
+        grade=grade,
+        reviewers=reviewers,
+        credited=credited,
+        finds=None if finds is None else tuple(finds),
+        decision=decision,
+    )
 
 
-def _feature(rounds: list[dict], *, files=3, lines=50, status="merged", redesigns=()) -> dict:
-    pr = {"number": 1, "state": "MERGED", "additions": lines, "deletions": 0, "changed_files": files}
-    return {
-        "repo": "o/r",
-        "issue": 1,
-        "title": "t",
-        "status": status,
-        "pr": pr,
-        "redesigns": list(redesigns),
-        "rounds": rounds,
-    }
+def _feature(rounds: list[Round], *, files=3, lines=50, status="merged", redesigns=()) -> Feature:
+    pr = PR(1, "MERGED", lines, 0, files, created_at="c", merged_at="m", closed_at="m")
+    return Feature("o/r", 1, "t", "b", "main", status, pr, tuple(redesigns), tuple(rounds))
 
 
 def _table(features: list[dict], title: str) -> report.Table:
@@ -52,11 +38,11 @@ def _table(features: list[dict], title: str) -> report.Table:
 
 def test_a_reviewer_subset_keeps_the_fixed_finds_one_of_its_reviewers_found():
     finds = [
-        _find(1, by=("sol",)),
-        _find(2, by=("sol", "opus")),
-        _find(3, by=("opus",)),
-        _find(4, sev="low", by=("opus",)),
-        _find(5, sev="low", closed="wontfix", by=("sol",)),
+        _find(1, by=(SOL,)),
+        _find(2, by=(SOL, OPUS)),
+        _find(3, by=(OPUS,)),
+        _find(4, sev="low", by=(OPUS,)),
+        _find(5, sev="low", closed="wontfix", by=(SOL,)),
     ]
     rows = _table([_feature([_round(1, finds)])], "Reviewer subsets").rows
     assert rows == [
@@ -68,9 +54,9 @@ def test_a_reviewer_subset_keeps_the_fixed_finds_one_of_its_reviewers_found():
 
 def test_rounds_run_by_different_sets_of_reviewers_get_a_subset_table_each():
     features = [
-        _feature([_round(1, [_find(1)], models=("sol", "opus"))]),
-        _feature([_round(1, [_find(2, by=("gemini",))], models=("sol", "gemini", "opus"))]),
-        _feature([_round(1, [_find(3, by=("gemini",))], models=("gemini", "sol", "opus"))]),
+        _feature([_round(1, [_find(1)], reviewers=(SOL, OPUS))]),
+        _feature([_round(1, [_find(2, by=(GEMINI,))], reviewers=(SOL, GEMINI, OPUS))]),
+        _feature([_round(1, [_find(3, by=(GEMINI,))], reviewers=(GEMINI, SOL, OPUS))]),
     ]
     titles = [t.title for t in report.tables(features) if t.title.startswith("Reviewer subsets")]
     assert titles == [
@@ -80,20 +66,19 @@ def test_rounds_run_by_different_sets_of_reviewers_get_a_subset_table_each():
 
 
 def test_a_reviewer_is_scored_on_its_finds_how_many_closed_fixed_and_the_ones_only_it_found():
-    finds = [_find(1, by=("sol", "opus")), _find(2, by=("sol",)), _find(3, sev="low", closed="wontfix", by=("sol",))]
+    finds = [_find(1, by=(SOL, OPUS)), _find(2, by=(SOL,)), _find(3, sev="low", closed="wontfix", by=(SOL,))]
     rows = {row[0]: row[1:] for row in _table([_feature([_round(1, finds)])], "Reviewers").rows}
     assert rows["sol"] == (1, 2, 1, Share(2, 3), Share(2, 2), 1, Share(1, 2))
     assert rows["opus /code-review"] == (1, 1, 0, Share(1, 1), Share(1, 2), 0, Share(0, 0))
 
 
 def test_a_round_that_names_its_models_but_credits_nobody_is_left_out_of_the_reviewer_tables():
-    uncredited = _round(1, [_find(1)])
-    uncredited["reviewers"] = [{**r, "found": None} for r in uncredited["reviewers"]]
+    uncredited = _round(1, [_find(1, by=None)], credited=False)
     assert _table([_feature([uncredited])], "Reviewers").rows == []
 
 
 def test_agreement_counts_finds_by_how_many_reviewers_found_each():
-    finds = [_find(1, by=("sol", "opus")), _find(2, sev="low", by=("sol",)), _find(3, by=("opus",), closed="open")]
+    finds = [_find(1, by=(SOL, OPUS)), _find(2, sev="low", by=(SOL,)), _find(3, by=(OPUS,), closed="open")]
     assert _table([_feature([_round(1, finds)])], "Agreement").rows == [
         (2, 1, 2, Share(1, 2), Share(1, 1)),
         (2, 2, 1, Share(1, 1), Share(1, 1)),
@@ -117,7 +102,7 @@ def test_by_size_buckets_features_as_the_pr_bodys_size_label_does():
         [_round(1, [_find(1), _find(2)], decision="redesign"), _round(2, [])],
         files=20,
         lines=1000,
-        redesigns=[{"run": 1, "reason": "r"}],
+        redesigns=[Redesign(1, "r")],
     )
     rows = _table([small, large], "By PR size").rows
     assert rows[0] == (
@@ -149,6 +134,22 @@ def test_by_grade_groups_features_by_their_last_rounds_grade():
 
 
 def test_the_page_escapes_what_it_shows_and_draws_each_share_as_a_bar():
-    page = report.render([_feature([_round(1, [_find(1, by=("<b>",))], models=("<b>", "opus"))])])
+    bold = Reviewer("<b>", False)
+    page = report.render([_feature([_round(1, [_find(1, by=(bold,))], reviewers=(bold, OPUS))])])
     assert "&lt;b&gt;" in page and "<b>" not in page
     assert '<span style="width:100.0%"></span>' in page
+
+
+def test_one_model_as_both_reviewers_of_a_round_is_scored_as_two():
+    claude, claude_cr = Reviewer("Claude", False), Reviewer("Claude", True)
+    finds = [_find(10, by=(claude, claude_cr)), _find(11, sev="low", by=(claude_cr,))]
+    features = [_feature([_round(1, finds, reviewers=(claude, claude_cr))])]
+    rows = {row[0]: row[1:4] for row in _table(features, "Reviewers").rows}
+    assert rows == {"Claude": (1, 1, 0), "Claude /code-review": (1, 1, 1)}
+    subsets = _table(features, "Reviewer subsets")
+    assert subsets.title == "Reviewer subsets: 1 round(s) run by Claude + Claude /code-review"
+    assert [row[:3] for row in subsets.rows] == [
+        ("Claude + Claude /code-review", Share(1, 1), Share(1, 1)),
+        ("Claude", Share(1, 1), Share(0, 1)),
+        ("Claude /code-review", Share(1, 1), Share(1, 1)),
+    ]

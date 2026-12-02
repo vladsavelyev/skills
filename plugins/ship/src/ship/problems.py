@@ -51,6 +51,8 @@ def blocking(subs: list[dict]) -> list[dict]:
 
 FIXED = "fixed"
 NOT_PLANNED = "not planned"
+# How a problem closed when no issue of the repo is left to say: deleted, or transferred out.
+UNKNOWN_CLOSE = "unknown"
 CLOSE_ORDER = (FIXED, WONTFIX, NOT_PLANNED)
 
 
@@ -115,10 +117,15 @@ def repeated(body: str) -> int | None:
     return int(match[1]) if match else None
 
 
-def serious(found: dict[str, list[int]]) -> set[int]:
-    """The high/med (and unlabelled) finds of a round's `found`, by severity: the ones whose coming
+def is_serious(sev: str) -> bool:
+    """Whether a find of `sev`, a severity of a round's `found`, is high/med (or unlabelled): one whose coming
     back is evidence that the design keeps producing the bug. A nit back again is not."""
-    return {n for sev, nums in found.items() if f"sev:{sev}" != LOW_SEV for n in nums}
+    return f"sev:{sev}" != LOW_SEV
+
+
+def serious(found: dict[str, list[int]]) -> set[int]:
+    """The high/med (and unlabelled) finds of a round's `found`, by severity (`is_serious`)."""
+    return {n for sev, nums in found.items() if is_serious(sev) for n in nums}
 
 
 def repeat_links(found: dict[str, list[int]], *, earlier: set[int], body: Callable[[int], str]) -> dict[str, int]:

@@ -1202,8 +1202,8 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
         )
         for row, state in sorted(tracked, key=lambda t: t[0]["number"])
     ]
-    Path(args.out).write_text("".join(f"{json.dumps(r)}\n" for r in records))
-    rounds = sum(len(r["rounds"]) for r in records)
+    Path(args.out).write_text("".join(f"{stats.dumps(r)}\n" for r in records))
+    rounds = sum(len(r.rounds) for r in records)
     print(f"Wrote {len(records)} feature(s) of {repo}, {rounds} review round(s), to {args.out}")
     if skipped:
         print(f"Not exported, {len(skipped)} feature issue(s):", file=sys.stderr)
@@ -1212,7 +1212,7 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
 
 
 def cmd_stats_report(args: argparse.Namespace) -> None:
-    features = [json.loads(line) for path in args.exports for line in Path(path).read_text().splitlines()]
+    features = [stats.loads(line) for path in args.exports for line in Path(path).read_text().splitlines()]
     Path(args.out).write_text(report.render(features))
     print(f"Wrote the report on {len(features)} feature(s) to {args.out}")
 

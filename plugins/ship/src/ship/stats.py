@@ -1,25 +1,14 @@
-"""Review statistics: what every review round of a feature found, who found it, how each find closed,
-and what came after the round, as one record per feature (`feature_record`).
-
-The rounds and their credits live in each feature's state block, how each find closed lives on its
-problem issue, and the PR's size and outcome on the PR. A record joins the three, so the questions
-the stats are for (how big a PR should be, which reviewers to run and how many) can be asked of a
-file instead of hundreds of issues. `report` reads these records.
-"""
-
+import json
 from collections.abc import Mapping
+from dataclasses import asdict, dataclass
 
-from . import gate, problems
+from . import assess, gate, problems
+from .assess import Reviewer
 from .feature import with_unlinked
-from .state import found_in, redesigns
+from .state import found, found_in, redesigns, repeats
 
-# How a find closed, beside `problems.closed_as`'s own reasons: still open, or a number no problem
-# issue of the repo has any more (deleted or transferred), which the rounds table calls `unknown` too.
 OPEN = "open"
-UNKNOWN = "unknown"
 
-# What came after a round. `review again` and `redesign` read the history; the last round's outcome
-# reads the feature's status. A round whose feature is still in flight has no decision yet.
 REVIEW_AGAIN = "review again"
 REDESIGN = "redesign"
 MERGE = "merge"
@@ -29,121 +18,219 @@ PENDING = "pending"
 _LAST = {"merged": MERGE, "abandoned": CLOSE, "needs-decision": ESCALATE}
 
 
+@dataclass(frozen=True)
+class Find:
+    number: int
+    severity: str
+    closed_as: str
+    handed_off: bool
+    regressed: bool
+    repeats: int | None
+    # None when the round credits no find to its reviewers (`Round.credited`).
+    found_by: tuple[Reviewer, ...] | None
+
+    @property
+    def serious(self) -> bool:
+        return problems.is_serious(self.severity)
+
+
+@dataclass(frozen=True)
+class Round:
+    run: int
+    sha: str
+    new_blocking: int
+    new_low: int
+    regressions: int
+    grade: dict | None
+    reviewers: tuple[Reviewer, ...]
+    # Whether each find names the reviewers that found it: rounds recorded before the credits only name their
+    # reviewers, and rounds from before that name none.
+    credited: bool
+    # None for a round recorded before ship kept its finds, which has only its counts.
+    finds: tuple[Find, ...] | None
+    decision: str
+
+
+@dataclass(frozen=True)
+class Unrecorded:
+    """A round reviewed before the schema-2 upgrade, which kept nothing of it (`state.migrate`)."""
+
+    run: int
+    decision: str
+
+
+@dataclass(frozen=True)
+class PR:
+    number: int
+    state: str
+    additions: int
+    deletions: int
+    changed_files: int
+    created_at: str
+    merged_at: str | None
+    closed_at: str | None
+
+    @property
+    def lines(self) -> int:
+        return self.additions + self.deletions
+
+
+@dataclass(frozen=True)
+class Redesign:
+    run: int
+    reason: str
+
+
+@dataclass(frozen=True)
+class Feature:
+    repo: str
+    issue: int
+    title: str
+    branch: str
+    base: str
+    status: str
+    pr: PR | None
+    redesigns: tuple[Redesign, ...]
+    rounds: tuple[Round | Unrecorded, ...]
+
+
 def feature_record(
     *, repo: str, issue: int, title: str, state: dict, pr: dict | None, problem_issues: Mapping[int, dict]
-) -> dict:
+) -> Feature:
     """The stats record of feature `issue` of `repo`: its schema-2 `state`, its PR's facts (`github.pr_facts`,
     None while no PR is linked) and the repo's problems by number (`github.problem_issues`), beside which the
     feature's own records of the ones it unlinked (`feature.with_unlinked`) say how those closed."""
-    problem_issues = {s["number"]: s for s in with_unlinked(list(problem_issues.values()), state)}
+    subs = {s["number"]: s for s in with_unlinked(list(problem_issues.values()), state)}
     history = state["review_history"]
     at = [i for i, e in enumerate(history) if "event" not in e]
-    rounds = [history[i] for i in at]
+    runs = [history[i]["run"] for i in at]
     redesigned = {r["run"] for r in redesigns(state)}
-    return {
-        "repo": repo,
-        "issue": issue,
-        "title": title,
-        "branch": state["branch"],
-        "base": state["base"],
-        "status": state["status"],
-        "pr": None if pr is None else _pr(pr),
-        "redesigns": [{"run": r["run"], "reason": r["reason"]} for r in redesigns(state)],
-        "rounds": [
+    return Feature(
+        repo=repo,
+        issue=issue,
+        title=title,
+        branch=state["branch"],
+        base=state["base"],
+        status=state["status"],
+        pr=None if pr is None else _pr(pr),
+        redesigns=tuple(Redesign(r["run"], r["reason"]) for r in redesigns(state)),
+        rounds=tuple(
             _round(
-                entry,
-                problem_issues,
-                earlier=found_in(history[: at[i]]),
-                decision=_decision(i, rounds, redesigned, state["status"]),
+                history[i],
+                subs,
+                earlier=found_in(history[:i]),
+                decision=_decision(k, runs, redesigned, state["status"]),
             )
-            for i, entry in enumerate(rounds)
-        ],
-    }
+            for k, i in enumerate(at)
+        ),
+    )
 
 
-def _pr(pr: dict) -> dict:
-    return {
-        "number": pr["number"],
-        "state": pr["state"],
-        "additions": pr["additions"],
-        "deletions": pr["deletions"],
-        "changed_files": pr["changedFiles"],
-        "created_at": pr["createdAt"],
-        "merged_at": pr["mergedAt"],
-        "closed_at": pr["closedAt"],
-    }
+def _pr(pr: dict) -> PR:
+    return PR(
+        number=pr["number"],
+        state=pr["state"],
+        additions=pr["additions"],
+        deletions=pr["deletions"],
+        changed_files=pr["changedFiles"],
+        created_at=pr["createdAt"],
+        merged_at=pr["mergedAt"],
+        closed_at=pr["closedAt"],
+    )
 
 
-def _decision(index: int, rounds: list[dict], redesigned: set[int], status: str) -> str:
-    if rounds[index]["run"] in redesigned:
+def _decision(index: int, runs: list[int], redesigned: set[int], status: str) -> str:
+    if runs[index] in redesigned:
         return REDESIGN
-    if index + 1 < len(rounds):
+    if index + 1 < len(runs):
         return REVIEW_AGAIN
     return _LAST.get(status, PENDING)
 
 
-def _round(entry: dict, problem_issues: Mapping[int, dict], *, earlier: set[int], decision: str) -> dict:
-    """One round as the stats keep it. A round from before the schema-2 upgrade (`placeholder`) kept no detail, and
-    one from before ship recorded its finds, credits or grade has None for each it lacks."""
+def _round(entry: dict, subs: Mapping[int, dict], *, earlier: set[int], decision: str) -> Round | Unrecorded:
     if entry.get("placeholder"):
-        return {"run": entry["run"], "recorded": False, "decision": decision}
-    reviewers = _reviewers(entry)
-    found = entry.get("found")
-    return {
-        "run": entry["run"],
-        "recorded": True,
-        "sha": entry["sha"],
-        "new_blocking": entry["new_blocking"],
-        "new_low": entry["new_low"],
-        "regressions": entry["regressions"],
-        "grade": entry.get("grade"),
-        "reviewers": reviewers,
-        "finds": None if found is None else _finds(entry, found, reviewers, problem_issues, earlier=earlier),
-        "decision": decision,
-    }
-
-
-def _reviewers(entry: dict) -> list[dict] | None:
-    """The round's reviewers, each with the problems credited to it. A round from before the credits
-    kept its two models under `models` (`assess._reviewers`), so its reviewers' `found` is None; one
-    from before that names no reviewer."""
-    if "reviewers" in entry:
-        return [
-            {"model": c["model"], "code_review": c["code_review"], "found": sorted(c["found"])}
-            for c in entry["reviewers"]
-        ]
-    if "models" in entry:
-        return [
-            {"model": entry["models"]["reviewer"], "code_review": False, "found": None},
-            {"model": entry["models"]["code_review"], "code_review": True, "found": None},
-        ]
-    return None
+        return Unrecorded(entry["run"], decision)
+    by_severity = found(entry)
+    credits = assess.credits(entry)
+    return Round(
+        run=entry["run"],
+        sha=entry["sha"],
+        new_blocking=entry["new_blocking"],
+        new_low=entry["new_low"],
+        regressions=entry["regressions"],
+        grade=entry.get("grade"),
+        reviewers=tuple(assess.reviewers(entry)),
+        credited=credits is not None,
+        finds=None if by_severity is None else _finds(entry, by_severity, credits, subs, earlier=earlier),
+        decision=decision,
+    )
 
 
 def _finds(
     entry: dict,
-    found: dict[str, list[int]],
-    reviewers: list[dict] | None,
-    problem_issues: Mapping[int, dict],
+    by_severity: dict[str, list[int]],
+    credits: list[assess.Credit] | None,
+    subs: Mapping[int, dict],
     *,
     earlier: set[int],
-) -> list[dict]:
-    regressed = set(gate.regressed(entry, problems.serious(found), earlier=earlier))
-    repeats = {int(n): r for n, r in entry.get("repeats", {}).items()}
-    credited = None if reviewers is None or any(r["found"] is None for r in reviewers) else reviewers
-    finds = []
-    for sev, numbers in found.items():
-        for n in numbers:
-            sub = problem_issues.get(n)
-            finds.append(
-                {
-                    "number": n,
-                    "severity": sev,
-                    "closed_as": UNKNOWN if sub is None else (problems.closed_as(sub) or OPEN),
-                    "handed_off": sub is not None and problems.is_handed_off(sub),
-                    "regressed": n in regressed,
-                    "repeats": repeats.get(n),
-                    "found_by": None if credited is None else [r["model"] for r in credited if n in r["found"]],
-                }
-            )
-    return sorted(finds, key=lambda f: f["number"])
+) -> tuple[Find, ...]:
+    regressed = set(gate.regressed(entry, problems.serious(by_severity), earlier=earlier))
+    links = repeats(entry)
+    finds = [
+        Find(
+            number=n,
+            severity=sev,
+            closed_as=_closed_as(subs.get(n)),
+            handed_off=n in subs and problems.is_handed_off(subs[n]),
+            regressed=n in regressed,
+            repeats=links.get(n),
+            found_by=None if credits is None else tuple(c.reviewer for c in credits if n in c.found),
+        )
+        for sev, numbers in by_severity.items()
+        for n in numbers
+    ]
+    return tuple(sorted(finds, key=lambda f: f.number))
+
+
+def _closed_as(sub: dict | None) -> str:
+    if sub is None:
+        return problems.UNKNOWN_CLOSE
+    return problems.closed_as(sub) or OPEN
+
+
+def dumps(feature: Feature) -> str:
+    """`feature` as one line of an export, which `loads` reads back."""
+    stored = asdict(feature)
+    stored["rounds"] = [{"recorded": isinstance(r, Round), **asdict(r)} for r in feature.rounds]
+    return json.dumps(stored)
+
+
+def loads(line: str) -> Feature:
+    stored = json.loads(line)
+    return Feature(
+        **{
+            **stored,
+            "pr": None if stored["pr"] is None else PR(**stored["pr"]),
+            "redesigns": tuple(Redesign(**r) for r in stored["redesigns"]),
+            "rounds": tuple(_load_round(r) for r in stored["rounds"]),
+        }
+    )
+
+
+def _load_round(stored: dict) -> Round | Unrecorded:
+    fields = {k: v for k, v in stored.items() if k != "recorded"}
+    if not stored["recorded"]:
+        return Unrecorded(**fields)
+    finds = fields["finds"]
+    return Round(
+        **{
+            **fields,
+            "reviewers": tuple(Reviewer(**r) for r in fields["reviewers"]),
+            "finds": None if finds is None else tuple(_load_find(f) for f in finds),
+        }
+    )
+
+
+def _load_find(stored: dict) -> Find:
+    found_by = stored["found_by"]
+    return Find(**{**stored, "found_by": None if found_by is None else tuple(Reviewer(**r) for r in found_by)})
