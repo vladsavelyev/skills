@@ -696,6 +696,8 @@ def sync_agents_md(
             report.problem(f"{machine.name}: ~/{path} is gone from its repo's default branch: update `agents_md`")
             continue
         named = named_skills(rules)
+        for mention in named.unreadable:
+            report.problem(f"{machine.name}: the rules write {mention.mention}, which {mention.why}")
         skills = source_skills if machine is machines[0] else ClaudeSkills(machine)
         apply_brings = check_named_skills(named, skills, source_skills, brought, config, apply, report)
         if not machine.test("-d", CODEX_DIR):

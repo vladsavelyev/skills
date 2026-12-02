@@ -392,6 +392,12 @@ def test_codex_skills_unlink_one_the_rules_stop_naming_for_every_agent(tmp_path,
     assert _sync(apply=False).unresolved == 1
 
 
+def test_agents_md_a_mention_fleet_cant_read_is_a_problem(tmp_path, monkeypatch, capsys):
+    _home(tmp_path, monkeypatch, text="Load the `my_skill` skill.\n")
+    assert _sync(apply=True).unresolved == 1
+    assert "the rules write the `my_skill` skill, which isn't a skill id fleet reads" in capsys.readouterr().out
+
+
 def test_codex_skills_a_named_skill_claude_code_lacks_is_a_problem(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
     (home / ".codex").mkdir()
