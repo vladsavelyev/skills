@@ -1,18 +1,20 @@
 from ship import report
 from ship.assess import Reviewer, SizeCeiling
 from ship.report import Mean, Median, Share
-from ship.stats import PR, Counts, Feature, Find, Redesign, Round
+from ship.stats import PR, Counts, Credit, Credited, Feature, Find, Redesign, Roster, Round
 
 SOL, OPUS, GEMINI = Reviewer("sol", False), Reviewer("opus", True), Reviewer("gemini", False)
 
 
-def _find(number: int, sev: str = "high", closed: str = "fixed", by: tuple[Reviewer, ...] = (SOL,)) -> Find:
-    return Find(number, sev, closed, handed_off=False, regressed=False, repeats=None, found_by=by)
+def _find(
+    number: int, sev: str = "high", closed: str = "fixed", by: tuple[Reviewer, ...] = (SOL,)
+) -> tuple[Find, tuple[Reviewer, ...]]:
+    return Find(number, sev, closed, handed_off=False, regressed=False, repeats=None), by
 
 
 def _round(
     run: int,
-    finds: list[Find] | None,
+    finds: list[tuple[Find, tuple[Reviewer, ...]]] | None,
     *,
     reviewers=(SOL, OPUS),
     decision="merge",
@@ -21,16 +23,16 @@ def _round(
     counts: Counts | None = None,
 ) -> Round:
     if finds is not None:
-        counts = Counts(sum(f.serious for f in finds), sum(not f.serious for f in finds))
+        counts = Counts(sum(f.serious for f, _ in finds), sum(not f.serious for f, _ in finds))
+    credits = tuple(Credit(r, tuple(f.number for f, by in finds or () if r in by)) for r in reviewers)
     return Round(
         run=run,
         sha="s",
         counts=counts,
         regressions=0,
         grade=grade,
-        reviewers=reviewers,
-        credited=credited,
-        finds=None if finds is None else tuple(finds),
+        attribution=Credited(credits) if credited and finds is not None else Roster(reviewers),
+        finds=None if finds is None else tuple(f for f, _ in finds),
         decision=decision,
     )
 
@@ -81,7 +83,7 @@ def test_a_reviewer_is_scored_on_its_finds_how_many_closed_fixed_and_the_ones_on
 
 
 def test_a_round_that_names_its_models_but_credits_nobody_is_left_out_of_the_reviewer_tables():
-    uncredited = _round(1, [_find(1, by=None)], credited=False)
+    uncredited = _round(1, [_find(1, by=())], credited=False)
     assert _table([_feature([uncredited])], "Reviewers").rows == []
 
 

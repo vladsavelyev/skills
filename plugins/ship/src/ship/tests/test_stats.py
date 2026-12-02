@@ -7,7 +7,7 @@ from ship import github, stats
 from ship.assess import Reviewer
 from ship.problems import HANDED_OFF
 from ship.state import found_in, migrate, new_state, render_block
-from ship.stats import Counts, Find, Redesign, Unrecorded
+from ship.stats import Counts, Credit, Credited, Find, Redesign, Roster, Unrecorded
 from ship.tests.factories import problem
 
 PR = {
@@ -74,11 +74,13 @@ def test_a_find_carries_its_severity_how_it_closed_and_every_reviewer_credited_w
     subs = [problem(20, closed="fixed"), problem(21, "sev:low", closed="wontfix"), problem(22, "sev:low")]
     (round_,) = _record([entry], subs=subs).rounds
     assert round_.finds == (
-        Find(20, "high", "fixed", handed_off=False, regressed=False, repeats=None, found_by=(SOL, OPUS)),
-        Find(21, "low", "wontfix", handed_off=False, regressed=False, repeats=None, found_by=(SOL,)),
-        Find(22, "low", "open", handed_off=False, regressed=False, repeats=None, found_by=()),
+        Find(20, "high", "fixed", handed_off=False, regressed=False, repeats=None),
+        Find(21, "low", "wontfix", handed_off=False, regressed=False, repeats=None),
+        Find(22, "low", "open", handed_off=False, regressed=False, repeats=None),
     )
-    assert (round_.reviewers, round_.credited, round_.grade) == ((SOL, OPUS), True, GRADE)
+    assert (round_.attribution, round_.grade) == (Credited((Credit(SOL, (20, 21)), Credit(OPUS, (20,)))), GRADE)
+    assert [round_.attribution.found_by(f.number) for f in round_.finds] == [(SOL, OPUS), (SOL,), ()]
+    assert round_.attribution.reviewers == (SOL, OPUS)
 
 
 def test_one_model_as_both_reviewers_of_a_round_is_two_reviewers():
@@ -92,7 +94,7 @@ def test_one_model_as_both_reviewers_of_a_round_is_two_reviewers():
         ],
     )
     (round_,) = _record([entry]).rounds
-    assert [f.found_by for f in round_.finds] == [(claude, claude_cr), (claude_cr,)]
+    assert [round_.attribution.found_by(f.number) for f in round_.finds] == [(claude, claude_cr), (claude_cr,)]
 
 
 def test_a_find_keeps_its_regression_its_repeat_and_its_hand_off():
@@ -122,13 +124,19 @@ def test_a_find_unlinked_at_the_sub_issue_limit_closes_as_the_feature_recorded_i
 def test_a_round_with_its_two_models_only_names_its_reviewers_but_credits_nobody():
     entry = _round(1, found={"med": [50]}, models={"reviewer": "sol", "code_review": "opus"})
     (round_,) = _record([entry], subs=[problem(50, "sev:med", closed="fixed")]).rounds
-    assert (round_.reviewers, round_.credited, round_.finds[0].found_by) == ((SOL, OPUS), False, None)
+    assert round_.attribution == Roster((SOL, OPUS))
 
 
 def test_a_round_from_before_finds_credits_and_the_split_risk_has_none_of_them():
     grade = {"risk": "high", "complexity": "low", "why": "…"}
     (round_,) = _record([_round(1, grade=grade)]).rounds
-    assert (round_.finds, round_.reviewers, round_.credited, round_.grade) == (None, (), False, grade)
+    assert (round_.finds, round_.attribution, round_.grade) == (None, Roster(()), grade)
+
+
+def test_a_round_that_credits_its_reviewers_without_naming_its_finds_aborts_the_export():
+    entry = _round(1, reviewers=[{"model": "sol", "code_review": False, "found": [20]}])
+    with pytest.raises(ValueError, match="Run 1 credits its reviewers with finds it doesn't record"):
+        _record([entry])
 
 
 def test_a_round_counts_its_new_high_med_problems_as_serious_beside_its_low_ones():

@@ -27,12 +27,38 @@ class Find:
     handed_off: bool
     regressed: bool
     repeats: int | None
-    # None when the round credits no find to its reviewers (`Round.credited`).
-    found_by: tuple[Reviewer, ...] | None
 
     @property
     def serious(self) -> bool:
         return problems.is_serious(self.severity)
+
+
+@dataclass(frozen=True)
+class Roster:
+    """The reviewers a round names, crediting none of its finds to any: rounds recorded before the credits name
+    their two models, and rounds from before that name none."""
+
+    reviewers: tuple[Reviewer, ...]
+
+
+@dataclass(frozen=True)
+class Credit:
+    reviewer: Reviewer
+    found: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class Credited:
+    """Each reviewer of a round, with the finds credited to it."""
+
+    credits: tuple[Credit, ...]
+
+    @property
+    def reviewers(self) -> tuple[Reviewer, ...]:
+        return tuple(c.reviewer for c in self.credits)
+
+    def found_by(self, number: int) -> tuple[Reviewer, ...]:
+        return tuple(c.reviewer for c in self.credits if number in c.found)
 
 
 @dataclass(frozen=True)
@@ -49,10 +75,7 @@ class Round:
     counts: Counts | None
     regressions: int
     grade: dict | None
-    reviewers: tuple[Reviewer, ...]
-    # Whether each find names the reviewers that found it: rounds recorded before the credits only name their
-    # reviewers, and rounds from before that name none.
-    credited: bool
+    attribution: Roster | Credited
     # None for a round recorded before ship kept its finds, which has only its counts.
     finds: tuple[Find, ...] | None
     decision: str
@@ -182,49 +205,44 @@ def _round(entry: dict, subs: Mapping[int, dict | None], *, earlier: set[int], d
         return Unrecorded(entry["run"], decision)
     by_severity = found(entry)
     credits = assess.credits(entry)
+    if credits is not None and by_severity is None:
+        raise ValueError(f"Run {entry['run']} credits its reviewers with finds it doesn't record (`found`).")
     return Round(
         run=entry["run"],
         sha=entry["sha"],
         counts=None if (split := split_counts(entry)) is None else Counts(*split),
         regressions=entry["regressions"],
         grade=entry.get("grade"),
-        reviewers=tuple(assess.reviewers(entry)),
-        credited=credits is not None,
-        finds=None if by_severity is None else _finds(entry, by_severity, credits, subs, earlier=earlier),
+        attribution=_attribution(entry, credits),
+        finds=None if by_severity is None else _finds(entry, by_severity, subs, earlier=earlier),
         decision=decision,
     )
 
 
+def _attribution(entry: dict, credits: list[assess.Credit] | None) -> Roster | Credited:
+    if credits is None:
+        return Roster(tuple(assess.reviewers(entry)))
+    return Credited(tuple(Credit(c.reviewer, tuple(sorted(c.found))) for c in credits))
+
+
 def _finds(
-    entry: dict,
-    by_severity: dict[str, list[int]],
-    credits: list[assess.Credit] | None,
-    subs: Mapping[int, dict | None],
-    *,
-    earlier: set[int],
+    entry: dict, by_severity: dict[str, list[int]], subs: Mapping[int, dict | None], *, earlier: set[int]
 ) -> tuple[Find, ...]:
     regressed = set(gate.regressed(entry, problems.serious(by_severity), earlier=earlier))
     links = repeats(entry)
     finds = [
-        Find(
-            number=n,
-            severity=sev,
-            closed_as=_closed_as(subs[n]),
-            handed_off=subs[n] is not None and problems.is_handed_off(subs[n]),
-            regressed=n in regressed,
-            repeats=links.get(n),
-            found_by=None if credits is None else tuple(c.reviewer for c in credits if n in c.found),
-        )
+        _find(n, sev, subs[n], regressed=n in regressed, repeats=links.get(n))
         for sev, numbers in by_severity.items()
         for n in numbers
     ]
     return tuple(sorted(finds, key=lambda f: f.number))
 
 
-def _closed_as(sub: dict | None) -> str:
+def _find(number: int, severity: str, sub: dict | None, *, regressed: bool, repeats: int | None) -> Find:
     if sub is None:
-        return problems.UNKNOWN_CLOSE
-    return problems.closed_as(sub) or OPEN
+        return Find(number, severity, problems.UNKNOWN_CLOSE, handed_off=False, regressed=regressed, repeats=repeats)
+    closed_as = problems.closed_as(sub) or OPEN
+    return Find(number, severity, closed_as, problems.is_handed_off(sub), regressed=regressed, repeats=repeats)
 
 
 def dumps(feature: Feature) -> str:
@@ -272,12 +290,13 @@ def _load_round(stored: dict) -> Round | Unrecorded:
         **{
             **fields,
             "counts": None if counts is None else Counts(**counts),
-            "reviewers": tuple(Reviewer(**r) for r in fields["reviewers"]),
-            "finds": None if finds is None else tuple(_load_find(f) for f in finds),
+            "attribution": _load_attribution(fields["attribution"]),
+            "finds": None if finds is None else tuple(Find(**f) for f in finds),
         }
     )
 
 
-def _load_find(stored: dict) -> Find:
-    found_by = stored["found_by"]
-    return Find(**{**stored, "found_by": None if found_by is None else tuple(Reviewer(**r) for r in found_by)})
+def _load_attribution(stored: dict) -> Roster | Credited:
+    if "credits" not in stored:
+        return Roster(tuple(Reviewer(**r) for r in stored["reviewers"]))
+    return Credited(tuple(Credit(Reviewer(**c["reviewer"]), tuple(c["found"])) for c in stored["credits"]))

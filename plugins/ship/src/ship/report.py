@@ -2,13 +2,13 @@ import html
 import statistics
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass
 from itertools import combinations
 from operator import itemgetter
 
 from . import assess, problems, stats
 from .assess import Reviewer
-from .stats import Feature, Find, Round
+from .stats import Counts, Credited, Feature, Find, Round, Unrecorded
 
 CONFIRMED = "confirmed"
 DISMISSED = "dismissed"
@@ -47,10 +47,44 @@ def render(features: list[Feature]) -> str:
 
 
 @dataclass(frozen=True)
-class _Judged(Find):
-    # Its repo and number: a problem found again in a later round is one problem, found twice.
-    problem: tuple[str, int]
+class _Problem:
+    repo: str
+    number: int
+
+
+@dataclass(frozen=True)
+class _Judged:
+    find: Find
+    problem: _Problem
     verdict: str | None
+
+    @property
+    def serious(self) -> bool:
+        return self.find.serious
+
+
+@dataclass(frozen=True)
+class _Round:
+    round: Round
+    finds: tuple[_Judged, ...] | None
+
+
+@dataclass(frozen=True)
+class _Feature:
+    feature: Feature
+    rounds: tuple[_Round | Unrecorded, ...]
+
+
+@dataclass(frozen=True)
+class _Credited:
+    judged: _Judged
+    found_by: tuple[Reviewer, ...]
+
+
+@dataclass(frozen=True)
+class _CreditedRound:
+    reviewers: tuple[Reviewer, ...]
+    finds: tuple[_Credited, ...]
 
 
 def _verdict(feature: Feature, find: Find) -> str | None:
@@ -66,50 +100,59 @@ def _verdict(feature: Feature, find: Find) -> str | None:
     return DISMISSED
 
 
-def _judged(feature: Feature) -> Feature:
-    def judged(round_: Round | stats.Unrecorded) -> Round | stats.Unrecorded:
-        if not isinstance(round_, Round) or round_.finds is None:
+def _judged(feature: Feature) -> _Feature:
+    def judged(round_: Round | Unrecorded) -> _Round | Unrecorded:
+        if isinstance(round_, Unrecorded):
             return round_
-        found = [
-            {fl.name: getattr(f, fl.name) for fl in fields(Find)}
-            | {"problem": (feature.repo, f.number), "verdict": _verdict(feature, f)}
-            for f in round_.finds
-        ]
-        return replace(round_, finds=tuple(_Judged(**f) for f in found))
+        if round_.finds is None:
+            return _Round(round_, None)
+        return _Round(
+            round_, tuple(_Judged(f, _Problem(feature.repo, f.number), _verdict(feature, f)) for f in round_.finds)
+        )
 
-    return replace(feature, rounds=tuple(judged(r) for r in feature.rounds))
+    return _Feature(feature, tuple(judged(r) for r in feature.rounds))
+
+
+def _credited(rounds: Iterable[_Round | Unrecorded]) -> list[_CreditedRound]:
+    credited = []
+    for r in _recorded(rounds):
+        attribution = r.round.attribution
+        if isinstance(attribution, Credited) and r.finds is not None:
+            finds = tuple(_Credited(f, attribution.found_by(f.find.number)) for f in r.finds)
+            credited.append(_CreditedRound(attribution.reviewers, finds))
+    return credited
 
 
 def tables(features: list[Feature]) -> list[Table]:
     """The report's tables, in page order."""
-    features = [_judged(f) for f in features]
-    rounds = [r for f in features for r in f.rounds]
-    credited = [r for r in rounds if _credited(r)]
+    judged = [_judged(f) for f in features]
+    rounds = [r for f in judged for r in f.rounds]
+    credited = _credited(rounds)
     return [
-        _overview(features, rounds),
+        _overview(judged, rounds, credited),
         _reviewers(credited),
         _agreement(credited),
         *_reviewer_sets(credited),
         _by_round(rounds),
-        _by_size(features),
-        *(_by_grade(features, field, read) for field, read in _GRADED.items()),
+        _by_size(judged),
+        *(_by_grade(judged, field, read) for field, read in _GRADED.items()),
     ]
 
 
-def _recorded(rounds: Iterable[Round | stats.Unrecorded]) -> list[Round]:
-    return [r for r in rounds if isinstance(r, Round)]
+def _recorded(rounds: Iterable[_Round | Unrecorded]) -> list[_Round]:
+    return [r for r in rounds if isinstance(r, _Round)]
 
 
-def _split(rounds: Iterable[Round | stats.Unrecorded]) -> list[Round]:
-    return [r for r in _recorded(rounds) if r.counts is not None]
+def _split(rounds: Iterable[_Round | Unrecorded]) -> list[Counts]:
+    return [r.round.counts for r in _recorded(rounds) if r.round.counts is not None]
 
 
-def _with_finds(rounds: Iterable[Round | stats.Unrecorded]) -> list[Round]:
+def _finds(rounds: Iterable[_Round | Unrecorded]) -> list[_Judged]:
+    return [f for r in _recorded(rounds) if r.finds is not None for f in r.finds]
+
+
+def _with_finds(rounds: Iterable[_Round | Unrecorded]) -> list[_Round]:
     return [r for r in _recorded(rounds) if r.finds is not None]
-
-
-def _credited(round_: Round | stats.Unrecorded) -> bool:
-    return isinstance(round_, Round) and round_.credited and round_.finds is not None
 
 
 def _distinct(finds: Iterable[_Judged]) -> list[_Judged]:
@@ -124,15 +167,15 @@ def _confirmed(finds: Iterable[_Judged]) -> Share:
 _CLOSE_LABELS = {stats.OPEN: "Problems still open", problems.UNKNOWN_CLOSE: "Problems whose issue is gone"}
 
 
-def _overview(features: list[Feature], rounds: list[Round | stats.Unrecorded]) -> Table:
-    finds = _distinct(f for r in _with_finds(rounds) for f in r.finds)
-    closes = Counter(f.closed_as for f in finds)
+def _overview(features: list[_Feature], rounds: list[_Round | Unrecorded], credited: list[_CreditedRound]) -> Table:
+    finds = _distinct(_finds(rounds))
+    closes = Counter(f.find.closed_as for f in finds)
     rows = [
         ("Features", len(features)),
-        ("Features merged", sum(f.outcome == stats.MERGE for f in features)),
+        ("Features merged", sum(f.feature.outcome == stats.MERGE for f in features)),
         ("Review rounds", len(rounds)),
         ("Rounds with their finds by severity", len(_with_finds(rounds))),
-        ("Rounds crediting each find to its reviewers", sum(_credited(r) for r in rounds)),
+        ("Rounds crediting each find to its reviewers", len(credited)),
         ("Problems found, high/med", sum(f.serious for f in finds)),
         ("Problems found, low", sum(not f.serious for f in finds)),
         *((_CLOSE_LABELS.get(how, f"Problems closed as {how}"), count) for how, count in closes.most_common()),
@@ -145,22 +188,22 @@ def _overview(features: list[Feature], rounds: list[Round | stats.Unrecorded]) -
     return Table("Overview", note, ("", "Count"), rows)
 
 
-def _reviewers(credited: list[Round]) -> Table:
+def _reviewers(credited: list[_CreditedRound]) -> Table:
     ran: Counter[Reviewer] = Counter()
-    found: dict[Reviewer, list[Find]] = defaultdict(list)
+    found: dict[Reviewer, list[_Credited]] = defaultdict(list)
     serious_confirmed_found: Counter[Reviewer] = Counter()
     serious_confirmed_in_its_rounds: Counter[Reviewer] = Counter()
     for round_ in credited:
-        serious_confirmed = [f for f in round_.finds if f.serious and f.verdict == CONFIRMED]
+        serious_confirmed = [c for c in round_.finds if c.judged.serious and c.judged.verdict == CONFIRMED]
         for reviewer in round_.reviewers:
             ran[reviewer] += 1
             serious_confirmed_in_its_rounds[reviewer] += len(serious_confirmed)
-            serious_confirmed_found[reviewer] += sum(reviewer in f.found_by for f in serious_confirmed)
-            found[reviewer].extend(f for f in round_.finds if reviewer in f.found_by)
+            serious_confirmed_found[reviewer] += sum(reviewer in c.found_by for c in serious_confirmed)
+            found[reviewer].extend(c for c in round_.finds if reviewer in c.found_by)
     rows = []
     for reviewer in sorted(ran, key=lambda r: -ran[r]):
-        mine = _distinct(found[reviewer])
-        alone = _distinct(f for f in found[reviewer] if f.found_by == (reviewer,))
+        mine = _distinct(c.judged for c in found[reviewer])
+        alone = _distinct(c.judged for c in found[reviewer] if c.found_by == (reviewer,))
         rows.append(
             (
                 reviewer.heading,
@@ -192,11 +235,11 @@ def _reviewers(credited: list[Round]) -> Table:
     )
 
 
-def _agreement(credited: list[Round]) -> Table:
-    by_count: dict[tuple[int, int], list[Find]] = defaultdict(list)
+def _agreement(credited: list[_CreditedRound]) -> Table:
+    by_count: dict[tuple[int, int], list[_Judged]] = defaultdict(list)
     for round_ in credited:
-        for f in round_.finds:
-            by_count[len(round_.reviewers), len(f.found_by)].append(f)
+        for c in round_.finds:
+            by_count[len(round_.reviewers), len(c.found_by)].append(c.judged)
     rows = [
         (ran, found, len(finds), Share(sum(f.serious for f in finds), len(finds)), _confirmed(finds))
         for (ran, found), finds in sorted(by_count.items())
@@ -215,23 +258,24 @@ def _names(reviewers: Iterable[Reviewer]) -> str:
     return " + ".join(r.heading for r in reviewers)
 
 
-def _reviewer_sets(credited: list[Round]) -> Iterator[Table]:
-    by_set: dict[tuple[Reviewer, ...], list[Round]] = defaultdict(list)
+def _reviewer_sets(credited: list[_CreditedRound]) -> Iterator[Table]:
+    by_set: dict[tuple[Reviewer, ...], list[_CreditedRound]] = defaultdict(list)
     for round_ in credited:
         by_set[tuple(sorted(round_.reviewers, key=lambda r: r.heading))].append(round_)
     for reviewers, rounds in sorted(by_set.items(), key=lambda kv: -len(kv[1])):
         if len(reviewers) < 2:
             continue
-        finds = [f for round_ in rounds for f in round_.finds]
+        finds = [c for round_ in rounds for c in round_.finds]
         rows = []
         for size in range(len(reviewers), 0, -1):
             for subset in combinations(reviewers, size):
-                kept = [f for f in finds if set(f.found_by) & set(subset)]
+                kept = [c.judged for c in finds if set(c.found_by) & set(subset)]
+                every = [c.judged for c in finds]
                 rows.append(
                     (
                         _names(subset),
-                        Share(*_kept(kept, finds, serious=True)),
-                        Share(*_kept(kept, finds, serious=False)),
+                        Share(*_kept(kept, every, serious=True)),
+                        Share(*_kept(kept, every, serious=False)),
                         sum(f.verdict == DISMISSED for f in kept),
                     )
                 )
@@ -252,23 +296,23 @@ def _kept(kept: list[_Judged], finds: list[_Judged], *, serious: bool) -> tuple[
     return confirmed(kept), confirmed(finds)
 
 
-def _by_round(rounds: list[Round | stats.Unrecorded]) -> Table:
-    by_run: dict[int, list[Round | stats.Unrecorded]] = defaultdict(list)
+def _by_round(rounds: list[_Round | Unrecorded]) -> Table:
+    by_run: dict[int, list[_Round | Unrecorded]] = defaultdict(list)
     for r in rounds:
-        by_run[r.run].append(r)
+        by_run[_run(r)].append(r)
     rows = []
     for run in sorted(by_run):
         all_ = by_run[run]
         split = _split(all_)
-        decided = Counter(r.decision for r in all_)
+        decided = Counter(_decision(r) for r in all_)
         rows.append(
             (
                 run,
                 len(all_),
-                Mean(sum(r.counts.serious for r in split), len(split)),
-                Mean(sum(r.counts.low for r in split), len(split)),
-                Share(sum(not r.counts.serious for r in split), len(split)),
-                _confirmed(f for r in _with_finds(all_) for f in r.finds),
+                Mean(sum(c.serious for c in split), len(split)),
+                Mean(sum(c.low for c in split), len(split)),
+                Share(sum(not c.serious for c in split), len(split)),
+                _confirmed(_finds(all_)),
                 *(decided[d] for d in DECISIONS),
             )
         )
@@ -291,35 +335,39 @@ def _by_round(rounds: list[Round | stats.Unrecorded]) -> Table:
     )
 
 
-def _size(feature: Feature) -> str:
-    return assess.size_bucket(feature.pr.changed_files, feature.pr.lines)
+def _run(round_: _Round | Unrecorded) -> int:
+    return round_.run if isinstance(round_, Unrecorded) else round_.round.run
 
 
-def _outcome_row(label: str, features: list[Feature]) -> tuple:
+def _decision(round_: _Round | Unrecorded) -> str:
+    return round_.decision if isinstance(round_, Unrecorded) else round_.round.decision
+
+
+def _size(pr: stats.PR) -> str:
+    return assess.size_bucket(pr.changed_files, pr.lines)
+
+
+def _outcome_row(label: str, features: list[_Feature]) -> tuple:
     split = _split(r for f in features for r in f.rounds)
     return (
         label,
         len(features),
-        Median(tuple(f.pr.lines for f in features if f.pr is not None), digits=0),
+        Median(tuple(f.feature.pr.lines for f in features if f.feature.pr is not None), digits=0),
         Mean(sum(len(f.rounds) for f in features), len(features)),
-        Mean(sum(r.counts.serious for r in split), len(split)),
-        Median(tuple(_serious_per_1000_lines(f) for f in features if _every_round_recorded_finds(f))),
-        Share(sum(bool(f.redesigns) for f in features), len(features)),
-        Share(sum(f.outcome == stats.ESCALATE for f in features), len(features)),
-        Share(sum(f.outcome == stats.MERGE for f in features), len(features)),
+        Mean(sum(c.serious for c in split), len(split)),
+        Median(tuple(d for f in features if (d := _serious_per_1000_lines(f)) is not None)),
+        Share(sum(bool(f.feature.redesigns) for f in features), len(features)),
+        Share(sum(f.feature.outcome == stats.ESCALATE for f in features), len(features)),
+        Share(sum(f.feature.outcome == stats.MERGE for f in features), len(features)),
     )
 
 
-def _every_round_recorded_finds(feature: Feature) -> bool:
-    rounds = feature.rounds
-    return (
-        feature.pr is not None and bool(feature.pr.lines) and bool(rounds) and len(_with_finds(rounds)) == len(rounds)
-    )
-
-
-def _serious_per_1000_lines(feature: Feature) -> float:
-    finds = _distinct(x for r in _with_finds(feature.rounds) for x in r.finds)
-    return 1000 * sum(x.serious for x in finds) / feature.pr.lines
+def _serious_per_1000_lines(feature: _Feature) -> float | None:
+    """None for a feature with no changed lines, no round, or a round that kept no finds."""
+    pr, rounds = feature.feature.pr, feature.rounds
+    if pr is None or not pr.lines or not rounds or len(_with_finds(rounds)) != len(rounds):
+        return None
+    return 1000 * sum(f.serious for f in _distinct(_finds(rounds))) / pr.lines
 
 
 _OUTCOME_COLUMNS = (
@@ -341,11 +389,11 @@ def _buckets() -> str:
     return f"{ceilings}, {assess.BEYOND} beyond"
 
 
-def _by_size(features: list[Feature]) -> Table:
-    reviewed = [f for f in features if f.pr is not None and f.rounds]
+def _by_size(features: list[_Feature]) -> Table:
     groups = defaultdict(list)
-    for f in reviewed:
-        groups[_size(f)].append(f)
+    for f in features:
+        if f.feature.pr is not None and f.rounds:
+            groups[_size(f.feature.pr)].append(f)
     return Table(
         "By PR size",
         "Reviewed features by their PR's size now (for a merged PR, what merged), bucketed as the PR body's size "
@@ -362,10 +410,10 @@ _GRADED: dict[str, Callable[[dict], str | None]] = {
 }
 
 
-def _by_grade(features: list[Feature], field: str, read: Callable[[dict], str | None]) -> Table:
+def _by_grade(features: list[_Feature], field: str, read: Callable[[dict], str | None]) -> Table:
     groups = defaultdict(list)
     for f in features:
-        graded = [r.grade for r in _recorded(f.rounds) if r.grade is not None]
+        graded = [r.round.grade for r in _recorded(f.rounds) if r.round.grade is not None]
         if graded and (value := read(graded[-1])) is not None:
             groups[value].append(f)
     order = (*assess.LEVELS, *assess.DOORS)
