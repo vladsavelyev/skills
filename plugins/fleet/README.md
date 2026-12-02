@@ -60,22 +60,23 @@ What it covers:
   Pointing `agents_md` into a plugin marketplace clone means the marketplace update at session start
   keeps Claude Code's import current between `fleet` runs.
 - **`codex_skills`**: the `~/.claude/skills` entries Codex gets too. Codex reads nothing of Claude
-  Code's: it reads every `SKILL.md` under `~/.codex/skills`. So wherever Codex is installed, fleet
-  keeps `~/.codex/skills/claude-code/`, a folder of its own, holding a link for each name in
-  `codex_skills` and nothing else. Each link points at the real folder of the entry's `SKILL.md`,
-  every link followed, since Codex doesn't follow a linked `SKILL.md`; that file must be named
-  `SKILL.md`, have a `name` and a `description` in its frontmatter, and be the only `SKILL.md` in its
-  folder outside dot folders (Codex reads every one), or it's a problem. A name with no
-  `~/.claude/skills` entry on a machine is a problem there, unless it's in `machine_skills`: then
-  that machine gets no link, and a link fleet made there before is removed. On a host, an entry
-  `--apply` brings over (a skill repo's link) is drift. A wanted link fleet can't resolve right now
-  is kept and reported. A link in the folder that no name wants is removed; anything else there
-  that isn't a link is a problem, and fleet touches nothing outside the folder, nor writes it inside
-  `~/.claude` or `~/.claude/skills` (every link followed). A link there that a `~/.claude/skills`
-  entry's `SKILL.md` resolves through is left as it is and reported. Plugin skills aren't linked. To
-  give Codex a skill, add it to `codex_skills`. The shared rules name skills as ``the `navari-stack`
-  skill``, so both agents can read them, and mark one Codex doesn't get with ``(Claude Code only:
-  <why>)``; a test checks the rules agree with the sample config above.
+  Code's: it reads every `SKILL.md` file under `~/.codex/skills`, outside dot folders, down to 6
+  folders deep, folder links followed (a linked `SKILL.md` it skips). So wherever Codex is
+  installed, fleet keeps `~/.codex/skills/claude-code/`, a folder of its own, holding a link for
+  each name in `codex_skills` and nothing else. Each link points at the real folder of the entry's
+  `SKILL.md`, every link followed, since Codex doesn't follow a linked `SKILL.md`; that file must be
+  named `SKILL.md`, have a `name` and a `description` in its frontmatter, and be the only `SKILL.md`
+  Codex reads in its folder, or it's a problem. A name with no `~/.claude/skills` entry on a machine
+  is a problem there, unless it's in `machine_skills`: then that machine gets no link, and a link
+  fleet made there before is removed. On a host, an entry `--apply` brings over (a skill repo's
+  link) is drift. A wanted link fleet can't resolve right now is kept and reported. A link in the
+  folder that no name wants is removed; anything else there that isn't a link is a problem, and
+  fleet touches nothing outside the folder, nor writes it inside `~/.claude` or `~/.claude/skills`
+  (every link followed). A link there that a `~/.claude/skills` entry's `SKILL.md` resolves through
+  is left as it is and reported. Plugin skills aren't linked. To give Codex a skill, add it to
+  `codex_skills`. The shared rules name skills as ``the `navari-stack` skill``, so both agents can
+  read them, and mark one Codex doesn't get with ``(Claude Code only: <why>)``; a test checks the
+  rules agree with the sample config above.
 - **`~/.claude/settings*.json`**: every key is copied except `machine_settings`. Values go over stdin
   and only key names are printed, since `env` often carries secrets.
 - **Reported only**: missing `helpers` (a missing one fails silently, e.g. a statusline segment just

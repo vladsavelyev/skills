@@ -530,16 +530,46 @@ def test_codex_skills_a_folder_holding_other_skills_too_is_a_problem_not_a_link(
     assert not _codex_link(home, "parent").is_symlink()
 
 
-def test_codex_skills_a_link_loop_in_the_skills_folder_is_a_problem_for_that_skill(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize(
+    "inside",
+    [
+        "a link loop",
+        "a dot-named link loop",
+        "a linked SKILL.md in a subfolder",
+        "a folder named SKILL.md",
+        "a SKILL.md deeper than Codex looks",
+    ],
+)
+def test_codex_skills_a_folder_codex_reads_as_one_skill_is_linked(tmp_path, monkeypatch, inside):
     home = _home(tmp_path, monkeypatch)
     (home / ".codex").mkdir()
-    looped = _skill(tmp_path / "skill-folders", "looped")
-    (looped / "loop").symlink_to(looped)
-    _link_claude_skill(home, looped)
-    _linked_skill(home, tmp_path, "navari-stack")
-    assert _sync(apply=True, codex_skills=["looped", "navari-stack"]).unresolved == 1
-    assert "Codex can't get skill looped: fleet can't walk its folder" in capsys.readouterr().out
-    assert _codex_link(home, "navari-stack").is_symlink() and not _codex_link(home, "looped").is_symlink()
+    skill = _skill(tmp_path / "skill-folders", "skill")
+    match inside:
+        case "a link loop":
+            (skill / "loop").symlink_to(skill)
+        case "a dot-named link loop":
+            (skill / ".loop").symlink_to(".")
+        case "a linked SKILL.md in a subfolder":
+            (skill / "docs").mkdir()
+            (skill / "docs" / "SKILL.md").symlink_to(_skill(tmp_path / "other", "other") / "SKILL.md")
+        case "a folder named SKILL.md":
+            (skill / "docs" / "SKILL.md").mkdir(parents=True)
+        case "a SKILL.md deeper than Codex looks":
+            _skill(skill / "1" / "2" / "3" / "4", "5")
+    _link_claude_skill(home, skill)
+    assert _sync(apply=True, codex_skills=["skill"]).unresolved == 0
+    assert _codex_link(home, "skill").readlink() == skill
+
+
+def test_codex_skills_a_skill_md_as_deep_as_codex_looks_is_another_skill(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch)
+    (home / ".codex").mkdir()
+    skill = _skill(tmp_path / "skill-folders", "skill")
+    (skill / "link").symlink_to(_skill(tmp_path / "other", "1") / "..")
+    _skill(tmp_path / "other" / "1" / "2", "3")
+    _link_claude_skill(home, skill)
+    assert _sync(apply=True, codex_skills=["skill"]).unresolved == 1
+    assert f"({tmp_path}/other/1/2/3/SKILL.md, {tmp_path}/other/1/SKILL.md)" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("claude_skills_elsewhere", [False, True])
