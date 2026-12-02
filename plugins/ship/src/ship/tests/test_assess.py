@@ -131,11 +131,20 @@ def test_the_table_has_a_column_per_reviewer_with_what_it_found_and_how_each_clo
     assert _table(out) == [
         "> | # | Problems (fixed/reported) | Sol 6.1 | Gemini 4 Neon | Claude Opus 5.5 /code-review | Found by ≥2 |",
         "> | --- | --- | --- | --- | --- | --- |",
-        "> | 1 | 1 low | 1 low | — | none | none |",
-        "> | 2 | 4/5 med (4 fixed: #41, #42, #43, #44, 1 wontfix: #45) | 3/4 med (3 fixed: #41, #42, #43, 1 wontfix: #45) "
-        "| 1/2 med (1 fixed: #43, 1 wontfix: #45) | 3/4 med (3 fixed: #41, #43, #44, 1 wontfix: #45) "
+        "> | 1 | 1 low | 1 low; unique: 1 low | — | none | none |",
+        "> | 2 | 4/5 med (4 fixed: #41, #42, #43, #44, 1 wontfix: #45) "
+        "| 3/4 med (3 fixed: #41, #42, #43, 1 wontfix: #45); unique: 1 med (#42) "
+        "| 1/2 med (1 fixed: #43, 1 wontfix: #45); unique: none "
+        "| 3/4 med (3 fixed: #41, #43, #44, 1 wontfix: #45); unique: 1 med (#44) "
         "| 2/3 med (2 fixed: #41, #43, 1 wontfix: #45) |",
     ]
+
+
+def test_a_round_with_one_reviewer_counts_no_unique_problems():
+    grade = {"risk": "low", "complexity": "low", "why": "docs"}
+    history = [{"run": 1, "found": {"med": [41]}, "regressions": 0, "reviewers": [_reviewer("Sol 6.1", 41)]}]
+    out = assess.render(issue=39, review=_review(grade, history, _fixed(41)))
+    assert _table(out)[2] == "> | 1 | 1 med (#41) | 1 med (#41) | none |"
 
 
 _MIXED_REVIEWERS = [_reviewer("Sol 6.1", 8, 9, 10), _reviewer("Claude Opus 5.5", 9, code_review=True)]
@@ -150,15 +159,16 @@ def test_the_issues_table_counts_each_severity_and_groups_its_problems_by_how_th
     assert assess.issue_rounds(_MIXED) == [
         "| # | Problems (fixed/reported) | Sol 6.1 | Claude Opus 5.5 /code-review | Found by ≥2 |",
         "| --- | --- | --- | --- | --- |",
-        "| 1 | 1 high (#8), 1/2 low (1 fixed: #10, 1 wontfix: #9) | 1 high (#8), 1/2 low (1 fixed: #10, 1 wontfix: #9) "
-        "| 0/1 low (1 wontfix: #9) | 0/1 low (1 wontfix: #9) |",
+        "| 1 | 1 high (#8), 1/2 low (1 fixed: #10, 1 wontfix: #9) "
+        "| 1 high (#8), 1/2 low (1 fixed: #10, 1 wontfix: #9); unique: 1 high (#8), 1 low (#10) "
+        "| 0/1 low (1 wontfix: #9); unique: none | 0/1 low (1 wontfix: #9) |",
     ]
 
 
 def test_the_prs_table_counts_low_problems_by_how_they_closed_without_their_numbers():
     assert _table(assess.render(issue=39, review=_MIXED))[2] == (
-        "> | 1 | 1 high (#8), 1/2 low (1 fixed, 1 wontfix) | 1 high (#8), 1/2 low (1 fixed, 1 wontfix) "
-        "| 0/1 low (1 wontfix) | 0/1 low (1 wontfix) |"
+        "> | 1 | 1 high (#8), 1/2 low (1 fixed, 1 wontfix) | 1 high (#8), 1/2 low (1 fixed, 1 wontfix); unique: 1 high (#8), "
+        "1 low | 0/1 low (1 wontfix); unique: none | 0/1 low (1 wontfix) |"
     )
 
 

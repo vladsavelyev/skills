@@ -175,6 +175,25 @@ def _cell(text: str) -> str:
     return text.replace("|", "\\|")
 
 
+def _reviewer_cell(
+    found: dict[str, list[int]],
+    finds: Mapping[Reviewer, frozenset[int]],
+    reviewer: Reviewer,
+    tally: Counter[int],
+    closes: Mapping[int, str | None],
+    unlinked: AbstractSet[str],
+) -> str:
+    """What `reviewer` found in a round, then, when it found any beside other reviewers, those no other one found:
+    `3/4 med (…); unique: 1 med (#42)`. A dash for a reviewer that didn't run in the round."""
+    if reviewer not in finds:
+        return _DIDNT_RUN
+    cell = _tally(found, finds[reviewer], closes, unlinked)
+    if len(finds) < 2 or not finds[reviewer]:
+        return cell
+    unique = frozenset(n for n in finds[reviewer] if tally[n] == 1)
+    return f"{cell}; unique: {_tally(found, unique, closes, unlinked)}"
+
+
 def _rounds_table(shown: list[dict], closes: Mapping[int, str | None], unlinked: AbstractSet[str]) -> list[str]:
     """A row per round of `shown`, each cell numbering its problems but those of an `unlinked` severity."""
     columns = sorted(dict.fromkeys(r for e in shown for r in _reviewers(e)), key=lambda r: r.code_review)
@@ -193,10 +212,9 @@ def _rounds_table(shown: list[dict], closes: Mapping[int, str | None], unlinked:
             rows.append([str(entry["run"]), _problems_cell(entry, closes, unlinked), *cells, _NOT_RECORDED])
             continue
         finds = {c.reviewer: c.found for c in _credits(entry)}
-        cells = [_tally(entry["found"], finds[c], closes, unlinked) if c in finds else _DIDNT_RUN for c in columns]
-        agreed = frozenset(
-            n for n, k in Counter(n for f in finds.values() for n in f).items() if k >= _FOUND_BY_AT_LEAST
-        )
+        tally = Counter(n for f in finds.values() for n in f)
+        cells = [_reviewer_cell(entry["found"], finds, c, tally, closes, unlinked) for c in columns]
+        agreed = frozenset(n for n, k in tally.items() if k >= _FOUND_BY_AT_LEAST)
         found_by = _tally(entry["found"], agreed, closes, unlinked)
         rows.append([str(entry["run"]), _problems_cell(entry, closes, unlinked), *cells, found_by])
     return [f"| {' | '.join(_cell(c) for c in row)} |" for row in rows]
