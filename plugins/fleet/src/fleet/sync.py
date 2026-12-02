@@ -947,6 +947,7 @@ def sync_codex_skills(
         return
     kept = {str(skill) for skill in pending}
     lacking = {}
+    linked = {}
     for skill in named.for_every_agent:
         match skills.find(skill):
             case None:
@@ -955,7 +956,8 @@ def sync_codex_skills(
                 report.problem(f"{machine.name}: Codex can't get skill {skill}: {why}")
                 lacking[str(skill)] = "which it can't get from Claude Code here"
             case Linkable(target):
-                sync_codex_skill_link(skills, folder, skill, target, apply, report)
+                if sync_codex_skill_link(skills, folder, skill, target, apply, report):
+                    linked[skill] = target
                 kept.add(str(skill))
     listing = machine.out(["sh", "-c", 'if [ -d "$1" ]; then ls "$1"; fi', "sh", CODEX_FLEET_SKILLS])
     for name in sorted(set(listing.splitlines()) - kept):
@@ -970,6 +972,65 @@ def sync_codex_skills(
         if apply:
             machine.run(["rm", path])
             report.fixed(f"{machine.name}: removed ~/{path}")
+    if linked:
+        check_codex_lists(machine, linked, report)
+
+
+def check_codex_lists(machine: Machine, linked: dict[SkillId, str], report: Report) -> None:
+    """Codex names a skill from its SKILL.md's frontmatter and the plugin.json above it, reads a file once whatever
+    path reaches it, and skips one it can't parse: what it lists is the only word on all three."""
+    listed = codex_skills(machine)
+    if listed is None:
+        report.problem(f"{machine.name}: no `codex` command, so fleet can't check which of its links Codex lists")
+        return
+    probe = 'for d; do realpath "$d/SKILL.md"; done'
+    reals = machine.out(["sh", "-c", probe, "sh", *linked.values()]).splitlines()
+    for skill, real in zip(linked, reals, strict=True):
+        names = [name for name, path in listed if path == real]
+        if not names:
+            report.problem(
+                f"{machine.name}: Codex doesn't list skill {skill}, though ~/{CODEX_FLEET_SKILLS}/{skill} links to "
+                f"it: it can't read the frontmatter of {real}"
+            )
+            continue
+        if names[0] != str(skill):
+            report.note(f"{machine.name}: Codex lists skill {skill} as {names[0]}")
+        for name, path in listed:
+            if name == names[0] and path != real:
+                report.problem(
+                    f"{machine.name}: Codex gets skill {name} twice, from ~/{CODEX_FLEET_SKILLS}/{skill} and from "
+                    f"{path}, another copy: remove that one"
+                )
+
+
+CODEX_ROOT = re.compile(r"^- `(r\d+)` = `([^`]+)`$", re.MULTILINE)
+CODEX_SKILL = re.compile(r"^- (\S+?): [\s\S]*? \(file: (r\d+)/([^\n]+?)\)$", re.MULTILINE)
+
+
+def codex_skills(machine: Machine) -> list[tuple[str, str]] | None:
+    """The skills Codex lists, by name and the real path of their SKILL.md, as `codex debug prompt-input` renders
+    them for the model. None when there is no `codex` command."""
+    proc = machine.run(
+        ["sh", "-c", "command -v codex > /dev/null || exit 127; exec codex debug prompt-input"], check=False
+    )
+    if proc.returncode == 127:
+        return None
+    if proc.returncode != 0:
+        raise RuntimeError(f"{machine.name}: `codex debug prompt-input` failed (exit {proc.returncode}): {proc.stderr}")
+    texts = [
+        part["text"]
+        for item in json.loads(proc.stdout)
+        for part in item.get("content", [])
+        if "<skills_instructions>" in part.get("text", "")
+    ]
+    roots, sep, available = texts[0].partition("### Available skills") if len(texts) == 1 else ("", "", "")
+    if not sep:
+        raise RuntimeError(f"{machine.name}: `codex debug prompt-input` has no list of skills where fleet looks")
+    paths = {root: path for root, path in CODEX_ROOT.findall(roots)}
+    entries = [(name, f"{paths[root]}/{file}") for name, root, file in CODEX_SKILL.findall(available)]
+    probe = 'for f; do realpath "$f"; done'
+    reals = machine.out(["sh", "-c", probe, "sh", *(path for _, path in entries)]).splitlines() if entries else []
+    return [(name, real) for (name, _), real in zip(entries, reals, strict=True)]
 
 
 def codex_folder(machine: Machine) -> str | None:
@@ -1000,19 +1061,20 @@ def claude_goes_through(skills: ClaudeSkills, link: str, report: Report) -> bool
 
 def sync_codex_skill_link(
     skills: ClaudeSkills, folder: str, skill: SkillId, target: str, apply: bool, report: Report
-) -> None:
+) -> bool:
+    """Returns whether the link to `target` is in place now."""
     machine = skills.machine
     link = f"{CODEX_FLEET_SKILLS}/{skill}"
     match machine.entry(link):
         case Link(_, now) if now is not None and now == machine.entry(target).dir:
             report.ok(f"{machine.name}: Codex skill {skill} -> {target}")
-            return
+            return True
         case Dir() | File():
             report.problem(f"{machine.name}: ~/{link} isn't a link fleet made: move it out of ~/{CODEX_FLEET_SKILLS}")
-            return
+            return False
         case Link(written):
             if claude_goes_through(skills, f"{folder}/{skill}", report):
-                return
+                return False
             state = f"links to {written}, not"
         case Missing():
             state = "isn't linked"
@@ -1021,6 +1083,7 @@ def sync_codex_skill_link(
         machine.run(["mkdir", "-p", CODEX_FLEET_SKILLS])
         machine.run(["ln", "-sfn", target, link])
         report.fixed(f"{machine.name}: linked ~/{link} -> {target}")
+    return apply
 
 
 def sync_agents_md(machines: list[Machine], config: Config, plan: Plan, apply: bool, report: Report) -> None:

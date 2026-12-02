@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -140,6 +141,7 @@ def _home(tmp_path, monkeypatch, *, imports: bool = True, rules: bool = True, te
     shared = f"@~/{AGENTS}\n" if imports else "rules inline\n"
     (home / fleet.CLAUDE_MD).write_text(shared + fleet.MARKER + "\nmine\n")
     _claude(tmp_path, monkeypatch, [], tmp_path / "market")
+    _codex_command(tmp_path)
     if rules:
         origin = tmp_path / "origin"
         (origin / "agents").mkdir(parents=True)
@@ -149,6 +151,36 @@ def _home(tmp_path, monkeypatch, *, imports: bool = True, rules: bool = True, te
         _git("commit", "-qm", "rules", cwd=origin)
         _git("clone", "-q", str(origin), str((home / AGENTS).parent.parent), cwd=tmp_path)
     return home
+
+
+FAKE_CODEX = """
+import json, os, pathlib, re
+root = pathlib.Path(os.environ["HOME"]) / ".codex" / "skills"
+seen, lines = set(), []
+for folder, folders, files in os.walk(root, followlinks=True):
+    folders[:] = sorted(f for f in folders if not f.startswith("."))
+    skill = pathlib.Path(folder) / "SKILL.md"
+    if "SKILL.md" not in files or skill.resolve() in seen or not skill.read_text().startswith("---"):
+        continue
+    seen.add(skill.resolve())
+    named = re.search(r"^name: *(\\S+)", skill.read_text(), re.M)
+    name = named[1] if named else skill.parent.name
+    for up in skill.resolve().parents:
+        if (up / ".claude-plugin" / "plugin.json").is_file():
+            name = json.loads((up / ".claude-plugin" / "plugin.json").read_text()).get("name", up.name) + ":" + name
+            break
+    lines.append(f"- {name}: what it does\\nover two lines (file: r0/{skill.relative_to(root)})")
+text = f"<skills_instructions>\\n### Skill roots\\n- `r0` = `{root}`\\n### Available skills\\n" + "\\n".join(lines)
+print(json.dumps([{"type": "message", "role": "developer", "content": [{"type": "input_text", "text": text}]}]))
+"""
+
+
+def _codex_command(tmp_path) -> None:
+    """A `codex` on PATH, from `_claude`'s folder, that lists the skills under ~/.codex/skills as Codex does: by
+    frontmatter `name` and the plugin.json above, each file once, skipping dot folders and files with no frontmatter."""
+    codex = tmp_path / "bin" / "codex"
+    codex.write_text(f"#!{sys.executable}\n{FAKE_CODEX}")
+    codex.chmod(0o755)
 
 
 def _sync(apply: bool, machine_skills: list[str] | None = None) -> fleet.Report:
@@ -428,13 +460,44 @@ def test_codex_skills_replace_a_link_elsewhere_and_leave_everything_outside_thei
     _claude_skill(home, tmp_path, "mine")
     (home / fleet.CODEX_FLEET_SKILLS).mkdir(parents=True)
     _codex_link(home, "navari-stack").symlink_to(_skill(tmp_path / "old", "navari-stack"))
-    hand_installed = _skill(home / ".codex" / "skills", "mine")
+    hand_installed = _skill(home / ".codex" / "skills", "other")
     in_the_way = _skill(home / fleet.CODEX_FLEET_SKILLS, "stray")
     assert _sync(apply=True).unresolved == 1
     assert _codex_link(home, "navari-stack").readlink() == home / fleet.SKILLS_DIR / "navari-stack"
     assert _codex_link(home, "mine").readlink() == home / fleet.SKILLS_DIR / "mine"
     assert (hand_installed / "SKILL.md").is_file() and (in_the_way / "SKILL.md").is_file()
     assert (tmp_path / "old" / "navari-stack" / "SKILL.md").is_file()
+
+
+def test_codex_skills_a_hand_installed_copy_of_a_linked_skill_is_a_problem(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
+    _claude_skill(home, tmp_path, "navari-stack")
+    hand_installed = _skill(home / ".codex" / "skills", "navari-stack")
+    assert _sync(apply=True).unresolved == 1
+    assert (
+        f"Codex gets skill navari-stack twice, from ~/.codex/skills/claude-code/navari-stack and from "
+        f"{hand_installed / 'SKILL.md'}, another copy: remove that one"
+    ) in capsys.readouterr().out
+    assert (hand_installed / "SKILL.md").is_file()
+
+
+def test_codex_skills_a_skill_codex_doesnt_list_is_a_problem(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
+    (home / ".codex").mkdir()
+    _claude_skill(home, tmp_path, "navari-stack")
+    (tmp_path / "clone" / "navari-stack" / "SKILL.md").write_text("no frontmatter\n")
+    assert _sync(apply=True).unresolved == 1
+    assert "Codex doesn't list skill navari-stack, though" in capsys.readouterr().out
+
+
+def test_codex_skills_without_a_codex_command_cant_be_checked(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
+    (home / ".codex").mkdir()
+    _claude_skill(home, tmp_path, "navari-stack")
+    (tmp_path / "bin" / "codex").unlink()
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:/usr/bin:/bin")
+    assert _sync(apply=True).unresolved == 1
+    assert "no `codex` command, so fleet can't check which of its links Codex lists" in capsys.readouterr().out
 
 
 def test_codex_skills_link_the_folder_a_linked_skill_md_is_in(tmp_path, monkeypatch):
@@ -700,7 +763,7 @@ def test_codex_skills_read_what_claude_code_has_once_per_machine(tmp_path, monke
     ]
 
 
-def test_codex_skills_find_a_plugin_skill_in_the_folders_its_marketplace_entry_names(tmp_path, monkeypatch):
+def test_codex_skills_find_a_plugin_skill_in_the_folders_its_marketplace_entry_names(tmp_path, monkeypatch, capsys):
     home = _home(tmp_path, monkeypatch, text="The `matt:tdd` skill.\n")
     (home / ".codex").mkdir()
     market = _market(tmp_path, {"name": "matt", "source": "./matt", "skills": ["./engineering/tdd"]})
@@ -708,6 +771,7 @@ def test_codex_skills_find_a_plugin_skill_in_the_folders_its_marketplace_entry_n
     _claude(tmp_path, monkeypatch, [_installed("matt@mk", tmp_path / "cache")], market, {"matt@mk": ("matt", ["tdd"])})
     assert _sync(apply=True).unresolved == 0
     assert os.readlink(_codex_link(home, "matt:tdd")) == str(market / "matt" / "engineering" / "tdd")
+    assert "Codex lists skill matt:tdd as tdd" in capsys.readouterr().out
 
 
 def test_codex_skills_a_plugin_from_outside_its_marketplace_clone_is_a_problem_codex_only(tmp_path, monkeypatch):
