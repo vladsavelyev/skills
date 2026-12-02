@@ -60,9 +60,11 @@ def test_merge_settings_keeps_an_empty_object_from_the_source():
     assert fleet.merge_settings({"env": {}}, {"env": {"X": "1"}}, fleet.shared_keys([])) == {"env": {}}
 
 
-def test_load_config_without_a_file_says_what_to_create():
-    with pytest.raises(RuntimeError, match="no fleet configured"):
+def test_load_config_without_a_file_points_at_the_readmes_sample():
+    with pytest.raises(RuntimeError, match="no fleet configured") as raised:
         fleet.load_config()
+    assert str(fleet.README) in str(raised.value)
+    assert "```toml\nhosts = " in fleet.README.read_text()
 
 
 def test_load_config_without_hosts_refuses():

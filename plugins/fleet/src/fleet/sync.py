@@ -38,6 +38,7 @@ from .mirrors import Mirror
 from .shell import out, try_out
 
 CONFIG_PATH = Path.home() / ".config" / "fleet" / "config.toml"
+README = Path(__file__).resolve().parents[2] / "README.md"
 MARKER = "<!-- fleet: everything below is this machine's own and is not synced -->"
 # Below MARKER, `fleet` keeps a section saying which machine this is; the rest is hand-written.
 SECTION_START = "<!-- fleet: generated machine section, rewritten by `fleet --apply` -->"
@@ -78,15 +79,7 @@ class Config:
 
 def load_config() -> Config:
     if not CONFIG_PATH.is_file():
-        raise RuntimeError(
-            f"no fleet configured: create {CONFIG_PATH}\n"
-            '  hosts = ["user@host"]\n'
-            '  machine_settings = ["env.DISPLAY", "hooks.Stop"]   # settings keys each machine keeps\n'
-            '  machine_skills = ["dev-browser"]                   # skills that stay on this machine\n'
-            '  helpers = ["git-pr-context"]                       # commands the hooks/statusline call\n'
-            '  agents_md = ".claude/plugins/marketplaces/<m>/agents/AGENTS.md"  # optional, see README\n'
-            '  codex_skills = ["navari-stack"]                    # ~/.claude/skills entries Codex gets too'
-        )
+        raise RuntimeError(f"no fleet configured: create {CONFIG_PATH}, starting from the sample config in {README}")
     raw = tomllib.loads(CONFIG_PATH.read_text())
     config = Config(**{**raw, "mirrors": [mirrors.parse(m) for m in raw.get("mirrors", [])]})
     if not config.hosts:
