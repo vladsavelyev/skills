@@ -72,8 +72,10 @@ What it covers:
   loads. Codex's link goes to the plugin's own folder instead: in its marketplace's clone, which the
   marketplace update at session start keeps current, not the installed version, which the next plugin
   update deletes (or the folder Claude Code reads a directory marketplace's plugin or a
-  `~/.claude/skills` plugin from). There the skill is the folder named like it that holds a
-  `SKILL.md`, since Claude Code names a plugin's skill after that folder. When the installed version
+  `~/.claude/skills` plugin from). There fleet looks for the skill where Claude Code loads skills
+  from: each folder holding a `SKILL.md` in the plugin's `skills` folder, named after that folder,
+  and each path its `plugin.json` or marketplace entry lists under `skills`, which is a skill itself
+  when it holds a `SKILL.md` (named by its frontmatter's `name`) or else a folder of them. When the installed version
   has the skill and the clone doesn't, the two are at different versions: a problem until they agree.
   A plugin from outside its marketplace's clone (a `git-subdir` or `github` source), a plugin built
   into Claude Code and a plugin's command have no such folder, so Codex can't get those skills: a

@@ -522,7 +522,7 @@ def check_named_skills(
     machine = skills.machine
     apply_brings = set()
     for skill in dict.fromkeys([*named.for_every_agent, *named.claude_code_only]):
-        if skills.find(skill) is not None:
+        if skills.has(skill):
             report.ok(f"{machine.name}: Claude Code has skill {skill}")
         elif str(skill) in config.machine_skills:
             report.note(f"{machine.name}: no skill {skill}, a machine's own (machine_skills)")
@@ -536,7 +536,7 @@ def check_named_skills(
                     f"{machine.name}: no skill {skill}, which --apply brings from {source.machine.name}", False
                 )
                 apply_brings.add(skill)
-        elif skills is not source and source.find(skill) is not None:
+        elif skills is not source and source.has(skill):
             report.problem(
                 f"{machine.name}: no skill {skill}, which {source.machine.name} has but --apply doesn't bring: fleet "
                 "brings skills in a git repo under the home folder and enabled user-scope plugins (see above)"
@@ -573,9 +573,10 @@ def sync_codex_skills(
     lacking = {}
     linked = {}
     for skill in named.for_every_agent:
-        match skills.find(skill):
-            case None:
-                lacking[str(skill)] = "which Claude Code here doesn't have"
+        if not skills.has(skill):
+            lacking[str(skill)] = "which Claude Code here doesn't have"
+            continue
+        match skills.for_codex(skill):
             case Unlinkable(why):
                 report.problem(f"{machine.name}: Codex can't get skill {skill}: {why}")
                 lacking[str(skill)] = "which it can't get from Claude Code here"

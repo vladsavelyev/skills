@@ -869,7 +869,7 @@ def test_codex_skills_a_plugins_command_is_one_claude_code_has_and_codex_cant_ge
     assert _sync(apply=True).unresolved == 1
     out = capsys.readouterr().out
     assert "ok      this machine: Claude Code has skill cdt:mail" in out
-    assert "Codex can't get skill cdt:mail: plugin cdt@mk has no folder mail holding a SKILL.md" in out
+    assert "Codex can't get skill cdt:mail: plugin cdt@mk has no folder holding a SKILL.md for it" in out
 
 
 def test_codex_skills_a_named_skill_of_a_plugin_not_enabled_is_a_problem(tmp_path, monkeypatch):
@@ -925,6 +925,47 @@ def test_codex_skills_two_plugins_giving_one_skill_id_is_a_problem_for_that_skil
     assert "ok      this machine: Claude Code has skill cdt:measure" in out
     assert "Codex can't get skill cdt:measure: plugins cdt-fork@mk and cdt@mk both give it" in out
     assert "the rules name skill navari-stack, which Claude Code here doesn't have" in out
+
+
+def test_codex_skills_a_plugins_command_isnt_a_stray_folder_named_like_it(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch, text="The `cdt:review` skill.\n")
+    (home / ".codex").mkdir()
+    plugin = _cdt_plugin(tmp_path, monkeypatch, "measure")
+    (plugin / "commands").mkdir()
+    (plugin / "commands" / "review.md").write_text("review\n")
+    _skill(plugin / "examples", "review")
+    details = {"cdt@mk": PluginDetails("cdt", ["measure", "review"])}
+    _claude(
+        tmp_path, monkeypatch, [_installed("cdt@mk", tmp_path / "cache" / "cdt" / "1")], tmp_path / "market", details
+    )
+    assert _sync(apply=True).unresolved == 1
+    assert "Codex can't get skill cdt:review: plugin cdt@mk has no folder holding a SKILL.md" in capsys.readouterr().out
+    assert not _codex_link(home, "cdt:review").is_symlink()
+
+
+def test_codex_skills_link_a_plugin_skill_from_where_claude_code_loads_it_beside_a_fixture_named_like_it(
+    tmp_path, monkeypatch
+):
+    home = _home(tmp_path, monkeypatch, text="The `cdt:annotate` skill.\n")
+    (home / ".codex").mkdir()
+    plugin = _cdt_plugin(tmp_path, monkeypatch, "annotate")
+    _skill(plugin / "tests" / "fixtures", "annotate")
+    assert _sync(apply=True).unresolved == 0
+    assert _codex_link(home, "cdt:annotate").readlink() == plugin / "skills" / "annotate"
+
+
+def test_codex_skills_a_link_loop_in_a_plugin_stops_nothing(tmp_path, monkeypatch, capsys):
+    rules = "The `cdt:annotate` skill, the `cdt:measure` skill (Claude Code only: x), the `cdt:loop` skill.\n"
+    home = _home(tmp_path, monkeypatch, text=rules)
+    (home / ".codex").mkdir()
+    plugin = _cdt_plugin(tmp_path, monkeypatch, "annotate", "measure", "loop")
+    (plugin / "examples").mkdir()
+    (plugin / "examples" / "back").symlink_to("..")
+    for skill in ("measure", "loop"):
+        (plugin / "skills" / skill / "back").symlink_to("..")
+    assert _sync(apply=True).unresolved == 1
+    assert "Codex can't get skill cdt:loop: fleet can't walk its folder" in capsys.readouterr().out
+    assert _codex_link(home, "cdt:annotate").readlink() == plugin / "skills" / "annotate"
 
 
 def _claude_warning_first(tmp_path, monkeypatch) -> None:
