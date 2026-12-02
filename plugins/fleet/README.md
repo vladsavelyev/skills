@@ -86,7 +86,8 @@ What it covers:
   in plugins, not the ones built into Claude Code itself (`/code-review`), so the rules don't name
   those in the skill form. A skill that needs a tool only Claude Code has is written ``the `x` skill
   (Claude Code only: …)``, with its reason (a bare ``(Claude Code only)`` is a problem), and isn't linked. The rest of `~/.codex/skills` is left alone, but once
-  linked, fleet checks what Codex lists (`codex debug prompt-input`): a linked skill Codex doesn't
+  linked, fleet checks what Codex lists (`codex debug prompt-input`, run on a scratch copy of its
+  home, since Codex writes into its home whenever it runs, and a check changes nothing): a linked skill Codex doesn't
   list, or one it also gets from another copy under a name it shares, is a problem, and one it lists
   under another name than the rules' is noted. fleet never writes its folder inside one Claude Code
   keeps skills in or loads them from (`~/.claude`, `~/.claude/skills`, each enabled plugin's folder

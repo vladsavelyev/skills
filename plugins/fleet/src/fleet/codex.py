@@ -98,21 +98,42 @@ def listed_skill_files(prompt: str, where: str) -> list[ListedSkill]:
     return listed
 
 
-def codex_skills(machine: Machine) -> list[CodexSkill] | None:
-    """The skills Codex lists, as `codex debug prompt-input` renders them for the model, run in an empty folder of its
-    own so the folder Codex runs in adds none. None when there is no `codex` command."""
-    probe = (
-        "command -v codex > /dev/null || exit 127; t=$(mktemp -d) || exit 1; "
-        '(cd "$t" && codex debug prompt-input); s=$?; rm -rf -- "$t"; exit "$s"'
-    )
-    proc = machine.run(["sh", "-c", probe], check=False)
-    if proc.returncode == 127:
+# A copy of Codex's home, $1, in the scratch folder $2: its config.toml and a link to each entry of its skills but
+# .system, Codex's own, which Codex writes anew. Codex runs on it in an empty folder, which adds no skills of its own.
+SCRATCH_LISTING = """
+case $1 in /*) h=$1 ;; *) h=$HOME/$1 ;; esac
+mkdir "$2/home" "$2/home/skills" "$2/cwd" || exit 1
+if [ -f "$h/config.toml" ]; then cp -p "$h/config.toml" "$2/home/config.toml" || exit 1; fi
+for e in "$h/skills"/* "$h/skills"/.[!.]* "$h/skills"/..?*; do
+  if { [ -e "$e" ] || [ -L "$e" ]; } && [ "${e##*/}" != .system ]; then ln -s "$e" "$2/home/skills/" || exit 1; fi
+done
+cd "$2/cwd" && CODEX_HOME="$2/home" codex debug prompt-input
+"""
+
+
+def codex_skills(machine: Machine, codex: CodexHome) -> list[CodexSkill] | None:
+    """The skills Codex lists, as `codex debug prompt-input` renders them for the model. None when there is no `codex`
+    command. Codex writes into its home whenever it runs, so it runs on a scratch copy: a check changes nothing."""
+    found = machine.run(["sh", "-c", "command -v codex > /dev/null || exit 3"], check=False)
+    if found.returncode == 3:
         return None
-    if proc.returncode != 0:
-        raise RuntimeError(f"{machine.name}: `codex debug prompt-input` failed (exit {proc.returncode}): {proc.stderr}")
-    listed = listed_skill_files(proc.stdout, machine.name)
-    probe = 'for f; do realpath "$f"; done'
-    reals = machine.out(["sh", "-c", probe, "sh", *(entry.file for entry in listed)]).splitlines() if listed else []
+    if found.returncode != 0:
+        raise RuntimeError(
+            f"{machine.name}: can't look for a `codex` command (exit {found.returncode}): {found.stderr}"
+        )
+    scratch = machine.out(["mktemp", "-d"])
+    try:
+        proc = machine.run(["sh", "-c", SCRATCH_LISTING, "sh", codex.path, scratch], check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"{machine.name}: `codex debug prompt-input` failed (exit {proc.returncode}): {proc.stderr}"
+            )
+        listed = listed_skill_files(proc.stdout, machine.name)
+        probe = 'for f; do realpath "$f"; done'
+        files = [entry.file for entry in listed]
+        reals = machine.out(["sh", "-c", probe, "sh", *files]).splitlines() if files else []
+    finally:
+        machine.run(["rm", "-rf", "--", scratch])
     return [CodexSkill(entry.name, real) for entry, real in zip(listed, reals, strict=True)]
 
 

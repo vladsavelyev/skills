@@ -614,7 +614,7 @@ def check_codex_lists(machine: Machine, codex: CodexHome, linked: dict[SkillId, 
     """Codex names a skill from its SKILL.md's frontmatter and the plugin.json above it, reads a file once whatever
     path reaches it, and skips one it can't parse or its config disables: what it lists is the only word on all of
     them."""
-    listed = codex_skills(machine)
+    listed = codex_skills(machine, codex)
     if listed is None:
         report.problem(f"{machine.name}: no `codex` command, so fleet can't check which of its links Codex lists")
         return

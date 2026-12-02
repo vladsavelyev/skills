@@ -567,6 +567,18 @@ def test_codex_skills_a_skill_codex_doesnt_list_is_reported_without_a_guess_at_w
     assert f"Codex doesn't list skill navari-stack, though {link} links to {skill_md}\n" in out
 
 
+def test_codex_skills_a_check_of_what_codex_lists_writes_nothing_into_its_home(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
+    _claude_skill(home, tmp_path, "navari-stack")
+    (home / CODEX_FLEET_SKILLS).mkdir(parents=True)
+    _codex_link(home, "navari-stack").symlink_to(home / SKILLS_DIR / "navari-stack")
+    (home / CODEX_AGENTS_MD).write_text(fleet.codex_agents_md(AGENTS, "Load the `navari-stack` skill.\n", "mine\n"))
+    before = sorted(home.joinpath(".codex").rglob("*"))
+    assert _sync(apply=False).unresolved == 0
+    assert "ok      this machine: Codex skill navari-stack" in capsys.readouterr().out
+    assert sorted(home.joinpath(".codex").rglob("*")) == before
+
+
 def test_codex_skills_and_rules_go_where_codex_home_says(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
     _claude_skill(home, tmp_path, "navari-stack")
