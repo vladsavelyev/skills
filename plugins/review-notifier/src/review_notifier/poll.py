@@ -293,11 +293,9 @@ def _graphql(query: str, variables: dict, env: dict[str, str]) -> dict:
 
 
 def notify(pr: PR) -> None:
-    """terminal-notifier parses option values as property lists, so a title starting with `[`, `(`,
+    """terminal-notifier parses option values as property lists, so a value starting with `[`, `(`,
     `{` or `"` is misread, and a `-help` argument anywhere in argv prints the banner. The title goes
-    on stdin, which it reads as the message; every argv value starts with a letter or digit (owner
-    names do), and the author's name only ever follows the repo inside one.
-    """
+    on stdin, which it reads as the message."""
     command.run(
         [
             "terminal-notifier",

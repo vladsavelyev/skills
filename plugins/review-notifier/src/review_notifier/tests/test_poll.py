@@ -1,3 +1,4 @@
+import dataclasses
 import itertools
 import json
 import os
@@ -404,12 +405,28 @@ def notified(monkeypatch) -> Callable[[PR], tuple[list[str], str]]:
     return notify
 
 
-@pytest.mark.parametrize("title", ["[WIP] Fix auth", "(draft) x", "{x}", '"quoted"', "- list", "-help", "-version"])
+POPUP_PR = PR("PR_1", URL.format(1), "o/r", 1, "Fix auth", "Jane Doe", "OPEN", False, frozenset())
+MISREAD_TEXT = ["[WIP] Fix auth", "(draft) x", "{x}", '"quoted"', "- list", "-help", "-version"]
+"""Text terminal-notifier misreads at the start of an argv value: a property list, or an option."""
+
+
+def misread_values(argv: list[str]) -> list[str]:
+    return [value for value in argv[2::2] if value[0] in "[({\"<'-"]
+
+
+@pytest.mark.parametrize("title", MISREAD_TEXT)
 def test_a_title_never_reaches_terminal_notifiers_argv(notified, title):
-    argv, stdin = notified(PR("PR_1", URL.format(1), "o/r", 1, title, title, "OPEN", False, frozenset()))
-    assert title not in argv
+    argv, stdin = notified(dataclasses.replace(POPUP_PR, title=title))
+    assert not [value for value in argv if title in value]
     assert stdin == title
-    assert not [value for value in argv[2::2] if value[0] in "[({\"<'-"]
+    assert not misread_values(argv)
+
+
+@pytest.mark.parametrize("author", MISREAD_TEXT)
+def test_an_author_never_starts_an_argv_value(notified, author):
+    argv, _ = notified(dataclasses.replace(POPUP_PR, author=author))
+    assert not [value for value in argv if value.startswith(author)]
+    assert not misread_values(argv)
 
 
 def test_the_popup_names_the_prs_author(notified):
