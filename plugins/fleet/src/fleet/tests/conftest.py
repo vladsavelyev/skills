@@ -7,9 +7,7 @@ import pytest
 from fleet import sync
 from fleet.machine import Machine
 
-# The commands fleet and its tests run, linked into the only folder on the tests' PATH: what else is on the
-# developer's PATH (a `codex`, say) is not the tests'.
-TOOLS = [
+TOOLS_ON_PATH = [
     "sh",
     "git",
     "test",
@@ -61,9 +59,9 @@ class Host(Machine):
 
 
 @pytest.fixture(scope="session")
-def tools(tmp_path_factory):
+def tools_on_path(tmp_path_factory):
     folder = tmp_path_factory.mktemp("tools")
-    for tool in TOOLS:
+    for tool in TOOLS_ON_PATH:
         found = shutil.which(tool)
         if found is None:
             raise RuntimeError(f"the tests need {tool}, which isn't on PATH")
@@ -74,11 +72,10 @@ def tools(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
-def isolated_environment(tmp_path, monkeypatch, tools):
+def isolated_environment(tmp_path, monkeypatch, tools_on_path):
     monkeypatch.setattr(sync, "CONFIG_PATH", tmp_path / "fleet" / "config.toml")
     monkeypatch.delenv("CODEX_HOME", raising=False)
-    monkeypatch.setenv("PATH", str(tools))
-    monkeypatch.setenv("SHELL", str(tools / "login-sh"))
-    # Not the developer's, whose .profile the login shell would read. A test that uses a home sets its own.
+    monkeypatch.setenv("PATH", str(tools_on_path))
+    monkeypatch.setenv("SHELL", str(tools_on_path / "login-sh"))
     (tmp_path / "unused-home").mkdir()
     monkeypatch.setenv("HOME", str(tmp_path / "unused-home"))
