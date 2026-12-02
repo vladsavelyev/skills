@@ -35,6 +35,7 @@ def _record(
     subs=(),
     pr=PR,
     unlinked: list[list] | None = None,
+    reproposed: bool = False,
 ) -> stats.Feature:
     state = {
         "schema": 2,
@@ -47,7 +48,13 @@ def _record(
         **({"unlinked": unlinked} if unlinked is not None else {}),
     }
     return stats.feature_record(
-        repo="o/r", issue=7, title="T", state=state, pr=pr, problem_issues={s["number"]: s for s in subs}
+        repo="o/r",
+        issue=7,
+        title="T",
+        state=state,
+        pr=pr,
+        problem_issues={s["number"]: s for s in subs},
+        reproposed=reproposed,
     )
 
 
@@ -143,13 +150,15 @@ def test_each_round_is_followed_by_another_review_a_redesign_or_the_features_out
 
 
 def test_the_features_outcome_reads_its_prs_state_before_its_status():
-    def outcome(status: str, pr_state: str | None) -> tuple[str, str]:
-        record = _record([_round(1)], status=status, pr=None if pr_state is None else {**PR, "state": pr_state})
+    def outcome(status: str, pr_state: str | None, reproposed: bool = False) -> tuple[str, str]:
+        pr = None if pr_state is None else {**PR, "state": pr_state}
+        record = _record([_round(1)], status=status, pr=pr, reproposed=reproposed)
         return record.outcome, record.rounds[-1].decision
 
     assert outcome("in-review", "MERGED") == ("merge", "merge")
     assert outcome("needs-decision", "MERGED") == ("merge", "merge")
     assert outcome("in-review", "CLOSED") == ("close", "close")
+    assert outcome("in-review", "CLOSED", reproposed=True) == ("pending", "pending")
     assert outcome("merged", "OPEN") == ("merge", "merge")
     assert outcome("merged", "CLOSED") == ("merge", "merge")
     assert outcome("abandoned", "OPEN") == ("close", "close")
@@ -215,6 +224,22 @@ def test_export_writes_a_line_per_feature_ship_tracks_and_names_the_issues_it_le
     err = capsys.readouterr().err
     assert "#3: No FEATURE-STATE block found in issue body" in err
     assert "#5: state block is schema 1, with no per-round detail" in err
+
+
+def test_export_reads_a_closed_pr_whose_branch_is_proposed_again_as_reconcile_does(monkeypatch, tmp_path):
+    def exported(status: str, successor: int | None) -> str:
+        state = {**new_state(branch="b", base="main", updated="t"), "pr": 12, "status": status}
+        out, export = _export_issues(
+            monkeypatch, tmp_path, [{"number": 9, "title": "T", "state": "OPEN", "body": render_block(state)}]
+        )
+        monkeypatch.setattr(github, "pr_facts", lambda numbers: {12: {**PR, "state": "CLOSED"}})
+        monkeypatch.setattr(github, "open_pr_for_branch", lambda branch: successor if branch == "b" else None)
+        export()
+        return stats.loads(out.read_text()).outcome
+
+    assert exported("in-review", 13) == "pending"
+    assert exported("in-review", None) == "close"
+    assert exported("abandoned", 13) == "close"
 
 
 def _export_issues(monkeypatch, tmp_path, issues: list[dict]):

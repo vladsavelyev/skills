@@ -100,18 +100,26 @@ class Feature:
 
 
 def feature_record(
-    *, repo: str, issue: int, title: str, state: dict, pr: dict | None, problem_issues: Mapping[int, dict]
+    *,
+    repo: str,
+    issue: int,
+    title: str,
+    state: dict,
+    pr: dict | None,
+    problem_issues: Mapping[int, dict],
+    reproposed: bool,
 ) -> Feature:
     """The stats record of feature `issue` of `repo`: its schema-2 `state`, its PR's facts (`github.pr_facts`,
-    None while no PR is linked) and the repo's problems by number (`github.problem_issues`), beside which the
-    feature's own records of the ones it unlinked (`feature.with_unlinked`) say how those closed."""
+    None while no PR is linked), the repo's problems by number (`github.problem_issues`), beside which the
+    feature's own records of the ones it unlinked (`feature.with_unlinked`) say how those closed, and whether an
+    open PR proposes its branch again after its PR closed unmerged (`feature.reproposed`)."""
     subs = {s["number"]: s for s in with_unlinked(list(problem_issues.values()), state)}
     history = state["review_history"]
     at = [i for i, e in enumerate(history) if "event" not in e]
     runs = [history[i]["run"] for i in at]
     redesigned = {r["run"] for r in redesigns(state)}
     linked = None if pr is None else _pr(pr)
-    outcome = _outcome(state["status"], linked)
+    outcome = _outcome(state["status"], linked, reproposed=reproposed)
     return Feature(
         repo=repo,
         issue=issue,
@@ -148,13 +156,12 @@ def _pr(pr: dict) -> PR:
     )
 
 
-def _outcome(status: str, pr: PR | None) -> str:
-    """How the feature ended, or `pending` while it hasn't: a PR that merged or closed says so before the status
-    does, which only `feature merge` or `reconcile` brings up to date. A status of `merged` the PR doesn't bear out
-    was recorded with `feature merge --force`, for a feature that shipped some other way."""
+def _outcome(status: str, pr: PR | None, *, reproposed: bool) -> str:
+    """How the feature ended, as `feature merge` or `reconcile` records it once run, or `pending` while it hasn't.
+    `feature merge --force` records `merged` for a feature that shipped some other way than its PR."""
     if (pr is not None and pr.state == "MERGED") or status == "merged":
         return MERGE
-    if (pr is not None and pr.state == "CLOSED") or status == "abandoned":
+    if (pr is not None and pr.state == "CLOSED" and not reproposed) or status == "abandoned":
         return CLOSE
     if status == "needs-decision":
         return ESCALATE

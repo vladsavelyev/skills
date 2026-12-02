@@ -1201,6 +1201,7 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
                 state=state,
                 pr=None if state["pr"] is None else prs[state["pr"]],
                 problem_issues=problem_issues,
+                reproposed=_reproposed(state, prs),
             )
         records.append(record)
     Path(args.out).write_text("".join(f"{stats.dumps(r)}\n" for r in records))
@@ -1210,6 +1211,13 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
         print(f"Not exported, {len(skipped)} feature issue(s):", file=sys.stderr)
         for number, why in skipped:
             print(f"  #{number}: {why}", file=sys.stderr)
+
+
+def _reproposed(state: dict, prs: dict[int, dict]) -> bool:
+    """Whether the PR of a feature `reconcile` hasn't closed yet closed unmerged, and an open PR proposes its branch
+    again (`feature.reproposed`): `reconcile` leaves that feature alive."""
+    closed = state["pr"] is not None and prs[state["pr"]]["state"] == "CLOSED"
+    return closed and state["status"] not in TERMINAL_STATUS and feature.reproposed(state) is not None
 
 
 @contextmanager
@@ -1350,7 +1358,7 @@ def _decide(row: dict, state: dict, pr_state: str) -> _Decision:
         # First rule out the one case where the feature is alive anyway — the branch was
         # re-proposed under a new PR the state block doesn't know about. Closing that feature
         # would bury work in flight, so hand it back with the number to link instead.
-        successor = github.open_pr_for_branch(state["branch"])
+        successor = feature.reproposed(state)
         if successor is not None:
             return _Decision(
                 Outcome.HUMAN,

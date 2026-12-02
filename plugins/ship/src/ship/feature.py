@@ -58,6 +58,12 @@ def problems_of(issue: int, state: dict) -> list[dict]:
     return with_unlinked(github.sub_issues(issue), state)
 
 
+def reproposed(state: dict) -> int | None:
+    """The open PR that proposes the branch of a feature again after its linked PR closed unmerged, or None. A
+    feature with one is alive, under the PR `feature pr` should link; one without has ended unmerged."""
+    return github.open_pr_for_branch(state["branch"])
+
+
 def with_unlinked(linked: list[dict], state: dict) -> list[dict]:
     """A feature's problems: its sub-issues (`linked`), and the ones unlinked at GitHub's sub-issue limit, as its
     `state` recorded them (`unlinked`). A sub-issue wins over its record."""
