@@ -95,7 +95,7 @@ def load_config() -> Config:
 
 
 def kept(backup: str | None) -> str:
-    return f" (old file: ~/{backup})" if backup else ""
+    return f" (old file: {shown(backup)})" if backup else ""
 
 
 class Report:

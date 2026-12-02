@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from fleet import sync as fleet
-from fleet.codex import Target, skill_target
+from fleet.codex import Codex, Target, skill_target
 from fleet.machine import Dir, File, Link, Machine, Missing
 from fleet.tests.conftest import Host
 
@@ -508,6 +508,34 @@ def test_load_config_refuses_a_value_of_the_wrong_type(toml, error):
     fleet.CONFIG_PATH.write_text(toml)
     with pytest.raises(RuntimeError, match=re.escape(error)):
         fleet.load_config()
+
+
+@pytest.mark.parametrize(
+    ("codex_home", "home"),
+    [("{home}/", "{home}"), ("{home}/.codex/", ".codex"), ("{home}//elsewhere//", "elsewhere"), ("/", "/")],
+)
+def test_codex_home_is_a_path_as_machine_takes_it(tmp_path, monkeypatch, codex_home, home):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", codex_home.format(home=tmp_path))
+    assert Codex.on(Machine(None)).home == home.format(home=tmp_path)
+
+
+def test_codex_home_set_to_the_home_folder_gets_its_agents_md(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    monkeypatch.setenv("CODEX_HOME", f"{home}/")
+    assert _sync(apply=True).unresolved == 0
+    assert (home / "AGENTS.md").read_text().endswith("\n\nrules\n\nmine\n")
+
+
+def test_codex_home_must_be_an_absolute_path(monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", "codex")
+    with pytest.raises(RuntimeError, match="CODEX_HOME is codex, not an absolute path"):
+        Codex.on(Machine(None))
+
+
+def test_a_kept_file_outside_the_home_folder_shows_its_own_path():
+    assert fleet.kept("/tmp/x/AGENTS.md.bak-1") == " (old file: /tmp/x/AGENTS.md.bak-1)"
+    assert fleet.kept(".claude/CLAUDE.md.bak-1") == " (old file: ~/.claude/CLAUDE.md.bak-1)"
 
 
 def test_config_refuses_a_codex_skill_that_isnt_a_folder_name():

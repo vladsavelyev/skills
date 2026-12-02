@@ -17,11 +17,12 @@ class Codex:
 
     @classmethod
     def on(cls, machine: Machine) -> "Codex":
-        probe = (
-            'h=${CODEX_HOME:-$HOME/.codex}; case $h in /*) ;; *) echo "CODEX_HOME is $h, not an absolute path" >&2; '
-            'exit 1 ;; esac; case $h in "$HOME"/*) h=${h#"$HOME"/} ;; esac; printf "%s" "$h"'
-        )
-        return cls(machine, machine.run(["sh", "-c", probe]).stdout)
+        probe = 'printf "\\0%s\\0%s\\0" "$HOME" "${CODEX_HOME:-$HOME/.codex}"'
+        _, user_home, home, _ = machine.run(["sh", "-c", probe]).stdout.split("\0")
+        if not home.startswith("/"):
+            raise RuntimeError(f"{machine.name}: CODEX_HOME is {home}, not an absolute path")
+        home, user_home = (re.sub("/+", "/", path).rstrip("/") or "/" for path in (home, user_home))
+        return cls(machine, home.removeprefix(f"{user_home}/") if home.startswith(f"{user_home}/") else home)
 
     @property
     def agents_md(self) -> str:
