@@ -828,6 +828,27 @@ class ClaudeSkills:
         folders = (posixpath.normpath(posixpath.join(root, posixpath.dirname(path))) for path in found)
         return sorted(folder for folder in folders if posixpath.basename(folder) == name)
 
+    @functools.cached_property
+    def resolved_through(self) -> dict[str, list[str]]:
+        """Every link the ~/.claude/skills entries' SKILL.md files resolve through, as a path with no link above it,
+        and the entries that do."""
+        probe = (
+            'for entry in "$(pwd)/$1"/*; do [ -e "$entry" ] || [ -L "$entry" ] || continue; '
+            'at=; rest=${entry#/}/SKILL.md; hops=0; while [ -n "$rest" ]; do '
+            "case $rest in */*) part=${rest%%/*}; rest=${rest#*/} ;; *) part=$rest; rest= ;; esac; "
+            'case $part in ""|.) continue ;; ..) at=${at%/*}; continue ;; esac; '
+            'if [ -L "$at/$part" ]; then printf "%s\t%s\n" "$at/$part" "$entry"; hops=$((hops + 1)); '
+            # Linux's MAXSYMLINKS: past it, the kernel gives up on the path too (ELOOP).
+            '[ "$hops" -le 40 ] || { echo "$entry: too many levels of links" >&2; exit 1; }; '
+            'target=$(readlink "$at/$part"); case $target in /*) at= ;; esac; rest=${target#/}${rest:+/$rest}; '
+            "else at=$at/$part; fi; done; done"
+        )
+        through: dict[str, list[str]] = {}
+        for line in self.machine.out(["sh", "-c", probe, "sh", SKILLS_DIR]).splitlines():
+            link, entry = line.split("\t")
+            through.setdefault(link, []).append(entry)
+        return through
+
     def codex_target(self, folder: str) -> ClaudeSkill:
         """The folder Codex links to for a skill whose SKILL.md is in `folder`: `folder` itself, so a link to it
         follows wherever Claude Code's link there goes, unless its SKILL.md is a link: Codex doesn't follow that, so
@@ -913,8 +934,16 @@ def sync_codex_skills(
     machine = skills.machine
     for skill in named.claude_code_only:
         report.note(f"{machine.name}: skill {skill} is Claude Code only, per the rules, so Codex doesn't get it")
-    if not isinstance(machine.entry(CODEX_FLEET_SKILLS), Dir | Missing):
+    folder = codex_folder(machine)
+    if folder is None:
         report.problem(f"{machine.name}: ~/{CODEX_FLEET_SKILLS} isn't a folder; fleet keeps its Codex links there")
+        return
+    claude = machine.entry(".claude").dir
+    if claude is not None and f"{folder}/".startswith(f"{claude}/"):
+        report.problem(
+            f"{machine.name}: ~/{CODEX_FLEET_SKILLS} is {folder}, inside Claude Code's ~/.claude, so fleet doesn't "
+            "write there: make ~/.codex/skills a folder of Codex's own"
+        )
         return
     kept = {str(skill) for skill in pending}
     lacking = {}
@@ -926,13 +955,15 @@ def sync_codex_skills(
                 report.problem(f"{machine.name}: Codex can't get skill {skill}: {why}")
                 lacking[str(skill)] = "which it can't get from Claude Code here"
             case Linkable(target):
-                sync_codex_skill_link(machine, skill, target, apply, report)
+                sync_codex_skill_link(skills, folder, skill, target, apply, report)
                 kept.add(str(skill))
     listing = machine.out(["sh", "-c", 'if [ -d "$1" ]; then ls "$1"; fi', "sh", CODEX_FLEET_SKILLS])
     for name in sorted(set(listing.splitlines()) - kept):
         path = f"{CODEX_FLEET_SKILLS}/{name}"
         if not isinstance(machine.entry(path), Link):
             report.problem(f"{machine.name}: ~/{path} isn't a link fleet made: move it out of ~/{CODEX_FLEET_SKILLS}")
+            continue
+        if claude_goes_through(skills, f"{folder}/{name}", report):
             continue
         why = lacking.get(name, "which the rules don't name for every agent")
         report.drift(f"{machine.name}: Codex has skill {name}, {why}", apply)
@@ -941,7 +972,36 @@ def sync_codex_skills(
             report.fixed(f"{machine.name}: removed ~/{path}")
 
 
-def sync_codex_skill_link(machine: Machine, skill: SkillId, target: str, apply: bool, report: Report) -> None:
+def codex_folder(machine: Machine) -> str | None:
+    """Where ~/.codex/skills/claude-code is, or would be once made, every link followed. None when it can't be a
+    folder."""
+    parts = CODEX_FLEET_SKILLS.split("/")
+    for depth in range(len(parts), 0, -1):
+        entry = machine.entry("/".join(parts[:depth]))
+        if isinstance(entry, Missing):
+            continue
+        if entry.dir is None or (depth == len(parts) and not isinstance(entry, Dir)):
+            return None
+        return posixpath.join(entry.dir, *parts[depth:])
+    raise RuntimeError(f"{machine.name}: no ~/{parts[0]}, though Codex is installed")
+
+
+def claude_goes_through(skills: ClaudeSkills, link: str, report: Report) -> bool:
+    """Whether Claude Code's own skill resolves through `link`, a link in fleet's Codex folder, which fleet then
+    leaves alone, reporting it."""
+    entries = skills.resolved_through.get(link)
+    if entries:
+        report.problem(
+            f"{skills.machine.name}: Claude Code's {', '.join(entries)} resolves through {link}, so fleet leaves "
+            "that link: point Claude Code's at the skill itself"
+        )
+    return bool(entries)
+
+
+def sync_codex_skill_link(
+    skills: ClaudeSkills, folder: str, skill: SkillId, target: str, apply: bool, report: Report
+) -> None:
+    machine = skills.machine
     link = f"{CODEX_FLEET_SKILLS}/{skill}"
     match machine.entry(link):
         case Link(_, now) if now is not None and now == machine.entry(target).dir:
@@ -951,6 +1011,8 @@ def sync_codex_skill_link(machine: Machine, skill: SkillId, target: str, apply: 
             report.problem(f"{machine.name}: ~/{link} isn't a link fleet made: move it out of ~/{CODEX_FLEET_SKILLS}")
             return
         case Link(written):
+            if claude_goes_through(skills, f"{folder}/{skill}", report):
+                return
             state = f"links to {written}, not"
         case Missing():
             state = "isn't linked"

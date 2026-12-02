@@ -80,7 +80,9 @@ What it covers:
   skills in `~/.claude/skills` and in plugins, not the ones built into Claude Code itself
   (`/code-review`), so the rules don't name those in the skill form. A skill that needs a tool only
   Claude Code has is written ``the `x` skill (Claude Code only: …)`` and isn't linked. The rest of
-  `~/.codex/skills` is left alone.
+  `~/.codex/skills` is left alone. fleet never writes its folder inside `~/.claude` (when
+  `~/.codex/skills` leads there), nor removes or replaces a link of its own that a `~/.claude/skills`
+  entry resolves through: both are problems for a human.
 - **`~/.claude/settings*.json`**: every key is copied except `machine_settings`. Values go over stdin
   and only key names are printed, since `env` often carries secrets.
 - **Reported only**: missing `helpers` (a missing one fails silently, e.g. a statusline segment just

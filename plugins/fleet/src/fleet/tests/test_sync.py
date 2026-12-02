@@ -477,6 +477,30 @@ def test_codex_skills_a_folder_holding_other_skills_too_is_a_problem_not_a_link(
     assert not _codex_link(home, "parent").is_symlink()
 
 
+def test_codex_skills_dont_write_into_claude_codes_skills(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
+    _claude_skill(home, tmp_path, "navari-stack")
+    (home / ".codex").mkdir()
+    (home / ".codex" / "skills").symlink_to(home / fleet.SKILLS_DIR)
+    assert _sync(apply=True).unresolved == 1
+    assert "inside Claude Code's ~/.claude, so fleet doesn't write there" in capsys.readouterr().out
+    assert sorted(p.name for p in (home / fleet.SKILLS_DIR).iterdir()) == ["navari-stack"]
+
+
+def test_codex_skills_leave_a_stale_link_claude_codes_skill_resolves_through(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch, text="Load the `review-renamed` skill.\n")
+    (home / ".codex").mkdir()
+    (home / fleet.CODEX_FLEET_SKILLS).mkdir(parents=True)
+    _codex_link(home, "review-old").symlink_to(_skill(tmp_path / "clone", "review-renamed"))
+    (home / fleet.SKILLS_DIR).mkdir(parents=True)
+    (home / fleet.SKILLS_DIR / "review-renamed").symlink_to(_codex_link(home, "review-old"))
+    assert _sync(apply=True).unresolved == 1
+    assert f"resolves through {_codex_link(home, 'review-old')}, so fleet leaves" in capsys.readouterr().out
+    assert _codex_link(home, "review-old").is_symlink()
+    assert (home / fleet.SKILLS_DIR / "review-renamed" / "SKILL.md").is_file()
+    assert (_codex_link(home, "review-renamed") / "SKILL.md").is_file()
+
+
 def test_codex_skills_keep_claude_codes_link_through_a_hand_installed_codex_skill(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
     (home / ".codex" / "skills").mkdir(parents=True)
