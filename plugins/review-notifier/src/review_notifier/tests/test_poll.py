@@ -64,6 +64,7 @@ class GitHub:
             "o/r",
             n,
             f"PR {n}",
+            "Jane Doe",
             state=self.state(n),
             archived=n in self.archived,
             your_request_ids=self.yours(n),
@@ -391,11 +392,38 @@ def test_a_title_never_reaches_terminal_notifiers_argv(monkeypatch, title):
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", run)
-    poll.notify(PR("PR_1", URL.format(1), "o/r", 1, title, "OPEN", False, frozenset()))
+    poll.notify(PR("PR_1", URL.format(1), "o/r", 1, title, title, "OPEN", False, frozenset()))
     [(argv, kwargs)] = runs
     assert title not in argv
     assert kwargs["input"] == title
     assert not [value for value in argv[2::2] if value[0] in "[({\"<'-"]
+
+
+def test_the_popup_names_the_prs_author(monkeypatch):
+    runs = []
+
+    def run(argv, **kwargs):
+        runs.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    poll.notify(poll.parse_pr("PR_7", pr_node(7, user(ME)), frozenset({"RR_7_0"})))
+    [argv] = runs
+    assert argv[argv.index("-subtitle") + 1] == "o/r#7 by Jane Doe"
+
+
+@pytest.mark.parametrize(
+    ("author", "shown"),
+    [
+        ({"login": "jdoe", "name": "Jane Doe"}, "Jane Doe"),
+        ({"login": "jdoe", "name": ""}, "jdoe"),
+        ({"login": "jdoe", "name": None}, "jdoe"),
+        ({"login": "dependabot"}, "dependabot"),
+        (None, "ghost"),
+    ],
+)
+def test_the_author_is_their_name_else_their_login(author, shown):
+    assert poll.parse_author(author) == shown
 
 
 def pr_node(n: int, *reviewers: dict | None, state: str = "OPEN", first: int = 0, after: str | None = None) -> dict:
@@ -404,6 +432,7 @@ def pr_node(n: int, *reviewers: dict | None, state: str = "OPEN", first: int = 0
         "number": n,
         "title": f"PR {n}",
         "state": state,
+        "author": {"login": "jdoe", "name": "Jane Doe"},
         "repository": {"nameWithOwner": "o/r", "isArchived": False},
         "reviewRequests": {
             "pageInfo": {"hasNextPage": after is not None, "endCursor": after},

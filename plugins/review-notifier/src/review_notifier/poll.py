@@ -39,6 +39,7 @@ query($ids: [ID!]!, $after: String) {
       number
       title
       state
+      author { login ... on User { name } }
       repository { nameWithOwner isArchived }
       reviewRequests(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
@@ -100,6 +101,7 @@ class PR:
     repo: str
     number: int
     title: str
+    author: str
     state: str
     archived: bool
     your_request_ids: frozenset[str]
@@ -257,10 +259,19 @@ def parse_pr(id: str, node: dict, your_request_ids: frozenset[str]) -> PR:
         repo=node["repository"]["nameWithOwner"],
         number=node["number"],
         title=node["title"],
+        author=parse_author(node["author"]),
         state=node["state"],
         archived=node["repository"]["isArchived"],
         your_request_ids=your_request_ids,
     )
+
+
+def parse_author(author: dict | None) -> str:
+    """The author's name, else their login (bots and users who set no name have none). GitHub
+    shows a deleted account as `ghost`."""
+    if author is None:
+        return "ghost"
+    return author.get("name") or author["login"]
 
 
 def _graphql(query: str, variables: dict, env: dict[str, str]) -> dict:
@@ -283,14 +294,15 @@ def _graphql(query: str, variables: dict, env: dict[str, str]) -> dict:
 
 def notify(pr: PR) -> None:
     """terminal-notifier parses option values as property lists, so a title starting with `[`, `(`,
-    `{` or `"` is misread, and `-help` anywhere in argv prints the banner. The title goes on stdin,
-    which it reads as the message; every argv value starts with a letter or digit (owner names do).
+    `{` or `"` is misread, and a `-help` argument anywhere in argv prints the banner. The title goes
+    on stdin, which it reads as the message; every argv value starts with a letter or digit (owner
+    names do), and the author's name only ever follows the repo inside one.
     """
     command.run(
         [
             "terminal-notifier",
             "-title", "Review requested",
-            "-subtitle", f"{pr.repo}#{pr.number}",
+            "-subtitle", f"{pr.repo}#{pr.number} by {pr.author}",
             "-open", pr.url,
             "-group", f"review-notifier-{pr.url}",
             "-sound", "default",
