@@ -23,7 +23,7 @@ how_to_change() {
     "from its second session start: the sync plugin pulls the marketplace in the background at each start."
   if [ "$1" = agents/AGENTS.md ]; then
     echo "That file holds the rules every machine shares; Codex gets them from the next \`fleet --apply\` on the" \
-      "laptop, which regenerates ~/.codex/AGENTS.md everywhere. What only this machine needs goes below the" \
+      "laptop, which regenerates Codex's AGENTS.md everywhere. What only this machine needs goes below the" \
       "fleet marker in ~/.claude/CLAUDE.md instead: edit it there directly."
   fi
 }
