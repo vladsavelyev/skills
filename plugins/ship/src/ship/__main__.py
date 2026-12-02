@@ -1212,6 +1212,8 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
 
 
 def cmd_stats_report(args: argparse.Namespace) -> None:
+    if Path(args.out).exists() and any(os.path.samefile(e, args.out) for e in args.exports):
+        raise Refusal(f"Refusing to write the report to {args.out}: {args.out} is one of the exports it reads.")
     features = stats.read(args.exports)
     Path(args.out).write_text(report.render(features))
     print(f"Wrote the report on {len(features)} feature(s) to {args.out}")

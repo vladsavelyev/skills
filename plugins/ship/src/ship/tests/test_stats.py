@@ -264,3 +264,13 @@ def test_report_refuses_exports_that_repeat_a_feature_naming_the_files(tmp_path)
     with pytest.raises(SystemExit, match=f"o/r#7 is in {first} and in {again}"):
         cli.main(["stats", "report", str(first), str(again), "--out", str(out)])
     assert not out.exists()
+
+
+def test_report_refuses_to_write_over_one_of_its_exports(tmp_path, monkeypatch):
+    export = tmp_path / "o-r.jsonl"
+    line = f"{stats.dumps(_record([_round(1)]))}\n"
+    export.write_text(line)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit, match="o-r.jsonl is one of the exports it reads"):
+        cli.main(["stats", "report", str(export), "--out", "./o-r.jsonl"])
+    assert export.read_text() == line
