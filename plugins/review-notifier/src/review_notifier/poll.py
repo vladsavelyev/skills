@@ -302,7 +302,7 @@ def notify(pr: PR) -> None:
         [
             "terminal-notifier",
             "-title", "Review requested",
-            "-subtitle", f"{pr.repo}#{pr.number} by {pr.author}",
+            "-subtitle", f"{pr.repo}#{pr.number}, opened by {pr.author}",
             "-open", pr.url,
             "-group", f"review-notifier-{pr.url}",
             "-sound", "default",

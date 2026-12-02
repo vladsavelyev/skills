@@ -414,7 +414,7 @@ def test_a_title_never_reaches_terminal_notifiers_argv(notified, title):
 
 def test_the_popup_names_the_prs_author(notified):
     argv, _ = notified(poll.parse_pr("PR_7", pr_node(7, user(ME)), frozenset({"RR_7_0"})))
-    assert argv[argv.index("-subtitle") + 1] == "o/r#7 by Jane Doe"
+    assert argv[argv.index("-subtitle") + 1] == "o/r#7, opened by Jane Doe"
 
 
 @pytest.mark.parametrize(
