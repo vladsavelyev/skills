@@ -862,7 +862,7 @@ def sync_codex_skills(machine: Machine, named: NamedSkills, skills: ClaudeSkills
                 ".claude-plugin/plugin.json to name it by"
             )
         sync_codex_skill_link(machine, skill, found.target, apply, report)
-    listing = machine.out(["sh", "-c", 'if [ -d "$1" ]; then ls -A "$1"; fi', "sh", CODEX_FLEET_SKILLS])
+    listing = machine.out(["sh", "-c", 'if [ -d "$1" ]; then ls "$1"; fi', "sh", CODEX_FLEET_SKILLS])
     for name in sorted(set(listing.splitlines()) - {skill.codex_dir for skill in named.for_every_agent}):
         path = f"{CODEX_FLEET_SKILLS}/{name}"
         if not isinstance(machine.entry(path), Link):

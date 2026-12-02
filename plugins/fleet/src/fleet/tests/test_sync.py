@@ -624,3 +624,13 @@ def test_codex_skills_a_named_skill_of_a_plugin_not_enabled_is_a_problem(tmp_pat
     _cdt_plugin(tmp_path, monkeypatch, "measure")
     assert _sync(apply=True).unresolved == 1
     assert not (home / fleet.CODEX_FLEET_SKILLS).exists()
+
+
+def test_codex_skills_leave_a_dotfile_in_their_folder_alone(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
+    (home / ".codex").mkdir()
+    _claude_skill(home, tmp_path, "navari-stack")
+    _sync(apply=True)
+    (home / fleet.CODEX_FLEET_SKILLS / ".DS_Store").write_text("finder")
+    assert _sync(apply=True).unresolved == 0
+    assert (home / fleet.CODEX_FLEET_SKILLS / ".DS_Store").is_file()
