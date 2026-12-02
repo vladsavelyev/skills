@@ -10,7 +10,8 @@ the PR has merged a review can block nothing, so don't call `Skill(ship:ship)` f
 hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
 
 1. **Find the feature.** The branch is the PR's head branch
-   (`gh pr view <PR#> --json headRefName,state,headRefOid`). `feature status --branch <branch>`
+   (`gh pr view <PR#> --repo <the PR's OWNER/NAME> --json headRefName,state,headRefOid`: without
+   `--repo`, gh picks among the checkout's remotes itself, preferring `upstream`). `feature status --branch <branch>`
    works from any checkout of the repo. Not tracked: there's nothing to close, say so and stop
    (don't `feature adopt` a merged PR).
 2. **Check the gate says `MERGED`.** Anything else means the PR hasn't merged: stop. If the status
