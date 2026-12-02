@@ -36,6 +36,28 @@ class Missing:
 type Entry = Link | Dir | File | Missing
 
 
+# Resolves $1 a component at a time, as the kernel does, printing each link it meets. 40 links is Linux's MAXSYMLINKS,
+# past which the kernel gives up on the path too.
+LINKS_THROUGH = r"""
+case $1 in /*) rest=$1 ;; *) rest=$(pwd -P)/$1 ;; esac
+at= hops=0
+while [ -n "$rest" ]; do
+  case $rest in */*) part=${rest%%/*}; rest=${rest#*/} ;; *) part=$rest; rest= ;; esac
+  case $part in "" | .) continue ;; ..) at=${at%/*}; continue ;; esac
+  if [ -L "$at/$part" ]; then
+    printf '%s\0' "$at/$part"
+    hops=$((hops + 1))
+    [ "$hops" -le 40 ] || { echo "$1: too many levels of links" >&2; exit 1; }
+    target=$(readlink "$at/$part")
+    case $target in /*) at= ;; esac
+    rest=$target${rest:+/$rest}
+  else
+    at=$at/$part
+  fi
+done
+"""
+
+
 def shown(path: str) -> str:
     """A path Machine takes, as a person reads it: `~/` before one relative to the home folder."""
     return path if path.startswith("/") else f"~/{path}"
@@ -103,6 +125,10 @@ class Machine:
             case "missing":
                 return Missing()
         raise RuntimeError(f"{self.name}: unexpected probe of {path}: {kind!r}, {resolved!r}")
+
+    def links_through(self, path: str) -> list[str]:
+        """Every link resolving `path` goes through, in order, each as a path with no link above it."""
+        return self.run(["sh", "-c", LINKS_THROUGH, "sh", path]).stdout.split("\0")[:-1]
 
     def entries(self, folder: str) -> list[str]:
         """The names in `folder` but its dotfiles. A folder that can't be read raises, rather than reading as empty."""

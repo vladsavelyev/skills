@@ -559,7 +559,26 @@ def sync_codex_agents_md(codex: Codex, agents_md: str, rules: str, apply: bool, 
         report.fixed(f"{machine.name}: generated {shown(codex.agents_md)}{kept(backup)}")
 
 
-def sync_codex_skill_link(codex: Codex, name: str, target: str, apply: bool, report: Report) -> None:
+def claude_resolves_through(codex: Codex, folder: str, name: str, report: Report) -> bool:
+    """Whether a ~/.claude/skills entry's SKILL.md resolves through fleet's Codex link `name`, in its real `folder`:
+    fleet then leaves the link as it is, reporting it, since changing it would change Claude Code's skill."""
+    machine = codex.machine
+    if isinstance(machine.entry(SKILLS_DIR), Missing):
+        return False
+    through = [
+        f"{SKILLS_DIR}/{entry}"
+        for entry in machine.entries(SKILLS_DIR)
+        if f"{folder}/{name}" in machine.links_through(f"{SKILLS_DIR}/{entry}/SKILL.md")
+    ]
+    if through:
+        report.problem(
+            f"{machine.name}: Claude Code's {', '.join(map(shown, through))} resolves through "
+            f"{shown(f'{codex.fleet_skills}/{name}')}, so fleet leaves that link: point Claude Code's at the skill itself"
+        )
+    return bool(through)
+
+
+def sync_codex_skill_link(codex: Codex, folder: str, name: str, target: str, apply: bool, report: Report) -> None:
     machine = codex.machine
     link = f"{codex.fleet_skills}/{name}"
     match machine.entry(link):
@@ -570,6 +589,8 @@ def sync_codex_skill_link(codex: Codex, name: str, target: str, apply: bool, rep
             report.problem(f"{machine.name}: {shown(link)} isn't a link fleet made: move it out of the way")
             return
         case Link(written):
+            if claude_resolves_through(codex, folder, name, report):
+                return
             state = f"links to {written}, not"
         case Missing():
             state = "isn't linked"
@@ -600,7 +621,7 @@ def sync_codex_skills(codex: Codex, config: Config, synced_skills: frozenset[str
         entry = f"{SKILLS_DIR}/{name}"
         match skill_target(machine, entry):
             case Target(target):
-                sync_codex_skill_link(codex, name, target, apply, report)
+                sync_codex_skill_link(codex, folder, name, target, apply, report)
             case Unusable(why):
                 report.problem(f"{machine.name}: Codex can't get skill {name}: {why}")
             case NoEntry() if name in config.machine_skills:
@@ -615,6 +636,8 @@ def sync_codex_skills(codex: Codex, config: Config, synced_skills: frozenset[str
         path = f"{codex.fleet_skills}/{name}"
         if not isinstance(machine.entry(path), Link):
             report.problem(f"{machine.name}: {shown(path)} isn't a link fleet made: move it out of the way")
+            continue
+        if claude_resolves_through(codex, folder, name, report):
             continue
         report.drift(f"{machine.name}: Codex has skill {name}, {unwanted.get(name, 'not in codex_skills')}", apply)
         if apply:

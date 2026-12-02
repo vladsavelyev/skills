@@ -293,14 +293,14 @@ def _skill(root, name: str, frontmatter: str | None = None):
     return root / name
 
 
-def _link_linked_skill(home, target, name: str | None = None) -> None:
+def _link_claude_skill(home, target, name: str | None = None) -> None:
     (home / fleet.SKILLS_DIR).mkdir(parents=True, exist_ok=True)
     (home / fleet.SKILLS_DIR / (name or target.name)).symlink_to(target)
 
 
 def _linked_skill(home, tmp_path, name: str):
     real = _skill(tmp_path / "skill-folders", name)
-    _link_linked_skill(home, real)
+    _link_claude_skill(home, real)
     return real
 
 
@@ -328,7 +328,7 @@ def test_codex_skills_follow_claude_codes_link_when_it_moves(tmp_path, monkeypat
     _sync(apply=True, codex_skills=["navari-stack"])
     moved = _skill(tmp_path / "moved", "navari-stack")
     (home / fleet.SKILLS_DIR / "navari-stack").unlink()
-    _link_linked_skill(home, moved)
+    _link_claude_skill(home, moved)
     assert _sync(apply=False, codex_skills=["navari-stack"]).unresolved == 1
     assert _sync(apply=True, codex_skills=["navari-stack"]).unresolved == 0
     assert _codex_link(home, "navari-stack").readlink() == moved
@@ -431,6 +431,45 @@ def test_codex_skills_none_wanted_and_none_linked_leave_a_codex_skills_inside_cl
     assert list((home / fleet.SKILLS_DIR).iterdir()) == []
 
 
+def test_codex_skills_leave_a_link_claude_codes_skill_resolves_through(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch)
+    (home / ".codex").mkdir()
+    real = _linked_skill(home, tmp_path, "review")
+    _sync(apply=True, codex_skills=["review"])
+    (home / fleet.SKILLS_DIR / "alias").symlink_to(home / CODEX_FLEET_SKILLS / "review")
+    assert _sync(apply=True).unresolved == 1
+    assert "Claude Code's ~/.claude/skills/alias resolves through ~/.codex/skills/claude-code/review" in (
+        capsys.readouterr().out
+    )
+    assert _codex_link(home, "review").readlink() == real
+    assert (home / fleet.SKILLS_DIR / "alias" / "SKILL.md").is_file()
+
+
+def test_codex_skills_dont_repoint_a_link_claude_codes_skill_resolves_through(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    (home / ".codex").mkdir()
+    old = _linked_skill(home, tmp_path, "review")
+    _sync(apply=True, codex_skills=["review"])
+    (home / fleet.SKILLS_DIR / "alias").symlink_to(home / CODEX_FLEET_SKILLS / "review" / ".")
+    (home / fleet.SKILLS_DIR / "review").unlink()
+    _link_claude_skill(home, _skill(tmp_path / "moved", "review"))
+    assert _sync(apply=True, codex_skills=["review"]).unresolved == 1
+    assert _codex_link(home, "review").readlink() == old
+
+
+def test_links_through_names_every_link_a_path_resolves_through(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "real" / "dir").mkdir(parents=True)
+    (tmp_path / "a").symlink_to("real")
+    (tmp_path / "real" / "b").symlink_to(tmp_path / "a" / "dir")
+    (tmp_path / "loop").symlink_to("loop")
+    machine = Machine(None)
+    assert machine.links_through("a/b/x") == [f"{tmp_path}/a", f"{tmp_path}/real/b", f"{tmp_path}/a"]
+    assert machine.links_through("real/dir/../dir") == []
+    with pytest.raises(RuntimeError, match="too many levels of links"):
+        machine.links_through("loop/x")
+
+
 def test_codex_skills_an_unreadable_folder_of_links_raises(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch)
     (home / ".codex").mkdir()
@@ -458,7 +497,7 @@ def test_codex_skills_an_unreadable_folder_of_links_raises(tmp_path, monkeypatch
 def test_codex_skills_a_skill_md_codex_skips_is_a_problem_not_a_link(tmp_path, monkeypatch, capsys, frontmatter, why):
     home = _home(tmp_path, monkeypatch)
     (home / ".codex").mkdir()
-    _link_linked_skill(home, _skill(tmp_path / "skill-folders", "x", frontmatter))
+    _link_claude_skill(home, _skill(tmp_path / "skill-folders", "x", frontmatter))
     assert _sync(apply=True, codex_skills=["x"]).unresolved == (1 if why else 0)
     assert (why is None or why in capsys.readouterr().out) and _codex_link(home, "x").is_symlink() == (why is None)
 
@@ -483,7 +522,7 @@ def test_codex_skills_a_folder_holding_other_skills_too_is_a_problem_not_a_link(
     parent = _skill(tmp_path / "skill-folders", "parent")
     _skill(parent / "examples", "nested")
     _skill(parent / ".hidden", "ignored")
-    _link_linked_skill(home, parent)
+    _link_claude_skill(home, parent)
     assert _sync(apply=True, codex_skills=["parent"]).unresolved == 1
     out = capsys.readouterr().out
     assert "Codex can't get skill parent: its folder" in out
@@ -496,7 +535,7 @@ def test_codex_skills_a_link_loop_in_the_skills_folder_is_a_problem_for_that_ski
     (home / ".codex").mkdir()
     looped = _skill(tmp_path / "skill-folders", "looped")
     (looped / "loop").symlink_to(looped)
-    _link_linked_skill(home, looped)
+    _link_claude_skill(home, looped)
     _linked_skill(home, tmp_path, "navari-stack")
     assert _sync(apply=True, codex_skills=["looped", "navari-stack"]).unresolved == 1
     assert "Codex can't get skill looped: fleet can't walk its folder" in capsys.readouterr().out

@@ -71,10 +71,11 @@ What it covers:
   `--apply` brings over (a skill repo's link) is drift. A wanted link fleet can't resolve right now
   is kept and reported. A link in the folder that no name wants is removed; anything else there
   that isn't a link is a problem, and fleet touches nothing outside the folder, nor writes it inside
-  `~/.claude` or `~/.claude/skills` (every link followed). Plugin skills aren't linked. To give Codex
-  a skill, add it to `codex_skills`. The shared rules name skills as ``the `navari-stack` skill``,
-  so both agents can read them, and mark one Codex doesn't get with ``(Claude Code only: <why>)``;
-  a test checks the rules agree with the sample config above.
+  `~/.claude` or `~/.claude/skills` (every link followed). A link there that a `~/.claude/skills`
+  entry's `SKILL.md` resolves through is left as it is and reported. Plugin skills aren't linked. To
+  give Codex a skill, add it to `codex_skills`. The shared rules name skills as ``the `navari-stack`
+  skill``, so both agents can read them, and mark one Codex doesn't get with ``(Claude Code only:
+  <why>)``; a test checks the rules agree with the sample config above.
 - **`~/.claude/settings*.json`**: every key is copied except `machine_settings`. Values go over stdin
   and only key names are printed, since `env` often carries secrets.
 - **Reported only**: missing `helpers` (a missing one fails silently, e.g. a statusline segment just
