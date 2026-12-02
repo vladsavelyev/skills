@@ -56,8 +56,8 @@ What it covers:
   rules change Codex has them from the next `--apply`, which reports the file out of date until then.
   Pointing `agents_md` into a plugin marketplace clone means the marketplace update at session start
   keeps Claude Code's import current between `fleet` runs.
-  The rules name skills, written as ``the `navari-stack` skill`` or, for a plugin's, ``the
-  `cdt:annotate` skill``, and Claude Code reads them too, so a named skill Claude Code lacks on a
+  The rules name skills in prose (not in a code block), written as ``the `navari-stack` skill`` or,
+  for a plugin's, ``the `cdt:annotate` skill``, and Claude Code reads them too, so a named skill Claude Code lacks on a
   machine is a problem there, unless it's in `machine_skills`; on a host, one this machine has is
   drift that `--apply` brings over. Codex doesn't get Claude Code's skills either: it reads every
   `SKILL.md` under `~/.codex/skills`. So fleet keeps `~/.codex/skills/claude-code/`, a folder of its

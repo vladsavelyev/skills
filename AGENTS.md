@@ -3,7 +3,7 @@
 The `vlad-skills` Claude Code marketplace: every plugin lives under `plugins/<name>/`. See
 README.md for the layout.
 
-- `agents/AGENTS.md` is read by Claude Code and Codex alike. It names a skill as ``the `<name>` skill``
+- `agents/AGENTS.md` is read by Claude Code and Codex alike. It names a skill in prose as ``the `<name>` skill``
   (``the `<plugin>:<skill>` skill`` for a plugin's), never as Claude Code's `Skill(...)` call: `fleet`
   finds the skills named that way and links them into Codex's `~/.codex/skills`, except one followed
   by ``(Claude Code only: <why>)``.

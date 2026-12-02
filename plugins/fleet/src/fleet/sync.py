@@ -664,8 +664,11 @@ def sync_codex_agents_md(machine: Machine, agents_md: str, rules: str, apply: bo
 
 CODEX_FLEET_SKILLS = ".codex/skills/claude-code"
 SKILL_MENTION = re.compile(
-    r"`(?P<id>[a-z0-9-]+(?::[a-z0-9-]+)?)`\s+skill(?![\w-])(?P<claude_code_only>\s+\(Claude\s+Code\s+only\b)?"
+    r"\b(?i:the)\s+`(?P<id>[a-z0-9-]+(?::[a-z0-9-]+)?)`\s+skill(?![\w-])"
+    r"(?P<claude_code_only>\s+\(Claude\s+Code\s+only\b)?"
 )
+# A fenced code block, which shows text rather than saying it; one left open runs to the end, as in CommonMark.
+CODE_FENCE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}(?P=fence)[`~]*[ \t]*$|\Z)", re.M | re.S)
 
 
 @dataclass(frozen=True)
@@ -692,7 +695,8 @@ class NamedSkills(NamedTuple):
 
 
 def named_skills(rules: str) -> NamedSkills:
-    mentions = [(SkillId.parse(m["id"]), bool(m["claude_code_only"])) for m in SKILL_MENTION.finditer(rules)]
+    prose = CODE_FENCE.sub("", rules)
+    mentions = [(SkillId.parse(m["id"]), bool(m["claude_code_only"])) for m in SKILL_MENTION.finditer(prose)]
     claude_code_only = list(dict.fromkeys(skill for skill, only in mentions if only))
     every = [skill for skill in dict.fromkeys(skill for skill, _ in mentions) if skill not in claude_code_only]
     return NamedSkills(every, claude_code_only)

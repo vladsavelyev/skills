@@ -296,6 +296,16 @@ def test_named_skills_read_a_reflowed_paragraph_the_same():
     assert fleet.named_skills("the `foo`  skill (Claude  Code\n only: x)") == ([], _ids("foo"))
 
 
+def test_named_skills_are_only_the_documented_form_in_prose():
+    rules = (
+        "Write a `verify-app` skill, or any `foo` skill.\n"
+        "```md\nLoad the `example` skill.\n```\n"
+        "~~~\nthe `tilde` skill\n~~~\n"
+        "Then load the `real` skill.\n"
+    )
+    assert fleet.named_skills(rules) == (_ids("real"), [])
+
+
 def test_named_skills_skip_plurals_and_longer_words():
     assert fleet.named_skills("the `foo` skills, a `bar` skillset, the `baz` skill-based one\n") == ([], [])
 
