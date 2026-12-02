@@ -484,7 +484,7 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature pr <number>` | Link an existing PR number to the current branch: record it in the state block and move status to `in-review`. (Open the PR yourself with `gh`/`git town propose`; `adopt` auto-links an already-open PR.) |
 | `feature status [--branch <b>] [--json]` | Print reconstructed state for a branch (used by the SessionStart hook). |
 | `feature prompt <text>` | Record the latest prompt into the state block. |
-| `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary <text> --risk <r> --door <one-way\|two-way> --blast-radius <text> --complexity <c> --why <text> --reviewer <model> [<problem#> ...] [--reviewer …] --code-review <model> [<problem#> ...]` | Record a review run with the brief reviewers' combined grade (written into the PR body) and each reviewer: its model as T3 lists it and the problems of `--found` credited to it (shown in the round's row in the PR body; see "The PR body"): append to `review_history`, set `last_review`, post a timeline comment, and print the resulting gate verdict + next step. Refuses if no PR is linked, or if the PR's base branch ≠ the feature's tracked parent (either means a wrongly-scoped review). See "The in-session review". |
+| `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary <text> --risk <r> --door <one-way\|two-way> --blast-radius <text> --complexity <c> --why <text> --reviewer <model> [<problem#> ...] [<reason>=<count> ...] [--reviewer …] --code-review <model> [<problem#> ...] [<reason>=<count> ...]` | Record a review run with the brief reviewers' combined grade (written into the PR body) and each reviewer: its model as T3 lists it, the problems of `--found` credited to it (shown in the round's row in the PR body; see "The PR body") and how many of its findings the round dropped, by reason (`unconfirmed`, `tracked`, `wontfix`, `pre-existing`): append to `review_history` with the PR's size at `--sha` (its diff from where it left its base) and what the branch wrote since the round before (its non-merge commits the base hasn't), set `last_review`, post a timeline comment, and print the resulting gate verdict + next step, which the round keeps as `verdict`. Refuses if no PR is linked, or if the PR's base branch ≠ the feature's tracked parent (either means a wrongly-scoped review). See "The in-session review". |
 | `feature problem add --title <t> --sev <high\|med\|low> [--body <b> \| --body-file <path\|->] [--repeats <number>]` | Create a problem sub-issue linked to the feature. It blocks the gate until closed, at any severity. `--body-file -` reads the detail from stdin (multi-line failure scenarios with code snippets survive intact); mutually exclusive with `--body`. `--repeats` names a fixed problem this one is the same kind of bug as: its body says so, and a round that finds it (high/med) tells the gate to recommend a redesign. Refuses a problem that is open or closed any other way than fixed, naming how it closed. |
 | `feature problem resolve <number> [--commit <sha> …]` | Close a problem sub-issue, recording its fix commits in `fixes`. If a review round found it, rewrite the PR's ship block, which shows that round's row once all its problems are closed. |
 | `feature problem wontfix <number> --reason <why>` | Not relevant (false positive, by design, out of this PR's scope): creates the workflow labels if the repo lacks them, labels it `wontfix` and closes it as not planned with the reason. The only way besides a fix to close a problem. Rewrites the PR's ship block like `resolve`; run again on a problem it already closed, it only rewrites the block. |
@@ -515,17 +515,22 @@ repo. `feature stats export`, run in a checkout of each repo, joins them into on
 
 The reviewers find blind, each on the same commit range, so a round already holds what any subset of
 its reviewers would have found alone: the finds credited to at least one of them. That is why the
-report can weigh dropping a reviewer, or keeping one, without running a round to find out. What it
-can't weigh: the findings a round dropped as unconfirmed before filing (so wontfix, the only false
-positive recorded, is rare and every confirmed share sits near 100%), and the bugs every reviewer
-missed. Its shares are of what the reviewers found between them, never of the bugs in the PR. A
+report can weigh dropping a reviewer, or keeping one, without running a round to find out. A
+reviewer's false positives mostly never reach a problem: the review drops a finding that doesn't
+hold up against the code before filing it, so wontfix is rare and every confirmed share sits near
+100%. That is why each round counts, per reviewer, the findings it dropped and why
+(`assess.DROP_REASONS`), which the report reads as how much of what each reviewer reported held up;
+a round from before then has no counts and is left out of that table. What the report still can't
+weigh is the bugs every reviewer missed. Its shares are of what the reviewers found between them, never of the bugs in the PR. A
 feature closed unmerged closes its open problems as `wontfix` because they never landed, not because
 someone judged them, so none of its finds counts as confirmed or dismissed. A round recorded before ship kept its finds still has its
 counts, high/med and low, which the per-round counts read; only the round the schema-1 migration wrote
-after its placeholders is left out of the split, as it counted every problem as high/med (`state.migrate`). The
-PR's size is its size now, not at each round, and the decision after a round is read back from the
-history (a round after it, a redesign it answered) and, for the last round, from the feature's
-outcome: the gate's own verdict isn't stored per round.
+after its placeholders is left out of the split, as it counted every problem as high/med (`state.migrate`). Each
+round keeps the PR's size when it reviewed it (`size`, its diff from where it left its base), what the branch
+wrote since the round before (`since_last`, its own non-merge commits, so a merge of its base doesn't count as
+the fix round's work) and the gate's verdict after it (`verdict`); a round from before then has none of them,
+and the per-feature tables size it by the PR's size now. The decision after a round is read back from the
+history (a round after it, a redesign it answered) and, for the last round, from the feature's outcome.
 
 ## The ship run
 

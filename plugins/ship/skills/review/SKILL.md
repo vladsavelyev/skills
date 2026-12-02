@@ -37,7 +37,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 | Rewrite the PR description | `feature describe [--title "<t>"] [--attach <file>]… --body-file - <<'EOF' … EOF` |
 | Find the PR's worktree, refusing one outside this thread's checkout | `feature worktree --branch <branch> --inside <checkout>` |
 | Pin the round: the default reviewers, the worktree they read, the head to record, the range they review | `feature reviewer --branch <branch>` |
-| Record a review | `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer "<model>" [<problem#> ...] [--reviewer "<model>" [<problem#> ...] ...] --code-review "<model>" [<problem#> ...]` |
+| Record a review | `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer "<model>" [<problem#> ...] [<reason>=<count> ...] [--reviewer …] --code-review "<model>" [<problem#> ...] [<reason>=<count> ...]` |
 | Problems | `feature problem list [--open]`, `add [--repeats <fixed #>]`, `block <#> --reason "…"` |
 | Merge check | `feature gate`: exit 0 OPEN, 10 REVIEW_AGAIN, 20 NEEDS_DECISION, 30 MERGED, 40 REDESIGN; 1/2 mean the command failed |
 | Old repo/issue after a CLI upgrade | `feature migrate` |
@@ -258,7 +258,11 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 4. **Now load state**: `feature problem list --open`, plus closed problems for regression checks.
 5. **Verify and dedup each finding** of every reviewer against the real code. Keep which reviewer
    each finding came from, so each problem steps 5–6 file or block is credited to every reviewer
-   whose findings went into it:
+   whose findings went into it, and count, per reviewer, each finding you drop by why (step 7
+   records them): `unconfirmed` (it didn't hold up against the code, or its citation doesn't say
+   what it claims), `tracked` (an OPEN problem already), `wontfix` (a WONTFIX problem, its reason
+   unanswered) or `pre-existing` (real, but this PR didn't cause it). A finding merged with
+   another reviewer's isn't dropped: it is credited.
    - The same defect from several reviewers is one finding: merge them, keeping the better
      evidence and failure scenario, and credit its problem to each of them.
    - Take its evidence at least to traced, and to ran when a script or test against the real
@@ -323,9 +327,11 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    counted apart, for the user to compare the reviewers by: `--reviewer "<model>" <#> …` for each that ran the brief, and
    `--code-review "<model>" <#> …` for the `/code-review` one. The model is as
    `orchestrator_capabilities` listed it in step 3: its `label`, else its `id`. The numbers are the
-   problems of `--found` its findings went into, none if it had none. A problem several reviewers
-   found goes after each of them, and every problem of `--found` after at least one: the CLI
-   refuses a problem no reviewer found.
+   problems of `--found` its findings went into, none if it had none, then the findings step 5
+   dropped as `<reason>=<count>` (`unconfirmed=2 pre-existing=1`), leaving out a reason with none. A
+   problem several reviewers found goes after each of them, and every problem of `--found` after at
+   least one: the CLI refuses a problem no reviewer found. The drops are what the review stats
+   measure each reviewer's false positives by, so count every one.
 
 ## Rules
 

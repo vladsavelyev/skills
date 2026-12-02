@@ -1,7 +1,10 @@
+from dataclasses import replace
+
 from ship import report
 from ship.assess import Reviewer
 from ship.report import Mean, Median, Share
-from ship.stats import PR, Feature, Find, Redesign, Round
+from ship.gitwiring import Size
+from ship.stats import PR, Dropped, Feature, Find, Redesign, Round
 
 SOL, OPUS, GEMINI = Reviewer("sol", False), Reviewer("opus", True), Reviewer("gemini", False)
 
@@ -20,6 +23,8 @@ def _round(
     credited=True,
     counts: tuple[int, int] | None = None,
     split_guessed=False,
+    dropped: tuple[Dropped, ...] | None = None,
+    size: Size | None = None,
 ) -> Round:
     serious, low = counts or (sum(f.serious for f in finds), sum(not f.serious for f in finds))
     return Round(
@@ -33,6 +38,10 @@ def _round(
         reviewers=reviewers,
         credited=credited,
         finds=None if finds is None else tuple(finds),
+        dropped=dropped,
+        size=size,
+        since_last=None,
+        verdict=None,
         decision=decision,
     )
 
@@ -214,3 +223,40 @@ def test_a_problem_a_reviewer_found_alone_in_one_round_is_unique_to_it_though_an
     rounds = [_round(1, [_find(20, by=(SOL,))], decision="review again"), _round(2, [_find(20, by=(SOL, OPUS))])]
     row = _table([_feature(rounds)], "Reviewers").rows[0]
     assert (row[0], row[6], row[7]) == ("sol", 1, Share(1, 1))
+
+
+def _drops(reviewer: Reviewer, **counts: int) -> Dropped:
+    none = {"unconfirmed": 0, "tracked": 0, "wontfix": 0, "pre-existing": 0}
+    return Dropped(reviewer, {**none, **{k.replace("_", "-"): v for k, v in counts.items()}})
+
+
+def test_a_reviewers_findings_held_up_unless_dropped_as_unconfirmed_or_a_wontfix_again():
+    dropped = (_drops(SOL, unconfirmed=1, pre_existing=1), _drops(OPUS, wontfix=1, tracked=2))
+    finds = [_find(1, by=(SOL, OPUS)), _find(2, by=(SOL,))]
+    rows = _table([_feature([_round(1, finds, dropped=dropped)])], "Findings dropped").rows
+    assert rows == [
+        ("sol", 1, 4, 2, 1, 0, 0, 1, Share(3, 4)),
+        ("opus /code-review", 1, 4, 1, 0, 2, 1, 0, Share(3, 4)),
+    ]
+
+
+def test_a_round_from_before_drops_were_counted_is_left_out_of_the_drops():
+    assert _table([_feature([_round(1, [_find(1)])])], "Findings dropped").rows == []
+
+
+def test_rounds_are_bucketed_by_the_prs_size_when_they_reviewed_it():
+    small = _round(1, [], size=Size(2, 30, 10))
+    large = replace(_round(2, [_find(1), _find(2)], size=Size(20, 900, 100)), verdict="REVIEW_AGAIN")
+    rows = _table([_feature([small, large])], "By PR size at the round").rows
+    assert rows == [
+        ("S", 1, Median((40,), digits=0), Mean(0, 1), Share(1, 1), Share(0, 0)),
+        ("L", 1, Median((1000,), digits=0), Mean(2, 1), Share(0, 1), Share(0, 1)),
+    ]
+
+
+def test_rounds_after_the_first_are_bucketed_by_what_was_written_since_the_round_before():
+    nothing = replace(_round(2, []), since_last=Size(0, 0, 0, commits=0), verdict="OPEN")
+    fix = replace(_round(3, [_find(1)]), since_last=Size(1, 12, 3, commits=1), verdict="REVIEW_AGAIN")
+    rows = _table([_feature([_round(1, []), nothing, fix])], "By what was written since").rows
+    assert [row[:2] for row in rows] == [("nothing written", 1), ("up to 20 lines", 1)]
+    assert rows[0][5] == Share(1, 1) and rows[1][3] == Mean(1, 1)

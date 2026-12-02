@@ -6,6 +6,7 @@ from ship import __main__ as cli
 from ship import github, stats
 from ship.assess import Reviewer
 from ship.problems import HANDED_OFF
+from ship.gitwiring import Size
 from ship.state import new_state, render_block
 from ship.stats import Find, Redesign, Unrecorded
 from ship.tests.factories import problem
@@ -172,6 +173,33 @@ def test_the_pr_is_its_size_and_dates_and_none_before_one_is_linked():
     assert _record([], pr=None).pr is None
 
 
+_NONE_DROPPED = {"unconfirmed": 0, "tracked": 0, "wontfix": 0, "pre-existing": 0}
+_DROPPING = [
+    {"model": "sol", "code_review": False, "found": [], "dropped": {**_NONE_DROPPED, "unconfirmed": 2}},
+    {"model": "opus", "code_review": True, "found": [], "dropped": {**_NONE_DROPPED, "pre-existing": 1}},
+]
+_SIZED = {
+    "size": {"files": 4, "additions": 120, "deletions": 30},
+    "since_last": {"commits": 2, "files": 1, "additions": 5, "deletions": 1},
+    "verdict": "OPEN",
+}
+
+
+def test_a_round_keeps_each_reviewers_drops_its_size_and_the_gates_verdict():
+    (round_,) = _record([_round(1, found={}, reviewers=_DROPPING, **_SIZED)]).rounds
+    assert [(d.reviewer.heading, d.counts["unconfirmed"], d.counts["pre-existing"]) for d in round_.dropped] == [
+        ("sol", 2, 0),
+        ("opus /code-review", 0, 1),
+    ]
+    assert (round_.size, round_.since_last, round_.verdict) == (Size(4, 120, 30), Size(1, 5, 1, commits=2), "OPEN")
+
+
+def test_a_round_from_before_ship_counted_drops_and_sized_rounds_has_none_of_them():
+    reviewers = [{"model": "sol", "code_review": False, "found": []}, {"model": "o", "code_review": True, "found": []}]
+    (round_,) = _record([_round(1, found={}, reviewers=reviewers)]).rounds
+    assert (round_.dropped, round_.size, round_.since_last, round_.verdict) == (None, None, None, None)
+
+
 def test_a_record_reads_back_as_it_was_written():
     history = [
         {"run": 1, "placeholder": True, "summary": "…"},
@@ -186,6 +214,7 @@ def test_a_record_reads_back_as_it_was_written():
             ],
             grade=GRADE,
         ),
+        _round(5, found={}, reviewers=_DROPPING, **_SIZED),
     ]
     record = _record(
         history, redesigns=[{"run": 2, "chains": [5], "reason": "why"}], subs=[problem(60, closed="fixed")]

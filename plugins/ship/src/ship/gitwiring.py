@@ -121,6 +121,65 @@ def changed_paths(old: str, new: str, cwd: str | None = None) -> list[str]:
     return out.splitlines() if out else []
 
 
+@dataclass(frozen=True)
+class Size:
+    """How much a diff changes: the files it touches and the lines it adds and deletes (a binary file's
+    none). `commits` is how many non-merge commits made it, for a size taken over commits."""
+
+    files: int
+    additions: int
+    deletions: int
+    commits: int | None = None
+
+    @property
+    def lines(self) -> int:
+        return self.additions + self.deletions
+
+    def stored(self) -> dict:
+        stored = {"files": self.files, "additions": self.additions, "deletions": self.deletions}
+        return stored if self.commits is None else {"commits": self.commits, **stored}
+
+
+def _numstat(lines: list[str]) -> tuple[set[str], int, int]:
+    paths: set[str] = set()
+    additions = deletions = 0
+    for line in lines:
+        added, deleted, path = line.split("\t", 2)
+        paths.add(path)
+        # A binary file's line counts are `-`.
+        additions += 0 if added == "-" else int(added)
+        deletions += 0 if deleted == "-" else int(deleted)
+    return paths, additions, deletions
+
+
+def diff_size(base: str, head: str, cwd: str | None = None) -> Size:
+    """The size of `git diff <base> <head>`."""
+    out = run(["git", "diff", "--numstat", "--no-renames", base, head], cwd=cwd)
+    paths, additions, deletions = _numstat(out.splitlines() if out else [])
+    return Size(len(paths), additions, deletions)
+
+
+def commits_size(since: str, head: str, *, base: str, cwd: str | None = None) -> Size:
+    """The size of the non-merge commits `head` has and neither `since` nor `base` has, each file counted once:
+    what was written on the branch between the two, leaving out what merging its base brought in."""
+    log = [
+        "git",
+        "log",
+        "--no-merges",
+        "--numstat",
+        "--no-renames",
+        "--format=commit %H",
+        head,
+        f"^{since}",
+        f"^{base}",
+    ]
+    out = run(log, cwd=cwd)
+    lines = [line for line in (out.splitlines() if out else []) if line]
+    commits = [line for line in lines if line.startswith("commit ")]
+    paths, additions, deletions = _numstat([line for line in lines if not line.startswith("commit ")])
+    return Size(len(paths), additions, deletions, commits=len(commits))
+
+
 def worktree_for_branch(branch: str, cwd: str | None = None) -> str | None:
     """Absolute path of the worktree that has `branch` checked out, or None if none does.
 

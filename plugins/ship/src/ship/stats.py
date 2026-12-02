@@ -7,6 +7,7 @@ from . import assess, gate, problems
 from .assess import Reviewer
 from .errors import Refusal
 from .feature import with_unlinked
+from .gitwiring import Size
 from .state import found, found_in, redesigns, repeats
 
 OPEN = "open"
@@ -36,6 +37,14 @@ class Find:
 
 
 @dataclass(frozen=True)
+class Dropped:
+    """How many of a reviewer's findings a round dropped, by reason (`assess.DROP_REASONS`)."""
+
+    reviewer: Reviewer
+    counts: dict[str, int]
+
+
+@dataclass(frozen=True)
 class Round:
     run: int
     sha: str
@@ -52,6 +61,13 @@ class Round:
     credited: bool
     # None for a round recorded before ship kept its finds, which has only its counts.
     finds: tuple[Find, ...] | None
+    # Each reviewer's findings the round dropped instead of filing; None for a round from before it counted them.
+    dropped: tuple[Dropped, ...] | None
+    # The PR's diff at the round, and what the branch wrote since the round before (None for the first); both None
+    # for a round from before ship sized them, as is the verdict the gate gave after it.
+    size: Size | None
+    since_last: Size | None
+    verdict: str | None
     decision: str
 
 
@@ -187,8 +203,25 @@ def _round(
         reviewers=tuple(assess.reviewers(entry)),
         credited=credits is not None,
         finds=None if by_severity is None else _finds(entry, by_severity, credits, subs, earlier=earlier),
+        dropped=_dropped(credits),
+        size=_size(entry, "size"),
+        since_last=_size(entry, "since_last"),
+        verdict=entry.get("verdict"),
         decision=decision,
     )
+
+
+def _dropped(credits: list[assess.Credit] | None) -> tuple[Dropped, ...] | None:
+    if credits is None or any(c.dropped is None for c in credits):
+        return None
+    return tuple(Dropped(c.reviewer, dict(c.dropped)) for c in credits)
+
+
+def _size(entry: dict, key: str) -> Size | None:
+    # A round recorded before ship sized its rounds has no `size`, `since_last` or `verdict`. Kept ON PURPOSE, as
+    # those rounds are written into the feature issues.
+    stored = entry.get(key)
+    return None if stored is None else Size(**stored)
 
 
 def _finds(
@@ -269,6 +302,11 @@ def _load_round(stored: dict) -> Round | Unrecorded:
             **fields,
             "reviewers": tuple(Reviewer(**r) for r in fields["reviewers"]),
             "finds": None if finds is None else tuple(_load_find(f) for f in finds),
+            "dropped": None
+            if fields["dropped"] is None
+            else tuple(Dropped(Reviewer(**d["reviewer"]), d["counts"]) for d in fields["dropped"]),
+            "size": None if fields["size"] is None else Size(**fields["size"]),
+            "since_last": None if fields["since_last"] is None else Size(**fields["since_last"]),
         }
     )
 

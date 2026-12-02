@@ -6,7 +6,7 @@ from dataclasses import dataclass, fields, replace
 from itertools import combinations
 from operator import itemgetter
 
-from . import assess, problems, stats
+from . import assess, gate, problems, stats
 from .assess import Reviewer
 from .stats import Feature, Find, Round
 
@@ -87,7 +87,10 @@ def tables(features: list[Feature]) -> list[Table]:
         _agreement(credited),
         *_reviewer_sets(credited),
         _by_round(rounds),
+        _drops(credited),
         _by_size(features),
+        _by_round_size(rounds),
+        _by_change_since(rounds),
         *(_by_grade(features, field, read) for field, read in _GRADED.items()),
     ]
 
@@ -348,6 +351,87 @@ def _by_size(features: list[Feature]) -> Table:
         f"label is: {_buckets()}.",
         ("Size", *_OUTCOME_COLUMNS),
         [_outcome_row(size, groups[size]) for size in assess.SIZES if groups[size]],
+    )
+
+
+def _drops(credited: list[Round]) -> Table:
+    counted = [r for r in credited if r.dropped is not None]
+    ran: Counter[Reviewer] = Counter()
+    filed: Counter[Reviewer] = Counter()
+    dropped: dict[Reviewer, Counter[str]] = defaultdict(Counter)
+    for round_ in counted:
+        for d in round_.dropped:
+            ran[d.reviewer] += 1
+            filed[d.reviewer] += sum(d.reviewer in f.found_by for f in round_.finds)
+            dropped[d.reviewer].update(d.counts)
+    rows = []
+    for reviewer in sorted(ran, key=lambda r: -ran[r]):
+        drops = dropped[reviewer]
+        reported = filed[reviewer] + drops.total()
+        rows.append(
+            (
+                reviewer.heading,
+                ran[reviewer],
+                reported,
+                filed[reviewer],
+                *(drops[reason] for reason in assess.DROP_REASONS),
+                Share(reported - drops["unconfirmed"] - drops["wontfix"], reported),
+            )
+        )
+    return Table(
+        "Findings dropped before filing",
+        "Rounds that count each reviewer's dropped findings. Reported: its findings in the round, filed or "
+        "dropped. Unconfirmed: didn't hold up against the code. Tracked: an open problem already. Wontfix: a problem "
+        "closed as wontfix, its reason unanswered. Pre-existing: real, but not caused by the PR. Held up: of what it "
+        "reported, the share that wasn't unconfirmed or a wontfix again.",
+        ("Reviewer", "Rounds", "Reported", "Filed", *(r.capitalize() for r in assess.DROP_REASONS), "Held up"),
+        rows,
+    )
+
+
+def _by_round_size(rounds: list[Round | stats.Unrecorded]) -> Table:
+    groups: dict[str, list[Round]] = defaultdict(list)
+    for r in _split(rounds):
+        if r.size is not None:
+            groups[assess.size_bucket(r.size.files, r.size.lines)].append(r)
+    return Table(
+        "By PR size at the round",
+        f"Rounds by the size of the PR's diff when they reviewed it, bucketed as the PR body's size label is: "
+        f"{_buckets()}. Gate open: the share after which the gate let the PR merge.",
+        ("Size", "Rounds", "Median changed lines", "High/med per round", "Clean", "Gate open"),
+        [_round_row(size, groups[size], lines=lambda r: r.size.lines) for size in assess.SIZES if groups[size]],
+    )
+
+
+# The ceilings, in lines written since the round before, the rounds after a fix are grouped by.
+_CHANGE_CEILINGS = ((0, "nothing written"), (20, "up to 20 lines"), (100, "up to 100"), (500, "up to 500"))
+
+
+def _by_change_since(rounds: list[Round | stats.Unrecorded]) -> Table:
+    groups: dict[str, list[Round]] = defaultdict(list)
+    for r in _split(rounds):
+        if r.since_last is not None:
+            lines = r.since_last.lines
+            groups[next((label for ceiling, label in _CHANGE_CEILINGS if lines <= ceiling), "more")].append(r)
+    labels = [label for _, label in _CHANGE_CEILINGS] + ["more"]
+    return Table(
+        "By what was written since the round before",
+        "Rounds after the first by the lines the branch's own commits changed since the round before (what a "
+        "merge of its base brought left out): whether a round after a small fix still finds anything.",
+        ("Written since", "Rounds", "Median changed lines", "High/med per round", "Clean", "Gate open"),
+        [_round_row(label, groups[label], lines=lambda r: r.since_last.lines) for label in labels if groups[label]],
+    )
+
+
+def _round_row(label: str, rounds: list[Round], *, lines: Callable[[Round], int]) -> tuple:
+    verdicts = [r for r in rounds if r.verdict is not None]
+    return (
+        label,
+        len(rounds),
+        Median(tuple(lines(r) for r in rounds), digits=0),
+        Mean(sum(r.new_blocking for r in rounds), len(rounds)),
+        Share(sum(r.new_blocking == 0 for r in rounds), len(rounds)),
+        Share(sum(r.verdict == gate.Verdict.OPEN for r in verdicts), len(verdicts)),
     )
 
 

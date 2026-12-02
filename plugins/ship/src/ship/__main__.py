@@ -22,9 +22,12 @@ from .errors import Refusal
 from .shell import run, try_run
 from .gitwiring import (
     CommitRange,
+    Size,
     commits_since,
+    commits_size,
     create_branch_and_worktree,
     current_branch,
+    diff_size,
     feature_issue,
     full_sha,
     git_town_sync,
@@ -502,6 +505,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
             f"Refusing to record a review for #{issue}: --regressions {', '.join(f'#{n}' for n in stray)} is not "
             f"a high/med problem in --found, and a regression is one of those."
         )
+    size, since_last = _round_size(issue, pr_base, args.sha, state["review_history"])
     earlier = found_in(state["review_history"])
     entry = record_review(
         state,
@@ -516,6 +520,8 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     entry["found"] = found
     entry["regressed"] = regressed
     entry["repeats"] = problems.repeat_links(found, earlier=earlier, body=github.get_issue_body)
+    entry["size"] = size.stored()
+    entry["since_last"] = None if since_last is None else since_last.stored()
     entry["grade"] = {
         "risk": args.risk,
         "door": args.door,
@@ -532,6 +538,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     blocking = problems.blocking(subs)
     _publish_block(change)
     decision = feature.decide(branch, state, subs, feature.pr_merged(state))
+    entry["verdict"] = decision.verdict.value
     github.comment(
         issue,
         f"🔍 Review run {run_num} ({args.sha}): {new_serious} new high/med, {new_low} new low, "
@@ -543,6 +550,17 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     print(f"Recorded review run {run_num} for #{issue}")
     print(f"GATE {decision}")
     print(f"  → {decision.next_step}")
+
+
+def _round_size(issue: int, base: str, sha: str, history: list[dict]) -> tuple[Size, Size | None]:
+    """The size of the PR's diff at `sha` against `base`, the branch it targets, and of what was written since the
+    round before, if any."""
+    base_ref = remote_ref(base)
+    fork = None if base_ref is None else merge_base(base_ref, sha)
+    if fork is None:
+        sys.exit(f"Refusing to record a review for #{issue}: {sha} has no commit in common with origin's '{base}'.")
+    previous = next((e["sha"] for e in reversed(history) if e.get("sha") and "event" not in e), None)
+    return diff_size(fork, sha), None if previous is None else commits_size(previous, sha, base=base_ref)
 
 
 # GitHub refuses a 101st sub-issue on one parent.
@@ -1458,20 +1476,34 @@ def _model_name(value: str) -> str:
     return name
 
 
+def _is_number(text: str) -> bool:
+    return text.isascii() and text.isdigit()
+
+
 class _AppendCredit(argparse.Action):
     def __init__(self, *args, code_review: bool, **kwargs):
         super().__init__(*args, **kwargs)
         self.code_review = code_review
 
     def __call__(self, parser, namespace, values, option_string=None):
-        model, *numbers = values
+        model, *rest = values
         try:
             name = _model_name(model)
         except argparse.ArgumentTypeError as e:
             raise argparse.ArgumentError(self, str(e)) from e
-        if bad := [n for n in numbers if not (n.isascii() and n.isdigit())]:
+        numbers = [v for v in rest if "=" not in v]
+        if bad := [n for n in numbers if not _is_number(n)]:
             raise argparse.ArgumentError(self, f"a problem is its issue number, not {bad[0]!r}")
-        credit = assess.Credit(assess.Reviewer(name, self.code_review), frozenset(int(n) for n in numbers))
+        dropped = dict.fromkeys(assess.DROP_REASONS, 0)
+        for reason, _, count in (v.partition("=") for v in rest if "=" in v):
+            if reason not in dropped or not _is_number(count):
+                raise argparse.ArgumentError(
+                    self,
+                    f"a drop is <reason>=<count>, the reason one of {', '.join(assess.DROP_REASONS)}: not "
+                    f"{reason}={count}",
+                )
+            dropped[reason] += int(count)
+        credit = assess.Credit(assess.Reviewer(name, self.code_review), frozenset(int(n) for n in numbers), dropped)
         setattr(namespace, self.dest, [*(getattr(namespace, self.dest) or []), credit])
 
 
@@ -1579,9 +1611,11 @@ def build_parser() -> argparse.ArgumentParser:
             code_review=code_review,
             nargs="+",
             required=True,
-            metavar=("MODEL", "PROBLEM"),
+            metavar=("MODEL", "PROBLEM|REASON=COUNT"),
             help=f"{who}: the model it ran, as T3 lists it (its label, else its id), which names its column in "
-            f"the PR body's rounds table, then the problems of --found its findings went into",
+            f"the PR body's rounds table, then the problems of --found its findings went into, and how many of its "
+            f"findings the round dropped instead of filing, as <reason>=<count> with the reason one of "
+            f"{', '.join(assess.DROP_REASONS)}",
         )
     r.add_argument("--branch")
     r.set_defaults(func=cmd_review_record)

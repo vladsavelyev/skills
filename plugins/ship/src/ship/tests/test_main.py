@@ -13,6 +13,7 @@ import pytest
 from ship import __main__ as cli
 from ship import account, feature, github, hold, issuebody, problems, reviewer
 from ship.errors import Refusal
+from ship.gitwiring import Size
 from ship.reviewer import Reviewer
 from ship.shell import CommandFailed, run
 from ship.state import BEGIN, SCHEMA, StaleSchema, new_state, parse_block, record_review, render_block
@@ -594,6 +595,7 @@ def _stub_review_record(monkeypatch, state: dict | None = None, subs: list[dict]
     monkeypatch.setattr(feature, "pr_merged", lambda state: False)
     monkeypatch.setattr(cli, "worktree_for_branch", lambda branch: None)
     monkeypatch.setattr(github, "comment", lambda issue, text: did.append("comment"))
+    monkeypatch.setattr(cli, "_round_size", lambda issue, base, sha, history: (Size(3, 30, 10), None))
     return stored, did
 
 
@@ -638,11 +640,43 @@ _SOL, _GEMINI, _OPUS = ("--reviewer", "Sol 6.1"), ("--reviewer", "Gemini 4 Neon"
 def test_review_record_stores_each_reviewer_with_the_problems_its_findings_went_into(monkeypatch):
     stored, _ = _stub_review_record(monkeypatch, subs=[problem(8, "sev:med"), problem(9, "sev:low")])
     cli.main(_recording(("8", "9"), (*_SOL, "8", "9"), (*_GEMINI, "8"), (*_OPUS, "9")))
+    none = {"unconfirmed": 0, "tracked": 0, "wontfix": 0, "pre-existing": 0}
     assert parse_block(stored["body"])["review_history"][-1]["reviewers"] == [
-        {"model": "Sol 6.1", "code_review": False, "found": [8, 9]},
-        {"model": "Gemini 4 Neon", "code_review": False, "found": [8]},
-        {"model": "Claude Opus 5.5", "code_review": True, "found": [9]},
+        {"model": "Sol 6.1", "code_review": False, "found": [8, 9], "dropped": none},
+        {"model": "Gemini 4 Neon", "code_review": False, "found": [8], "dropped": none},
+        {"model": "Claude Opus 5.5", "code_review": True, "found": [9], "dropped": none},
     ]
+
+
+def test_review_record_stores_how_many_of_each_reviewers_findings_the_round_dropped_and_why(monkeypatch):
+    stored, _ = _stub_review_record(monkeypatch)
+    cli.main(_recording(("8",), (*_GEMINI, "unconfirmed=2", "8", "pre-existing=1"), (*_OPUS, "8", "tracked=1")))
+    dropped = [r["dropped"] for r in parse_block(stored["body"])["review_history"][-1]["reviewers"]]
+    assert dropped == [
+        {"unconfirmed": 2, "tracked": 0, "wontfix": 0, "pre-existing": 1},
+        {"unconfirmed": 0, "tracked": 1, "wontfix": 0, "pre-existing": 0},
+    ]
+
+
+@pytest.mark.parametrize("value", ["wrong=1", "unconfirmed=two", "unconfirmed=", "=1"])
+def test_review_record_refuses_a_drop_that_is_no_reason_and_count(monkeypatch, capsys, value):
+    stored, did = _stub_review_record(monkeypatch)
+    with pytest.raises(SystemExit):
+        cli.main(_recording(("8",), (*_GEMINI, "8", value), _OPUS))
+    assert "argument --reviewer: a drop is <reason>=<count>" in capsys.readouterr().err
+    assert did == [] and parse_block(stored["body"])["review_runs"] == 0
+
+
+def test_review_record_stores_the_rounds_size_and_the_gates_verdict(monkeypatch):
+    stored, _ = _stub_review_record(monkeypatch)
+    monkeypatch.setattr(
+        cli, "_round_size", lambda issue, base, sha, history: (Size(3, 30, 10), Size(1, 4, 2, commits=2))
+    )
+    cli.main(_RECORD)
+    entry = parse_block(stored["body"])["review_history"][-1]
+    assert entry["size"] == {"files": 3, "additions": 30, "deletions": 10}
+    assert entry["since_last"] == {"commits": 2, "files": 1, "additions": 4, "deletions": 2}
+    assert entry["verdict"] == "REVIEW_AGAIN"
 
 
 @pytest.mark.parametrize("flag", ["--reviewer", "--code-review"])
