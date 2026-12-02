@@ -44,14 +44,23 @@ def render_block(state: dict) -> str:
     return f"{BEGIN}\n```json\n{body}\n```\n{END}"
 
 
+def _block(body: str) -> re.Match | None:
+    """The state block of `body`, or None when it has neither marker. One marker without the other, or the two out
+    of order, is a block edited out of shape, not an absent one."""
+    match = _BLOCK_RE.search(body)
+    if match is None and (BEGIN in body or END in body):
+        raise ValueError(f"FEATURE-STATE block is malformed: it needs {BEGIN} and, after it, {END}")
+    return match
+
+
 def parse_block_raw(state_body: str) -> dict:
     """Extract and parse the state dict *without* checking its schema version.
 
     Only the migration path should use this — everything else wants `parse_block`, which refuses
     to operate on a state block it doesn't understand.
     """
-    block_match = _BLOCK_RE.search(state_body)
-    if not block_match:
+    block_match = _block(state_body)
+    if block_match is None:
         raise NoStateBlock("No FEATURE-STATE block found in issue body")
     json_match = _JSON_RE.search(block_match.group(1))
     if not json_match:
@@ -81,7 +90,7 @@ def replace_block(issue_body: str, state: dict) -> str:
     If no block exists yet, append one. Idempotent w.r.t. surrounding human-written text.
     """
     new_block = render_block(state)
-    if _BLOCK_RE.search(issue_body):
+    if _block(issue_body):
         return _BLOCK_RE.sub(lambda _m: new_block, issue_body, count=1)
     sep = "" if issue_body.endswith("\n") else "\n"
     return f"{issue_body}{sep}\n{new_block}\n"

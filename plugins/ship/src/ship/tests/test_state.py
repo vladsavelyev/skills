@@ -8,11 +8,13 @@ from ship.state import (
     BEGIN,
     END,
     SCHEMA,
+    NoStateBlock,
     fixes,
     found_in,
     migrate,
     new_state,
     parse_block,
+    parse_block_raw,
     record_fix,
     record_review,
     record_unlinked,
@@ -65,6 +67,20 @@ def test_replace_appends_when_no_block_present():
 def test_parse_missing_block_aborts():
     with pytest.raises(ValueError, match="No FEATURE-STATE block"):
         parse_block("## Title\n\njust prose, no block\n")
+
+
+@pytest.mark.parametrize("cut", [END, BEGIN])
+def test_a_block_missing_one_of_its_markers_is_malformed_not_absent(cut):
+    body = "intro\n" + render_block(new_state(branch="feat-x", base="main", updated="t0")).replace(cut, "")
+    for read in (parse_block_raw, lambda b: replace_block(b, {})):
+        with pytest.raises(ValueError, match="FEATURE-STATE block is malformed") as exc:
+            read(body)
+        assert not isinstance(exc.value, NoStateBlock)
+
+
+def test_a_block_whose_markers_are_out_of_order_is_malformed():
+    with pytest.raises(ValueError, match="FEATURE-STATE block is malformed"):
+        parse_block_raw(f"{END}\n```json\n{{}}\n```\n{BEGIN}")
 
 
 def test_parse_block_without_json_fence_aborts():
