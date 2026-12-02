@@ -208,3 +208,9 @@ def test_the_size_note_names_the_buckets_the_pr_body_labels_by(monkeypatch):
     assert _table([], "By PR size").note.endswith(
         "S up to 2 files and 10 changed lines, M up to 9 files and 90 changed lines, XL beyond."
     )
+
+
+def test_a_problem_a_reviewer_found_alone_in_one_round_is_unique_to_it_though_another_found_it_later():
+    rounds = [_round(1, [_find(20, by=(SOL,))], decision="review again"), _round(2, [_find(20, by=(SOL, OPUS))])]
+    row = _table([_feature(rounds)], "Reviewers").rows[0]
+    assert (row[0], row[6], row[7]) == ("sol", 1, Share(1, 1))

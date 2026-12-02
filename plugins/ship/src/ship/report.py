@@ -166,19 +166,19 @@ def _overview(features: list[Feature], rounds: list[Round | stats.Unrecorded]) -
 def _reviewers(credited: list[Round]) -> Table:
     ran: Counter[Reviewer] = Counter()
     found: dict[Reviewer, list[Find]] = defaultdict(list)
-    caught: Counter[Reviewer] = Counter()  # the round's fixed high/med finds this reviewer was credited with
-    catchable: Counter[Reviewer] = Counter()  # the fixed high/med finds of the rounds it ran in
+    serious_confirmed_found: Counter[Reviewer] = Counter()
+    serious_confirmed_in_its_rounds: Counter[Reviewer] = Counter()
     for round_ in credited:
-        serious_fixed = [f for f in round_.finds if f.serious and f.verdict == CONFIRMED]
+        serious_confirmed = [f for f in round_.finds if f.serious and f.verdict == CONFIRMED]
         for reviewer in round_.reviewers:
             ran[reviewer] += 1
-            catchable[reviewer] += len(serious_fixed)
-            caught[reviewer] += sum(reviewer in f.found_by for f in serious_fixed)
+            serious_confirmed_in_its_rounds[reviewer] += len(serious_confirmed)
+            serious_confirmed_found[reviewer] += sum(reviewer in f.found_by for f in serious_confirmed)
             found[reviewer].extend(f for f in round_.finds if reviewer in f.found_by)
     rows = []
     for reviewer in sorted(ran, key=lambda r: -ran[r]):
         mine = _distinct(found[reviewer])
-        alone = [f for f in mine if f.found_by == (reviewer,)]
+        alone = _distinct(f for f in found[reviewer] if f.found_by == (reviewer,))
         rows.append(
             (
                 reviewer.heading,
@@ -186,7 +186,7 @@ def _reviewers(credited: list[Round]) -> Table:
                 sum(f.serious for f in mine),
                 sum(not f.serious for f in mine),
                 _confirmed(mine),
-                Share(caught[reviewer], catchable[reviewer]),
+                Share(serious_confirmed_found[reviewer], serious_confirmed_in_its_rounds[reviewer]),
                 sum(f.serious and f.verdict == CONFIRMED for f in alone),
                 _confirmed(alone),
             )
@@ -324,20 +324,23 @@ def _outcome_row(label: str, features: list[Feature]) -> tuple:
         Median(tuple(f.pr.lines for f in features if f.pr is not None), digits=0),
         Mean(sum(len(f.rounds) for f in features), len(features)),
         Mean(sum(r.new_blocking for r in split), len(split)),
-        Median(tuple(d for f in features if (d := _density(f)) is not None)),
+        Median(tuple(_serious_per_1000_lines(f) for f in features if _every_round_recorded_finds(f))),
         Share(sum(bool(f.redesigns) for f in features), len(features)),
         Share(sum(f.outcome == stats.ESCALATE for f in features), len(features)),
         Share(sum(f.outcome == stats.MERGE for f in features), len(features)),
     )
 
 
-def _density(feature: Feature) -> float | None:
-    """High/med finds per 1000 changed lines of a feature whose every round recorded its finds, None for any other:
-    a feature's count missing a round's finds would read as fewer than it had."""
-    known = _with_finds(feature.rounds)
-    if feature.pr is None or not feature.pr.lines or not feature.rounds or len(known) < len(feature.rounds):
-        return None
-    return 1000 * sum(x.serious for x in _distinct(x for r in known for x in r.finds)) / feature.pr.lines
+def _every_round_recorded_finds(feature: Feature) -> bool:
+    rounds = feature.rounds
+    return (
+        feature.pr is not None and bool(feature.pr.lines) and bool(rounds) and len(_with_finds(rounds)) == len(rounds)
+    )
+
+
+def _serious_per_1000_lines(feature: Feature) -> float:
+    finds = _distinct(x for r in _with_finds(feature.rounds) for x in r.finds)
+    return 1000 * sum(x.serious for x in finds) / feature.pr.lines
 
 
 _OUTCOME_COLUMNS = (
