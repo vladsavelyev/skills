@@ -266,9 +266,9 @@ def _by_round(rounds: list[Round | stats.Unrecorded]) -> Table:
             (
                 run,
                 len(all_),
-                Mean(sum(r.new_blocking for r in split), len(split)),
+                Mean(sum(r.new_serious for r in split), len(split)),
                 Mean(sum(r.new_low for r in split), len(split)),
-                Share(sum(not r.new_blocking for r in recorded), len(recorded)),
+                Share(sum(not r.new_serious for r in recorded), len(recorded)),
                 _confirmed(f for r in _with_finds(all_) for f in r.finds),
                 *(decided[d] for d in DECISIONS),
             )
@@ -302,7 +302,7 @@ def _outcome_row(label: str, features: list[Feature]) -> tuple:
         len(features),
         Median(tuple(f.pr.lines for f in features if f.pr is not None), digits=0),
         Mean(sum(len(f.rounds) for f in features), len(features)),
-        Mean(sum(r.new_blocking for r in split), len(split)),
+        Mean(sum(r.new_serious for r in split), len(split)),
         Median(tuple(_serious_per_1000_lines(f) for f in features if _every_round_recorded_finds(f))),
         Share(sum(bool(f.redesigns) for f in features), len(features)),
         Share(sum(f.outcome == stats.ESCALATE for f in features), len(features)),

@@ -25,7 +25,7 @@ def _round(
     return Round(
         run=run,
         sha="s",
-        new_blocking=serious,
+        new_serious=serious,
         new_low=low,
         regressions=0,
         split_guessed=split_guessed,

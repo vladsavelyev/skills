@@ -39,10 +39,10 @@ class Find:
 class Round:
     run: int
     sha: str
-    new_blocking: int
+    new_serious: int
     new_low: int
     regressions: int
-    # The round the schema-1 migration wrote after its placeholders (`state.migrate`), whose `new_blocking` counted
+    # The round the schema-1 migration wrote after its placeholders (`state.migrate`), whose `new_serious` counted
     # every problem of the round and `new_low` none: they add up, but don't split by severity.
     split_guessed: bool
     grade: dict | None
@@ -185,7 +185,7 @@ def _round(
     return Round(
         run=entry["run"],
         sha=entry["sha"],
-        new_blocking=entry["new_blocking"],
+        new_serious=entry["new_blocking"],
         new_low=entry["new_low"],
         regressions=entry["regressions"],
         split_guessed=after_placeholder,

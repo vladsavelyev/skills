@@ -131,6 +131,11 @@ def test_a_round_from_before_finds_credits_and_the_split_risk_has_none_of_them()
     assert (round_.finds, round_.reviewers, round_.credited, round_.grade) == (None, (), False, grade)
 
 
+def test_a_round_counts_its_new_high_med_problems_as_serious_beside_its_low_ones():
+    (round_,) = _record([_round(1, new_blocking=2, new_low=1)]).rounds
+    assert (round_.new_serious, round_.new_low) == (2, 1)
+
+
 def test_the_round_the_schema_1_migration_wrote_after_its_placeholders_has_a_guessed_split():
     history = [{"run": 1, "placeholder": True, "summary": "…"}, _round(2, new_blocking=3), _round(3)]
     assert [r.split_guessed for r in _record(history).rounds[1:]] == [True, False]
