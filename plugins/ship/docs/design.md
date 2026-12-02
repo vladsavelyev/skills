@@ -142,8 +142,8 @@ for GitHub to close the tracking issue:
 >
 > | # | Problems (fixed/reported) | <model> | <added model> | <model> /code-review | Found by ≥2 |
 > | --- | --- | --- | --- | --- | --- |
-> | 1 | 1 low | 1 low; unique: 1 low | — | none | none |
-> | 2 | 4/5 med (4 fixed: #41, #42, #43, #44, 1 wontfix: #45) | 3/4 med (3 fixed: #41, #42, #43, 1 wontfix: #45); unique: 2 med (#41, #42) | 1/2 med (1 fixed: #43, 1 wontfix: #45); unique: none | 2/3 med (2 fixed: #43, #44, 1 wontfix: #45); unique: 1 med (#44) | 1/2 med (1 fixed: #43, 1 wontfix: #45) |
+> | 1 | 1 low | 1 low; *unique: 1 low* | — | none | none |
+> | 2 | 4/5 med (4 fixed: #41, #42, #43, #44, 1 wontfix: #45) | 3/4 med (3 fixed: #41, #42, #43, 1 wontfix: #45); *unique: 2 med (#41, #42)* | 1/2 med (1 fixed: #43, 1 wontfix: #45); *unique: none* | 2/3 med (2 fixed: #43, #44, 1 wontfix: #45); *unique: 1 med (#44)* | 1/2 med (1 fixed: #43, 1 wontfix: #45) |
 > | 3 | none | none | — | none | none |
 <!-- /ship -->
 
@@ -166,7 +166,7 @@ paragraph starting with `🤖`, the attribution line an agent harness asks for),
 undoes what a bug did) and the blast radius (who or what a bug reaches). The rounds table has a
 row per round: the problems it found (recorded with the round from `--found`), then a column per
 reviewer model, the `/code-review` ones marked as such and last, with the problems its findings went into
-and, after `; unique:`, those of them no other reviewer of the round found (in a round with several reviewers,
+and, in italics after it (`; *unique: …*`), those of them no other reviewer of the round found (in a round with several reviewers,
 for a reviewer that found any), and last, under `Found by ≥2`, the problems at least two of the round's reviewers found. A model's cell in a round it didn't run in
 is a dash: the user named other reviewers for one run ("review with Grok"), or added one beside
 the defaults ("also review with Grok"). Every cell gives, per severity, how many of the problems

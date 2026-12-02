@@ -184,14 +184,14 @@ def _reviewer_cell(
     unlinked: AbstractSet[str],
 ) -> str:
     """What `reviewer` found in a round, then, when it found any beside other reviewers, those no other one found:
-    `3/4 med (…); unique: 1 med (#42)`. A dash for a reviewer that didn't run in the round."""
+    in italics, `3/4 med (…); *unique: 1 med (#42)*`. A dash for a reviewer that didn't run in the round."""
     if reviewer not in finds:
         return _DIDNT_RUN
     cell = _tally(found, finds[reviewer], closes, unlinked)
     if len(finds) < 2 or not finds[reviewer]:
         return cell
     unique = frozenset(n for n in finds[reviewer] if tally[n] == 1)
-    return f"{cell}; unique: {_tally(found, unique, closes, unlinked)}"
+    return f"{cell}; *unique: {_tally(found, unique, closes, unlinked)}*"
 
 
 def _rounds_table(shown: list[dict], closes: Mapping[int, str | None], unlinked: AbstractSet[str]) -> list[str]:
