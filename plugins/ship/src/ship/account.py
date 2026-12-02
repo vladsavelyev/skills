@@ -10,17 +10,30 @@ import os
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
+from urllib.parse import urlsplit
 
 from .errors import Refusal
 from .shell import run
 
-_GITHUB_REPO_RE = re.compile(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$")
+# `ssh.github.com` is GitHub's SSH over port 443, for networks that block port 22.
+_GITHUB_HOSTS = {"github.com", "ssh.github.com"}
+_SCP_LIKE_RE = re.compile(r"^(?:[^@/]+@)?(?P<host>[^:/]+):(?P<path>[^/].*)$")
 
 
 def remote_repo(url: str) -> str | None:
-    """`OWNER/NAME` of a GitHub remote URL (https or ssh), or None for a non-GitHub remote."""
-    m = _GITHUB_REPO_RE.search(url)
-    return f"{m.group(1)}/{m.group(2)}" if m else None
+    """`OWNER/NAME` of a GitHub remote URL, a scheme URL whatever its port or git's scp-like
+    `user@host:path`, or None for a remote on another host."""
+    if "://" in url:
+        parts = urlsplit(url)
+        host, path = parts.hostname, parts.path
+    elif m := _SCP_LIKE_RE.match(url):
+        host, path = m["host"].lower(), m["path"]
+    else:
+        return None
+    segments = path.strip("/").removesuffix(".git").split("/")
+    if host not in _GITHUB_HOSTS or len(segments) != 2 or not all(segments):
+        return None
+    return "/".join(segments)
 
 
 def remote_owner(url: str) -> str | None:

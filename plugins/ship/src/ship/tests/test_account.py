@@ -20,6 +20,34 @@ def test_remote_repo_parses_https_and_ssh_with_or_without_dot_git():
     assert account.remote_repo("https://gitlab.com/x/y.git") is None
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com:443/vladsavelyev/skills.git",
+        "ssh://git@ssh.github.com:443/vladsavelyev/skills.git",
+        "ssh://git@github.com:22/vladsavelyev/skills.git",
+        "https://GitHub.com/vladsavelyev/skills/",
+        "github.com:vladsavelyev/skills",
+    ],
+)
+def test_remote_repo_takes_github_whatever_the_port_or_case_of_its_host(url):
+    assert account.remote_repo(url) == "vladsavelyev/skills"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://notgithub.com/vladsavelyev/skills.git",
+        "https://git.example.org/mirrors/github.com/another/project.git",
+        "git@git.example.org:github.com/another/project.git",
+        "https://github.com/vladsavelyev",
+        "/home/ubuntu/skills",
+    ],
+)
+def test_remote_repo_refuses_other_hosts_even_when_their_url_contains_github_com(url):
+    assert account.remote_repo(url) is None
+
+
 def test_is_work_repo_by_active_account_or_its_orgs():
     assert account.is_work_repo("kbww511_AZU", "kbww511_azu", [])
     assert account.is_work_repo("azu-oncology-rd", "kbww511_azu", ["azu-oncology-rd", "GHCP-Business"])
