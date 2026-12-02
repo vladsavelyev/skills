@@ -674,11 +674,15 @@ def sync_codex(
     report.section("Codex")
     for machine in machines:
         codex = Codex.on(machine)
+        agents_md = config.agents_md if machine.name in rules else None
         match machine.entry(codex.home):
             case Dir() | Link(resolved_dir=str()):
                 pass
             case _ if not codex.on_path:
                 report.ok(f"{machine.name}: no Codex ({shown(codex.home)}), nothing to generate or link")
+                continue
+            case Missing() if agents_md is None and not config.codex_skills:
+                report.ok(f"{machine.name}: Codex has no {shown(codex.home)} yet, and fleet has nothing to put there")
                 continue
             case Missing():
                 report.drift(f"{machine.name}: Codex is installed but has no {shown(codex.home)} yet", apply)
@@ -696,8 +700,8 @@ def sync_codex(
                 )
                 continue
         report.note(f"{machine.name}: Codex's home is {shown(codex.home)}")
-        if config.agents_md is not None and machine.name in rules:
-            sync_codex_agents_md(codex, config.agents_md, rules[machine.name], apply, report)
+        if agents_md is not None:
+            sync_codex_agents_md(codex, agents_md, rules[machine.name], apply, report)
         if config.codex_skills or not isinstance(machine.entry(codex.fleet_skills), Missing):
             here = synced_skills if machine is not machines[0] else frozenset()
             sync_codex_skills(codex, config, here, apply, report)

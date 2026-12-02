@@ -820,6 +820,18 @@ def test_codex_installed_but_never_run_gets_its_home_rules_and_links(tmp_path, m
     assert _sync(apply=False, codex_skills=["navari-stack"]).unresolved == 0
 
 
+def test_codex_on_path_with_nothing_for_its_home_needs_nothing(tmp_path, monkeypatch, capsys):
+    host = tmp_path / "host"
+    host.mkdir()
+    _fake_codex(tmp_path, monkeypatch)
+    for apply in (False, True):
+        report = fleet.Report()
+        fleet.sync_codex([Host("u@h", host)], fleet.Config(hosts=["u@h"]), {}, frozenset(), apply, report)
+        assert report.unresolved == 0
+    assert "ok      u@h: Codex has no ~/.codex yet, and fleet has nothing to put there" in capsys.readouterr().out
+    assert not (host / ".codex").exists()
+
+
 @pytest.mark.parametrize(
     ("make", "verdict"),
     [
