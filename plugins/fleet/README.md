@@ -54,10 +54,11 @@ What it covers:
   fast-forwarded to the default branch, so every machine reads the same rules. Codex has no imports,
   so wherever it's installed `--apply` generates `~/.codex/AGENTS.md` (`~/.codex` here and below is
   Codex's home, `CODEX_HOME` when the machine's login shell sets it, and fleet prints the one it
-  used; Codex counts as installed when `codex` is on that shell's PATH, and `--apply` makes its home
-  if Codex hasn't run there yet): that machine's copy of the file followed by its own part of
-  `~/.claude/CLAUDE.md` (below the marker). It's a copy, so after the rules change Codex has them
-  from the next `--apply`, which reports the file out of date until then.
+  used; Codex counts as installed where its home is a folder or an executable `codex` is on that
+  shell's PATH, and where Codex hasn't run yet `--apply` makes its home if fleet has something to put
+  there): that machine's copy of the file followed by its own part of `~/.claude/CLAUDE.md` (below
+  the marker). It's a copy, so after the rules change Codex has them from the next `--apply`, which
+  reports the file out of date until then.
   Pointing `agents_md` into a plugin marketplace clone means the marketplace update at session start
   keeps Claude Code's import current between `fleet` runs.
 - **`codex_skills`**: the `~/.claude/skills` entries Codex gets too. Codex reads nothing of Claude
