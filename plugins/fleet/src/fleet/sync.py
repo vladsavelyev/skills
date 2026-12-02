@@ -699,12 +699,44 @@ def named_skills(rules: str) -> NamedSkills:
 
 
 @dataclass(frozen=True)
-class ClaudeSkill:
-    """Claude Code's copy of a skill on a machine, and what Codex links to for it: None when nothing can be."""
+class Linkable:
+    target: str
 
-    target: str | None
-    why_no_target: str = ""
-    codex_lists_as: str | None = None  # when Codex lists it under a name other than the rules'
+
+@dataclass(frozen=True)
+class Unlinkable:
+    why: str
+
+
+# Claude Code's copy of a skill on a machine: the folder Codex links to for it, or why there is none.
+type ClaudeSkill = Linkable | Unlinkable
+
+# A plugin `source` Claude Code resolves under the marketplace's `metadata.pluginRoot`; any other is relative to the
+# marketplace's root.
+BARE_SOURCE = re.compile(r"[A-Za-z0-9][-A-Za-z0-9._]*")
+DETAILS_SKILLS = re.compile(r"^  Skills \((?P<count>\d+)\)(?:  (?P<names>.+))?$", re.MULTILINE)
+
+
+def plugin_details(machine: Machine, plugin_ids: list[str]) -> dict[str, tuple[str, list[str]]]:
+    """Each plugin's namespace (the `<namespace>:` of its skills' ids) and the skills Claude Code loads from it, as
+    `claude plugin details` reports them from the installed copy. All of them in parallel, in one command."""
+    probe = (
+        "d=$(mktemp -d) || exit 1; i=0; for id; do i=$((i + 1)); "
+        '(claude plugin details "$id" > "$d/$i" 2>&1; echo $? > "$d/$i.rc") & done; wait; i=0; '
+        'for id; do i=$((i + 1)); printf "%s\\0" "$(cat "$d/$i.rc")"; cat "$d/$i"; printf "\\0"; done; rm -r "$d"'
+    )
+    fields = machine.run(["sh", "-c", probe, "sh", *plugin_ids]).stdout.split("\0")[:-1]
+    details = {}
+    for plugin_id, code, text in zip(plugin_ids, fields[0::2], fields[1::2], strict=True):
+        if code != "0":
+            raise RuntimeError(f"{machine.name}: `claude plugin details {plugin_id}` failed (exit {code}): {text}")
+        lines = text.splitlines()
+        match = DETAILS_SKILLS.search(text)
+        names = match["names"].split(", ") if match and match["names"] else []
+        if not lines or match is None or f"  Source: {plugin_id}" not in lines or len(names) != int(match["count"]):
+            raise RuntimeError(f"{machine.name}: unrecognised `claude plugin details {plugin_id}` output:\n{text}")
+        details[plugin_id] = (lines[0].split(" ")[0], names)
+    return details
 
 
 class ClaudeSkills:
@@ -725,12 +757,25 @@ class ClaudeSkills:
     def marketplaces(self) -> dict[str, dict]:
         return marketplaces(self.machine)
 
+    @functools.cached_property
+    def plugin_skills(self) -> dict[SkillId, dict]:
+        """The enabled plugin giving each skill Claude Code has from one, by the id Claude Code lists it under."""
+        enabled = [p for p in self.plugins.values() if p["enabled"]]
+        details = plugin_details(self.machine, [p["id"] for p in enabled]) if enabled else {}
+        skills: dict[SkillId, dict] = {}
+        for plugin in enabled:
+            namespace, names = details[plugin["id"]]
+            for name in names:
+                # Claude Code lists a built-in plugin's skills without a `plugin:` prefix.
+                skill = SkillId(None if plugin["id"].endswith("@builtin") else namespace, name)
+                if skills.setdefault(skill, plugin) is not plugin:
+                    raise RuntimeError(
+                        f"{self.machine.name}: plugins {skills[skill]['id']} and {plugin['id']} both give skill {skill}"
+                    )
+        return skills
+
     def catalog(self, market: str) -> dict:
         if market not in self.catalogs:
-            if market not in self.marketplaces:
-                raise RuntimeError(
-                    f"{self.machine.name}: Claude Code has plugins from marketplace {market}, but not it"
-                )
             path = f"{self.marketplaces[market]['installLocation']}/.claude-plugin/marketplace.json"
             text = self.machine.read(path)
             if text is None:
@@ -740,73 +785,97 @@ class ClaudeSkills:
 
     def find(self, skill: SkillId) -> ClaudeSkill | None:
         if skill not in self.found:
-            self.found[skill] = self.plugin_skill(skill) if skill.plugin else self.own_skill(skill)
+            found = self.own_skill(skill) if skill.plugin is None else None
+            if found is None and skill in self.plugin_skills:
+                found = self.plugin_skill(skill, self.plugin_skills[skill])
+            self.found[skill] = found
         return self.found[skill]
 
     def own_skill(self, skill: SkillId) -> ClaudeSkill | None:
-        target = self.skill_dir([f"{self.home}/{SKILLS_DIR}/{skill.skill}"])
-        return ClaudeSkill(target) if target else None
-
-    def plugin_skill(self, skill: SkillId) -> ClaudeSkill | None:
-        """From the plugin's folder in its marketplace's clone, which the marketplace update at session start keeps
-        current, rather than the installed version's, which the next plugin update deletes. Its skills are where
-        Claude Code looks: `skills/` and the folders the marketplace entry and the plugin manifest add."""
-        installed = [p for pid, p in self.plugins.items() if pid.split("@", 1)[0] == skill.plugin and p["enabled"]]
-        if len(installed) > 1:
-            raise RuntimeError(
-                f"{self.machine.name}: {len(installed)} enabled plugins are named {skill.plugin}; which has {skill}?"
-            )
-        if not installed:
+        folder = f"{self.home}/{SKILLS_DIR}/{skill.skill}"
+        # A folder there holding a plugin manifest is a plugin (`<name>@skills-dir`), not a skill.
+        if not self.machine.test("-f", f"{folder}/SKILL.md") or self.machine.test(
+            "-e", f"{folder}/.claude-plugin/plugin.json"
+        ):
             return None
-        plugin = installed[0]
+        return self.codex_target(folder)
+
+    def plugin_skill(self, skill: SkillId, plugin: dict) -> ClaudeSkill:
+        """Codex links to the plugin's own folder: its marketplace's clone, which the marketplace update at session
+        start keeps current, or the folder Claude Code reads it from. Not the installed version, which the next plugin
+        update deletes."""
         if "installPath" not in plugin:
-            return ClaudeSkill(None, f"plugin {plugin['id']} is built into Claude Code, with no files to link to")
-        market = plugin["id"].split("@", 1)[1]
-        catalog = self.catalog(market)
-        entry = next((p for p in catalog["plugins"] if p["name"] == skill.plugin), None)
-        if entry is None:
-            raise RuntimeError(f"{self.machine.name}: marketplace {market} doesn't list plugin {skill.plugin}")
-        in_clone = isinstance(entry["source"], str)
-        if in_clone:
-            location = self.marketplaces[market]["installLocation"]
-            root = posixpath.normpath(
-                posixpath.join(location, catalog.get("metadata", {}).get("pluginRoot", ""), entry["source"])
+            return Unlinkable(f"plugin {plugin['id']} is built into Claude Code, with no files to link to")
+        root = self.plugin_folder(plugin)
+        if isinstance(root, Unlinkable):
+            return root
+        folders = self.skill_folders(root, skill.skill)
+        if len(folders) > 1:
+            return Unlinkable(
+                f"plugin {plugin['id']} has {len(folders)} folders named {skill.skill} holding a SKILL.md "
+                f"({', '.join(folders)}), and fleet can't tell which one Claude Code loads"
             )
-        else:
-            root = plugin["installPath"]
-        manifest = self.machine.read(f"{root}/.claude-plugin/plugin.json")
-        folders = ["skills", *as_list(entry.get("skills")), *as_list(json.loads(manifest or "{}").get("skills"))]
-        candidates = [
-            f"{root}/{folder}"
-            if posixpath.basename(posixpath.normpath(folder)) == skill.skill
-            else f"{root}/{folder}/{skill.skill}"
-            for folder in folders
-        ]
-        target = self.skill_dir(candidates)
-        if target is None:
-            return None
-        if not in_clone:
-            return ClaudeSkill(
-                None,
-                f"plugin {plugin['id']} comes from outside its marketplace's clone, so its only copy is the installed "
-                "version's, which the next plugin update deletes",
+        if folders:
+            return self.codex_target(folders[0])
+        if root != plugin["installPath"] and self.skill_folders(plugin["installPath"], skill.skill):
+            return Unlinkable(
+                f"the version of plugin {plugin['id']} Claude Code has installed has it, but the plugin's folder {root} "
+                "doesn't: they disagree until `claude plugin marketplace update` and `claude plugin update` bring "
+                "them to the same version"
             )
-        # Codex takes the `plugin:` of a skill's name from the plugin.json it finds above the skill.
-        return ClaudeSkill(target, codex_lists_as=None if manifest else skill.skill)
-
-    def skill_dir(self, candidates: list[str]) -> str | None:
-        """The first candidate holding a SKILL.md, as the directory to link to. That is the candidate itself, so a
-        link to it follows wherever Claude Code's link there goes, unless its SKILL.md is a link: Codex doesn't
-        follow that, so the directory the link reaches instead."""
-        probe = (
-            'for d; do if [ -f "$d/SKILL.md" ]; then if [ -L "$d/SKILL.md" ]; then '
-            'f=$(realpath "$d/SKILL.md") && dirname "$f"; else echo "$d"; fi; exit; fi; done'
+        return Unlinkable(
+            f"plugin {plugin['id']} has no folder {skill.skill} holding a SKILL.md, the only kind of skill Codex "
+            "loads (it's a command, say)"
         )
-        return self.machine.out(["sh", "-c", probe, "sh", *candidates]) or None
 
+    def plugin_folder(self, plugin: dict) -> str | Unlinkable:
+        name, _, origin = plugin["id"].partition("@")
+        if "readFromFolder" in plugin:
+            return plugin["readFromFolder"]
+        if origin == "skills-dir":
+            return plugin["installPath"]
+        if origin not in self.marketplaces:
+            return Unlinkable(
+                f"plugin {plugin['id']} comes from {origin}, which isn't a marketplace Claude Code lists, so fleet "
+                "doesn't know where its own folder is"
+            )
+        catalog = self.catalog(origin)
+        entry = next((p for p in catalog["plugins"] if p["name"] == name), None)
+        if entry is None:
+            raise RuntimeError(f"{self.machine.name}: marketplace {origin} doesn't list plugin {name}")
+        source = entry["source"]
+        if not isinstance(source, str):
+            return Unlinkable(
+                f"plugin {plugin['id']} comes from outside its marketplace's clone, so its only copy is the installed "
+                "version's, which the next plugin update deletes"
+            )
+        location = self.marketplaces[origin]["installLocation"]
+        under = catalog.get("metadata", {}).get("pluginRoot", ".") if BARE_SOURCE.fullmatch(source) else "."
+        root = posixpath.normpath(posixpath.join(location, under, source))
+        if not self.machine.test("-d", root):
+            return Unlinkable(f"plugin {plugin['id']}'s folder {root} in its marketplace's clone is missing")
+        return root
 
-def as_list(paths: str | list[str] | None) -> list[str]:
-    return [paths] if isinstance(paths, str) else paths or []
+    def skill_folders(self, root: str, name: str) -> list[str]:
+        """The folders under `root` holding a SKILL.md and named `name`. Claude Code names a plugin's skill after the
+        folder its SKILL.md is in, whatever its frontmatter's `name` says."""
+        probe = 'unset CDPATH; cd -- "$1" && find -L . -name ".?*" -prune -o -name SKILL.md -print'
+        found = self.machine.out(["sh", "-c", probe, "sh", root]).splitlines()
+        folders = (posixpath.normpath(posixpath.join(root, posixpath.dirname(path))) for path in found)
+        return sorted(folder for folder in folders if posixpath.basename(folder) == name)
+
+    def codex_target(self, folder: str) -> ClaudeSkill:
+        """The folder Codex links to for a skill whose SKILL.md is in `folder`: `folder` itself, so a link to it
+        follows wherever Claude Code's link there goes, unless its SKILL.md is a link: Codex doesn't follow that, so
+        the folder the link reaches instead."""
+        probe = (
+            'if [ -L "$1/SKILL.md" ]; then f=$(realpath "$1/SKILL.md") && dirname "$f"; '
+            'elif [ -f "$1/SKILL.md" ]; then echo "$1"; fi'
+        )
+        target = self.machine.out(["sh", "-c", probe, "sh", folder])
+        if not target:
+            raise RuntimeError(f"{self.machine.name}: {folder} has no SKILL.md")
+        return Linkable(target)
 
 
 def check_named_skills(
@@ -830,7 +899,10 @@ def check_named_skills(
                     f"{machine.name}: no skill {skill}, which --apply brings from {source.machine.name}", False
                 )
         else:
-            report.problem(f"{machine.name}: the rules name skill {skill}, which Claude Code here doesn't have")
+            seen = (
+                "" if skill.plugin else " (fleet sees ~/.claude/skills and plugins, not skills built into Claude Code)"
+            )
+            report.problem(f"{machine.name}: the rules name skill {skill}, which Claude Code here doesn't have{seen}")
 
 
 def sync_codex_skills(named: NamedSkills, skills: ClaudeSkills, apply: bool, report: Report) -> None:
@@ -847,15 +919,11 @@ def sync_codex_skills(named: NamedSkills, skills: ClaudeSkills, apply: bool, rep
         found = skills.find(skill)
         if found is None:
             continue
-        if found.target is None:
-            report.problem(f"{machine.name}: Codex can't get skill {skill}: {found.why_no_target}")
-            continue
-        if found.codex_lists_as:
-            report.note(
-                f"{machine.name}: Codex lists skill {skill} as {found.codex_lists_as}: plugin {skill.plugin} has no "
-                ".claude-plugin/plugin.json to name it by"
-            )
-        sync_codex_skill_link(machine, skill, found.target, apply, report)
+        match found:
+            case Unlinkable(why):
+                report.problem(f"{machine.name}: Codex can't get skill {skill}: {why}")
+            case Linkable(target):
+                sync_codex_skill_link(machine, skill, target, apply, report)
     listing = machine.out(["sh", "-c", 'if [ -d "$1" ]; then ls "$1"; fi', "sh", CODEX_FLEET_SKILLS])
     for name in sorted(set(listing.splitlines()) - {str(skill) for skill in named.for_every_agent}):
         path = f"{CODEX_FLEET_SKILLS}/{name}"
