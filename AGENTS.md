@@ -8,9 +8,13 @@ README.md for the layout.
   Codex doesn't get with ``(Claude Code only: <why>)``. To give Codex a skill, add it to `codex_skills` in
   fleet's config and to the sample config in `plugins/fleet/README.md`: fleet reads only the config, and a
   fleet test checks the rules agree with that sample.
+- This repo has no CI, so nothing runs a suite on a PR: as the rules on tests in `agents/AGENTS.md`
+  say, run the tests that cover your change while you work, and the whole suite of each plugin you changed
+  once, as the last step before you call the work done.
 - `plugins/ship`, `plugins/fleet` and `plugins/review-notifier` are Python (uv) projects, stdlib only. Run tests and lint from
-  inside the plugin's directory (from the repo root pytest collects every plugin's tests):
-  `uv run pytest -q`, `uv run ruff check . && uv run ruff format --check .`.
+  inside the plugin's directory (from the repo root pytest collects every plugin's tests): the
+  tests that cover your change with `uv run pytest -q src/<plugin>/tests/<file>.py`, the whole suite with
+  `uv run pytest -q`, lint with `uv run ruff check . && uv run ruff format --check .`.
   ship's design and history are in `plugins/ship/docs/`.
 - `plugins/cdt/skills/annotate` is browser JavaScript; its tests run it in headless Chrome over the
   DevTools protocol, with no dependencies: `node --test` in its `tests/`, on Node 22+, with Chrome
@@ -18,7 +22,10 @@ README.md for the layout.
 - `plugins/sync` is POSIX sh with `jq`; its tests are `plugins/sync/tests/test.sh`.
 - `plugins/pstack/skills/statechart` is TypeScript run by Node. Run its suite from a scratch copy
   (`cp -a` the skill into a `mktemp -d` folder), so `node_modules` stays out of the repo:
-  `npm install` in `scripts/`, then `npm test` there with `TLA2TOOLS` and `JAVA` set to the mise
-  install (`TLA2TOOLS=$(mise where 'http:tla2tools@1.7.4')/tla2tools.jar`,
-  `JAVA=$(mise which java --tool java@temurin-25)`). Any skipped test means the TLC tests
-  did not run.
+  `npm install` in `scripts/`, then, with `TLA2TOOLS` and `JAVA` set to the mise install
+  (`TLA2TOOLS=$(mise where 'http:tla2tools@1.7.4')/tla2tools.jar`,
+  `JAVA=$(mise which java --tool java@temurin-25)`), the tests that cover your change with
+  `node --disable-warning=ExperimentalWarning --test test/<file>.test.ts` there, or the whole
+  suite one file at a time with `node --test-concurrency=1 --disable-warning=ExperimentalWarning
+  --test test/*.test.ts` (`npm test` runs its files side by side, and `npm test --` would put the
+  flag after the files, where node doesn't take it). Any skipped test means the TLC tests did not run.
