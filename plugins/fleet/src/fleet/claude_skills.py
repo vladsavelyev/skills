@@ -194,6 +194,10 @@ class ClaudeSkills:
         folders = (posixpath.normpath(posixpath.join(root, posixpath.dirname(path))) for path in found)
         return sorted(folder for folder in folders if posixpath.basename(folder) == name)
 
+    def entries_through(self, link: str) -> list[str]:
+        """The ~/.claude/skills entries whose SKILL.md resolves through `link`."""
+        return self.resolved_through.get(link, [])
+
     @functools.cached_property
     def resolved_through(self) -> dict[str, list[str]]:
         """Every link the ~/.claude/skills entries' SKILL.md files resolve through, as a path with no link above it,

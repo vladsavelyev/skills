@@ -144,7 +144,7 @@ def _home(tmp_path, monkeypatch, *, imports: bool = True, rules: bool = True, te
     shared = f"@~/{AGENTS}\n" if imports else "rules inline\n"
     (home / fleet.CLAUDE_MD).write_text(shared + fleet.MARKER + "\nmine\n")
     _claude(tmp_path, monkeypatch, [], tmp_path / "market")
-    _codex_command(tmp_path)
+    _codex_command(tmp_path, monkeypatch)
     if rules:
         origin = tmp_path / "origin"
         (origin / "agents").mkdir(parents=True)
@@ -178,18 +178,26 @@ print(json.dumps([{"type": "message", "role": "developer", "content": [{"type": 
 """
 
 
-def _codex_command(tmp_path) -> None:
-    """A `codex` on PATH, from `_claude`'s folder, that lists the skills under ~/.codex/skills as Codex does: by
-    frontmatter `name` and the plugin.json above, each file once, skipping dot folders and files with no frontmatter."""
-    codex = tmp_path / "bin" / "codex"
-    codex.write_text(f"#!{sys.executable}\n{FAKE_CODEX}")
-    codex.chmod(0o755)
+def _command(tmp_path, monkeypatch, name: str, script: str) -> None:
+    """Put `script` on PATH as command `name`."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / name).write_text(script)
+    (bin_dir / name).chmod(0o755)
+    if os.environ["PATH"].split(":")[0] != str(bin_dir):
+        monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+
+
+def _codex_command(tmp_path, monkeypatch) -> None:
+    """A `codex` that lists the skills under ~/.codex/skills as Codex does: by frontmatter `name` and the plugin.json
+    above, each file once, skipping dot folders and files with no frontmatter."""
+    _command(tmp_path, monkeypatch, "codex", f"#!{sys.executable}\n{FAKE_CODEX}")
 
 
 def _sync(apply: bool, machine_skills: list[str] | None = None) -> fleet.Report:
     report = fleet.Report()
     config = fleet.Config(hosts=["u@h"], agents_md=AGENTS, machine_skills=machine_skills or [])
-    fleet.sync_agents_md([Machine(None)], config, fleet.Plan(frozenset(), frozenset()), apply, report)
+    fleet.sync_agents_md([Machine(None)], config, fleet.BroughtToHosts(frozenset(), frozenset()), apply, report)
     return report
 
 
@@ -579,8 +587,8 @@ def test_codex_skills_a_host_lacking_a_skill_this_machine_has_is_drift_only_if_a
     _git("clone", "-q", str(tmp_path / "origin"), str((host / AGENTS).parent.parent), cwd=tmp_path)
     report = fleet.Report()
     config = fleet.Config(hosts=["u@h"], agents_md=AGENTS)
-    plan = fleet.Plan(frozenset(brought), frozenset())
-    fleet.sync_agents_md([Machine(None), _LocalHost(host)], config, plan, False, report)
+    brought_to_hosts = fleet.BroughtToHosts(frozenset(brought), frozenset())
+    fleet.sync_agents_md([Machine(None), _LocalHost(host)], config, brought_to_hosts, False, report)
     out = capsys.readouterr().out
     assert report.unresolved == 1
     assert verdict in out
@@ -599,8 +607,8 @@ def test_codex_skills_on_a_check_keep_a_hosts_link_to_a_skill_apply_brings(
     (host / CODEX_FLEET_SKILLS).mkdir(parents=True)
     (host / CODEX_FLEET_SKILLS / "foo").symlink_to(tmp_path / "clone" / "foo")
     config = fleet.Config(hosts=["u@h"], agents_md=AGENTS)
-    plan = fleet.Plan(frozenset(brought), frozenset())
-    fleet.sync_agents_md([Machine(None), _LocalHost(host)], config, plan, False, fleet.Report())
+    brought_to_hosts = fleet.BroughtToHosts(frozenset(brought), frozenset())
+    fleet.sync_agents_md([Machine(None), _LocalHost(host)], config, brought_to_hosts, False, fleet.Report())
     assert (
         "DRIFT   u@h: Codex has skill foo, which Claude Code here doesn't have" in capsys.readouterr().out
     ) == unlinked
@@ -652,18 +660,17 @@ def _claude(tmp_path, monkeypatch, plugins: list[dict], market, details: dict | 
         (about / plugin["id"]).write_text(
             f"{given.namespace}\n  Source: {plugin['id']}\n\nComponent inventory\n{skills}\n  Agents (0)\n"
         )
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir(exist_ok=True)
-    (bin_dir / "claude").write_text(
+    _command(
+        tmp_path,
+        monkeypatch,
+        "claude",
         "#!/bin/sh\n"
         f'echo "$*" >> "{tmp_path / "claude-calls"}"\n'
         f'[ "$*" = "plugin list --json" ] && exec cat "{listed}"\n'
         f'[ "$*" = "plugin marketplace list --json" ] && exec cat "{markets}"\n'
         f'[ "$1 $2" = "plugin details" ] && exec cat "{about}/$3"\n'
-        "exit 2\n"
+        "exit 2\n",
     )
-    (bin_dir / "claude").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
 
 
 def _installed(plugin_id: str, install_path) -> dict:

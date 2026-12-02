@@ -5,7 +5,7 @@ import posixpath
 import re
 from dataclasses import dataclass
 
-from .machine import Dir, Machine, Missing
+from .machine import Dir, Link, Machine, Missing
 
 CODEX_DIR = ".codex"
 CODEX_AGENTS_MD = ".codex/AGENTS.md"
@@ -55,7 +55,10 @@ def codex_folder(machine: Machine) -> str | None:
         entry = machine.entry("/".join(parts[:depth]))
         if isinstance(entry, Missing):
             continue
-        if entry.dir is None or (depth == len(parts) and not isinstance(entry, Dir)):
-            return None
-        return posixpath.join(entry.dir, *parts[depth:])
+        match entry:
+            case Dir(resolved):
+                return posixpath.join(resolved, *parts[depth:])
+            case Link(_, resolved) if resolved is not None and depth < len(parts):
+                return posixpath.join(resolved, *parts[depth:])
+        return None
     raise RuntimeError(f"{machine.name}: no ~/{parts[0]}, though Codex is installed")

@@ -14,26 +14,25 @@ SSH_OPTS = ["-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/fleet-%C", "-o
 
 @dataclass(frozen=True)
 class Link:
-    written: str
-    dir: str | None
+    target: str
+    resolved_dir: str | None
 
 
 @dataclass(frozen=True)
 class Dir:
-    dir: str
+    resolved_dir: str
 
 
 @dataclass(frozen=True)
 class File:
-    dir: None = None
+    pass
 
 
 @dataclass(frozen=True)
 class Missing:
-    dir: None = None
+    pass
 
 
-# What is at a path, the last link not followed. `dir` is the directory it leads to, every link followed.
 type Entry = Link | Dir | File | Missing
 
 
@@ -91,6 +90,12 @@ class Machine:
             case "missing":
                 return Missing()
         raise RuntimeError(f"{self.name}: unexpected probe of {path}: {kind!r}, {resolved!r}")
+
+    def resolved_dir(self, path: str) -> str | None:
+        match self.entry(path):
+            case Link(resolved_dir=resolved) | Dir(resolved_dir=resolved):
+                return resolved
+        return None
 
     def read(self, path: str) -> str | None:
         """A file's text, or None when it doesn't exist. Any other failure raises."""
