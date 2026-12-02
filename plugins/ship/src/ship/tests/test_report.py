@@ -1,7 +1,7 @@
 from ship import report
 from ship.assess import Reviewer, SizeCeiling
 from ship.report import Mean, Median, Share
-from ship.stats import PR, Feature, Find, Redesign, Round
+from ship.stats import PR, Counts, Feature, Find, Redesign, Round
 
 SOL, OPUS, GEMINI = Reviewer("sol", False), Reviewer("opus", True), Reviewer("gemini", False)
 
@@ -18,17 +18,15 @@ def _round(
     decision="merge",
     grade=None,
     credited=True,
-    counts: tuple[int, int] | None = None,
-    split_guessed=False,
+    counts: Counts | None = None,
 ) -> Round:
-    serious, low = counts or (sum(f.serious for f in finds), sum(not f.serious for f in finds))
+    if finds is not None:
+        counts = Counts(sum(f.serious for f in finds), sum(not f.serious for f in finds))
     return Round(
         run=run,
         sha="s",
-        new_serious=serious,
-        new_low=low,
+        counts=counts,
         regressions=0,
-        split_guessed=split_guessed,
         grade=grade,
         reviewers=reviewers,
         credited=credited,
@@ -98,7 +96,7 @@ def test_agreement_counts_finds_by_how_many_reviewers_found_each():
 def test_by_round_sets_each_features_round_n_beside_the_others_and_counts_what_came_after():
     features = [
         _feature([_round(1, [_find(1)], decision="review again"), _round(2, [], decision="merge")]),
-        _feature([_round(1, None, decision="redesign", counts=(0, 0))]),
+        _feature([_round(1, None, decision="redesign", counts=Counts(0, 0))]),
     ]
     rows = _table(features, "By round").rows
     assert rows[0][:6] == (1, 2, Mean(1, 2), Mean(0, 2), Share(1, 2), Share(1, 1))
@@ -131,7 +129,7 @@ def test_by_size_buckets_features_as_the_pr_bodys_size_label_does():
 
 
 def test_a_feature_with_a_round_that_kept_no_finds_has_no_density():
-    feature = _feature([_round(1, None, counts=(1, 0)), _round(2, [_find(1)])])
+    feature = _feature([_round(1, None, counts=Counts(1, 0)), _round(2, [_find(1)])])
     (row,) = _table([feature], "By PR size").rows
     assert row[5] == Median(())
 
@@ -191,14 +189,14 @@ def test_a_problem_found_again_in_a_later_round_counts_once_where_a_total_stands
     assert (size[4], size[5]) == (Mean(2, 2), Median((1.0,)))
 
 
-def test_a_round_that_kept_only_its_counts_counts_in_the_metrics_that_need_only_counts():
+def test_a_round_that_kept_only_its_counts_counts_in_the_metrics_that_need_only_counts_if_they_split():
     features = [
-        _feature([_round(1, None, counts=(4, 2))]),
+        _feature([_round(1, None, counts=Counts(4, 2))]),
         _feature([_round(1, [])]),
-        _feature([_round(1, None, counts=(3, 0), split_guessed=True)]),
+        _feature([_round(1, None, counts=None)]),
     ]
     (row,) = _table(features, "By round").rows
-    assert row[:5] == (1, 3, Mean(4, 2), Mean(2, 2), Share(1, 3))
+    assert row[:5] == (1, 3, Mean(4, 2), Mean(2, 2), Share(1, 2))
     (size,) = _table(features, "By PR size").rows
     assert size[4] == Mean(4, 2)
 

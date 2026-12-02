@@ -101,7 +101,7 @@ def _recorded(rounds: Iterable[Round | stats.Unrecorded]) -> list[Round]:
 
 
 def _split(rounds: Iterable[Round | stats.Unrecorded]) -> list[Round]:
-    return [r for r in _recorded(rounds) if not r.split_guessed]
+    return [r for r in _recorded(rounds) if r.counts is not None]
 
 
 def _with_finds(rounds: Iterable[Round | stats.Unrecorded]) -> list[Round]:
@@ -259,16 +259,15 @@ def _by_round(rounds: list[Round | stats.Unrecorded]) -> Table:
     rows = []
     for run in sorted(by_run):
         all_ = by_run[run]
-        recorded = _recorded(all_)
         split = _split(all_)
         decided = Counter(r.decision for r in all_)
         rows.append(
             (
                 run,
                 len(all_),
-                Mean(sum(r.new_serious for r in split), len(split)),
-                Mean(sum(r.new_low for r in split), len(split)),
-                Share(sum(not r.new_serious for r in recorded), len(recorded)),
+                Mean(sum(r.counts.serious for r in split), len(split)),
+                Mean(sum(r.counts.low for r in split), len(split)),
+                Share(sum(not r.counts.serious for r in split), len(split)),
                 _confirmed(f for r in _with_finds(all_) for f in r.finds),
                 *(decided[d] for d in DECISIONS),
             )
@@ -276,8 +275,9 @@ def _by_round(rounds: list[Round | stats.Unrecorded]) -> Table:
     return Table(
         "By round",
         "Each feature's round n beside every other feature's round n: what a further round still finds, and what "
-        "came after it. Clean: rounds that found no high/med problem. The counts are every recorded round's, but for "
-        "the round the schema-1 migration wrote, which didn't split its count by severity.",
+        "came after it. Clean: rounds that found no high/med problem. The counts are of every recorded round but one "
+        "that kept only its counts and found only high/med problems: the schema-1 migration counted every problem "
+        "of the round it rebuilt as high/med, so such a count may not split by severity.",
         (
             "Round",
             "Rounds",
@@ -302,7 +302,7 @@ def _outcome_row(label: str, features: list[Feature]) -> tuple:
         len(features),
         Median(tuple(f.pr.lines for f in features if f.pr is not None), digits=0),
         Mean(sum(len(f.rounds) for f in features), len(features)),
-        Mean(sum(r.new_serious for r in split), len(split)),
+        Mean(sum(r.counts.serious for r in split), len(split)),
         Median(tuple(_serious_per_1000_lines(f) for f in features if _every_round_recorded_finds(f))),
         Share(sum(bool(f.redesigns) for f in features), len(features)),
         Share(sum(f.outcome == stats.ESCALATE for f in features), len(features)),

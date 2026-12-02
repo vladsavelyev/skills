@@ -522,8 +522,9 @@ missed. Its shares are of what the reviewers found between them, never of the bu
 feature closed unmerged closes its open problems as `wontfix` because they never landed, not because
 someone judged them, so its `wontfix` finds count as neither confirmed nor dismissed; a find it fixed
 before is still confirmed. A round recorded before ship kept its finds still has its
-counts, high/med and low, which the per-round counts read; only the round the schema-1 migration wrote
-after its placeholders is left out of the split, as it counted every problem as high/med (`state.migrate`). The
+counts, high/med and low, which the per-round counts read, but for one with only high/med problems: the
+schema-1 migration counted every problem of the round it rebuilt as high/med (`state.migrate`), so such a
+count may not split by severity (`state.split_counts`). The
 PR's size is its size now, not at each round, and the decision after a round is read back from the
 history (a round after it, a redesign it answered) and, for the last round, from the feature's
 outcome: the gate's own verdict isn't stored per round.

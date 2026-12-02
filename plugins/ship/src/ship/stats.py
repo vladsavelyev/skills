@@ -7,7 +7,7 @@ from . import assess, gate, problems
 from .assess import Reviewer
 from .errors import Refusal
 from .feature import problems_among
-from .state import found, found_in, redesigns, repeats
+from .state import found, found_in, redesigns, repeats, split_counts
 
 OPEN = "open"
 
@@ -36,15 +36,18 @@ class Find:
 
 
 @dataclass(frozen=True)
+class Counts:
+    serious: int
+    low: int
+
+
+@dataclass(frozen=True)
 class Round:
     run: int
     sha: str
-    new_serious: int
-    new_low: int
+    # The round's new problems, None where they may not split by severity (`state.split_counts`).
+    counts: Counts | None
     regressions: int
-    # The round the schema-1 migration wrote after its placeholders (`state.migrate`), whose `new_serious` counted
-    # every problem of the round and `new_low` none: they add up, but don't split by severity.
-    split_guessed: bool
     grade: dict | None
     reviewers: tuple[Reviewer, ...]
     # Whether each find names the reviewers that found it: rounds recorded before the credits only name their
@@ -134,7 +137,6 @@ def feature_record(
                 history[i],
                 subs,
                 earlier=found_in(history[:i]),
-                after_placeholder=i > 0 and bool(history[i - 1].get("placeholder")),
                 decision=_decision(k, runs, redesigned, outcome),
             )
             for k, i in enumerate(at)
@@ -175,9 +177,7 @@ def _decision(index: int, runs: list[int], redesigned: set[int], outcome: str) -
     return outcome
 
 
-def _round(
-    entry: dict, subs: Mapping[int, dict | None], *, earlier: set[int], after_placeholder: bool, decision: str
-) -> Round | Unrecorded:
+def _round(entry: dict, subs: Mapping[int, dict | None], *, earlier: set[int], decision: str) -> Round | Unrecorded:
     if entry.get("placeholder"):
         return Unrecorded(entry["run"], decision)
     by_severity = found(entry)
@@ -185,10 +185,8 @@ def _round(
     return Round(
         run=entry["run"],
         sha=entry["sha"],
-        new_serious=entry["new_blocking"],
-        new_low=entry["new_low"],
+        counts=None if (split := split_counts(entry)) is None else Counts(*split),
         regressions=entry["regressions"],
-        split_guessed=after_placeholder,
         grade=entry.get("grade"),
         reviewers=tuple(assess.reviewers(entry)),
         credited=credits is not None,
@@ -269,10 +267,11 @@ def _load_round(stored: dict) -> Round | Unrecorded:
     fields = {k: v for k, v in stored.items() if k != "recorded"}
     if not stored["recorded"]:
         return Unrecorded(**fields)
-    finds = fields["finds"]
+    finds, counts = fields["finds"], fields["counts"]
     return Round(
         **{
             **fields,
+            "counts": None if counts is None else Counts(**counts),
             "reviewers": tuple(Reviewer(**r) for r in fields["reviewers"]),
             "finds": None if finds is None else tuple(_load_find(f) for f in finds),
         }

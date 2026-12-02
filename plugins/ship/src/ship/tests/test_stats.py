@@ -6,8 +6,8 @@ from ship import __main__ as cli
 from ship import github, stats
 from ship.assess import Reviewer
 from ship.problems import HANDED_OFF
-from ship.state import found_in, new_state, render_block
-from ship.stats import Find, Redesign, Unrecorded
+from ship.state import found_in, migrate, new_state, render_block
+from ship.stats import Counts, Find, Redesign, Unrecorded
 from ship.tests.factories import problem
 
 PR = {
@@ -133,13 +133,26 @@ def test_a_round_from_before_finds_credits_and_the_split_risk_has_none_of_them()
 
 def test_a_round_counts_its_new_high_med_problems_as_serious_beside_its_low_ones():
     (round_,) = _record([_round(1, new_blocking=2, new_low=1)]).rounds
-    assert (round_.new_serious, round_.new_low) == (2, 1)
+    assert round_.counts == Counts(serious=2, low=1)
 
 
-def test_the_round_the_schema_1_migration_wrote_after_its_placeholders_has_a_guessed_split():
-    history = [{"run": 1, "placeholder": True, "summary": "…"}, _round(2, new_blocking=3), _round(3)]
-    assert [r.split_guessed for r in _record(history).rounds[1:]] == [True, False]
-    assert _record([_round(1)]).rounds[0].split_guessed is False
+def test_a_round_that_kept_only_high_med_counts_doesnt_split_as_the_schema_1_migration_guessed_the_same():
+    def counts(**entry) -> Counts | None:
+        return _record([_round(1, **entry)]).rounds[0].counts
+
+    assert counts(new_blocking=3) is None
+    assert counts() == Counts(0, 0)
+    assert counts(new_blocking=3, new_low=1) == Counts(3, 1)
+    assert counts(new_blocking=1, found={"high": [20]}) == Counts(1, 0)
+
+
+def test_the_one_round_a_schema_1_migration_wrote_with_no_placeholder_before_it_doesnt_split():
+    old = {"run": 1, "sha": "s", "new_problems": 4, "summary": "…"}
+    state = migrate(
+        {**new_state(branch="b", base="main", updated="t"), "schema": 1, "review_runs": 1, "last_review": old}
+    )
+    (round_,) = _record(state["review_history"]).rounds
+    assert round_.counts is None
 
 
 def test_a_placeholder_round_is_unrecorded_and_base_advance_markers_are_not_rounds():

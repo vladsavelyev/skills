@@ -294,6 +294,15 @@ def _placeholder_rounds(count: int) -> list[dict]:
 _INVALIDATED = {"event": "base-advanced-before-upgrade"}
 
 
+def split_counts(entry: dict) -> tuple[int, int] | None:
+    """Review round `entry`'s new high/med and low problem counts, or None where they may not split by severity:
+    `migrate` counted every problem of the round it rebuilds as high/med, and a round from before `found` existed
+    that found only high/med problems reads the same."""
+    if found(entry) is None and entry["new_blocking"] > 0 and entry["new_low"] == 0:
+        return None
+    return entry["new_blocking"], entry["new_low"]
+
+
 def migrate(state: dict) -> dict:
     """Upgrade a state dict to the current schema. One-way, and only 1 → 2 exists.
 
