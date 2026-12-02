@@ -20,6 +20,7 @@ machine_settings = ["env.DISPLAY", "hooks.Stop", "statusLine"]  # settings keys 
 machine_skills = ["dev-browser"]                                # ~/.claude/skills entries that stay here
 helpers = ["git-pr-context"]                                    # commands the hooks and statusline call
 agents_md = ".claude/plugins/marketplaces/vlad-skills/agents/AGENTS.md"  # optional, see below
+codex_skills = ["navari-stack", "dev-browser"]                  # ~/.claude/skills entries Codex gets too
 
 [[mirrors]]  # optional: another copy of a settings value, see `fleet set`
 setting = "env.AWS_BEARER_TOKEN_BEDROCK"
@@ -48,14 +49,36 @@ What it covers:
   text after that section is left alone.
 - **`agents_md`** (optional): agent instructions that live in a repo instead of in `CLAUDE.md`. The
   shared part of `~/.claude/CLAUDE.md` must import it (`@~/<agents_md>`), the file must exist on
-  every machine (a missing `@` import loads nothing, without a word), and each machine's clone of its
-  repo must be unmodified (local changes are a problem to move into the repo) and is fast-forwarded to
-  the default branch, so every machine reads the same rules. Codex has no imports, so
-  wherever it's installed `--apply` generates `~/.codex/AGENTS.md`: that machine's copy of the file
-  followed by its own part of `~/.claude/CLAUDE.md` (below the marker). It's a copy, so after the
-  rules change Codex has them from the next `--apply`, which reports the file out of date until then.
+  every machine (a missing `@` import loads nothing, without a word), and each machine's clone of
+  its repo must be unmodified (local changes are a problem to move into the repo) and is
+  fast-forwarded to the default branch, so every machine reads the same rules. Codex has no imports,
+  so wherever it's installed `--apply` generates `~/.codex/AGENTS.md` (`~/.codex` here and below is
+  Codex's home, `CODEX_HOME` when the machine's login shell sets it, and fleet prints the one it
+  used): that machine's copy of the file followed by its own part of `~/.claude/CLAUDE.md` (below the
+  marker). It's a copy, so after the rules change Codex has
+  them from the next `--apply`, which reports the file out of date until then.
   Pointing `agents_md` into a plugin marketplace clone means the marketplace update at session start
   keeps Claude Code's import current between `fleet` runs.
+- **`codex_skills`**: the `~/.claude/skills` entries Codex gets too. Codex reads nothing of Claude
+  Code's: it reads every `SKILL.md` file under `~/.codex/skills`, outside dot folders, down to 6
+  folders deep, folder links followed (a linked `SKILL.md` it skips). So wherever Codex is
+  installed, fleet keeps `~/.codex/skills/claude-code/`, a folder of its own, holding a link for
+  each name in `codex_skills` and nothing else. Each link points at the real folder of the entry's
+  `SKILL.md`, every link followed, since Codex doesn't follow a linked `SKILL.md`; that file must be
+  named `SKILL.md`, have frontmatter Codex lists (a YAML mapping between `---` lines, with a
+  non-empty `description`, and a `name`, else its folder's, up to 64 characters; YAML fleet doesn't
+  read, such as an anchor or a tag on either, is a problem too), and be the only `SKILL.md` Codex
+  reads in its folder, or it's a problem. A name with no `~/.claude/skills` entry on a machine is a
+  problem there, unless it's in `machine_skills`: then that machine gets no link, and a link fleet
+  made there before is removed. On a host, an entry `--apply` brings over (a skill repo's link) is
+  drift. A wanted link fleet can't resolve right now is kept and reported. A link in the folder that
+  no name wants is removed; anything else there that isn't a link is a problem, and fleet touches
+  nothing outside the folder, nor writes it inside `~/.claude` or `~/.claude/skills` (every link
+  followed). A link there that a `~/.claude/skills` entry's `SKILL.md` resolves through is left as
+  it is and reported. Plugin skills aren't linked. To give Codex a skill, add it to `codex_skills`.
+  The shared rules name skills as ``the `navari-stack` skill``, so both agents can read them, and
+  mark one Codex doesn't get with ``(Claude Code only: <why>)``; a test checks the rules agree with
+  the sample config above.
 - **`~/.claude/settings*.json`**: every key is copied except `machine_settings`. Values go over stdin
   and only key names are printed, since `env` often carries secrets.
 - **Reported only**: missing `helpers` (a missing one fails silently, e.g. a statusline segment just

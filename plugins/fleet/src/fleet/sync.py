@@ -13,8 +13,10 @@ it. A check reports drift; `--apply` fixes what can be fixed without a human:
 - `~/.claude/settings*.json`: every key copied, except the machine's own (`machine_settings`).
 - `agents_md` (optional): the shared agent instructions file. The shared part of `~/.claude/CLAUDE.md`
   must import it, it must exist on every machine in an unmodified clone of its repo, fast-forwarded to
-  the default branch, and wherever Codex is installed `~/.codex/AGENTS.md` is generated from it plus the
-  machine's own part of `~/.claude/CLAUDE.md`.
+  the default branch, and wherever Codex is installed the AGENTS.md in its home (CODEX_HOME, else ~/.codex) is
+  generated from it plus the machine's own part of `~/.claude/CLAUDE.md`.
+- `codex_skills`: the `~/.claude/skills` entries Codex gets too, wherever it's installed, each linked into its home's
+  `skills/claude-code`, a folder of fleet's own.
 
 Reported only: helper commands the statusline and hooks call (`helpers`), and T3 Code, which pins a
 remote's server to the app's own version every time it connects.
@@ -24,19 +26,19 @@ import difflib
 import json
 import posixpath
 import re
-import shlex
-import subprocess
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
 
 from . import mirrors
+from .codex import Codex, NoEntry, Target, Unusable, skill_target
+from .machine import Dir, File, Link, Machine, Missing, shown
 from .mirrors import Mirror
-from .shell import out, run, try_out
+from .shell import out, try_out
 
 CONFIG_PATH = Path.home() / ".config" / "fleet" / "config.toml"
+README = Path(__file__).resolve().parents[2] / "README.md"
 MARKER = "<!-- fleet: everything below is this machine's own and is not synced -->"
 # Below MARKER, `fleet` keeps a section saying which machine this is; the rest is hand-written.
 SECTION_START = "<!-- fleet: generated machine section, rewritten by `fleet --apply` -->"
@@ -45,8 +47,7 @@ CLAUDE_MD = ".claude/CLAUDE.md"
 SETTINGS_JSON = ".claude/settings.json"
 SETTINGS_FILES = (SETTINGS_JSON, ".claude/settings.local.json")
 SKILLS_DIR = ".claude/skills"
-# One connection for the whole run: a check is dozens of commands per host.
-SSH_OPTS = ["-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/fleet-%C", "-o", "ControlPersist=60"]
+SKILL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 @dataclass
@@ -57,20 +58,28 @@ class Config:
     helpers: list[str] = field(default_factory=list)
     # Home-relative path of the agent instructions every machine's CLAUDE.md imports and Codex reads.
     agents_md: str | None = None
+    # The ~/.claude/skills entries Codex gets too.
+    codex_skills: list[str] = field(default_factory=list)
     # Other files holding a copy of a settings value, which `fleet set` updates with it (mirrors.py).
     mirrors: list[Mirror] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        for key in ("hosts", "machine_settings", "machine_skills", "helpers", "codex_skills"):
+            value = getattr(self, key)
+            if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                raise RuntimeError(f"{CONFIG_PATH}: `{key}` is {value!r}, not a list of strings")
+        if self.agents_md is not None and not isinstance(self.agents_md, str):
+            raise RuntimeError(f"{CONFIG_PATH}: `agents_md` is {self.agents_md!r}, not a string")
+        for name in self.codex_skills:
+            if not SKILL_NAME.fullmatch(name):
+                raise RuntimeError(
+                    f"{CONFIG_PATH}: codex_skills has {name!r}, which isn't the name of a ~/.claude/skills entry"
+                )
 
 
 def load_config() -> Config:
     if not CONFIG_PATH.is_file():
-        raise RuntimeError(
-            f"no fleet configured: create {CONFIG_PATH}\n"
-            '  hosts = ["user@host"]\n'
-            '  machine_settings = ["env.DISPLAY", "hooks.Stop"]   # settings keys each machine keeps\n'
-            '  machine_skills = ["dev-browser"]                   # skills that stay on this machine\n'
-            '  helpers = ["git-pr-context"]                       # commands the hooks/statusline call\n'
-            '  agents_md = ".claude/plugins/marketplaces/<m>/agents/AGENTS.md"  # optional, see README'
-        )
+        raise RuntimeError(f"no fleet configured: create {CONFIG_PATH}, starting from the sample config in {README}")
     raw = tomllib.loads(CONFIG_PATH.read_text())
     config = Config(**{**raw, "mirrors": [mirrors.parse(m) for m in raw.get("mirrors", [])]})
     if not config.hosts:
@@ -78,64 +87,8 @@ def load_config() -> Config:
     return config
 
 
-class Machine:
-    """Runs commands in the home directory of this machine or, over ssh, of a host.
-
-    Paths are relative to the home directory on both, so the same argv works on either.
-    """
-
-    def __init__(self, host: str | None):
-        self.host = host
-        self.name = host or "this machine"
-
-    def run(self, argv: list[str], input: str | None = None, check: bool = True) -> subprocess.CompletedProcess:
-        if self.host is None:
-            cmd, cwd = argv, Path.home()
-        else:
-            cmd, cwd = ["ssh", *SSH_OPTS, self.host, shlex.join(argv)], None
-        # stdin is always given, so nothing remote waits on a terminal that isn't there.
-        proc = run(cmd, cwd=cwd, check=False, input=input or "")
-        if check and proc.returncode != 0:
-            raise RuntimeError(
-                f"{self.name}: `{shlex.join(argv)}` failed (exit {proc.returncode}): {proc.stderr.strip()}"
-            )
-        return proc
-
-    def out(self, argv: list[str]) -> str:
-        return self.run(argv).stdout.strip()
-
-    def read(self, path: str) -> str | None:
-        """A file's text, or None when it doesn't exist. Any other failure raises."""
-        proc = self.run(["sh", "-c", 'if [ -e "$1" ]; then cat "$1"; else exit 3; fi', "sh", path], check=False)
-        if proc.returncode == 3:
-            return None
-        if proc.returncode != 0:
-            raise RuntimeError(f"{self.name}: cannot read {path}: {proc.stderr.strip()}")
-        return proc.stdout
-
-    def write(self, path: str, text: str) -> str | None:
-        """Replace a file, keeping a timestamped backup of the old one. Returns the backup's path, or None
-        when there was no file to keep: a path that didn't exist, or a symlink, which is replaced while
-        its target is left alone.
-
-        The content goes over stdin, never the command line: settings carry secrets.
-        """
-        backup = f"{path}.bak-{datetime.now().astimezone():%Y%m%d%H%M%S}"
-        script = (
-            'set -e; if [ -f "$1" ] && [ ! -L "$1" ]; then cp -p "$1" "$2"; echo kept; fi; '
-            # The new file gets the old one's mode (settings files are often 0600, some read-only), or the
-            # user's alone.
-            'rm -f "$1.fleet-new"; '
-            'if [ -f "$1" ]; then cp -p "$1" "$1.fleet-new"; chmod u+w "$1.fleet-new"; else umask 077; fi; '
-            'cat > "$1.fleet-new"; if [ -f "$1" ] && [ ! -w "$1" ]; then chmod u-w "$1.fleet-new"; fi; '
-            'mv -f "$1.fleet-new" "$1"'
-        )
-        proc = self.run(["sh", "-c", script, "sh", path, backup], input=text)
-        return backup if proc.stdout.strip() == "kept" else None
-
-
 def kept(backup: str | None) -> str:
-    return f" (old file: ~/{backup})" if backup else ""
+    return f" (old file: {shown(backup)})" if backup else ""
 
 
 class Report:
@@ -246,7 +199,7 @@ def sync_repo(machine: Machine, repo: str, url: str, apply: bool, report: Report
     """Returns whether the clone is now at its default branch's tip."""
     where = f"{machine.name}: ~/{repo}"
     # `.git` is a directory in a clone and a file in a linked worktree.
-    if machine.run(["test", "-e", f"{repo}/.git"], check=False).returncode != 0:
+    if not machine.test("-e", f"{repo}/.git"):
         report.drift(f"{where} is not cloned", apply)
         if not apply:
             return False
@@ -280,8 +233,8 @@ def sync_repo(machine: Machine, repo: str, url: str, apply: bool, report: Report
 def sync_skill_link(machine: Machine, source: SkillSource, apply: bool, report: Report) -> None:
     link = f"{SKILLS_DIR}/{source.name}"
     want = f"{source.repo}/{source.skill_dir}"
-    resolved = machine.run(["sh", "-c", 'cd "$1" 2>/dev/null && pwd -P', "sh", link], check=False).stdout.strip()
-    expected = machine.run(["sh", "-c", 'cd "$1" 2>/dev/null && pwd -P', "sh", want], check=False).stdout.strip()
+    resolved = machine.resolved_dir(link)
+    expected = machine.resolved_dir(want)
     if resolved and resolved == expected:
         report.ok(f"{machine.name}: skill {source.name} -> ~/{want}")
         return
@@ -295,7 +248,8 @@ def sync_skill_link(machine: Machine, source: SkillSource, apply: bool, report: 
         report.fixed(f"{machine.name}: linked skill {source.name} -> ~/{want}")
 
 
-def sync_skills(machines: list[Machine], config: Config, apply: bool, report: Report) -> None:
+def sync_skills(machines: list[Machine], config: Config, apply: bool, report: Report) -> frozenset[str]:
+    """Returns the names of the skills it keeps on the hosts."""
     report.section("Skill repos")
     sources = skill_sources(config, report)
     repos = {s.repo: s.url for s in sources}
@@ -308,6 +262,7 @@ def sync_skills(machines: list[Machine], config: Config, apply: bool, report: Re
         names = set(m.out(["sh", "-c", 'if [ -d "$1" ]; then ls "$1"; fi', "sh", SKILLS_DIR]).split())
         for extra in sorted(names - {s.name for s in sources} - set(config.machine_skills)):
             report.note(f"{m.name}: skill {extra} exists only there")
+    return frozenset(s.name for s in sources)
 
 
 # --- plugins ---
@@ -495,8 +450,6 @@ def sync_claude_md(machines: list[Machine], apply: bool, report: Report) -> None
 
 # --- shared AGENTS.md ---
 
-CODEX_AGENTS_MD = ".codex/AGENTS.md"
-
 
 def import_line(agents_md: str) -> str:
     return f"@~/{agents_md}"
@@ -509,38 +462,6 @@ def codex_agents_md(agents_md: str, rules: str, own: str) -> str:
         "marker; edit those, not this -->"
     )
     return f"{header}\n\n{rules.strip()}\n\n{own.strip()}\n"
-
-
-def sync_agents_md(machines: list[Machine], config: Config, apply: bool, report: Report) -> None:
-    """The file CLAUDE.md imports has to exist everywhere: a missing `@` import loads nothing, without a
-    word, and every session runs without its rules. It has to be the same everywhere too, so its clone is
-    checked (`sync_rules_repo`). Codex has no imports: it reads one global file, `~/.codex/AGENTS.md`,
-    which fleet generates from the same rules plus the machine's own part of CLAUDE.md."""
-    path = config.agents_md
-    if path is None:
-        return
-    report.section(f"~/{path}")
-    source = machines[0].read(CLAUDE_MD)
-    if source is None:
-        raise RuntimeError(f"{machines[0].name} has no ~/{CLAUDE_MD} to import ~/{path} from")
-    shared, _ = split_claude_md(source, machines[0].name)
-    if import_line(path) not in shared.splitlines():
-        report.problem(f"the shared part of ~/{CLAUDE_MD} doesn't import it: add the line `{import_line(path)}`")
-    for machine in machines:
-        if machine.read(path) is None:
-            report.problem(
-                f"{machine.name}: no ~/{path}, so its CLAUDE.md imports nothing and its Codex instructions can't "
-                "be generated. Pull the repo it lives in there (for a plugin marketplace, "
-                "`claude plugin marketplace update <name>`)"
-            )
-            continue
-        if not sync_rules_repo(machine, path, apply, report):
-            continue
-        rules = machine.read(path)
-        if rules is None:
-            report.problem(f"{machine.name}: ~/{path} is gone from its repo's default branch: update `agents_md`")
-            continue
-        sync_codex_agents_md(machine, path, rules, apply, report)
 
 
 def sync_rules_repo(machine: Machine, agents_md: str, apply: bool, report: Report) -> bool:
@@ -565,34 +486,182 @@ def sync_rules_repo(machine: Machine, agents_md: str, apply: bool, report: Repor
     return sync_repo(machine, repo, machine.out(["git", "-C", repo, "remote", "get-url", "origin"]), apply, report)
 
 
-def sync_codex_agents_md(machine: Machine, agents_md: str, rules: str, apply: bool, report: Report) -> None:
-    probe = (
-        'if [ ! -d "$1" ]; then echo none; elif [ -L "$2" ]; then echo "link $(readlink "$2")"; '
-        'elif [ -e "$2" ]; then echo file; else echo missing; fi'
-    )
-    state = machine.out(["sh", "-c", probe, "sh", ".codex", CODEX_AGENTS_MD])
-    if state == "none":
-        report.ok(f"{machine.name}: no Codex (~/.codex), nothing to generate")
-        return
+def sync_agents_md(machines: list[Machine], config: Config, apply: bool, report: Report) -> dict[str, str]:
+    """The file CLAUDE.md imports has to exist everywhere: a missing `@` import loads nothing, without a
+    word, and every session runs without its rules. It has to be the same everywhere too, so its clone is
+    checked (`sync_rules_repo`). Returns the rules of each machine whose clone has its repo's, by name, for Codex."""
+    path = config.agents_md
+    if path is None:
+        return {}
+    report.section(f"~/{path}")
+    source = machines[0].read(CLAUDE_MD)
+    if source is None:
+        raise RuntimeError(f"{machines[0].name} has no ~/{CLAUDE_MD} to import ~/{path} from")
+    shared, _ = split_claude_md(source, machines[0].name)
+    if import_line(path) not in shared.splitlines():
+        report.problem(f"the shared part of ~/{CLAUDE_MD} doesn't import it: add the line `{import_line(path)}`")
+    current = {}
+    for machine in machines:
+        if machine.read(path) is None:
+            report.problem(
+                f"{machine.name}: no ~/{path}, so its CLAUDE.md imports nothing and its Codex instructions can't "
+                "be generated. Pull the repo it lives in there (for a plugin marketplace, "
+                "`claude plugin marketplace update <name>`)"
+            )
+            continue
+        if not sync_rules_repo(machine, path, apply, report):
+            continue
+        rules = machine.read(path)
+        if rules is None:
+            report.problem(f"{machine.name}: ~/{path} is gone from its repo's default branch: update `agents_md`")
+            continue
+        current[machine.name] = rules
+    return current
+
+
+# --- Codex ---
+
+
+def sync_codex_agents_md(codex: Codex, agents_md: str, rules: str, apply: bool, report: Report) -> None:
+    machine = codex.machine
     claude_md = machine.read(CLAUDE_MD)
     if claude_md is None:
         report.problem(f"{machine.name}: has Codex but no ~/{CLAUDE_MD}, so Codex gets no machine instructions")
         return
     _, own = split_claude_md(claude_md, machine.name)
     new = codex_agents_md(agents_md, rules, own)
-    current = machine.read(CODEX_AGENTS_MD) if state == "file" else None
+    entry = machine.entry(codex.agents_md)
+    current = machine.read(codex.agents_md) if isinstance(entry, File) else None
     if current == new:
-        report.ok(f"{machine.name}: ~/{CODEX_AGENTS_MD} current")
+        report.ok(f"{machine.name}: {shown(codex.agents_md)} current")
         return
-    if current is None:
-        report.drift(f"{machine.name}: ~/{CODEX_AGENTS_MD} is {state.replace('link ', 'a link to ')}", apply)
-    else:
-        report.drift(f"{machine.name}: ~/{CODEX_AGENTS_MD} out of date", apply)
-        for line in difflib.unified_diff(current.splitlines(), new.splitlines(), "now", "generated", lineterm=""):
-            report.note(line)
+    match entry:
+        case Dir():
+            report.problem(f"{machine.name}: {shown(codex.agents_md)} is a folder, not the file Codex reads")
+            return
+        case Link(written):
+            report.drift(f"{machine.name}: {shown(codex.agents_md)} is a link to {written}", apply)
+        case Missing():
+            report.drift(f"{machine.name}: {shown(codex.agents_md)} is missing", apply)
+        case File():
+            report.drift(f"{machine.name}: {shown(codex.agents_md)} out of date", apply)
+            for line in difflib.unified_diff(current.splitlines(), new.splitlines(), "now", "generated", lineterm=""):
+                report.note(line)
     if apply:
-        backup = machine.write(CODEX_AGENTS_MD, new)
-        report.fixed(f"{machine.name}: generated ~/{CODEX_AGENTS_MD}{kept(backup)}")
+        backup = machine.write(codex.agents_md, new)
+        report.fixed(f"{machine.name}: generated {shown(codex.agents_md)}{kept(backup)}")
+
+
+def claude_resolves_through(codex: Codex, folder: str, name: str, report: Report) -> bool:
+    """Whether a ~/.claude/skills entry's SKILL.md resolves through fleet's Codex link `name`, in its real `folder`:
+    fleet then leaves the link as it is, reporting it, since changing it would change Claude Code's skill."""
+    machine = codex.machine
+    if isinstance(machine.entry(SKILLS_DIR), Missing):
+        return False
+    through = [
+        f"{SKILLS_DIR}/{entry}"
+        for entry in machine.entries(SKILLS_DIR)
+        if f"{folder}/{name}" in machine.links_through(f"{SKILLS_DIR}/{entry}/SKILL.md")
+    ]
+    if through:
+        report.problem(
+            f"{machine.name}: Claude Code's {', '.join(map(shown, through))} resolves through "
+            f"{shown(f'{codex.fleet_skills}/{name}')}, so fleet leaves that link: point Claude Code's at the skill itself"
+        )
+    return bool(through)
+
+
+def sync_codex_skill_link(codex: Codex, folder: str, name: str, target: str, apply: bool, report: Report) -> None:
+    machine = codex.machine
+    link = f"{codex.fleet_skills}/{name}"
+    match machine.entry(link):
+        case Link(_, resolved) if resolved == target:
+            report.ok(f"{machine.name}: Codex skill {name} -> {target}")
+            return
+        case Dir() | File():
+            report.problem(f"{machine.name}: {shown(link)} isn't a link fleet made: move it out of the way")
+            return
+        case Link(written):
+            if claude_resolves_through(codex, folder, name, report):
+                return
+            state = f"links to {written}, not"
+        case Missing():
+            state = "isn't linked"
+    report.drift(f"{machine.name}: Codex skill {name} {state} to {target}", apply)
+    if apply:
+        machine.run(["mkdir", "-p", codex.fleet_skills])
+        machine.run(["ln", "-sfn", target, link])
+        report.fixed(f"{machine.name}: linked {shown(link)} -> {target}")
+
+
+def sync_codex_skills(codex: Codex, config: Config, synced_skills: frozenset[str], apply: bool, report: Report) -> None:
+    """Codex reads every SKILL.md under its home's `skills`, and nothing of Claude Code's. So fleet keeps a folder of
+    its own there, holding a link for each of `codex_skills` and nothing else, and touches nothing outside it."""
+    machine = codex.machine
+    folder = codex.fleet_folder()
+    if folder is None:
+        report.problem(f"{machine.name}: {shown(codex.fleet_skills)} isn't a folder; fleet keeps its Codex links there")
+        return
+    roots = [root for path in (".claude", SKILLS_DIR) if (root := machine.resolved_dir(path))]
+    if claude := next((root for root in roots if f"{folder}/".startswith(f"{root}/")), None):
+        report.problem(
+            f"{machine.name}: {shown(codex.fleet_skills)} is {folder}, inside Claude Code's {claude}, so fleet doesn't "
+            f"write there: make {shown(codex.skills)} a folder of Codex's own"
+        )
+        return
+    unwanted = {}
+    for name in config.codex_skills:
+        entry = f"{SKILLS_DIR}/{name}"
+        match skill_target(machine, entry):
+            case Target(target):
+                sync_codex_skill_link(codex, folder, name, target, apply, report)
+            case Unusable(why):
+                report.problem(f"{machine.name}: Codex can't get skill {name}: {why}")
+            case NoEntry() if name in config.machine_skills:
+                report.note(f"{machine.name}: no {shown(entry)}, a machine's own skill (machine_skills)")
+                unwanted[name] = "a machine's own skill this machine doesn't have"
+            case NoEntry() if name in synced_skills and not apply:
+                report.drift(f"{machine.name}: no {shown(entry)} for Codex yet, which --apply brings", apply)
+            case NoEntry():
+                report.problem(f"{machine.name}: codex_skills names {name}, but there is no {shown(entry)} here")
+    listed = [] if isinstance(machine.entry(codex.fleet_skills), Missing) else machine.entries(codex.fleet_skills)
+    for name in sorted(set(listed) - set(config.codex_skills) | (set(listed) & set(unwanted))):
+        path = f"{codex.fleet_skills}/{name}"
+        if not isinstance(machine.entry(path), Link):
+            report.problem(f"{machine.name}: {shown(path)} isn't a link fleet made: move it out of the way")
+            continue
+        if claude_resolves_through(codex, folder, name, report):
+            continue
+        report.drift(f"{machine.name}: Codex has skill {name}, {unwanted.get(name, 'not in codex_skills')}", apply)
+        if apply:
+            machine.run(["rm", path])
+            report.fixed(f"{machine.name}: removed {shown(path)}")
+
+
+def sync_codex(
+    machines: list[Machine],
+    config: Config,
+    rules: dict[str, str],
+    synced_skills: frozenset[str],
+    apply: bool,
+    report: Report,
+) -> None:
+    """Codex reads nothing of Claude Code's: wherever it's installed, it gets the rules as its AGENTS.md and the
+    skills in `codex_skills` as links, both in its home. `rules` are each machine's, by name, from sync_agents_md.
+    The links are kept wherever a name is wanted or fleet's folder of them is there, so emptying `codex_skills`
+    removes them."""
+    report.section("Codex")
+    for machine in machines:
+        codex = Codex.on(machine)
+        if not machine.test("-d", codex.home):
+            report.ok(f"{machine.name}: no Codex ({shown(codex.home)}), nothing to generate or link")
+            continue
+        report.note(f"{machine.name}: Codex's home is {shown(codex.home)}")
+        if config.agents_md is not None and machine.name in rules:
+            sync_codex_agents_md(codex, config.agents_md, rules[machine.name], apply, report)
+        if config.codex_skills or not isinstance(machine.entry(codex.fleet_skills), Missing):
+            here = synced_skills if machine is not machines[0] else frozenset()
+            sync_codex_skills(codex, config, here, apply, report)
 
 
 # --- settings ---
@@ -689,9 +758,8 @@ def sync_settings(machines: list[Machine], config: Config, apply: bool, report: 
 def check_helpers(machines: list[Machine], config: Config, report: Report) -> None:
     report.section("Helper commands")
     for m in machines:
-        # Through a login shell: Claude Code runs hooks with its PATH (~/.local/bin), not ssh's bare one.
-        probe = ["sh", "-c", 'exec "$SHELL" -lc \'command -v "$1"\' sh "$1"', "sh"]
-        missing = [h for h in config.helpers if m.run([*probe, h], check=False).returncode]
+        # Claude Code runs hooks with the login shell's PATH (~/.local/bin), not ssh's bare one.
+        missing = [h for h in config.helpers if m.run_login('command -v "$1"', h, check=False).returncode]
         if missing:
             report.problem(
                 f"{m.name}: missing {', '.join(missing)}: a hook or the statusline that calls one fails silently"
@@ -724,10 +792,11 @@ def sync(apply: bool) -> int:
     machines = [Machine(None), *(Machine(h) for h in config.hosts)]
     report = Report()
     sync_claude_code(machines, apply, report)
-    sync_skills(machines, config, apply, report)
+    synced_skills = sync_skills(machines, config, apply, report)
     sync_plugins(machines, apply, report)
     sync_claude_md(machines, apply, report)
-    sync_agents_md(machines, config, apply, report)
+    rules = sync_agents_md(machines, config, apply, report)
+    sync_codex(machines, config, rules, synced_skills, apply, report)
     sync_settings(machines, config, apply, report)
     check_helpers(machines, config, report)
     check_t3(machines, report)
