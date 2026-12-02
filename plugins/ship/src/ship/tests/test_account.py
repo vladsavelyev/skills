@@ -13,6 +13,13 @@ def test_remote_owner_parses_https_and_ssh():
     assert account.remote_owner("https://gitlab.com/x/y.git") is None
 
 
+def test_remote_repo_parses_https_and_ssh_with_or_without_dot_git():
+    assert account.remote_repo("https://github.com/vladsavelyev/skills.git") == "vladsavelyev/skills"
+    assert account.remote_repo("https://github.com/vladsavelyev/skills") == "vladsavelyev/skills"
+    assert account.remote_repo("git@github.com:azu-oncology-rd/navari.git") == "azu-oncology-rd/navari"
+    assert account.remote_repo("https://gitlab.com/x/y.git") is None
+
+
 def test_is_work_repo_by_active_account_or_its_orgs():
     assert account.is_work_repo("kbww511_AZU", "kbww511_azu", [])
     assert account.is_work_repo("azu-oncology-rd", "kbww511_azu", ["azu-oncology-rd", "GHCP-Business"])

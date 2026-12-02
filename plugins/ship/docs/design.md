@@ -480,7 +480,7 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature start <name> --body <motivation> [--base <branch>] [--title <t>] [--allow-local-base]` | Create the branch (git-town parent `--base`, else main) off the freshly fetched `origin/<base>` (the base must be on origin), a worktree under `.claude/worktrees/<name>/`, an empty first commit pushed with upstream, and a draft PR against the base. No tracking issue: that waits for `adopt` at ship time. Aborts if the base has local-only commits (they'd leak into the PR diff, which is against the *remote* base) unless `--allow-local-base` is given, in which case it branches off the local base. |
 | `feature describe --body-file <f\|-> [--title <t>] [--branch <b>]` | Replace the PR description (and optionally the title). The input may carry ship's block or not; the body gets exactly one, rendered fresh (see "The PR body"). `ship` runs it on a branch's first ship, because `feature start` wrote the description before any code existed. |
 | `feature adopt [--branch <b>] [--base <branch>] [--title <t>]` | Wire an *existing* branch into tracking (no new branch/worktree): opens the tracking issue, titled `--title`, else the open PR's title, else words from the branch name, and links the open PR. The `review` skill runs it on a feature's first ship, and it works the same for a branch never started with `feature start`. |
-| `feature worktree --branch <b> --inside <checkout>` | Print the worktree a review round reads the branch in: the one that has it checked out, else the one to make, flat under the main checkout as `feature start` makes them. Refuses, changing nothing, one that isn't on disk inside `<checkout>`, the thread's, where every reviewer starts (both through `realpath`, which follows a symlinked `.claude`; whole components, so `~/skills-old/x` isn't in `~/skills`). |
+| `feature worktree --branch <b> --repo <OWNER/NAME> --inside <checkout>` | Print the worktree a review round reads the branch in: the one that has it checked out, else the one to make, flat under the main checkout as `feature start` makes them. Refuses, changing nothing, a `<checkout>` none of whose remotes is the PR's repository `<OWNER/NAME>`, and one that isn't on disk inside `<checkout>`, the thread's, where every reviewer starts (both through `realpath`, which follows a symlinked `.claude`; whole components, so `~/skills-old/x` isn't in `~/skills`). |
 | `feature pr <number>` | Link an existing PR number to the current branch: record it in the state block and move status to `in-review`. (Open the PR yourself with `gh`/`git town propose`; `adopt` auto-links an already-open PR.) |
 | `feature status [--branch <b>] [--json]` | Print reconstructed state for a branch (used by the SessionStart hook). |
 | `feature prompt <text>` | Record the latest prompt into the state block. |
@@ -537,7 +537,9 @@ Skill(ship:ship), in the caller's session
 ```
 
 It ends only at an end state: `READY`, `MERGED`, `NEEDS_DECISION` escalated, a question for the
-user's call, or a run released on the record (`feature release`: the user stopped it, or the
+user's call, the run handed to a thread on the PR's worktree or project when this thread's checkout
+can't hold it (`HANDED OVER`: the caller starts that thread itself, since the user asked for the PR
+to be shipped, not for a pointer to where it could be), or a run released on the record (`feature release`: the user stopped it, or the
 reviewer can't run). The caller drives the loop and the forks do the heavy work, so the caller's
 thread keeps their reports, not their reading. The finders, the triager and the fixer are separate
 agents: the reviewers (three by default, two when the user names one), and any the user adds for the run, start each round, each in a new thread with the PR, a fresh fork merges,
@@ -845,9 +847,11 @@ that bug, where from the main checkout the same target is the last merged PR's t
 `high`, `/code-review`'s finders are subagents of the child, and they start where its `cd` left
 it: run so on #457, a finding cited the review skill's `Blocked:` line, outside the diff, at line
 343, its number in the PR's worktree (344 on `main`). So step 1, before it changes anything,
-runs `feature worktree --inside <this thread's checkout>` (`t3_worktree_status`: its
+runs `feature worktree --repo <the PR's repository> --inside <this thread's checkout>` (`t3_worktree_status`: its
 `worktreePath` when attached, else its `projectWorkspaceRoot`), which refuses a PR whose worktree
-is outside it and says which thread to ship it from; the `pwd -P` check catches what that misses.
+is outside it, or a checkout of another repo than the PR's, and says which thread to ship it from; the `pwd -P`
+check catches what that misses. Without `--repo` it looked the branch up in whatever repo the thread was on, so
+from a navari thread it proposed a navari worktree for a skills branch.
 A worktree step 1 makes goes under the main checkout, `.claude/worktrees/<branch>`, as `feature
 start`'s do (`new_worktree_path`): made under a thread attached to another T3 worktree, it would
 nest inside that feature's checkout, where `feature tidy` refuses to remove the outer one once it

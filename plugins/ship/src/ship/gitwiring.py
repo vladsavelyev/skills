@@ -28,6 +28,13 @@ def repo_root(cwd: str | None = None) -> str:
     return run(["git", "rev-parse", "--show-toplevel"], cwd=cwd)
 
 
+def remote_repos(cwd: str | None = None) -> set[str]:
+    """`OWNER/NAME` of each GitHub repo a remote of the checkout points at, lowercased: a fork's checkout has both."""
+    remotes = run(["git", "remote"], cwd=cwd).split()
+    urls = (run(["git", "remote", "get-url", remote], cwd=cwd) for remote in remotes)
+    return {repo.lower() for url in urls if (repo := account.remote_repo(url))}
+
+
 def main_checkout_root(cwd: str | None = None) -> str:
     """The MAIN working tree's root, regardless of which worktree we're called from.
 

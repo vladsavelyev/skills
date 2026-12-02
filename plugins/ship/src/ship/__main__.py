@@ -34,6 +34,7 @@ from .gitwiring import (
     new_worktree_path,
     parent_branch,
     remote_ref,
+    remote_repos,
     remote_tip,
     run_head_sha,
     set_feature_issue,
@@ -288,8 +289,14 @@ def cmd_worktree(args: argparse.Namespace) -> None:
     """The worktree a round reviews `branch` in: the one that has it checked out, else the one to make, where
     `feature start` puts them. Refuses one that isn't `--inside` the thread's checkout, changing nothing: every
     reviewer starts there and enters the worktree with a `cd`, which holds only inside the folder it started in.
+    Refuses, too, a checkout of another repo than the PR's `--repo`: it has no worktree of the PR's branch to give.
     """
     checkout = args.inside
+    if args.repo.lower() not in remote_repos(cwd=checkout):
+        raise Refusal(
+            f"This thread's checkout {checkout} isn't a checkout of {args.repo}, the PR's repository. "
+            f"Ship the PR from a thread on a checkout of {args.repo}."
+        )
     existing = worktree_for_branch(args.branch, cwd=checkout)
     worktree = existing or str(new_worktree_path(args.branch, cwd=checkout))
     on_disk = Path(os.path.realpath(worktree))
@@ -1480,9 +1487,10 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser(
         "worktree",
         help="Print the worktree a round reviews the branch in, the one that has it or the one to make, and refuse, "
-        "changing nothing, one that isn't on disk inside the thread's checkout",
+        "changing nothing, one that isn't on disk inside the thread's checkout or a checkout of another repo",
     )
     c.add_argument("--branch", required=True, help="The PR's head branch")
+    c.add_argument("--repo", required=True, help="The PR's repository, OWNER/NAME")
     c.add_argument("--inside", required=True, help="This thread's checkout, where every reviewer starts")
     c.set_defaults(func=cmd_worktree)
 

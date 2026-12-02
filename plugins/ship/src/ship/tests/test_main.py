@@ -977,14 +977,33 @@ def project(tmp_path):
     root = tmp_path / "skills"
     root.mkdir()
     _git(root, "init", "--quiet", "-b", "main")
+    _git(root, "remote", "add", "origin", "git@github.com:vladsavelyev/skills.git")
     _commit(root, "init")
     _git(root, "branch", "pr")
     _git(root, "worktree", "add", "--quiet", "-b", "feat", str(root / ".claude" / "worktrees" / "feat"))
     return root
 
 
-def _worktree(branch: str, inside) -> None:
-    cli.cmd_worktree(cli.argparse.Namespace(branch=branch, inside=str(inside)))
+def _worktree(branch: str, inside, repo: str = "VladSavelyev/skills") -> None:
+    cli.cmd_worktree(cli.argparse.Namespace(branch=branch, inside=str(inside), repo=repo))
+
+
+def test_worktree_refuses_a_checkout_of_another_repo_making_nothing(project, tmp_path):
+    other = tmp_path / "navari"
+    other.mkdir()
+    _git(other, "init", "--quiet", "-b", "main")
+    _git(other, "remote", "add", "origin", "https://github.com/azu-oncology-rd/navari.git")
+    _commit(other, "init")
+    with pytest.raises(Refusal, match=r"isn't a checkout of vladsavelyev/skills, the PR's repository\. Ship the PR"):
+        _worktree("pr", other, repo="vladsavelyev/skills")
+    assert not (other / ".claude").exists()
+
+
+def test_worktree_takes_a_forks_checkout_whose_other_remote_is_the_prs_repo(project, capsys):
+    _git(project, "remote", "set-url", "origin", "https://github.com/someone/skills.git")
+    _git(project, "remote", "add", "upstream", "https://github.com/vladsavelyev/skills")
+    _worktree("feat", project)
+    assert capsys.readouterr().out == f"Worktree: {project / '.claude/worktrees/feat'}\n"
 
 
 @pytest.mark.parametrize("thread", ["skills", "skills/.claude/worktrees/feat"])

@@ -14,13 +14,19 @@ from contextlib import contextmanager
 from .errors import Refusal
 from .shell import run
 
-_GITHUB_OWNER_RE = re.compile(r"github\.com[:/]([^/]+)/")
+_GITHUB_REPO_RE = re.compile(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$")
+
+
+def remote_repo(url: str) -> str | None:
+    """`OWNER/NAME` of a GitHub remote URL (https or ssh), or None for a non-GitHub remote."""
+    m = _GITHUB_REPO_RE.search(url)
+    return f"{m.group(1)}/{m.group(2)}" if m else None
 
 
 def remote_owner(url: str) -> str | None:
     """The owner in a GitHub remote URL (https or ssh), or None for a non-GitHub remote."""
-    m = _GITHUB_OWNER_RE.search(url)
-    return m.group(1) if m else None
+    repo = remote_repo(url)
+    return repo.split("/")[0] if repo else None
 
 
 def is_work_repo(owner: str, active_login: str, active_orgs: list[str]) -> bool:

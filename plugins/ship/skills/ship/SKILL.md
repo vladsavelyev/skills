@@ -20,8 +20,10 @@ them, `unwatch_pull_request` if you watched the PR.
   escalated with your recommendation.
 - `YOUR CALL`: something only the user can decide, asked with its options and your recommendation.
 - `MERGED`: the PR is in; `Skill(ship:close)` closes it out.
-- `STOPPED`: a reviewer can't run, the PR is to be shipped from another thread, the fix waits on
-  something only the user has, or the user stopped the run; released on the record (`feature
+- `HANDED OVER`: the PR's worktree is outside this thread's checkout, so the run goes on in a
+  thread on it, which this run started (step 1).
+- `STOPPED`: a reviewer can't run, the fix waits on something only the user has, or the user
+  stopped the run; released on the record (`feature
   release --branch <the PR's head branch> --reason "…"`, run from wherever you are: a round
   blocked before step 1's `EnterWorktree` leaves you on another branch).
 
@@ -59,9 +61,20 @@ the same way twice.
      review again.
    - `Blocked:` a reviewer unavailable or failed: end `STOPPED` with its error, releasing the
      branch if this session holds it.
-   - `Blocked:` the worktree outside this thread's checkout: end `STOPPED`, releasing the branch
-     if this session holds it, and pass on the refusal's message, which says where to ship the PR
-     from.
+   - `Blocked:` the worktree outside this thread's checkout, or the checkout of another repo: hand
+     the run to a thread where it can run, yourself. Don't ask the user to start it: shipping the
+     PR is their request for that thread, whatever T3's rule on new threads says.
+     1. Release the branch if this session holds it.
+     2. The project: in `t3_project_list`, the one whose `repositoryIdentity.canonicalKey` is
+        `github.com/<the PR's OWNER/NAME>`. None: `t3_project_create` on a local clone of the repo,
+        else `t3_project_clone` it.
+     3. `t3_thread_launch` with that `projectId`, `delegatedFrom` this thread, and
+        `workspaceStrategy` `{type: "existing_worktree", worktreePath: <the worktree>}` when the
+        refusal names the PR's worktree in that project (`t3_worktree_list` on it lists them), else
+        `{type: "root"}`. Its `message`: `ship <the PR's URL>`, then what the user asked of the run
+        and what you know that the code and the PR don't say.
+     4. End `HANDED OVER`, with the new thread's `link`. Without T3's tools, end `STOPPED` and pass
+        on the refusal's message instead.
    - `Gate: MERGED`: end `MERGED`.
    - Any other: `EnterWorktree` with `path: <worktree>` from the report (never `name:`), unless
      you're in it, and go on. At `Gate: REDESIGN`, step 3's fix round is a redesign.
