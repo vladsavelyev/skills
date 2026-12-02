@@ -158,8 +158,6 @@ def new_state(*, branch: str, base: str, updated: str) -> dict:
         # Each redesign the run made (`feature redesign`): the run it answered, the recurrence chains it
         # covered, and why. A chain back after its redesign goes to a human (`gate.evaluate`).
         "redesigns": [],
-        # Each escalation (`feature escalate`): the run it came after, and why.
-        "escalations": [],
         "review_runs": 0,
         # Every review run ever, plus `{"event": ...}` markers when a base sync invalidates the
         # runs before it. The gate reads the trend from here; `last_review` is only the currently
@@ -200,19 +198,6 @@ def record_redesign(state: dict, *, rounds: int, chains: list[int], reason: str)
     set_budget(state, rounds)
     entry = {"run": state["review_runs"], "chains": chains, "reason": reason}
     state["redesigns"] = [*redesigns(state), entry]
-
-
-def escalations(state: dict) -> list[dict]:
-    """The escalations of the run (`feature escalate`), oldest first, each with the run it came after. A block
-    without the key recorded none: kept ON PURPOSE, as blocks from before `escalations` are in the feature issues
-    of PRs in flight, and an escalation they made shows only while the feature still waits at `needs-decision`."""
-    return state.get("escalations", [])
-
-
-def escalate(state: dict, *, reason: str) -> None:
-    """Park the feature for a human decision after the last recorded run, and record that it did."""
-    set_status(state, "needs-decision")
-    state["escalations"] = [*escalations(state), {"run": state["review_runs"], "reason": reason}]
 
 
 def fixes(state: dict) -> dict[str, list[int]]:

@@ -8,7 +8,7 @@ from ship import __main__ as cli
 from ship import github, stats
 from ship.assess import Reviewer
 from ship.problems import HANDED_OFF
-from ship.state import escalate, found_in, migrate, new_state, record_review, render_block
+from ship.state import found_in, migrate, new_state, render_block
 from ship.assess import Credit
 from ship.stats import Credited, Find, Problem, Redesign, Roster, Unrecorded
 from ship.tests.factories import problem
@@ -184,15 +184,6 @@ def test_each_round_is_followed_by_another_review_a_redesign_or_the_features_out
     record = _record(history, redesigns=[{"run": 2, "chains": [5], "reason": "why"}])
     assert [r.decision for r in record.rounds] == ["review again", "redesign", "merge"]
     assert record.redesigns == (Redesign(2, "why"),)
-
-
-def test_a_round_the_feature_escalated_after_stays_escalated_once_the_user_buys_another_round():
-    state = {**new_state(branch="b", base="main", updated="t"), "pr": 12, "status": "in-review"}
-    record_review(state, sha="s1", new_blocking=1, new_low=0, regressions=0, summary="…")
-    escalate(state, reason="budget spent")
-    record_review(state, sha="s2", new_blocking=0, new_low=0, regressions=0, summary="…")
-    record = stats.feature_record(repo="o/r", issue=7, title="T", state=state, pr=None, issues={}, reproposed=False)
-    assert [r.decision for r in record.rounds] == ["escalate", "pending"]
 
 
 def test_the_features_outcome_reads_its_prs_state_before_its_status():

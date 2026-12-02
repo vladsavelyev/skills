@@ -51,7 +51,6 @@ from .state import (
     SCHEMA,
     NoStateBlock,
     TERMINAL_STATUS,
-    escalate,
     found_in,
     migrate,
     new_state,
@@ -915,7 +914,7 @@ def _escalate(args: argparse.Namespace, branch: str, change: feature.Draft) -> N
     feature.check(change)
     for number in args.problem:
         github.comment(number, f"⏸ Waiting on the user's call: {args.reason}")
-    escalate(state, reason=args.reason)
+    set_status(state, "needs-decision")
     _save(change, published="the question on each problem" if args.problem else None)
     asked = f"Needs the user's call: {', '.join(f'#{n}' for n in args.problem)}\n\n" if args.problem else ""
     github.comment(
