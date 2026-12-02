@@ -1,9 +1,11 @@
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
+from pathlib import Path
 
 from . import assess, gate, problems
 from .assess import Reviewer
+from .errors import Refusal
 from .feature import with_unlinked
 from .state import found, found_in, redesigns, repeats
 
@@ -226,6 +228,23 @@ def dumps(feature: Feature) -> str:
     stored = asdict(feature)
     stored["rounds"] = [{"recorded": isinstance(r, Round), **asdict(r)} for r in feature.rounds]
     return json.dumps(stored)
+
+
+def read(exports: Iterable[str]) -> list[Feature]:
+    """Every feature of the files `exports`. Refuses one that two of them hold (or one twice): counted twice, it
+    would weigh every table toward it."""
+    features: list[Feature] = []
+    seen: dict[tuple[str, int], str] = {}
+    for path in exports:
+        for line in Path(path).read_text().splitlines():
+            feature = loads(line)
+            if (where := seen.get((feature.repo, feature.issue))) is not None:
+                raise Refusal(
+                    f"Feature {feature.repo}#{feature.issue} is in {where} and in {path}: pass each repo's export once."
+                )
+            seen[feature.repo, feature.issue] = path
+            features.append(feature)
+    return features
 
 
 def loads(line: str) -> Feature:

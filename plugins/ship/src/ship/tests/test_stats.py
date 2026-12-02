@@ -253,3 +253,14 @@ def test_a_round_whose_regressions_dont_add_up_aborts_the_export():
     history = [_round(1, found={"high": [20]}), _round(2, found={"high": [21]}, regressions=1)]
     with pytest.raises(ValueError, match="Run 2 recorded 1 regression"):
         _record(history)
+
+
+def test_report_refuses_exports_that_repeat_a_feature_naming_the_files(tmp_path):
+    line = stats.dumps(_record([_round(1)]))
+    first, again = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+    first.write_text(f"{line}\n")
+    again.write_text(f"{line}\n")
+    out = tmp_path / "r.html"
+    with pytest.raises(SystemExit, match=f"o/r#7 is in {first} and in {again}"):
+        cli.main(["stats", "report", str(first), str(again), "--out", str(out)])
+    assert not out.exists()

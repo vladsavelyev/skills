@@ -1212,7 +1212,7 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
 
 
 def cmd_stats_report(args: argparse.Namespace) -> None:
-    features = [stats.loads(line) for path in args.exports for line in Path(path).read_text().splitlines()]
+    features = stats.read(args.exports)
     Path(args.out).write_text(report.render(features))
     print(f"Wrote the report on {len(features)} feature(s) to {args.out}")
 
