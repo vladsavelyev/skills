@@ -16,11 +16,11 @@ from collections.abc import Callable
 from functools import partial
 
 from . import mirrors, validators
+from .machine import Machine
 from .mirrors import FileMirror, Mirror, T3Mirror
 from .sync import (
     SETTINGS_JSON,
     Config,
-    Machine,
     Report,
     flatten,
     is_machine_key,

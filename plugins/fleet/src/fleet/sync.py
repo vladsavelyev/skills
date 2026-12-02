@@ -22,22 +22,21 @@ remote's server to the app's own version every time it connects.
 """
 
 import difflib
-import functools
 import json
 import posixpath
 import re
-import shlex
-import subprocess
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
-from typing import NamedTuple
 
 from . import mirrors
+from .claude_skills import SKILLS_DIR, ClaudeSkills, Linkable, Unlinkable, marketplaces, plugins
+from .codex import CODEX_AGENTS_MD, CODEX_DIR, CODEX_FLEET_SKILLS, codex_folder, codex_skills
+from .machine import Dir, File, Link, Machine, Missing
 from .mirrors import Mirror
-from .shell import out, run, try_out
+from .rules import NamedSkills, SkillId, named_skills
+from .shell import out, try_out
 
 CONFIG_PATH = Path.home() / ".config" / "fleet" / "config.toml"
 MARKER = "<!-- fleet: everything below is this machine's own and is not synced -->"
@@ -47,9 +46,6 @@ SECTION_END = "<!-- fleet: end of generated machine section -->"
 CLAUDE_MD = ".claude/CLAUDE.md"
 SETTINGS_JSON = ".claude/settings.json"
 SETTINGS_FILES = (SETTINGS_JSON, ".claude/settings.local.json")
-SKILLS_DIR = ".claude/skills"
-# One connection for the whole run: a check is dozens of commands per host.
-SSH_OPTS = ["-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/fleet-%C", "-o", "ControlPersist=60"]
 
 
 @dataclass
@@ -79,116 +75,6 @@ def load_config() -> Config:
     if not config.hosts:
         raise RuntimeError(f"{CONFIG_PATH}: `hosts` is empty, so there is no fleet to sync")
     return config
-
-
-@dataclass(frozen=True)
-class Link:
-    written: str
-    dir: str | None
-
-
-@dataclass(frozen=True)
-class Dir:
-    dir: str
-
-
-@dataclass(frozen=True)
-class File:
-    dir: None = None
-
-
-@dataclass(frozen=True)
-class Missing:
-    dir: None = None
-
-
-# What is at a path, the last link not followed. `dir` is the directory it leads to, every link followed.
-type Entry = Link | Dir | File | Missing
-
-
-class Machine:
-    """Runs commands in the home directory of this machine or, over ssh, of a host.
-
-    Paths are relative to the home directory on both, so the same argv works on either.
-    """
-
-    def __init__(self, host: str | None):
-        self.host = host
-        self.name = host or "this machine"
-
-    def run(self, argv: list[str], input: str | None = None, check: bool = True) -> subprocess.CompletedProcess:
-        if self.host is None:
-            cmd, cwd = argv, Path.home()
-        else:
-            cmd, cwd = ["ssh", *SSH_OPTS, self.host, shlex.join(argv)], None
-        # stdin is always given, so nothing remote waits on a terminal that isn't there.
-        proc = run(cmd, cwd=cwd, check=False, input=input or "")
-        if check and proc.returncode != 0:
-            raise RuntimeError(
-                f"{self.name}: `{shlex.join(argv)}` failed (exit {proc.returncode}): {proc.stderr.strip()}"
-            )
-        return proc
-
-    def out(self, argv: list[str]) -> str:
-        return self.run(argv).stdout.strip()
-
-    def test(self, flag: str, path: str) -> bool:
-        """`test <flag> <path>`. Failing to run it (ssh's exit 255) raises, rather than reading as false."""
-        proc = self.run(["test", flag, path], check=False)
-        if proc.returncode > 1:
-            raise RuntimeError(
-                f"{self.name}: `test {flag} {path}` failed (exit {proc.returncode}): {proc.stderr.strip()}"
-            )
-        return proc.returncode == 0
-
-    def entry(self, path: str) -> Entry:
-        # NUL-separated, and with CDPATH unset: `cd` through CDPATH prints the directory it found.
-        probe = (
-            'unset CDPATH; if [ -L "$1" ]; then printf "link\\0%s\\0" "$(readlink "$1")"; '
-            'elif [ -d "$1" ]; then printf "dir\\0\\0"; elif [ -e "$1" ]; then printf "file\\0\\0"; '
-            'else printf "missing\\0\\0"; fi; (cd -P -- "$1" 2>/dev/null && pwd -P) || :'
-        )
-        kind, written, resolved = self.run(["sh", "-c", probe, "sh", path]).stdout.split("\0")
-        resolved = resolved.removesuffix("\n") or None
-        match kind:
-            case "link":
-                return Link(written, resolved)
-            case "dir" if resolved:
-                return Dir(resolved)
-            case "file":
-                return File()
-            case "missing":
-                return Missing()
-        raise RuntimeError(f"{self.name}: unexpected probe of {path}: {kind!r}, {resolved!r}")
-
-    def read(self, path: str) -> str | None:
-        """A file's text, or None when it doesn't exist. Any other failure raises."""
-        proc = self.run(["sh", "-c", 'if [ -e "$1" ]; then cat "$1"; else exit 3; fi', "sh", path], check=False)
-        if proc.returncode == 3:
-            return None
-        if proc.returncode != 0:
-            raise RuntimeError(f"{self.name}: cannot read {path}: {proc.stderr.strip()}")
-        return proc.stdout
-
-    def write(self, path: str, text: str) -> str | None:
-        """Replace a file, keeping a timestamped backup of the old one. Returns the backup's path, or None
-        when there was no file to keep: a path that didn't exist, or a symlink, which is replaced while
-        its target is left alone.
-
-        The content goes over stdin, never the command line: settings carry secrets.
-        """
-        backup = f"{path}.bak-{datetime.now().astimezone():%Y%m%d%H%M%S}"
-        script = (
-            'set -e; if [ -f "$1" ] && [ ! -L "$1" ]; then cp -p "$1" "$2"; echo kept; fi; '
-            # The new file gets the old one's mode (settings files are often 0600, some read-only), or the
-            # user's alone.
-            'rm -f "$1.fleet-new"; '
-            'if [ -f "$1" ]; then cp -p "$1" "$1.fleet-new"; chmod u+w "$1.fleet-new"; else umask 077; fi; '
-            'cat > "$1.fleet-new"; if [ -f "$1" ] && [ ! -w "$1" ]; then chmod u-w "$1.fleet-new"; fi; '
-            'mv -f "$1.fleet-new" "$1"'
-        )
-        proc = self.run(["sh", "-c", script, "sh", path, backup], input=text)
-        return backup if proc.stdout.strip() == "kept" else None
 
 
 def kept(backup: str | None) -> str:
@@ -372,16 +258,6 @@ def sync_skills(machines: list[Machine], config: Config, apply: bool, report: Re
 # --- plugins ---
 
 
-def plugins(machine: Machine) -> dict[str, dict]:
-    """User-scope plugins by id. Project-scope ones follow their checkout, not the machine."""
-    listed = json.loads(machine.out(["claude", "plugin", "list", "--json"]))
-    return {p["id"]: p for p in listed if p["scope"] == "user"}
-
-
-def marketplaces(machine: Machine) -> dict[str, dict]:
-    return {m["name"]: m for m in json.loads(machine.out(["claude", "plugin", "marketplace", "list", "--json"]))}
-
-
 def marketplace_source(entry: dict) -> str:
     if entry.get("repo"):
         return entry["repo"]
@@ -556,9 +432,6 @@ def sync_claude_md(machines: list[Machine], apply: bool, report: Report) -> None
 
 # --- shared AGENTS.md ---
 
-CODEX_DIR = ".codex"
-CODEX_AGENTS_MD = ".codex/AGENTS.md"
-
 
 def import_line(agents_md: str) -> str:
     return f"@~/{agents_md}"
@@ -622,251 +495,6 @@ def sync_codex_agents_md(machine: Machine, agents_md: str, rules: str, apply: bo
     if apply:
         backup = machine.write(CODEX_AGENTS_MD, new)
         report.fixed(f"{machine.name}: generated ~/{CODEX_AGENTS_MD}{kept(backup)}")
-
-
-CODEX_FLEET_SKILLS = ".codex/skills/claude-code"
-SKILL_MENTION = re.compile(
-    r"\b(?i:the)\s+`(?P<id>[a-z0-9-]+(?::[a-z0-9-]+)?)`\s+skill(?![\w-])"
-    r"(?P<claude_code_only>\s+\(Claude\s+Code\s+only\b)?"
-)
-# A fenced code block, which shows text rather than saying it; one left open runs to the end, as in CommonMark.
-CODE_FENCE = re.compile(
-    r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}(?P=fence)[`~]*[ \t]*$|\Z)", re.MULTILINE | re.DOTALL
-)
-
-
-@dataclass(frozen=True)
-class SkillId:
-    plugin: str | None
-    skill: str
-
-    @classmethod
-    def parse(cls, text: str) -> "SkillId":
-        plugin, _, skill = text.rpartition(":")
-        return cls(plugin or None, skill)
-
-    def __str__(self) -> str:
-        return f"{self.plugin}:{self.skill}" if self.plugin else self.skill
-
-
-class NamedSkills(NamedTuple):
-    for_every_agent: list[SkillId]
-    claude_code_only: list[SkillId]
-
-
-def named_skills(rules: str) -> NamedSkills:
-    prose = CODE_FENCE.sub("", rules)
-    mentions = [(SkillId.parse(m["id"]), bool(m["claude_code_only"])) for m in SKILL_MENTION.finditer(prose)]
-    claude_code_only = list(dict.fromkeys(skill for skill, only in mentions if only))
-    every = [skill for skill in dict.fromkeys(skill for skill, _ in mentions) if skill not in claude_code_only]
-    return NamedSkills(every, claude_code_only)
-
-
-@dataclass(frozen=True)
-class Linkable:
-    target: str
-
-
-@dataclass(frozen=True)
-class Unlinkable:
-    why: str
-
-
-# Claude Code's copy of a skill on a machine: the folder Codex links to for it, or why there is none.
-type ClaudeSkill = Linkable | Unlinkable
-
-# A plugin `source` Claude Code resolves under the marketplace's `metadata.pluginRoot`; any other is relative to the
-# marketplace's root.
-BARE_SOURCE = re.compile(r"[A-Za-z0-9][-A-Za-z0-9._]*")
-DETAILS_SKILLS = re.compile(r"^  Skills \((?P<count>\d+)\)(?:  (?P<names>.+))?$", re.MULTILINE)
-
-
-def plugin_details(machine: Machine, plugin_ids: list[str]) -> dict[str, tuple[str, list[str]]]:
-    """Each plugin's namespace (the `<namespace>:` of its skills' ids) and the skills Claude Code loads from it, as
-    `claude plugin details` reports them from the installed copy. All of them in parallel, in one command."""
-    probe = (
-        "d=$(mktemp -d) || exit 1; i=0; for id; do i=$((i + 1)); "
-        '(claude plugin details "$id" > "$d/$i" 2>&1; echo $? > "$d/$i.rc") & done; wait; i=0; '
-        'for id; do i=$((i + 1)); printf "%s\\0" "$(cat "$d/$i.rc")"; cat "$d/$i"; printf "\\0"; done; rm -r "$d"'
-    )
-    fields = machine.run(["sh", "-c", probe, "sh", *plugin_ids]).stdout.split("\0")[:-1]
-    details = {}
-    for plugin_id, code, text in zip(plugin_ids, fields[0::2], fields[1::2], strict=True):
-        if code != "0":
-            raise RuntimeError(f"{machine.name}: `claude plugin details {plugin_id}` failed (exit {code}): {text}")
-        lines = text.splitlines()
-        match = DETAILS_SKILLS.search(text)
-        names = match["names"].split(", ") if match and match["names"] else []
-        if not lines or match is None or f"  Source: {plugin_id}" not in lines or len(names) != int(match["count"]):
-            raise RuntimeError(f"{machine.name}: unrecognised `claude plugin details {plugin_id}` output:\n{text}")
-        details[plugin_id] = (lines[0].split(" ")[0], names)
-    return details
-
-
-class ClaudeSkills:
-    def __init__(self, machine: Machine):
-        self.machine = machine
-        self.found: dict[SkillId, ClaudeSkill | None] = {}
-        self.catalogs: dict[str, dict] = {}
-
-    @functools.cached_property
-    def home(self) -> str:
-        return self.machine.out(["pwd"])
-
-    @functools.cached_property
-    def plugins(self) -> dict[str, dict]:
-        return plugins(self.machine)
-
-    @functools.cached_property
-    def marketplaces(self) -> dict[str, dict]:
-        return marketplaces(self.machine)
-
-    @functools.cached_property
-    def plugin_skills(self) -> dict[SkillId, dict]:
-        """The enabled plugin giving each skill Claude Code has from one, by the id Claude Code lists it under."""
-        enabled = [p for p in self.plugins.values() if p["enabled"]]
-        details = plugin_details(self.machine, [p["id"] for p in enabled]) if enabled else {}
-        skills: dict[SkillId, dict] = {}
-        for plugin in enabled:
-            namespace, names = details[plugin["id"]]
-            for name in names:
-                # Claude Code lists a built-in plugin's skills without a `plugin:` prefix.
-                skill = SkillId(None if plugin["id"].endswith("@builtin") else namespace, name)
-                if skills.setdefault(skill, plugin) is not plugin:
-                    raise RuntimeError(
-                        f"{self.machine.name}: plugins {skills[skill]['id']} and {plugin['id']} both give skill {skill}"
-                    )
-        return skills
-
-    def catalog(self, market: str) -> dict:
-        if market not in self.catalogs:
-            path = f"{self.marketplaces[market]['installLocation']}/.claude-plugin/marketplace.json"
-            text = self.machine.read(path)
-            if text is None:
-                raise RuntimeError(f"{self.machine.name}: marketplace {market} has no {path}")
-            self.catalogs[market] = json.loads(text)
-        return self.catalogs[market]
-
-    def find(self, skill: SkillId) -> ClaudeSkill | None:
-        if skill not in self.found:
-            found = self.own_skill(skill) if skill.plugin is None else None
-            if found is None and skill in self.plugin_skills:
-                found = self.plugin_skill(skill, self.plugin_skills[skill])
-            self.found[skill] = found
-        return self.found[skill]
-
-    def own_skill(self, skill: SkillId) -> ClaudeSkill | None:
-        folder = f"{self.home}/{SKILLS_DIR}/{skill.skill}"
-        # A folder there holding a plugin manifest is a plugin (`<name>@skills-dir`), not a skill.
-        if not self.machine.test("-f", f"{folder}/SKILL.md") or self.machine.test(
-            "-e", f"{folder}/.claude-plugin/plugin.json"
-        ):
-            return None
-        return self.codex_target(folder)
-
-    def plugin_skill(self, skill: SkillId, plugin: dict) -> ClaudeSkill:
-        """Codex links to the plugin's own folder: its marketplace's clone, which the marketplace update at session
-        start keeps current, or the folder Claude Code reads it from. Not the installed version, which the next plugin
-        update deletes."""
-        if "installPath" not in plugin:
-            return Unlinkable(f"plugin {plugin['id']} is built into Claude Code, with no files to link to")
-        root = self.plugin_folder(plugin)
-        if isinstance(root, Unlinkable):
-            return root
-        folders = self.skill_folders(root, skill.skill)
-        if len(folders) > 1:
-            return Unlinkable(
-                f"plugin {plugin['id']} has {len(folders)} folders named {skill.skill} holding a SKILL.md "
-                f"({', '.join(folders)}), and fleet can't tell which one Claude Code loads"
-            )
-        if folders:
-            return self.codex_target(folders[0])
-        if root != plugin["installPath"] and self.skill_folders(plugin["installPath"], skill.skill):
-            return Unlinkable(
-                f"the version of plugin {plugin['id']} Claude Code has installed has it, but the plugin's folder {root} "
-                "doesn't: they disagree until `claude plugin marketplace update` and `claude plugin update` bring "
-                "them to the same version"
-            )
-        return Unlinkable(
-            f"plugin {plugin['id']} has no folder {skill.skill} holding a SKILL.md, the only kind of skill Codex "
-            "loads (it's a command, say)"
-        )
-
-    def plugin_folder(self, plugin: dict) -> str | Unlinkable:
-        name, _, origin = plugin["id"].partition("@")
-        if "readFromFolder" in plugin:
-            return plugin["readFromFolder"]
-        if origin == "skills-dir":
-            return plugin["installPath"]
-        if origin not in self.marketplaces:
-            return Unlinkable(
-                f"plugin {plugin['id']} comes from {origin}, which isn't a marketplace Claude Code lists, so fleet "
-                "doesn't know where its own folder is"
-            )
-        catalog = self.catalog(origin)
-        entry = next((p for p in catalog["plugins"] if p["name"] == name), None)
-        if entry is None:
-            raise RuntimeError(f"{self.machine.name}: marketplace {origin} doesn't list plugin {name}")
-        source = entry["source"]
-        if not isinstance(source, str):
-            return Unlinkable(
-                f"plugin {plugin['id']} comes from outside its marketplace's clone, so its only copy is the installed "
-                "version's, which the next plugin update deletes"
-            )
-        location = self.marketplaces[origin]["installLocation"]
-        under = catalog.get("metadata", {}).get("pluginRoot", ".") if BARE_SOURCE.fullmatch(source) else "."
-        root = posixpath.normpath(posixpath.join(location, under, source))
-        if not self.machine.test("-d", root):
-            return Unlinkable(f"plugin {plugin['id']}'s folder {root} in its marketplace's clone is missing")
-        return root
-
-    def skill_folders(self, root: str, name: str) -> list[str]:
-        """The folders under `root` holding a SKILL.md and named `name`. Claude Code names a plugin's skill after the
-        folder its SKILL.md is in, whatever its frontmatter's `name` says."""
-        probe = 'unset CDPATH; cd -- "$1" && find -L . -name ".?*" -prune -o -name SKILL.md -print'
-        found = self.machine.out(["sh", "-c", probe, "sh", root]).splitlines()
-        folders = (posixpath.normpath(posixpath.join(root, posixpath.dirname(path))) for path in found)
-        return sorted(folder for folder in folders if posixpath.basename(folder) == name)
-
-    @functools.cached_property
-    def resolved_through(self) -> dict[str, list[str]]:
-        """Every link the ~/.claude/skills entries' SKILL.md files resolve through, as a path with no link above it,
-        and the entries that do."""
-        probe = (
-            'for entry in "$(pwd)/$1"/*; do [ -e "$entry" ] || [ -L "$entry" ] || continue; '
-            'at=; rest=${entry#/}/SKILL.md; hops=0; while [ -n "$rest" ]; do '
-            "case $rest in */*) part=${rest%%/*}; rest=${rest#*/} ;; *) part=$rest; rest= ;; esac; "
-            'case $part in ""|.) continue ;; ..) at=${at%/*}; continue ;; esac; '
-            'if [ -L "$at/$part" ]; then printf "%s\\t%s\\n" "$at/$part" "$entry"; hops=$((hops + 1)); '
-            # Linux's MAXSYMLINKS: past it, the kernel gives up on the path too (ELOOP).
-            '[ "$hops" -le 40 ] || { echo "$entry: too many levels of links" >&2; exit 1; }; '
-            'target=$(readlink "$at/$part"); case $target in /*) at= ;; esac; rest=${target#/}${rest:+/$rest}; '
-            "else at=$at/$part; fi; done; done"
-        )
-        through: dict[str, list[str]] = {}
-        for line in self.machine.out(["sh", "-c", probe, "sh", SKILLS_DIR]).splitlines():
-            link, entry = line.split("\t")
-            through.setdefault(link, []).append(entry)
-        return through
-
-    def codex_target(self, folder: str) -> ClaudeSkill:
-        """The folder Codex links to for a skill whose SKILL.md is in `folder`: `folder` itself, so a link to it
-        follows wherever Claude Code's link there goes, unless its SKILL.md is a link: Codex doesn't follow that, so
-        the folder the link reaches instead. Codex reads every SKILL.md under a folder outside dot folders, so that
-        folder must hold no other."""
-        probe = (
-            'unset CDPATH; d=$1; if [ -L "$d/SKILL.md" ]; then f=$(realpath "$d/SKILL.md") || exit 1; d=${f%/*}; '
-            '[ "${f##*/}" = SKILL.md ] || { printf "named\\0%s\\0" "$f"; exit 0; }; fi; '
-            '[ -f "$d/SKILL.md" ] || exit 3; printf "dir\\0%s\\0" "$d"; '
-            'cd -- "$d" && find -L . -name ".?*" -prune -o -name SKILL.md ! -path ./SKILL.md -print'
-        )
-        kind, path, others = self.machine.run(["sh", "-c", probe, "sh", folder]).stdout.split("\0")
-        if kind == "named":
-            return Unlinkable(f"its SKILL.md is a link to {path}, and Codex reads only a file named SKILL.md")
-        if others:
-            nested = ", ".join(posixpath.normpath(f"{path}/{other}") for other in others.splitlines())
-            return Unlinkable(f"its folder {path} holds other skills too ({nested}), which Codex would get with it")
-        return Linkable(path)
 
 
 @dataclass(frozen=True)
@@ -1001,50 +629,6 @@ def check_codex_lists(machine: Machine, linked: dict[SkillId, str], report: Repo
                     f"{machine.name}: Codex gets skill {name} twice, from ~/{CODEX_FLEET_SKILLS}/{skill} and from "
                     f"{path}, another copy: remove that one"
                 )
-
-
-CODEX_ROOT = re.compile(r"^- `(r\d+)` = `([^`]+)`$", re.MULTILINE)
-CODEX_SKILL = re.compile(r"^- (\S+?): [\s\S]*? \(file: (r\d+)/([^\n]+?)\)$", re.MULTILINE)
-
-
-def codex_skills(machine: Machine) -> list[tuple[str, str]] | None:
-    """The skills Codex lists, by name and the real path of their SKILL.md, as `codex debug prompt-input` renders
-    them for the model. None when there is no `codex` command."""
-    proc = machine.run(
-        ["sh", "-c", "command -v codex > /dev/null || exit 127; exec codex debug prompt-input"], check=False
-    )
-    if proc.returncode == 127:
-        return None
-    if proc.returncode != 0:
-        raise RuntimeError(f"{machine.name}: `codex debug prompt-input` failed (exit {proc.returncode}): {proc.stderr}")
-    texts = [
-        part["text"]
-        for item in json.loads(proc.stdout)
-        for part in item.get("content", [])
-        if "<skills_instructions>" in part.get("text", "")
-    ]
-    roots, sep, available = texts[0].partition("### Available skills") if len(texts) == 1 else ("", "", "")
-    if not sep:
-        raise RuntimeError(f"{machine.name}: `codex debug prompt-input` has no list of skills where fleet looks")
-    paths = {root: path for root, path in CODEX_ROOT.findall(roots)}
-    entries = [(name, f"{paths[root]}/{file}") for name, root, file in CODEX_SKILL.findall(available)]
-    probe = 'for f; do realpath "$f"; done'
-    reals = machine.out(["sh", "-c", probe, "sh", *(path for _, path in entries)]).splitlines() if entries else []
-    return [(name, real) for (name, _), real in zip(entries, reals, strict=True)]
-
-
-def codex_folder(machine: Machine) -> str | None:
-    """Where ~/.codex/skills/claude-code is, or would be once made, every link followed. None when it can't be a
-    folder."""
-    parts = CODEX_FLEET_SKILLS.split("/")
-    for depth in range(len(parts), 0, -1):
-        entry = machine.entry("/".join(parts[:depth]))
-        if isinstance(entry, Missing):
-            continue
-        if entry.dir is None or (depth == len(parts) and not isinstance(entry, Dir)):
-            return None
-        return posixpath.join(entry.dir, *parts[depth:])
-    raise RuntimeError(f"{machine.name}: no ~/{parts[0]}, though Codex is installed")
 
 
 def claude_goes_through(skills: ClaudeSkills, link: str, report: Report) -> bool:

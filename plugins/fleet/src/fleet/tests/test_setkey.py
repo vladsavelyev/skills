@@ -9,11 +9,12 @@ from pathlib import Path
 import pytest
 
 from fleet import mirrors, setkey, shell, sync, validators
+from fleet.machine import Machine
 
 SECRET = "s3cret-value-1234"
 
 
-class Host(sync.Machine):
+class Host(Machine):
     """A host that is another home directory on this machine: the same commands, run without ssh."""
 
     def __init__(self, name: str, home):
@@ -49,7 +50,7 @@ def fleet(tmp_path, monkeypatch):
         home = tmp_path / name
         _settings(home, {"env": {"KEY": "old", "OTHER": "host", "DISPLAY": ":99"}, "model": "sonnet"})
         hosts.append(Host(name, home))
-    return [sync.Machine(None), *hosts]
+    return [Machine(None), *hosts]
 
 
 def _homes(machines) -> list:
@@ -132,7 +133,7 @@ def test_set_keeps_a_private_files_mode(fleet):
 def test_write_replaces_a_read_only_file_and_keeps_it_read_only(fleet):
     path = Path.home() / sync.SETTINGS_JSON
     path.chmod(0o444)
-    sync.Machine(None).write(sync.SETTINGS_JSON, "{}\n")
+    Machine(None).write(sync.SETTINGS_JSON, "{}\n")
     assert path.read_text() == "{}\n"
     assert path.stat().st_mode & 0o777 == 0o444
     assert not list(path.parent.glob("*.fleet-new"))
