@@ -644,6 +644,7 @@ def sync_codex(
         if not machine.test("-d", codex.home):
             report.ok(f"{machine.name}: no Codex ({shown(codex.home)}), nothing to generate or link")
             continue
+        report.note(f"{machine.name}: Codex's home is {shown(codex.home)}")
         if config.agents_md is not None and machine.name in rules:
             sync_codex_agents_md(codex, config.agents_md, rules[machine.name], apply, report)
         sync_codex_skills(codex, config, synced_skills if machine is not machines[0] else frozenset(), apply, report)
@@ -743,9 +744,8 @@ def sync_settings(machines: list[Machine], config: Config, apply: bool, report: 
 def check_helpers(machines: list[Machine], config: Config, report: Report) -> None:
     report.section("Helper commands")
     for m in machines:
-        # Through a login shell: Claude Code runs hooks with its PATH (~/.local/bin), not ssh's bare one.
-        probe = ["sh", "-c", 'exec "$SHELL" -lc \'command -v "$1"\' sh "$1"', "sh"]
-        missing = [h for h in config.helpers if m.run([*probe, h], check=False).returncode]
+        # Claude Code runs hooks with the login shell's PATH (~/.local/bin), not ssh's bare one.
+        missing = [h for h in config.helpers if m.run_login('command -v "$1"', h, check=False).returncode]
         if missing:
             report.problem(
                 f"{m.name}: missing {', '.join(missing)}: a hook or the statusline that calls one fails silently"

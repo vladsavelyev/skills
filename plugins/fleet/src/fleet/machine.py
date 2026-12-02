@@ -64,6 +64,13 @@ class Machine:
             )
         return proc
 
+    def run_login(self, script: str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+        """`script` run by the user's login shell, which reads the profile ssh's own shell skips: where PATH and
+        variables such as CODEX_HOME are usually set. The profile may print, so read the script's output framed."""
+        return self.run(
+            ["sh", "-c", 'script=$1; shift; exec "$SHELL" -lc "$script" sh "$@"', "sh", script, *args], check=check
+        )
+
     def out(self, argv: list[str]) -> str:
         return self.run(argv).stdout.strip()
 

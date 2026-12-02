@@ -18,7 +18,7 @@ class Codex:
     @classmethod
     def on(cls, machine: Machine) -> "Codex":
         probe = 'printf "\\0%s\\0%s\\0" "$HOME" "${CODEX_HOME:-$HOME/.codex}"'
-        _, user_home, home, _ = machine.run(["sh", "-c", probe]).stdout.split("\0")
+        _, user_home, home, _ = machine.run_login(probe).stdout.split("\0")
         if not home.startswith("/"):
             raise RuntimeError(f"{machine.name}: CODEX_HOME is {home}, not an absolute path")
         home, user_home = (re.sub("/+", "/", path).rstrip("/") or "/" for path in (home, user_home))

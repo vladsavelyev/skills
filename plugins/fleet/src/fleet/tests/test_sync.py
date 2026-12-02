@@ -527,6 +527,14 @@ def test_codex_home_set_to_the_home_folder_gets_its_agents_md(tmp_path, monkeypa
     assert (home / "AGENTS.md").read_text().endswith("\n\nrules\n\nmine\n")
 
 
+def test_codex_home_on_a_host_is_the_one_its_login_profile_exports(tmp_path, monkeypatch):
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / ".profile").write_text('echo "Welcome to the host"\nexport CODEX_HOME="$HOME/codex"\n')
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    assert Codex.on(Host("u@h", host)).home == "codex"
+
+
 def test_codex_home_must_be_an_absolute_path(monkeypatch):
     monkeypatch.setenv("CODEX_HOME", "codex")
     with pytest.raises(RuntimeError, match="CODEX_HOME is codex, not an absolute path"):
