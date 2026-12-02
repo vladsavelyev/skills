@@ -77,7 +77,7 @@ class Machine:
         return proc.returncode == 0
 
     def entry(self, path: str) -> Entry:
-        # With CDPATH unset: `cd` through CDPATH prints the directory it found.
+        # CDPATH is unset: `cd` through CDPATH prints the directory it found, which would read as the path.
         probe = (
             'unset CDPATH; if [ -L "$1" ]; then printf "link\\0%s\\0" "$(readlink "$1")"; '
             'elif [ -d "$1" ]; then printf "dir\\0\\0"; elif [ -e "$1" ]; then printf "file\\0\\0"; '
