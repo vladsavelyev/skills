@@ -33,7 +33,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import NamedTuple
 
 from . import mirrors
 from .mirrors import Mirror
@@ -82,12 +82,28 @@ def load_config() -> Config:
 
 
 @dataclass(frozen=True)
-class Entry:
-    """What is at a path, the last link not followed."""
+class Link:
+    written: str
+    dir: str | None
 
-    kind: Literal["link", "other", "missing"]
-    link: str | None  # a link's target, as written
-    resolved: str | None  # the directory it leads to, every link followed; None when it leads to none
+
+@dataclass(frozen=True)
+class Dir:
+    dir: str
+
+
+@dataclass(frozen=True)
+class File:
+    dir: None = None
+
+
+@dataclass(frozen=True)
+class Missing:
+    dir: None = None
+
+
+# What is at a path, the last link not followed. `dir` is the directory it leads to, every link followed.
+type Entry = Link | Dir | File | Missing
 
 
 class Machine:
@@ -126,12 +142,24 @@ class Machine:
         return proc.returncode == 0
 
     def entry(self, path: str) -> Entry:
+        # NUL-separated, and with CDPATH unset: `cd` through CDPATH prints the directory it found.
         probe = (
-            'if [ -L "$1" ]; then echo link; readlink "$1"; elif [ -e "$1" ]; then printf "other\\n\\n"; '
-            'else printf "missing\\n\\n"; fi; (cd "$1" 2>/dev/null && pwd -P) || echo'
+            'unset CDPATH; if [ -L "$1" ]; then printf "link\\0%s\\0" "$(readlink "$1")"; '
+            'elif [ -d "$1" ]; then printf "dir\\0\\0"; elif [ -e "$1" ]; then printf "file\\0\\0"; '
+            'else printf "missing\\0\\0"; fi; (cd -P -- "$1" 2>/dev/null && pwd -P) || :'
         )
-        kind, link, resolved, _ = self.run(["sh", "-c", probe, "sh", path]).stdout.split("\n")
-        return Entry(kind, link or None, resolved or None)
+        kind, written, resolved = self.run(["sh", "-c", probe, "sh", path]).stdout.split("\0")
+        resolved = resolved.removesuffix("\n") or None
+        match kind:
+            case "link":
+                return Link(written, resolved)
+            case "dir" if resolved:
+                return Dir(resolved)
+            case "file":
+                return File()
+            case "missing":
+                return Missing()
+        raise RuntimeError(f"{self.name}: unexpected probe of {path}: {kind!r}, {resolved!r}")
 
     def read(self, path: str) -> str | None:
         """A file's text, or None when it doesn't exist. Any other failure raises."""
@@ -309,8 +337,8 @@ def sync_repo(machine: Machine, repo: str, url: str, apply: bool, report: Report
 def sync_skill_link(machine: Machine, source: SkillSource, apply: bool, report: Report) -> None:
     link = f"{SKILLS_DIR}/{source.name}"
     want = f"{source.repo}/{source.skill_dir}"
-    resolved = machine.entry(link).resolved
-    expected = machine.entry(want).resolved
+    resolved = machine.entry(link).dir
+    expected = machine.entry(want).dir
     if resolved and resolved == expected:
         report.ok(f"{machine.name}: skill {source.name} -> ~/{want}")
         return
@@ -611,17 +639,22 @@ def sync_codex_agents_md(machine: Machine, agents_md: str, rules: str, apply: bo
     _, own = split_claude_md(claude_md, machine.name)
     new = codex_agents_md(agents_md, rules, own)
     entry = machine.entry(CODEX_AGENTS_MD)
-    current = machine.read(CODEX_AGENTS_MD) if entry.kind == "other" else None
+    current = machine.read(CODEX_AGENTS_MD) if isinstance(entry, File) else None
     if current == new:
         report.ok(f"{machine.name}: ~/{CODEX_AGENTS_MD} current")
         return
-    if current is None:
-        state = f"a link to {entry.link}" if entry.kind == "link" else "missing"
-        report.drift(f"{machine.name}: ~/{CODEX_AGENTS_MD} is {state}", apply)
-    else:
-        report.drift(f"{machine.name}: ~/{CODEX_AGENTS_MD} out of date", apply)
-        for line in difflib.unified_diff(current.splitlines(), new.splitlines(), "now", "generated", lineterm=""):
-            report.note(line)
+    match entry:
+        case Dir():
+            report.problem(f"{machine.name}: ~/{CODEX_AGENTS_MD} is a folder, not the file Codex reads")
+            return
+        case Link(written):
+            report.drift(f"{machine.name}: ~/{CODEX_AGENTS_MD} is a link to {written}", apply)
+        case Missing():
+            report.drift(f"{machine.name}: ~/{CODEX_AGENTS_MD} is missing", apply)
+        case File():
+            report.drift(f"{machine.name}: ~/{CODEX_AGENTS_MD} out of date", apply)
+            for line in difflib.unified_diff(current.splitlines(), new.splitlines(), "now", "generated", lineterm=""):
+                report.note(line)
     if apply:
         backup = machine.write(CODEX_AGENTS_MD, new)
         report.fixed(f"{machine.name}: generated ~/{CODEX_AGENTS_MD}{kept(backup)}")
@@ -813,8 +846,7 @@ def sync_codex_skills(machine: Machine, named: NamedSkills, skills: ClaudeSkills
     else: any other entry in it is a link fleet made for rules that named that skill before."""
     for skill in named.claude_code_only:
         report.note(f"{machine.name}: skill {skill} is Claude Code only, per the rules, so Codex doesn't get it")
-    folder = machine.entry(CODEX_FLEET_SKILLS)
-    if folder.kind == "link" or (folder.kind == "other" and folder.resolved is None):
+    if not isinstance(machine.entry(CODEX_FLEET_SKILLS), Dir | Missing):
         report.problem(f"{machine.name}: ~/{CODEX_FLEET_SKILLS} isn't a folder; fleet keeps its Codex links there")
         return
     for skill in named.for_every_agent:
@@ -833,7 +865,7 @@ def sync_codex_skills(machine: Machine, named: NamedSkills, skills: ClaudeSkills
     listing = machine.out(["sh", "-c", 'if [ -d "$1" ]; then ls -A "$1"; fi', "sh", CODEX_FLEET_SKILLS])
     for name in sorted(set(listing.splitlines()) - {skill.codex_dir for skill in named.for_every_agent}):
         path = f"{CODEX_FLEET_SKILLS}/{name}"
-        if machine.entry(path).kind != "link":
+        if not isinstance(machine.entry(path), Link):
             report.problem(f"{machine.name}: ~/{path} isn't a link fleet made: move it out of ~/{CODEX_FLEET_SKILLS}")
             continue
         report.drift(f"{machine.name}: Codex has skill {name}, which the rules don't name for every agent", apply)
@@ -846,14 +878,17 @@ def sync_codex_skill_link(machine: Machine, skill: SkillId, target: str, apply: 
     """A link that reaches the same directory as `target` is current, whatever it says: through a link Claude
     Code's own goes through, say."""
     link = f"{CODEX_FLEET_SKILLS}/{skill.codex_dir}"
-    now = machine.entry(link)
-    if now.kind == "link" and now.resolved is not None and now.resolved == machine.entry(target).resolved:
-        report.ok(f"{machine.name}: Codex skill {skill} -> {target}")
-        return
-    if now.kind == "other":
-        report.problem(f"{machine.name}: ~/{link} isn't a link fleet made: move it out of ~/{CODEX_FLEET_SKILLS}")
-        return
-    state = "isn't linked" if now.kind == "missing" else f"links to {now.link}, not"
+    match machine.entry(link):
+        case Link(_, now) if now is not None and now == machine.entry(target).dir:
+            report.ok(f"{machine.name}: Codex skill {skill} -> {target}")
+            return
+        case Dir() | File():
+            report.problem(f"{machine.name}: ~/{link} isn't a link fleet made: move it out of ~/{CODEX_FLEET_SKILLS}")
+            return
+        case Link(written):
+            state = f"links to {written}, not"
+        case Missing():
+            state = "isn't linked"
     report.drift(f"{machine.name}: Codex skill {skill} {state} to {target}", apply)
     if apply:
         machine.run(["mkdir", "-p", CODEX_FLEET_SKILLS])

@@ -498,6 +498,22 @@ def test_a_probe_that_cannot_reach_its_machine_raises():
         Unreachable("u@h").test("-d", fleet.CODEX_DIR)
 
 
+def test_entry_tells_each_kind_of_path_apart_with_cdpath_exported(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / "dir").mkdir(parents=True)
+    (home / "file").write_text("x")
+    (home / "link").symlink_to(home / "dir")
+    (home / "dangling").symlink_to(home / "gone")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CDPATH", f"{home}:.")
+    machine = fleet.Machine(None)
+    assert machine.entry("dir") == fleet.Dir(str(home / "dir"))
+    assert machine.entry("file") == fleet.File()
+    assert machine.entry("link") == fleet.Link(str(home / "dir"), str(home / "dir"))
+    assert machine.entry("dangling") == fleet.Link(str(home / "gone"), None)
+    assert machine.entry("missing") == fleet.Missing()
+
+
 def _claude(tmp_path, monkeypatch, plugins: list[dict], market) -> None:
     listed, markets = tmp_path / "plugins.json", tmp_path / "markets.json"
     listed.write_text(json.dumps(plugins))
