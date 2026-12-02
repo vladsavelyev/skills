@@ -204,3 +204,15 @@ def test_export_aborts_on_a_schema_it_doesnt_speak_and_writes_nothing(monkeypatc
     with pytest.raises(SystemExit, match="#9's state block is schema 3"):
         export()
     assert not out.exists()
+
+
+def test_a_round_from_before_regressed_existed_names_the_regressions_its_count_recorded():
+    history = [_round(1, found={"high": [20]}), _round(2, found={"high": [20, 21]}, regressions=1)]
+    finds = _record(history)["rounds"][1]["finds"]
+    assert [(f["number"], f["regressed"]) for f in finds] == [(20, True), (21, False)]
+
+
+def test_a_round_whose_regressions_dont_add_up_aborts_the_export():
+    history = [_round(1, found={"high": [20]}), _round(2, found={"high": [21]}, regressions=1)]
+    with pytest.raises(ValueError, match="Run 2 recorded 1 regression"):
+        _record(history)

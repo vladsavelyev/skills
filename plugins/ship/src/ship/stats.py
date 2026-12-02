@@ -9,8 +9,8 @@ file instead of hundreds of issues. `report` reads these records.
 
 from collections.abc import Mapping
 
-from . import problems
-from .state import redesigns
+from . import gate, problems
+from .state import found_in, redesigns
 
 # How a find closed, beside `problems.closed_as`'s own reasons: still open, or a number no problem
 # issue of the repo has any more (deleted or transferred), which the rounds table calls `unknown` too.
@@ -33,7 +33,9 @@ def feature_record(
 ) -> dict:
     """The stats record of feature `issue` of `repo`: its schema-2 `state`, its PR's facts (`github.pr_facts`,
     None while no PR is linked) and the repo's problems by number (`github.problem_issues`)."""
-    rounds = [e for e in state["review_history"] if "event" not in e]
+    history = state["review_history"]
+    at = [i for i, e in enumerate(history) if "event" not in e]
+    rounds = [history[i] for i in at]
     redesigned = {r["run"] for r in redesigns(state)}
     return {
         "repo": repo,
@@ -45,7 +47,12 @@ def feature_record(
         "pr": None if pr is None else _pr(pr),
         "redesigns": [{"run": r["run"], "reason": r["reason"]} for r in redesigns(state)],
         "rounds": [
-            _round(entry, problem_issues, decision=_decision(i, rounds, redesigned, state["status"]))
+            _round(
+                entry,
+                problem_issues,
+                earlier=found_in(history[: at[i]]),
+                decision=_decision(i, rounds, redesigned, state["status"]),
+            )
             for i, entry in enumerate(rounds)
         ],
     }
@@ -72,7 +79,7 @@ def _decision(index: int, rounds: list[dict], redesigned: set[int], status: str)
     return _LAST.get(status, PENDING)
 
 
-def _round(entry: dict, problem_issues: Mapping[int, dict], *, decision: str) -> dict:
+def _round(entry: dict, problem_issues: Mapping[int, dict], *, earlier: set[int], decision: str) -> dict:
     """One round as the stats keep it. A round from before the schema-2 upgrade (`placeholder`) kept no detail, and
     one from before ship recorded its finds, credits or grade has None for each it lacks."""
     if entry.get("placeholder"):
@@ -88,7 +95,7 @@ def _round(entry: dict, problem_issues: Mapping[int, dict], *, decision: str) ->
         "regressions": entry["regressions"],
         "grade": _grade(entry.get("grade")),
         "reviewers": reviewers,
-        "finds": None if found is None else _finds(entry, found, reviewers, problem_issues),
+        "finds": None if found is None else _finds(entry, found, reviewers, problem_issues, earlier=earlier),
         "decision": decision,
     }
 
@@ -123,10 +130,14 @@ def _reviewers(entry: dict) -> list[dict] | None:
 
 
 def _finds(
-    entry: dict, found: dict[str, list[int]], reviewers: list[dict] | None, problem_issues: Mapping[int, dict]
+    entry: dict,
+    found: dict[str, list[int]],
+    reviewers: list[dict] | None,
+    problem_issues: Mapping[int, dict],
+    *,
+    earlier: set[int],
 ) -> list[dict]:
-    # Rounds from before `regressed` and `repeats` existed counted regressions only, and linked no repeat.
-    regressed = set(entry.get("regressed", []))
+    regressed = set(gate.regressed(entry, problems.serious(found), earlier=earlier))
     repeats = {int(n): r for n, r in entry.get("repeats", {}).items()}
     credited = None if reviewers is None or any(r["found"] is None for r in reviewers) else reviewers
     finds = []
