@@ -2032,8 +2032,8 @@ def test_a_recorded_round_shows_in_both_tables_its_low_problems_numbered_only_in
     blocks: list[str] = []
     monkeypatch.setattr(github, "set_pr_block", lambda pr, content, issue: blocks.append(content) or True)
     cli.main(_RECORD)
-    assert "> | 1 | 1 low | 1 low | none | none |" in blocks[-1]
-    assert "\n| 1 | 1 low (#8) | 1 low (#8) | none | none |\n" in stored["body"]
+    assert "> | 1 | 1 low | 1 low; *unique: 1 low* | none | none |" in blocks[-1]
+    assert "\n| 1 | 1 low (#8) | 1 low (#8); *unique: 1 low (#8)* | none | none |\n" in stored["body"]
     assert parse_block(stored["body"])["review_runs"] == 1
 
 
