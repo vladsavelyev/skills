@@ -407,6 +407,19 @@ def test_codex_skills_unlink_only_fleets_own_links_and_touch_nothing_outside_the
     assert (tmp_path / "old" / "dropped" / "SKILL.md").is_file()
 
 
+def test_codex_skills_an_unreadable_folder_of_links_raises(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    (home / ".codex").mkdir()
+    _linked_skill(home, tmp_path, "navari-stack")
+    _sync(apply=True, codex_skills=["navari-stack"])
+    (home / CODEX_FLEET_SKILLS).chmod(0o300)
+    try:
+        with pytest.raises(RuntimeError, match="Permission denied"):
+            _sync(apply=False)
+    finally:
+        (home / CODEX_FLEET_SKILLS).chmod(0o755)
+
+
 @pytest.mark.parametrize(
     ("frontmatter", "why"),
     [

@@ -104,6 +104,11 @@ class Machine:
                 return Missing()
         raise RuntimeError(f"{self.name}: unexpected probe of {path}: {kind!r}, {resolved!r}")
 
+    def entries(self, folder: str) -> list[str]:
+        """The names in `folder` but its dotfiles. A folder that can't be read raises, rather than reading as empty."""
+        proc = self.run(["find", "-H", folder, "-mindepth", "1", "-maxdepth", "1", "!", "-name", ".*", "-print0"])
+        return [path.removeprefix(f"{folder}/") for path in proc.stdout.split("\0")[:-1]]
+
     def resolved_dir(self, path: str) -> str | None:
         match self.entry(path):
             case Link(resolved_dir=resolved) | Dir(resolved_dir=resolved):

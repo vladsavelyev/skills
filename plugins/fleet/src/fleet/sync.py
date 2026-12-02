@@ -580,10 +580,6 @@ def sync_codex_skill_link(codex: Codex, name: str, target: str, apply: bool, rep
         report.fixed(f"{machine.name}: linked {shown(link)} -> {target}")
 
 
-# Every entry of folder $1 but its dotfiles, each ended by a NUL.
-LIST_ENTRIES = 'for e in "$1"/*; do if [ -e "$e" ] || [ -L "$e" ]; then printf "%s\\0" "${e##*/}"; fi; done'
-
-
 def sync_codex_skills(codex: Codex, config: Config, synced_skills: frozenset[str], apply: bool, report: Report) -> None:
     """Codex reads every SKILL.md under its home's `skills`, and nothing of Claude Code's. So fleet keeps a folder of
     its own there, holding a link for each of `codex_skills` and nothing else, and touches nothing outside it."""
@@ -614,7 +610,7 @@ def sync_codex_skills(codex: Codex, config: Config, synced_skills: frozenset[str
                 report.drift(f"{machine.name}: no {shown(entry)} for Codex yet, which --apply brings", apply)
             case NoEntry():
                 report.problem(f"{machine.name}: codex_skills names {name}, but there is no {shown(entry)} here")
-    listed = machine.run(["sh", "-c", LIST_ENTRIES, "sh", codex.fleet_skills]).stdout.split("\0")[:-1]
+    listed = [] if isinstance(machine.entry(codex.fleet_skills), Missing) else machine.entries(codex.fleet_skills)
     for name in sorted(set(listed) - set(config.codex_skills) | (set(listed) & set(unwanted))):
         path = f"{codex.fleet_skills}/{name}"
         if not isinstance(machine.entry(path), Link):
