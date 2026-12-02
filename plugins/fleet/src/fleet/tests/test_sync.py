@@ -786,6 +786,27 @@ def _fake_codex(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
 
 
+@pytest.mark.parametrize(
+    ("profile", "on_path"),
+    [
+        ("", True),
+        ("codex() { :; }\nalias codex=:\n", False),
+        ('PATH="$HOME/plain:$PATH"\n', False),
+        ('PATH="$HOME/folder:$PATH"\n', False),
+    ],
+)
+def test_codex_counts_as_on_path_only_as_an_executable_file_there(tmp_path, monkeypatch, profile, on_path):
+    host = tmp_path / "host"
+    (host / "plain").mkdir(parents=True)
+    (host / "plain" / "codex").write_text("#!/bin/sh\n")
+    (host / "folder" / "codex").mkdir(parents=True)
+    (host / "folder" / "codex").chmod(0o755)
+    (host / ".profile").write_text(profile)
+    if on_path:
+        _fake_codex(tmp_path, monkeypatch)
+    assert Codex.on(Host("u@h", host)).installed is on_path
+
+
 def test_codex_installed_but_never_run_gets_its_home_rules_and_links(tmp_path, monkeypatch, capsys):
     home = _home(tmp_path, monkeypatch)
     real = _linked_skill(home, tmp_path, "navari-stack")

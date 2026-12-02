@@ -8,6 +8,16 @@ from enum import IntEnum
 from . import frontmatter
 from .machine import Dir, Link, Machine, Missing, shown
 
+# Whether an executable file named codex is in a folder on PATH, an empty entry being the current folder. Not
+# `command -v`, which finds a shell function or alias of that name too.
+CODEX_ON_PATH = """
+found=0 rest=$PATH:
+while [ -n "$rest" ]; do
+  folder=${rest%%:*} rest=${rest#*:}
+  if [ -f "${folder:-.}/codex" ] && [ -x "${folder:-.}/codex" ]; then found=1; break; fi
+done
+"""
+
 
 @dataclass(frozen=True)
 class Codex:
@@ -21,13 +31,13 @@ class Codex:
 
     @classmethod
     def on(cls, machine: Machine) -> "Codex":
-        probe = 'printf "\\0%s\\0%s\\0%s\\0" "$HOME" "${CODEX_HOME:-$HOME/.codex}" "$(command -v codex)"'
-        _, user_home, home, command, _ = machine.run_login(probe).stdout.split("\0")
+        probe = CODEX_ON_PATH + 'printf "\\0%s\\0%s\\0%s\\0" "$HOME" "${CODEX_HOME:-$HOME/.codex}" "$found"'
+        _, user_home, home, found, _ = machine.run_login(probe).stdout.split("\0")
         if not home.startswith("/"):
             raise RuntimeError(f"{machine.name}: CODEX_HOME is {home}, not an absolute path")
         home, user_home = (re.sub("/+", "/", path).rstrip("/") or "/" for path in (home, user_home))
         relative = home.removeprefix(f"{user_home}/") if home.startswith(f"{user_home}/") else home
-        return cls(machine, relative, installed=bool(command))
+        return cls(machine, relative, installed=found == "1")
 
     @property
     def agents_md(self) -> str:
