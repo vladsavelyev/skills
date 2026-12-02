@@ -1,6 +1,5 @@
 """`fleet`: what of CLAUDE.md and the settings it copies, and what each machine keeps."""
 
-import os
 import re
 import subprocess
 import tomllib
@@ -11,8 +10,8 @@ import pytest
 from fleet import sync as fleet
 from fleet.codex import Target, skill_target
 from fleet.machine import Dir, File, Link, Machine, Missing
+from fleet.tests.conftest import Host
 
-CODEX_DIR = ".codex"
 CODEX_AGENTS_MD = ".codex/AGENTS.md"
 CODEX_FLEET_SKILLS = ".codex/skills/claude-code"
 SHARED = "# Rules\n\nshared text\n\n" + fleet.MARKER + "\n"
@@ -501,21 +500,6 @@ def test_config_refuses_a_codex_skill_that_isnt_a_folder_name():
         fleet.Config(hosts=["u@h"], codex_skills=["../x"])
 
 
-class _LocalHost(Machine):
-    def __init__(self, home):
-        super().__init__("u@h")
-        self.home = home
-
-    def run(self, argv, input=None, check=True):
-        env = {**os.environ, "HOME": str(self.home)}
-        proc = subprocess.run(
-            argv, check=False, cwd=self.home, env=env, text=True, capture_output=True, input=input or ""
-        )
-        if check and proc.returncode != 0:
-            raise RuntimeError(f"{self.name}: `{argv}` failed: {proc.stderr}")
-        return proc
-
-
 @pytest.mark.parametrize(
     ("synced_skills", "verdict"),
     [
@@ -533,7 +517,7 @@ def test_codex_skills_a_host_without_one_on_a_check_is_drift_only_if_apply_bring
     (host / CODEX_FLEET_SKILLS / "foo").symlink_to(tmp_path / "clone" / "foo")
     report = fleet.Report()
     config = fleet.Config(hosts=["u@h"], codex_skills=["foo"])
-    fleet.sync_codex([Machine(None), _LocalHost(host)], config, {}, frozenset(synced_skills), False, report)
+    fleet.sync_codex([Machine(None), Host("u@h", host)], config, {}, frozenset(synced_skills), False, report)
     assert verdict in capsys.readouterr().out
     assert report.unresolved == 1
     assert (host / CODEX_FLEET_SKILLS / "foo").is_symlink()
@@ -556,7 +540,7 @@ def test_a_probe_that_cannot_reach_its_machine_raises():
             return subprocess.CompletedProcess(argv, 255, "", "ssh: connect to host h: Connection timed out")
 
     with pytest.raises(RuntimeError, match="exit 255"):
-        Unreachable("u@h").test("-d", CODEX_DIR)
+        Unreachable("u@h").test("-d", ".codex")
 
 
 def test_entry_tells_each_kind_of_path_apart_with_cdpath_exported(tmp_path, monkeypatch):

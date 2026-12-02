@@ -8,26 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from fleet import mirrors, setkey, shell, sync, validators
+from fleet import mirrors, setkey, sync, validators
 from fleet.machine import Machine
+from fleet.tests.conftest import Host
 
 SECRET = "s3cret-value-1234"
-
-
-class Host(Machine):
-    """A host that is another home directory on this machine: the same commands, run without ssh."""
-
-    def __init__(self, name: str, home):
-        super().__init__(name)
-        self.home = home
-
-    def run(self, argv, input=None, check=True):
-        proc = shell.run(argv, cwd=self.home, check=False, input=input or "")
-        if check and proc.returncode != 0:
-            raise RuntimeError(
-                f"{self.name}: `{' '.join(argv)}` failed (exit {proc.returncode}): {proc.stderr.strip()}"
-            )
-        return proc
 
 
 def _settings(home, settings: dict | None = None) -> dict:
