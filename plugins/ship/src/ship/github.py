@@ -288,6 +288,14 @@ def pr_base_branch(number: int) -> str:
     return out
 
 
+def pr_title(number: int) -> str:
+    """A PR's title: what `adopt` names the feature issue, rather than the branch."""
+    out = _gh(["gh", "pr", "view", str(number), "--json", "title", "--jq", ".title"])
+    if not out:
+        raise ValueError(f"Could not resolve the title of PR #{number}")
+    return out
+
+
 def pr_diff_stats(number: int) -> tuple[int, int]:
     """(changed_files, changed_lines) for a PR — the size half of review-budget sizing."""
     out = _gh(

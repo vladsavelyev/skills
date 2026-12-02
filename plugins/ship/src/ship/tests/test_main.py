@@ -124,13 +124,14 @@ def test_abandoned_note_never_claims_a_merge():
 
 def _stub_adopt(monkeypatch, *, parent: str | None, pr: int | None, pr_base: str | None) -> dict:
     """Stub everything cmd_adopt touches; return what it did."""
-    did: dict = {"parent": [], "issue": None}
+    did: dict = {"parent": [], "issue": None, "title": None}
     monkeypatch.setattr(cli, "feature_issue", lambda name: None)
     monkeypatch.setattr(cli, "parent_branch", lambda name: parent)
     monkeypatch.setattr(cli, "set_parent_branch", lambda name, base: did["parent"].append(base))
 
     def open_issue(name, base, title, pr):
         did["issue"] = base
+        did["title"] = title
         state = new_state(branch=name, base=base, updated="t") | {"pr": pr}
         monkeypatch.setattr(github, "get_issue_body", lambda issue: render_block(state))
         return feature.Draft(7, state, render_block(state))
@@ -138,6 +139,7 @@ def _stub_adopt(monkeypatch, *, parent: str | None, pr: int | None, pr_base: str
     monkeypatch.setattr(cli, "_open_feature_issue", open_issue)
     monkeypatch.setattr(github, "open_pr_for_branch", lambda name: pr)
     monkeypatch.setattr(github, "pr_base_branch", lambda number: pr_base)
+    monkeypatch.setattr(github, "pr_title", lambda number: f"PR #{number}'s own title")
     monkeypatch.setattr(github, "sub_issues", lambda issue: [])
     monkeypatch.setattr(github, "set_pr_block", lambda number, quote, issue: True)
     monkeypatch.setattr(github, "comment", lambda issue, text: None)
@@ -145,8 +147,21 @@ def _stub_adopt(monkeypatch, *, parent: str | None, pr: int | None, pr_base: str
     return did
 
 
-def _adopt_args(base: str | None = None):
-    return cli.argparse.Namespace(branch="child", base=base, title=None)
+def _adopt_args(base: str | None = None, title: str | None = None):
+    return cli.argparse.Namespace(branch="child", base=base, title=title)
+
+
+def test_adopt_names_the_issue_after_the_open_pr(monkeypatch):
+    # The PR's title is the human-readable one: the branch name only makes "Rio migrate records".
+    did = _stub_adopt(monkeypatch, parent="main", pr=25, pr_base="main")
+    cli.cmd_adopt(_adopt_args())
+    assert did["title"] == "PR #25's own title"
+
+
+def test_adopt_title_wins_over_the_pr_title(monkeypatch):
+    did = _stub_adopt(monkeypatch, parent="main", pr=25, pr_base="main")
+    cli.cmd_adopt(_adopt_args(title="Chosen"))
+    assert did["title"] == "Chosen"
 
 
 def test_adopt_takes_the_pr_base_when_git_town_has_no_parent(monkeypatch):
