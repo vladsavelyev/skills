@@ -1,18 +1,3 @@
-"""The review stats report: what the records `feature stats export` wrote (`stats.feature_record`) say
-about how big a PR should be and which reviewers to run, and how many, as one HTML page.
-
-Every number comes with what it counts, a share with its two counts, so a reader sees when a row
-rests on five rounds rather than five hundred. A find is `serious` at any severity but low, as for
-the gate (`problems.serious`). A find is confirmed when it was fixed and dismissed when it closed
-without a fix (`wontfix`, not planned, a duplicate); one still open, or whose issue is gone, is
-neither, and stays out of the shares that need to know which.
-
-The finds are the problems a round filed, after the review checked each reviewer's findings against
-the code and merged the duplicates: what it dropped there isn't recorded, and neither is a bug every
-reviewer missed. So a reviewer's share is of what the reviewers found between them, not of the bugs
-in the PR.
-"""
-
 import html
 import statistics
 from collections import Counter, defaultdict
@@ -32,24 +17,18 @@ DECISIONS = (stats.REVIEW_AGAIN, stats.REDESIGN, stats.MERGE, stats.CLOSE, stats
 
 @dataclass(frozen=True)
 class Share:
-    """`part` of `whole`, shown as a percentage with both counts and a bar."""
-
     part: int
     whole: int
 
 
 @dataclass(frozen=True)
 class Mean:
-    """`total` over `count` things, shown to one decimal with the count."""
-
     total: float
     count: int
 
 
 @dataclass(frozen=True)
 class Median:
-    """The middle of `values`, shown to one decimal with how many there are."""
-
     values: tuple[float, ...]
     digits: int = 1
 
@@ -126,7 +105,6 @@ def _with_finds(rounds: Iterable[Round | stats.Unrecorded]) -> list[Round]:
 
 
 def _credited(round_: Round | stats.Unrecorded) -> bool:
-    """A round that credits every find to the reviewers that found it."""
     return isinstance(round_, Round) and round_.credited and round_.finds is not None
 
 
@@ -234,8 +212,6 @@ def _names(reviewers: Iterable[Reviewer]) -> str:
 
 
 def _reviewer_sets(credited: list[Round]) -> Iterator[Table]:
-    """For each set of reviewers that ran together, what each subset of it would have found alone: the
-    reviewers find blind, so dropping one from a round loses exactly the finds only it made."""
     by_set: dict[tuple[Reviewer, ...], list[Round]] = defaultdict(list)
     for round_ in credited:
         by_set[tuple(sorted(round_.reviewers, key=lambda r: r.heading))].append(round_)
@@ -316,7 +292,6 @@ def _size(feature: Feature) -> str:
 
 
 def _outcome_row(label: str, features: list[Feature]) -> tuple:
-    """A group of features: how many review rounds they took, what those found, and how they ended."""
     split = _split(r for f in features for r in f.rounds)
     return (
         label,

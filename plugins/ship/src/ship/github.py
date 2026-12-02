@@ -394,7 +394,6 @@ def problem_issues() -> dict[int, dict]:
 
 
 def _labelled_issues(label: str, fields: str) -> list[dict]:
-    """The GraphQL `fields` of every issue labelled `label`, open and closed, every page of them."""
     owner, name = _owner_repo()
     q = (
         "query($o:String!,$r:String!,$endCursor:String){repository(owner:$o,name:$r)"
