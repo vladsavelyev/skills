@@ -44,6 +44,8 @@ Pick the browser by whose login the test needs. The two keep separate profiles, 
 
 ### Tests/evals
 
+**Whole test suites run on CI, never on my machines,** unless I ask for one. Many sessions share each machine, and a whole suite each starves them all: on 2 Dec 2026 eight ran at once on an 8-core box, several over every CPU, at a load of 100 with swap full. Run only the tests that cover what you changed (their files or node-ids, or `-k`), without spreading them over workers (`-n`); push, and CI runs the rest on the PR. One run of yours at a time: wait for it or stop it before you start another. A UI change is checked live, and only the thing you changed: start the app in your worktree (navari's RIO: `nstack rio up`), exercise that change in the browser, then stop what you started (`nstack rio down`).
+
 * Before an eval run, commit, so its results belong to a revision, and keep every run's results: copy them to a file named for the run before the next run overwrites them.
 * When you run tests or evals, and you find them green, make sure they were actually run, not skipped, and that they finished. A background run's completion notice is not proof: check the log ends with the runner's summary line (pytest's `N passed … in Xs`) and no runner process is still alive.
 
