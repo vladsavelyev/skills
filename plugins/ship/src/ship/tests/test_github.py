@@ -5,6 +5,8 @@ import json
 import pytest
 
 from ship import github
+from ship.problems import closed_as
+from ship.shell import CommandFailed
 
 
 def test_open_pr_for_branch_returns_number_when_present(monkeypatch):
@@ -94,6 +96,50 @@ def test_pr_states_batches_into_one_aliased_query(monkeypatch):
     query = next(arg for arg in calls[1] if arg.startswith("query="))
     assert "p2494: pullRequest(number:2494)" in query
     assert "p2506: pullRequest(number:2506)" in query
+
+
+def _issue_node(number: int, *, labels: tuple[str, ...] = ("problem", "sev:high"), parent: int | None = None) -> dict:
+    return {
+        "number": number,
+        "title": f"problem {number}",
+        "state": "CLOSED",
+        "stateReason": "COMPLETED",
+        "labels": {"nodes": [{"name": label} for label in labels]},
+        "parent": None if parent is None else {"number": parent},
+    }
+
+
+def _graphql_failing(monkeypatch, repository: dict, errors: list[dict]) -> list[list[str]]:
+    """Stub `gh` as GraphQL answers a query some of whose aliases fail: exit 1, the data it has on stdout."""
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[:3] == ["gh", "repo", "view"]:
+            return "acme\tnavari"
+        stdout = json.dumps({"data": {"repository": repository}, "errors": errors})
+        raise CommandFailed(1, cmd, stdout, "gh: " + "; ".join(e["message"] for e in errors))
+
+    monkeypatch.setattr(github, "run", fake_run)
+    return calls
+
+
+def test_problems_by_number_reads_an_issue_whatever_its_labels_and_none_for_one_gone(monkeypatch):
+    gone = {"type": "NOT_FOUND", "path": ["repository", "i99"], "message": "Could not resolve to an Issue"}
+    repository = {"i77": _issue_node(77, labels=()), "i78": _issue_node(78, parent=7), "i99": None}
+    calls = _graphql_failing(monkeypatch, repository, [gone])
+    got = github.problems_by_number([99, 77, 78, 77])
+    assert got[99] is None
+    assert (got[77]["labels"], closed_as(got[77]), got[77]["parent"]) == ([], "fixed", None)
+    assert got[78]["parent"] == 7
+    assert len(calls) == 2
+
+
+def test_problems_by_number_fails_on_any_other_graphql_error(monkeypatch):
+    denied = {"type": "FORBIDDEN", "path": ["repository", "i77"], "message": "Resource not accessible"}
+    _graphql_failing(monkeypatch, {"i77": None}, [denied])
+    with pytest.raises(CommandFailed, match="Resource not accessible"):
+        github.problems_by_number([77])
 
 
 def test_pr_states_asks_nothing_when_given_nothing(monkeypatch):

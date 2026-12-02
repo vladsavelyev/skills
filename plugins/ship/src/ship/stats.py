@@ -6,7 +6,7 @@ from pathlib import Path
 from . import assess, gate, problems
 from .assess import Reviewer
 from .errors import Refusal
-from .feature import with_unlinked
+from .feature import problems_among
 from .state import found, found_in, redesigns, repeats
 
 OPEN = "open"
@@ -106,15 +106,14 @@ def feature_record(
     title: str,
     state: dict,
     pr: dict | None,
-    problem_issues: Mapping[int, dict],
+    issues: Mapping[int, dict | None],
     reproposed: bool,
 ) -> Feature:
     """The stats record of feature `issue` of `repo`: its schema-2 `state`, its PR's facts (`github.pr_facts`,
-    None while no PR is linked), the repo's problems by number (`github.problem_issues`), beside which the
-    feature's own records of the ones it unlinked (`feature.with_unlinked`) say how those closed, and whether an
-    open PR proposes its branch again after its PR closed unmerged (`feature.reproposed`)."""
-    subs = {s["number"]: s for s in with_unlinked(list(problem_issues.values()), state)}
+    None while no PR is linked), the issues of the problems its rounds found (`github.problems_by_number`), and
+    whether an open PR proposes its branch again after its PR closed unmerged (`feature.reproposed`)."""
     history = state["review_history"]
+    subs = problems_among(issue, state, {n: issues[n] for n in found_in(history)})
     at = [i for i, e in enumerate(history) if "event" not in e]
     runs = [history[i]["run"] for i in at]
     redesigned = {r["run"] for r in redesigns(state)}
@@ -177,7 +176,7 @@ def _decision(index: int, runs: list[int], redesigned: set[int], outcome: str) -
 
 
 def _round(
-    entry: dict, subs: Mapping[int, dict], *, earlier: set[int], after_placeholder: bool, decision: str
+    entry: dict, subs: Mapping[int, dict | None], *, earlier: set[int], after_placeholder: bool, decision: str
 ) -> Round | Unrecorded:
     if entry.get("placeholder"):
         return Unrecorded(entry["run"], decision)
@@ -202,7 +201,7 @@ def _finds(
     entry: dict,
     by_severity: dict[str, list[int]],
     credits: list[assess.Credit] | None,
-    subs: Mapping[int, dict],
+    subs: Mapping[int, dict | None],
     *,
     earlier: set[int],
 ) -> tuple[Find, ...]:
@@ -212,8 +211,8 @@ def _finds(
         Find(
             number=n,
             severity=sev,
-            closed_as=_closed_as(subs.get(n)),
-            handed_off=n in subs and problems.is_handed_off(subs[n]),
+            closed_as=_closed_as(subs[n]),
+            handed_off=subs[n] is not None and problems.is_handed_off(subs[n]),
             regressed=n in regressed,
             repeats=links.get(n),
             found_by=None if credits is None else tuple(c.reviewer for c in credits if n in c.found),

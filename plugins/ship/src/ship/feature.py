@@ -10,7 +10,7 @@ import fcntl
 import hashlib
 import json
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
@@ -62,6 +62,13 @@ def reproposed(state: dict) -> int | None:
     """The open PR that proposes the branch of a feature again after its linked PR closed unmerged, or None. A
     feature with one is alive, under the PR `feature pr` should link; one without has ended unmerged."""
     return github.open_pr_for_branch(state["branch"])
+
+
+def problems_among(issue: int, state: dict, issues: Mapping[int, dict | None]) -> dict[int, dict | None]:
+    """`issues` by number (`github.problems_by_number`), each as feature `issue` reads it (`with_unlinked`): one it
+    unlinked at the sub-issue limit is its record of it, unless that issue is its sub-issue again."""
+    linked = [i for i in issues.values() if i is not None and i["parent"] == issue]
+    return {**issues, **{p["number"]: p for p in with_unlinked(linked, state)}}
 
 
 def with_unlinked(linked: list[dict], state: dict) -> list[dict]:

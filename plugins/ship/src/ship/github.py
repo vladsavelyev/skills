@@ -8,7 +8,7 @@ import json
 import re
 
 from . import account, prbody
-from .shell import run
+from .shell import CommandFailed, run
 
 LABELS = [
     ("feature", "0e8a16", "Feature tracking issue"),
@@ -197,9 +197,9 @@ def create_draft_pr(*, branch: str, base: str, title: str, body: str, cwd: str) 
     )
 
 
-# How many PRs to ask about per aliased GraphQL query. Well under any complexity limit, and it
+# How many PRs or issues to ask about per aliased GraphQL query. Well under any complexity limit, and it
 # keeps a repo with hundreds of tracked features to a handful of round trips.
-_PR_BATCH = 50
+_BATCH = 50
 
 
 def pr_states(numbers: list[int]) -> dict[int, str]:
@@ -226,10 +226,8 @@ def _prs(numbers: list[int], fields: str) -> dict[int, dict]:
         return {}  # nothing to ask about; don't even resolve the repo
     owner, name = _owner_repo()
     prs: dict[int, dict] = {}
-    for start in range(0, len(unique), _PR_BATCH):
-        aliased = " ".join(
-            f"p{n}: pullRequest(number:{n}){{number {fields}}}" for n in unique[start : start + _PR_BATCH]
-        )
+    for start in range(0, len(unique), _BATCH):
+        aliased = " ".join(f"p{n}: pullRequest(number:{n}){{number {fields}}}" for n in unique[start : start + _BATCH])
         q = f"query($o:String!,$r:String!){{repository(owner:$o,name:$r){{{aliased}}}}}"
         out = _gh(
             [
@@ -382,23 +380,11 @@ def feature_issues() -> list[dict]:
     uses this workflow, and a sweep that silently stops at 100 would leave the oldest ones orphaned
     forever.
     """
-    return _labelled_issues("feature", "number title state body")
-
-
-def problem_issues() -> dict[int, dict]:
-    """Every `problem`-labelled issue in the repo, by number, as problems (`_problem`): open and closed,
-    linked to a feature or not. One sweep for the stats export, which would otherwise ask for every
-    feature's sub-issues in turn."""
-    nodes = _labelled_issues("problem", "number title state stateReason labels(first:50){nodes{name}}")
-    return {n["number"]: _problem(n) for n in nodes}
-
-
-def _labelled_issues(label: str, fields: str) -> list[dict]:
     owner, name = _owner_repo()
     q = (
         "query($o:String!,$r:String!,$endCursor:String){repository(owner:$o,name:$r)"
-        f'{{issues(first:50,labels:["{label}"],after:$endCursor){{'
-        f"pageInfo{{hasNextPage,endCursor}} nodes{{{fields}}}}}}}}}"
+        '{issues(first:50,labels:["feature"],after:$endCursor){'
+        "pageInfo{hasNextPage,endCursor} nodes{number title state body}}}}"
     )
     out = _gh(
         [
@@ -422,6 +408,47 @@ def _labelled_issues(label: str, fields: str) -> list[dict]:
         if page:
             issues.extend(json.loads(page))
     return issues
+
+
+def problems_by_number(numbers: list[int]) -> dict[int, dict | None]:
+    """Map issue number → that issue as a problem (`_problem`) with `parent`, the number of the issue it is a
+    sub-issue of (None for none), or None where the repo has no issue of that number (deleted, or transferred
+    out). Looked up by number, so a problem whose label someone removed still reads as how it closed. Batched
+    into aliased GraphQL queries, as `_prs` is."""
+    unique = sorted(set(numbers))
+    if not unique:
+        return {}
+    owner, name = _owner_repo()
+    fields = "number title state stateReason labels(first:50){nodes{name}} parent{number}"
+    problems: dict[int, dict | None] = {}
+    for start in range(0, len(unique), _BATCH):
+        batch = unique[start : start + _BATCH]
+        aliased = " ".join(f"i{n}: issue(number:{n}){{{fields}}}" for n in batch)
+        q = f"query($o:String!,$r:String!){{repository(owner:$o,name:$r){{{aliased}}}}}"
+        found = _repository_where_some_are_missing(
+            ["gh", "api", "graphql", "-f", f"query={q}", "-f", f"o={owner}", "-f", f"r={name}"]
+        )
+        for n in batch:
+            node = found[f"i{n}"]
+            problems[n] = None if node is None else {**_problem(node), "parent": _number(node["parent"])}
+    return problems
+
+
+def _number(node: dict | None) -> int | None:
+    return None if node is None else node["number"]
+
+
+def _repository_where_some_are_missing(cmd: list[str]) -> dict:
+    """The `repository` that GraphQL query `cmd` asks for, where an alias GitHub resolves to nothing (a `NOT_FOUND`
+    error) is None. `gh` exits 1 on any GraphQL error, with what data it has on stdout; any error but
+    `NOT_FOUND` fails the call."""
+    try:
+        return json.loads(_gh(cmd))["data"]["repository"]
+    except CommandFailed as exc:
+        answer = json.loads(exc.stdout)
+        if not answer.get("errors") or any(e["type"] != "NOT_FOUND" for e in answer["errors"]):
+            raise
+        return answer["data"]["repository"]
 
 
 def set_issue_body(number: int, body: str) -> None:

@@ -6,7 +6,7 @@ from ship import __main__ as cli
 from ship import github, stats
 from ship.assess import Reviewer
 from ship.problems import HANDED_OFF
-from ship.state import new_state, render_block
+from ship.state import found_in, new_state, render_block
 from ship.stats import Find, Redesign, Unrecorded
 from ship.tests.factories import problem
 
@@ -53,7 +53,7 @@ def _record(
         title="T",
         state=state,
         pr=pr,
-        problem_issues={s["number"]: s for s in subs},
+        issues={n: None for n in found_in(history)} | {s["number"]: {"parent": 7, **s} for s in subs},
         reproposed=reproposed,
     )
 
@@ -110,11 +110,13 @@ def test_a_find_no_problem_issue_has_any_more_closed_unknown():
     assert find.closed_as == "unknown"
 
 
-def test_a_find_unlinked_at_the_sub_issue_limit_closes_as_the_feature_recorded_it():
-    history = [_round(1, found={"med": [40, 41]})]
-    unlinked = [[40, "sev:med", "fixed", "t"], [41, "sev:med", "wontfix", "t"]]
-    finds = _record(history, subs=[problem(41, "sev:med", closed="fixed")], unlinked=unlinked).rounds[0].finds
-    assert [(f.number, f.closed_as) for f in finds] == [(40, "fixed"), (41, "fixed")]
+def test_a_find_unlinked_at_the_sub_issue_limit_closes_as_the_feature_recorded_it_till_linked_again():
+    history = [_round(1, found={"med": [40, 41, 42]})]
+    unlinked = [[n, "sev:med", "fixed", "t"] for n in (40, 41)] + [[42, "sev:med", "wontfix", "t"]]
+    reopened = {**problem(41, "sev:med"), "parent": None}
+    relinked = problem(42, "sev:med", closed="fixed")
+    finds = _record(history, subs=[reopened, relinked], unlinked=unlinked).rounds[0].finds
+    assert [(f.number, f.closed_as) for f in finds] == [(40, "fixed"), (41, "fixed"), (42, "fixed")]
 
 
 def test_a_round_with_its_two_models_only_names_its_reviewers_but_credits_nobody():
@@ -215,7 +217,9 @@ def test_export_writes_a_line_per_feature_ship_tracks_and_names_the_issues_it_le
     monkeypatch.setattr(github, "current_repo", lambda: "o/r")
     monkeypatch.setattr(github, "feature_issues", lambda: issues)
     monkeypatch.setattr(github, "pr_facts", lambda numbers: {12: PR} if numbers == [12] else {})
-    monkeypatch.setattr(github, "problem_issues", lambda: {20: problem(20, closed="fixed")})
+    monkeypatch.setattr(
+        github, "problems_by_number", lambda numbers: {20: {**problem(20, closed="fixed"), "parent": 9}}
+    )
     out = tmp_path / "o-r.jsonl"
     cli.main(["stats", "export", "--out", str(out)])
     (line,) = out.read_text().splitlines()
@@ -246,7 +250,7 @@ def _export_issues(monkeypatch, tmp_path, issues: list[dict]):
     monkeypatch.setattr(github, "current_repo", lambda: "o/r")
     monkeypatch.setattr(github, "feature_issues", lambda: issues)
     monkeypatch.setattr(github, "pr_facts", lambda numbers: {})
-    monkeypatch.setattr(github, "problem_issues", lambda: {})
+    monkeypatch.setattr(github, "problems_by_number", lambda numbers: dict.fromkeys(numbers))
     out = tmp_path / "o-r.jsonl"
     return out, lambda: cli.main(["stats", "export", "--out", str(out)])
 

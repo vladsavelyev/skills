@@ -1190,7 +1190,7 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
             )
         tracked.append((row, state))
     prs = github.pr_facts([state["pr"] for _, state in tracked if state["pr"] is not None])
-    problem_issues = github.problem_issues()
+    issues = github.problems_by_number([n for _, state in tracked for n in found_in(state["review_history"])])
     records: list[stats.Feature] = []
     for row, state in sorted(tracked, key=lambda t: t[0]["number"]):
         with _of_feature_issue(row["number"]):
@@ -1200,7 +1200,7 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
                 title=row["title"],
                 state=state,
                 pr=None if state["pr"] is None else prs[state["pr"]],
-                problem_issues=problem_issues,
+                issues=issues,
                 reproposed=_reproposed(state, prs),
             )
         records.append(record)
