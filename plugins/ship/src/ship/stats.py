@@ -10,6 +10,7 @@ file instead of hundreds of issues. `report` reads these records.
 from collections.abc import Mapping
 
 from . import gate, problems
+from .feature import with_unlinked
 from .state import found_in, redesigns
 
 # How a find closed, beside `problems.closed_as`'s own reasons: still open, or a number no problem
@@ -32,7 +33,9 @@ def feature_record(
     *, repo: str, issue: int, title: str, state: dict, pr: dict | None, problem_issues: Mapping[int, dict]
 ) -> dict:
     """The stats record of feature `issue` of `repo`: its schema-2 `state`, its PR's facts (`github.pr_facts`,
-    None while no PR is linked) and the repo's problems by number (`github.problem_issues`)."""
+    None while no PR is linked) and the repo's problems by number (`github.problem_issues`), beside which the
+    feature's own records of the ones it unlinked (`feature.with_unlinked`) say how those closed."""
+    problem_issues = {s["number"]: s for s in with_unlinked(list(problem_issues.values()), state)}
     history = state["review_history"]
     at = [i for i, e in enumerate(history) if "event" not in e]
     rounds = [history[i] for i in at]

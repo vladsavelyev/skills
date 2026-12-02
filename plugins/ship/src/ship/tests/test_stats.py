@@ -26,7 +26,13 @@ def _round(run: int, **extra) -> dict:
 
 
 def _record(
-    history: list[dict], *, status: str = "merged", redesigns: list[dict] | None = None, subs=(), pr=PR
+    history: list[dict],
+    *,
+    status: str = "merged",
+    redesigns: list[dict] | None = None,
+    subs=(),
+    pr=PR,
+    unlinked: list[list] | None = None,
 ) -> dict:
     state = {
         "schema": 2,
@@ -36,6 +42,7 @@ def _record(
         "status": status,
         "review_history": history,
         **({"redesigns": redesigns} if redesigns is not None else {}),
+        **({"unlinked": unlinked} if unlinked is not None else {}),
     }
     return stats.feature_record(
         repo="o/r", issue=7, title="T", state=state, pr=pr, problem_issues={s["number"]: s for s in subs}
@@ -99,6 +106,13 @@ def test_a_find_keeps_its_regression_its_repeat_and_its_hand_off():
 def test_a_find_no_problem_issue_has_any_more_closed_unknown():
     (find,) = _record([_round(1, found={"med": [40]})])["rounds"][0]["finds"]
     assert find["closed_as"] == "unknown"
+
+
+def test_a_find_unlinked_at_the_sub_issue_limit_closes_as_the_feature_recorded_it():
+    history = [_round(1, found={"med": [40, 41]})]
+    unlinked = [[40, "sev:med", "fixed", "t"], [41, "sev:med", "wontfix", "t"]]
+    finds = _record(history, subs=[problem(41, "sev:med", closed="fixed")], unlinked=unlinked)["rounds"][0]["finds"]
+    assert [(f["number"], f["closed_as"]) for f in finds] == [(40, "fixed"), (41, "fixed")]
 
 
 def test_a_round_with_its_two_models_only_names_its_reviewers_but_credits_nobody():
