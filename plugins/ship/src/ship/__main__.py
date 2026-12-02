@@ -7,6 +7,7 @@ See docs/design.md for the design and full command reference.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -284,7 +285,7 @@ def cmd_describe(args: argparse.Namespace) -> None:
 
 
 def cmd_worktree(args: argparse.Namespace) -> None:
-    worktree = placement.hold_here(args.repo, args.branch, args.inside).worktree
+    worktree = placement.hold_here(_the_run(args), args.inside).worktree
     if worktree.exists:
         print(f"Worktree: {worktree.path}")
     else:
@@ -295,7 +296,7 @@ def cmd_handover(args: argparse.Namespace) -> None:
     projects = handover.projects_from(
         sys.stdin.read() if args.projects_file == "-" else Path(args.projects_file).read_text()
     )
-    print(handover.plan(args.repo, args.branch, args.inside, projects).as_json())
+    print(handover.plan(_the_run(args), args.inside, projects).as_json())
 
 
 def cmd_reviewer(args: argparse.Namespace) -> None:
@@ -875,28 +876,23 @@ def cmd_escalate(args: argparse.Namespace) -> None:
     between. It posts the current gate state alongside the reason so the human sees the evidence,
     and parks the feature at `needs-decision` (visible on the board).
     """
-    branch = args.branch
-    held = _run_hold(args.repo, branch)
-    if held is None and args.repo not in (placement.checkout_repos(os.getcwd()) or ()):
+    run = _the_run(args)
+    held = _run_hold(run)
+    if held is None and placement.checkout_repo(os.getcwd()) != run.repo:
         sys.exit(
-            f"Refusing to escalate '{branch}' of {args.repo}: this session doesn't hold it, "
-            f"and {os.getcwd()} isn't a checkout of {args.repo}."
+            f"Refusing to escalate {run}: this session doesn't hold it, and {os.getcwd()} isn't a checkout of {run.repo}."
         )
-    with feature.changing(branch) as change:
-        _escalate(args, branch, change)
+    with contextlib.chdir(os.getcwd() if held is None else held.checkout), feature.changing(run.branch) as change:
+        _escalate(args, run.branch, change)
     if held is not None:
-        hold.release(hold.current_session(), branch=branch, checkout=held.checkout)
+        hold.release(hold.current_session(), run)
     print(f"Escalated #{change.issue} for a human decision; status is now needs-decision.")
 
 
-def _run_hold(repo: placement.Repo, branch: str) -> hold.Hold | None:
-    """This session's hold of the run of `branch` of `repo`, with the command moved into its checkout, as the Stop
-    hook judges it: what the command reads and posts is that feature's."""
+def _run_hold(run: placement.Run) -> hold.Hold | None:
+    """This session's hold of `run`, the one the Stop hook judges in its checkout."""
     session = hold.current_session()
-    held = None if session is None else hold.of_run(session, repo, branch)
-    if held is not None:
-        os.chdir(held.checkout)
-    return held
+    return None if session is None else hold.of_run(session, run)
 
 
 def _escalate(args: argparse.Namespace, branch: str, change: feature.Draft) -> None:
@@ -969,11 +965,9 @@ def cmd_round(args: argparse.Namespace) -> None:
     session = hold.current_session()
     if session is None:
         sys.exit("`feature round` holds the Claude session driving the ship run, and this command isn't in one.")
-    here = placement.hold_here(args.repo, args.branch, args.inside)
-    if (before := hold.of_run(session, args.repo, args.branch)) is not None:
-        hold.release(session, branch=before.branch, checkout=before.checkout)
-    held = hold.hold(session, branch=args.branch, checkout=here.root)
-    print(f"Holding '{args.branch}'. Start the {args.kind} round as a background subagent with this description:")
+    run = _the_run(args)
+    held = hold.hold(session, run, checkout=placement.hold_here(run, args.inside).root)
+    print(f"Holding {run}. Start the {args.kind} round as a background subagent with this description:")
     print(f"  {held.round_description(args.kind)}")
     print("While it runs you may end your turn: its completion wakes you.")
 
@@ -985,30 +979,37 @@ def cmd_release(args: argparse.Namespace) -> None:
     or failing), or a thread this run started on a checkout that can hold the PR took the run over. Not a way around
     fixing: the reason goes on the tracking issue, and the merge guard still refuses the merge while the gate is shut.
     """
-    branch = args.branch
-    held = _run_hold(args.repo, branch)
-    if held is None:
-        print(f"This session holds no ship run of '{branch}' of {args.repo}: nothing to release.")
-        return
+    run = _the_run(args)
     session = hold.current_session()
-    if held.untracked():
-        hold.release(session, branch=branch, checkout=held.checkout)
-        print(f"Released '{branch}': it isn't a tracked feature, so nothing went on record.")
+    held = _run_hold(run)
+    if held is None:
+        if args.reason is not None:
+            holds = ", ".join(f"{h.run} in {h.checkout}" for h in hold.held(session)) if session else ""
+            sys.exit(
+                f"Refusing to record why {run} stopped: this session doesn't hold it, so it has no tracking issue to "
+                f"record it on. It holds {holds or 'nothing'}."
+            )
+        print(f"This session holds no ship run of {run}: nothing to release.")
         return
-    issue, _, blocking, decision = feature.gate_for(branch)
-    what = (
-        f"↪️ **Ship run handed over** to {args.handed_over}, a thread on a checkout that can hold the PR."
-        if args.handed_over
-        else f"⏏️ **Ship run stopped with the gate shut.** {args.reason}"
-    )
-    github.comment(
-        issue,
-        f"{what}\n\n"
-        f"Gate: {decision}\n\n"
-        f"Open problems, every one blocking: {len(blocking)} — {feature.blocking_refs(blocking)}",
-    )
-    hold.release(session, branch=branch, checkout=held.checkout)
-    print(f"Released '{branch}': this session may end its turn. The gate is still {decision.verdict}.")
+    if held.untracked():
+        hold.release(session, run)
+        print(f"Released {run}: it isn't a tracked feature, so nothing went on record.")
+        return
+    with contextlib.chdir(held.checkout):
+        issue, _, blocking, decision = feature.gate_for(run.branch)
+        what = (
+            f"⏏️ **Ship run stopped with the gate shut.** {args.reason}"
+            if args.handed_over is None
+            else f"↪️ **Ship run handed over** to {args.handed_over}, a thread on a checkout that can hold the PR."
+        )
+        github.comment(
+            issue,
+            f"{what}\n\n"
+            f"Gate: {decision}\n\n"
+            f"Open problems, every one blocking: {len(blocking)} — {feature.blocking_refs(blocking)}",
+        )
+    hold.release(session, run)
+    print(f"Released {run}: this session may end its turn. The gate is still {decision.verdict}.")
 
 
 def cmd_migrate(args: argparse.Namespace) -> None:
@@ -1428,9 +1429,18 @@ class _AppendCredit(argparse.Action):
 
 
 def _run_args(c: argparse.ArgumentParser) -> None:
-    """The ship run a command is about: the PR's repository and head branch."""
     c.add_argument("--repo", required=True, type=placement.Repo.parse, help="The PR's repository, OWNER/NAME")
     c.add_argument("--branch", required=True, help="The PR's head branch")
+
+
+def _the_run(args: argparse.Namespace) -> placement.Run:
+    return placement.Run(args.repo, args.branch)
+
+
+def _said(text: str) -> str:
+    if not text.strip():
+        raise argparse.ArgumentTypeError("it's blank: say it")
+    return text
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1633,7 +1643,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.set_defaults(func=cmd_budget)
 
     c = sub.add_parser("escalate", help="Hand a non-converging review loop to a human decision")
-    c.add_argument("--reason", required=True, help="What you found and what you recommend")
+    c.add_argument("--reason", required=True, type=_said, help="What you found and what you recommend")
     c.add_argument(
         "--problem",
         type=int,
@@ -1661,8 +1671,12 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser("release", help="Let this session end its turn with the gate still shut, on the record")
     _run_args(c)
     why = c.add_mutually_exclusive_group(required=True)
-    why.add_argument("--reason", help="Why the run stops here: the user stopped it, or the review can't run")
-    why.add_argument("--handed-over", metavar="LINK", help="The thread this run started, which took the run over")
+    why.add_argument(
+        "--reason", type=_said, help="Why the run stops here: the user stopped it, or the review can't run"
+    )
+    why.add_argument(
+        "--handed-over", type=_said, metavar="LINK", help="The thread this run started, which took the run over"
+    )
     c.set_defaults(func=cmd_release)
 
     c = sub.add_parser("migrate", help="Upgrade a repo's labels + a feature issue's state block for this CLI")

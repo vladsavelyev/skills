@@ -15,7 +15,7 @@ import pytest
 from ship import __main__ as cli
 from ship import account, feature, github, gitwiring, handover, hold, issuebody, placement, problems, reviewer
 from ship.errors import Refusal
-from ship.placement import Repo
+from ship.placement import Repo, Run
 from ship.reviewer import Reviewer
 from ship.shell import CommandFailed, run
 from ship.state import BEGIN, SCHEMA, StaleSchema, new_state, parse_block, record_review, render_block
@@ -38,7 +38,7 @@ def _merged_state() -> dict:
 
 def _stub_issue(monkeypatch, state: dict) -> dict:
     stored = {"body": render_block(state)}
-    monkeypatch.setattr(account, "use_owner_account", lambda: None)
+    monkeypatch.setattr(account, "use_origin", lambda: None)
     monkeypatch.setattr(feature, "resolve_issue", lambda branch: 7)
     monkeypatch.setattr(github, "get_issue_body", lambda issue: stored["body"])
     monkeypatch.setattr(github, "set_issue_body", lambda issue, body: stored.update(body=body))
@@ -412,7 +412,7 @@ def test_escalate_offers_what_the_gate_says_next(monkeypatch):
     monkeypatch.setattr(github, "get_issue_body", lambda number: render_block(_merged_state()))
     monkeypatch.setattr(cli, "_save", lambda change, published=None: None)
     monkeypatch.setattr(github, "comment", lambda number, body: posted.append(body))
-    monkeypatch.setattr(cli.placement, "checkout_repos", lambda path: frozenset({SKILLS}))
+    monkeypatch.setattr(cli.placement, "checkout_repo", lambda path: SKILLS)
     cli.cmd_escalate(_run(reason="budget spent", problem=[]))
     assert "not fixes" in posted[0] and "ship the rest as debt" not in posted[0]
 
@@ -438,14 +438,13 @@ def _stub_escalate(
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setenv(hold.SESSION_ENV, "s1")
     monkeypatch.setattr(hold, "feature_issue", lambda branch, cwd: 7)
-    monkeypatch.setattr(hold, "checkout_repos", lambda path: frozenset({SKILLS}))
     (tmp_path / "repo").mkdir()
-    hold.hold("s1", branch="add-oauth", checkout=str(tmp_path / "repo"))
+    hold.hold("s1", Run(SKILLS, "add-oauth"), checkout=str(tmp_path / "repo"))
     return posted
 
 
 def _held_add_oauth(tmp_path) -> list[hold.Hold]:
-    return [hold.Hold(branch="add-oauth", checkout=str(tmp_path / "repo"))]
+    return [hold.Hold(Run(SKILLS, "add-oauth"), str(tmp_path / "repo"))]
 
 
 def test_escalate_refuses_while_a_problem_nobody_asked_about_is_open(monkeypatch, tmp_path):
@@ -473,19 +472,20 @@ def test_escalate_asks_on_each_named_problem_then_releases_the_session(monkeypat
     assert hold.held("s1") == []
 
 
-def test_escalate_works_in_the_held_checkout_whatever_the_cwd(monkeypatch, tmp_path):
-    """#665: escalate looked the hold up from the cwd's main checkout, so run from elsewhere it left the hold."""
+def test_escalate_works_in_the_held_checkout_whatever_the_cwd_and_comes_back(monkeypatch, tmp_path):
     _stub_escalate(monkeypatch, tmp_path, cli.gate.Verdict.REVIEW_AGAIN, [problem(5400, "sev:med")])
+    where: list[str] = []
+    monkeypatch.setattr(github, "comment", lambda number, body: where.append(os.getcwd()))
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)
     cli.cmd_escalate(_run(reason="keep v1 or drop it?", problem=[5400]))
-    assert os.getcwd() == str(tmp_path / "repo") and hold.held("s1") == []
+    assert set(where) == {str(tmp_path / "repo")} and os.getcwd() == str(elsewhere) and hold.held("s1") == []
 
 
 def test_escalate_unheld_refuses_a_cwd_that_isnt_a_checkout_of_the_prs_repo(monkeypatch, tmp_path):
     posted = _stub_escalate(monkeypatch, tmp_path, cli.gate.Verdict.REVIEW_AGAIN, [problem(5400, "sev:med")])
-    monkeypatch.setattr(cli.placement, "checkout_repos", lambda path: frozenset({Repo("azu-oncology-rd", "navari")}))
+    monkeypatch.setattr(cli.placement, "checkout_repo", lambda path: Repo("azu-oncology-rd", "navari"))
     with pytest.raises(SystemExit, match="isn't a checkout of vladsavelyev/skills"):
         cli.cmd_escalate(_run(branch="other", reason="?", problem=[5400]))
     assert posted == []
@@ -520,9 +520,8 @@ def test_release_drops_the_hold_on_an_untracked_branch_with_nothing_posted(monke
 
 
 def test_release_takes_the_run_it_names_not_the_cwds(monkeypatch, tmp_path):
-    """#665: release looked the hold up from the cwd's main checkout, so run from elsewhere it found none."""
     _stub_escalate(monkeypatch, tmp_path, cli.gate.Verdict.REVIEW_AGAIN, [])
-    monkeypatch.setattr(account, "use_owner_account", lambda: None)
+    monkeypatch.setattr(account, "use_origin", lambda: None)
     with pytest.raises(SystemExit, match="2"):
         cli.main(["release", "--repo", "vladsavelyev/skills", "--reason", "the reviewer is down"])
     assert hold.held("s1") == _held_add_oauth(tmp_path)
@@ -531,19 +530,37 @@ def test_release_takes_the_run_it_names_not_the_cwds(monkeypatch, tmp_path):
     assert hold.held("s1") == []
 
 
-def test_release_of_a_run_this_session_doesnt_hold_changes_nothing(monkeypatch, tmp_path, capsys):
+def test_handing_over_a_run_this_session_doesnt_hold_changes_nothing(monkeypatch, tmp_path, capsys):
     posted = _stub_escalate(monkeypatch, tmp_path, cli.gate.Verdict.REVIEW_AGAIN, [])
     cli.cmd_release(_run(branch="other", reason=None, handed_over="t3://thread/abc"))
     assert posted == [] and hold.held("s1") == _held_add_oauth(tmp_path)
     assert "holds no ship run of 'other' of vladsavelyev/skills" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("repo", ["vladsavelyev/skils", "vladsavelyev/skills-renamed"])
+def test_stopping_a_run_this_session_doesnt_hold_refuses_naming_what_it_holds(monkeypatch, tmp_path, repo):
+    posted = _stub_escalate(monkeypatch, tmp_path, cli.gate.Verdict.REVIEW_AGAIN, [])
+    with pytest.raises(SystemExit, match=r"doesn't hold it.*It holds 'add-oauth' of vladsavelyev/skills in "):
+        cli.cmd_release(cli.argparse.Namespace(repo=Repo.parse(repo), branch="add-oauth", reason="x", handed_over=None))
+    assert posted == [] and hold.held("s1") == _held_add_oauth(tmp_path)
+
+
+@pytest.mark.parametrize("flag", ["--handed-over", "--reason"])
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_a_blank_release_is_a_usage_error_that_keeps_the_hold(monkeypatch, tmp_path, capsys, flag, blank):
+    posted = _stub_escalate(monkeypatch, tmp_path, cli.gate.Verdict.REVIEW_AGAIN, [])
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["release", "--repo", "vladsavelyev/skills", "--branch", "add-oauth", flag, blank])
+    assert stopped.value.code == 2 and "it's blank" in capsys.readouterr().err
+    assert posted == [] and hold.held("s1") == _held_add_oauth(tmp_path)
+
+
 def _in_session(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setenv(hold.SESSION_ENV, "s1")
-    here = placement.Here("/repo", placement.Worktree("/repo/.claude/worktrees/add-oauth", exists=True))
-    monkeypatch.setattr(cli.placement, "hold_here", lambda repo, branch, inside: here)
-    monkeypatch.setattr(account, "use_owner_account", lambda: None)
+    here = placement.Here("/repo", placement.Worktree("/repo/.claude/worktrees/add-oauth", exists=True, linked=True))
+    monkeypatch.setattr(cli.placement, "hold_here", lambda run, inside: here)
+    monkeypatch.setattr(account, "use_origin", lambda: None)
 
 
 def _round_args(kind: str, branch: str = "add-oauth", inside: str = "/repo") -> list[str]:
@@ -554,9 +571,9 @@ def _round_args(kind: str, branch: str = "add-oauth", inside: str = "/repo") -> 
 def test_a_round_holds_the_session_and_names_the_subagent_the_stop_hook_looks_for(monkeypatch, tmp_path, capsys, kind):
     _in_session(monkeypatch, tmp_path)
     cli.main(_round_args(kind))
-    assert hold.held("s1") == [hold.Hold(branch="add-oauth", checkout="/repo")]
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "add-oauth"), "/repo")]
     out = capsys.readouterr().out
-    held = hold.Hold(branch="add-oauth", checkout="/repo")
+    held = hold.Hold(Run(SKILLS, "add-oauth"), "/repo")
     assert f"  {held.round_description(kind)}\n" in out
     task = {"type": "subagent", "description": out.splitlines()[1].strip()}
     assert held.round_running([task])
@@ -566,12 +583,12 @@ def test_the_next_round_keeps_one_hold(monkeypatch, tmp_path):
     _in_session(monkeypatch, tmp_path)
     cli.main(_round_args("review"))
     cli.main(_round_args("fix"))
-    assert hold.held("s1") == [hold.Hold(branch="add-oauth", checkout="/repo")]
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "add-oauth"), "/repo")]
 
 
 def test_a_round_outside_a_claude_session_refuses(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    monkeypatch.setattr(account, "use_owner_account", lambda: None)
+    monkeypatch.setattr(account, "use_origin", lambda: None)
     with pytest.raises(SystemExit, match="isn't in one"):
         cli.main(_round_args("review"))
     assert not (tmp_path / "ship").exists()
@@ -1051,7 +1068,7 @@ def _navari(tmp_path):
 def test_worktree_refuses_a_checkout_of_another_repo_making_nothing(project, tmp_path):
     navari = _navari(tmp_path)
     with pytest.raises(
-        placement.CantHold, match=r"isn't a checkout of vladsavelyev/skills, .*point at azu-oncology-rd/navari\."
+        placement.CantHold, match=r"isn't a checkout of vladsavelyev/skills, .*points at azu-oncology-rd/navari\."
     ):
         _worktree("pr", navari)
     assert not (navari / ".claude").exists()
@@ -1092,17 +1109,44 @@ def test_worktree_lets_a_git_failure_other_than_no_repo_crash(project, monkeypat
         _worktree("pr", project)
 
 
-def test_worktree_takes_a_forks_checkout_whose_other_remote_is_the_prs_repo(project, capsys):
+def test_worktree_refuses_a_forks_checkout_whose_upstream_is_the_prs_repo(project):
+    """Every git and gh call of the run goes to origin, the fork, so a run there pushes to and posts on the fork."""
     _git(project, "remote", "set-url", "origin", "https://github.com/someone/skills.git")
     _git(project, "remote", "add", "upstream", "https://github.com/vladsavelyev/skills")
+    with pytest.raises(placement.CantHold, match=r"its origin, .*points at someone/skills\."):
+        _worktree("feat", project)
+
+
+def test_worktree_takes_a_checkout_whose_origin_is_the_prs_repo_whatever_its_other_remotes(project, capsys):
+    _git(project, "remote", "add", "upstream", "https://github.com/cli/cli.git")
     _worktree("feat", project)
     assert capsys.readouterr().out == f"Worktree: {project / '.claude/worktrees/feat'}\n"
 
 
+@pytest.mark.parametrize("url", ["ssh:///tmp/repo.git", "-V:owner/repo", "ssh://git@-oProxyCommand=x/owner/repo"])
+def test_worktree_reads_a_remote_ssh_cant_resolve_as_no_github_instead_of_crashing(project, url):
+    _git(project, "config", "remote.origin.url", url)
+    with pytest.raises(placement.CantHold, match="points at no GitHub repository"):
+        _worktree("feat", project)
+
+
+def test_worktree_refuses_a_thread_checkout_that_isnt_on_disk(project, tmp_path):
+    with pytest.raises(placement.CantHold, match=r"checkout \S+/gone isn't on disk, so it can't hold"):
+        _worktree("feat", tmp_path / "gone")
+
+
+def test_worktree_refuses_the_branch_while_its_worktree_is_registered_but_gone(project, tmp_path):
+    _git(project, "worktree", "add", "--quiet", str(project / ".claude/worktrees/pr"), "pr")
+    (project / ".claude/worktrees/pr").rename(tmp_path / "moved")
+    with pytest.raises(
+        placement.CantHold, match=rf"which isn't on disk.*`git worktree prune` in {re.escape(str(project))}\."
+    ):
+        _worktree("pr", project)
+
+
 def test_worktree_takes_a_checkout_whose_remote_is_an_ssh_host_alias_for_github(project, capsys, monkeypatch):
-    """#666: a `Host github-personal` alias in ~/.ssh/config, for a second account's key, read as another host."""
     _git(project, "remote", "set-url", "origin", "git@github-personal:vladsavelyev/skills.git")
-    monkeypatch.setattr(placement, "_ssh_hostname", {"github-personal": "github.com"}.__getitem__)
+    monkeypatch.setattr(account, "_ssh_hostname", {"github-personal": "github.com"}.__getitem__)
     _worktree("feat", project)
     assert capsys.readouterr().out == f"Worktree: {project / '.claude/worktrees/feat'}\n"
 
@@ -1121,16 +1165,23 @@ def test_worktree_names_the_one_to_make_flat_under_the_project_root(project, cap
 
 
 @pytest.mark.parametrize("checked_out_in_root", [False, True])
-def test_worktree_refuses_the_prs_from_a_thread_on_another_worktree(project, checked_out_in_root):
+def test_worktree_refuses_the_prs_from_a_thread_on_another_worktree_naming_the_root(project, checked_out_in_root):
     if checked_out_in_root:
         _git(project, "checkout", "--quiet", "pr")
-    with pytest.raises(placement.CantHold, match=r"isn't inside this thread's checkout \S+/feat, where every reviewer"):
+    with pytest.raises(
+        placement.CantHold,
+        match=rf"isn't inside this thread's checkout \S+/feat, where every reviewer.* Ship it from a thread on the "
+        rf"project root {re.escape(str(project))}\.$",
+    ):
         _worktree("pr", project / ".claude/worktrees/feat")
 
 
 def test_worktree_refuses_one_whose_path_only_starts_with_the_checkouts(project, tmp_path):
     _git(project, "worktree", "add", "--quiet", str(tmp_path / "skills-old" / "pr"), "pr")
-    with pytest.raises(placement.CantHold, match=r"worktree \S+/skills-old/pr \(on disk"):
+    with pytest.raises(
+        placement.CantHold,
+        match=r"worktree \S+/skills-old/pr \(on disk.* Ship it from a thread on its worktree \S+/skills-old/pr\.$",
+    ):
         _worktree("pr", project)
 
 
@@ -1144,7 +1195,10 @@ def _symlinked_claude_dir(project, tmp_path):
 
 def test_worktree_refuses_one_to_make_under_a_symlinked_claude_dir_that_leaves_the_checkout(project, tmp_path):
     volume = _symlinked_claude_dir(project, tmp_path)
-    with pytest.raises(placement.CantHold, match=rf"\(on disk {volume / 'worktrees/pr'}\) isn't inside"):
+    with pytest.raises(
+        placement.CantHold,
+        match=rf"\(on disk {volume / 'worktrees/pr'}\) isn't inside.* no checkout of this clone holds it until it exists",
+    ):
         _worktree("pr", project)
     assert not (volume / "worktrees" / "pr").exists()
 
@@ -1162,7 +1216,7 @@ def test_a_repo_that_isnt_owner_slash_name_is_a_usage_error(repo, capsys):
 def _in_real_session(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv(hold.SESSION_ENV, "s1")
-    monkeypatch.setattr(account, "use_owner_account", lambda: None)
+    monkeypatch.setattr(account, "use_origin", lambda: None)
 
 
 def test_a_round_from_another_repos_checkout_refuses_holding_nothing(project, tmp_path, monkeypatch, capsys):
@@ -1188,7 +1242,7 @@ def test_a_round_refuses_holding_nothing_where_the_prs_worktree_is_outside_the_t
 def test_a_round_holds_the_branch_of_the_prs_repo_by_its_main_checkout(project, tmp_path, monkeypatch):
     _in_real_session(monkeypatch, tmp_path)
     cli.main(_round_args("fix", branch="feat", inside=str(project / ".claude/worktrees/feat")))
-    assert hold.held("s1") == [hold.Hold(branch="feat", checkout=str(project))]
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "feat"), str(project))]
 
 
 def test_a_round_takes_its_branch_from_its_flags_not_the_cwd(project, tmp_path, monkeypatch):
@@ -1208,7 +1262,7 @@ def test_a_round_from_another_clone_of_the_repo_moves_the_runs_hold_there(projec
     _git(clone, "remote", "set-url", "origin", "https://github.com/vladsavelyev/skills")
     _git(clone, "branch", "feat", "origin/feat")
     cli.main(_round_args("fix", branch="feat", inside=str(clone)))
-    assert hold.held("s1") == [hold.Hold(branch="feat", checkout=str(clone))]
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "feat"), str(clone))]
 
 
 def test_a_handover_after_a_later_round_refuses_leaves_no_hold_for_the_stop_hook(
@@ -1223,7 +1277,7 @@ def test_a_handover_after_a_later_round_refuses_leaves_no_hold_for_the_stop_hook
     (feat).mkdir(parents=True)
     with pytest.raises(SystemExit):
         cli.main(_round_args("fix", branch="feat", inside=str(feat)))
-    assert hold.held("s1") == [hold.Hold(branch="feat", checkout=str(project))]
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "feat"), str(project))]
     _git(project, "config", "branch.feat.feature-issue", "39")
     posted: list[tuple[int, str]] = []
     decision = cli.gate.GateDecision(
@@ -1244,12 +1298,27 @@ def test_a_handover_after_a_later_round_refuses_leaves_no_hold_for_the_stop_hook
     assert capsys.readouterr().out == ""
 
 
+def test_a_round_held_before_its_checkouts_origin_moved_is_still_released_by_its_run(project, tmp_path, monkeypatch):
+    _in_real_session(monkeypatch, tmp_path)
+    cli.main(_round_args("review", branch="feat", inside=str(project)))
+    _git(project, "remote", "set-url", "origin", "https://github.com/vladsavelyev/skills-renamed")
+    _git(project, "config", "branch.feat.feature-issue", "39")
+    posted: list[tuple[int, str]] = []
+    decision = cli.gate.GateDecision(
+        verdict=cli.gate.Verdict.REVIEW_AGAIN, reasons=[], next_step="n", rounds_used=1, budget=2
+    )
+    monkeypatch.setattr(feature, "gate_for", lambda branch: (39, {}, [], decision))
+    monkeypatch.setattr(github, "comment", lambda number, body: posted.append((number, body)))
+    cli.main(["release", "--repo", "vladsavelyev/skills", "--branch", "feat", "--reason", "the reviewer is down"])
+    assert [n for n, _ in posted] == [39] and hold.held("s1") == []
+
+
 def _project_list(*roots) -> str:
     return json.dumps([{"id": f"p{i}", "workspaceRoot": str(root), "title": "x"} for i, root in enumerate(roots)])
 
 
 def _handover(inside, projects: str, branch: str = "pr") -> dict:
-    return json.loads(handover.plan(SKILLS, branch, str(inside), handover.projects_from(projects)).as_json())
+    return json.loads(handover.plan(Run(SKILLS, branch), str(inside), handover.projects_from(projects)).as_json())
 
 
 def test_a_handover_from_another_repos_thread_launches_on_the_prs_project_root(project, tmp_path):
@@ -1265,6 +1334,47 @@ def test_a_handover_binds_the_thread_to_the_prs_existing_worktree(project, tmp_p
     assert plan["workspaceStrategy"] == {"type": "existing_worktree", "worktreePath": worktree}
 
 
+def _clone(project, path):
+    _git(path.parent, "clone", "--quiet", str(project), str(path))
+    _git(path, "remote", "set-url", "origin", "https://github.com/vladsavelyev/skills")
+    return path
+
+
+def test_a_handover_binds_a_thread_to_the_project_root_when_the_branch_is_checked_out_there(project, tmp_path):
+    _git(project, "checkout", "--quiet", "pr")
+    plan = _handover(_navari(tmp_path), _project_list(project))
+    assert plan["workspaceStrategy"] == {"type": "root"} and plan["checkout"] == str(project)
+
+
+def test_a_handover_prefers_a_linked_worktree_to_a_root_that_has_the_branch(project, tmp_path):
+    clone = _clone(project, tmp_path / "a-clone")
+    _git(clone, "worktree", "add", "--quiet", str(clone / ".claude/worktrees/pr"), "origin/pr", "-b", "pr")
+    _git(project, "checkout", "--quiet", "pr")
+    plan = _handover(_navari(tmp_path), _project_list(project, clone))
+    assert plan["workspaceStrategy"] == {
+        "type": "existing_worktree",
+        "worktreePath": str(clone / ".claude/worktrees/pr"),
+    }
+
+
+def test_a_handover_passes_over_a_project_whose_worktree_of_the_branch_is_gone(project, tmp_path):
+    _git(project, "worktree", "add", "--quiet", str(project / ".claude/worktrees/pr"), "pr")
+    (project / ".claude/worktrees/pr").rename(tmp_path / "moved")
+    clone = _clone(project, tmp_path / "a-clone")
+    navari = _navari(tmp_path)
+    assert _handover(navari, _project_list(project, clone))["checkout"] == str(clone)
+    with pytest.raises(Refusal, match=r"\S+/skills: 'pr' of vladsavelyev/skills is checked out in the worktree"):
+        _handover(navari, _project_list(project))
+
+
+def test_a_handover_with_no_project_of_the_repo_says_to_open_one(project, tmp_path):
+    navari = _navari(tmp_path)
+    with pytest.raises(
+        Refusal, match=r"\n  \S+/gone: not on disk\nOpen a checkout of vladsavelyev/skills as a T3 project"
+    ):
+        _handover(navari, _project_list(navari, tmp_path / "gone"))
+
+
 def test_a_handover_finds_the_project_however_t3_spells_its_root(project, tmp_path):
     """#668: the root was matched as a string, so a symlinked spelling of it registered a duplicate project."""
     (tmp_path / "home").symlink_to(tmp_path)
@@ -1273,9 +1383,7 @@ def test_a_handover_finds_the_project_however_t3_spells_its_root(project, tmp_pa
 
 
 def test_a_handover_prefers_the_clone_that_tracks_the_branch(project, tmp_path):
-    clone = tmp_path / "a-clone"
-    _git(tmp_path, "clone", "--quiet", str(project), str(clone))
-    _git(clone, "remote", "set-url", "origin", "https://github.com/vladsavelyev/skills")
+    clone = _clone(project, tmp_path / "a-clone")
     _git(project, "config", "branch.pr.feature-issue", "39")
     assert _handover(_navari(tmp_path), _project_list(clone, project))["checkout"] == str(project)
 
@@ -1285,7 +1393,8 @@ def test_a_handover_never_launches_on_this_threads_checkout_or_one_that_would_re
     _symlinked_claude_dir(project, tmp_path)
     with pytest.raises(
         Refusal,
-        match=r"No T3 project's checkout can hold 'pr' of vladsavelyev/skills\.\n  \S+/skills: The PR's worktree",
+        match=r"No T3 project's checkout can hold 'pr' of vladsavelyev/skills\.\n  \S+/skills: The PR's worktree.*\n"
+        r"Fix what keeps those checkouts of vladsavelyev/skills from holding it, or open another as a T3 project",
     ):
         _handover(_navari(tmp_path), _project_list(project))
 
@@ -1353,7 +1462,7 @@ def pr_repo(tmp_path, monkeypatch, clock):
 
     monkeypatch.setattr(feature, "load_state", load_state)
     monkeypatch.setattr(cli, "current_branch", lambda: "add-oauth")
-    monkeypatch.setattr(account, "use_owner_account", lambda: None)
+    monkeypatch.setattr(account, "use_origin", lambda: None)
     monkeypatch.setattr(
         github,
         "pr_view",
@@ -1753,7 +1862,7 @@ def _stub_pr_block(monkeypatch, state: dict, subs: list[dict]) -> list[str]:
         at = next(i for i, s in enumerate(subs) if s["number"] == number)
         subs[at] = change(subs[at])
 
-    monkeypatch.setattr(account, "use_owner_account", lambda: None)
+    monkeypatch.setattr(account, "use_origin", lambda: None)
     monkeypatch.setattr(feature, "resolve_issue", lambda branch: 7)
     _stub_issue(monkeypatch, state)
     monkeypatch.setattr(github, "sub_issues", lambda issue: list(subs))
@@ -2161,7 +2270,7 @@ class _Repo:
         self.successor: int | None = None
         self.notes: list[str] = []
         self.blocks: list[int] = []
-        monkeypatch.setattr(account, "use_owner_account", lambda: None)
+        monkeypatch.setattr(account, "use_origin", lambda: None)
         monkeypatch.setattr(github, "feature_issues", lambda: [dict(self.issue)])
         monkeypatch.setattr(github, "get_issue", lambda number: dict(self.issue))
         monkeypatch.setattr(github, "get_issue_body", lambda number: self.issue["body"])
@@ -2452,6 +2561,6 @@ def test_a_command_that_never_reaches_github_runs_while_picking_the_account_woul
     def outage():
         raise CommandFailed(1, ["gh", "api", "user/orgs"], "", "HTTP 503")
 
-    monkeypatch.setattr(account, "use_owner_account", outage)
+    monkeypatch.setattr(account, "use_origin", outage)
     cli.main(_round_args("review"))
-    assert hold.held("s1") == [hold.Hold(branch="add-oauth", checkout="/repo")]
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "add-oauth"), "/repo")]

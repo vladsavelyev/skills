@@ -6,75 +6,78 @@ import subprocess
 import pytest
 
 from ship import hold
-from ship.errors import Refusal
-from ship.placement import Repo
+from ship.placement import Repo, Run
 
 SKILLS = Repo("vladsavelyev", "skills")
+NAVARI = Repo("azu-oncology-rd", "navari")
 
 
-def _checkout(path, origin: str) -> str:
-    subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True)
-    subprocess.run(["git", "remote", "add", "origin", origin], cwd=path, check=True)
-    return str(path)
+def test_a_runs_hold_is_the_one_it_recorded_whatever_its_checkouts_remotes_say_now(tmp_path):
+    hold.hold("s1", Run(NAVARI, "fix-tests"), checkout="/navari")
+    assert hold.of_run("s1", Run(SKILLS, "fix-tests")) is None
+    hold.hold("s1", Run(SKILLS, "fix-tests"), checkout=str(tmp_path / "not-a-checkout-any-more"))
+    hold.hold("s1", Run(SKILLS, "other"), checkout="/skills")
+    assert hold.of_run("s1", Run(SKILLS, "fix-tests")) == hold.Hold(
+        Run(SKILLS, "fix-tests"), str(tmp_path / "not-a-checkout-any-more")
+    )
 
 
-def test_a_runs_hold_is_the_one_of_its_branch_in_a_checkout_of_its_repo(tmp_path):
-    """#641: a navari `fix-tests` is no hold of a skills run of `fix-tests`, whichever is held first."""
-    navari = _checkout(tmp_path / "navari", "https://github.com/azu-oncology-rd/navari.git")
-    skills = _checkout(tmp_path / "skills", "git@github.com:VladSavelyev/skills.git")
-    hold.hold("s1", branch="fix-tests", checkout=navari)
-    assert hold.of_run("s1", SKILLS, "fix-tests") is None
-    hold.hold("s1", branch="fix-tests", checkout=skills)
-    hold.hold("s1", branch="other", checkout=skills)
-    assert hold.of_run("s1", SKILLS, "fix-tests") == hold.Hold(branch="fix-tests", checkout=skills)
+def test_a_round_in_another_checkout_moves_the_runs_one_hold_there():
+    hold.hold("s1", Run(SKILLS, "b"), checkout="/one")
+    hold.hold("s1", Run(SKILLS, "b"), checkout="/two")
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "b"), "/two")]
 
 
-def test_a_runs_hold_is_found_however_the_checkout_is_spelled_but_not_once_its_gone(tmp_path):
-    skills = _checkout(tmp_path / "skills", "https://github.com/vladsavelyev/skills")
-    (tmp_path / "link").symlink_to(skills)
-    hold.hold("s1", branch="b", checkout=str(tmp_path / "link"))
-    assert hold.of_run("s1", SKILLS, "b") == hold.Hold(branch="b", checkout=str(tmp_path / "link"))
-    hold.hold("s2", branch="b", checkout=str(tmp_path / "gone"))
-    assert hold.of_run("s2", SKILLS, "b") is None
+def test_holding_a_run_again_where_it_is_held_writes_nothing(monkeypatch):
+    hold.hold("s1", Run(SKILLS, "b"), checkout="/one")
+    writes: list = []
+    monkeypatch.setattr(hold, "_write", lambda session, holds: writes.append(holds))
+    hold.hold("s1", Run(SKILLS, "b"), checkout="/one")
+    assert writes == []
 
 
-def test_two_holds_of_one_run_refuse_rather_than_pick_one(tmp_path):
-    one = _checkout(tmp_path / "one", "https://github.com/vladsavelyev/skills")
-    two = _checkout(tmp_path / "two", "https://github.com/vladsavelyev/skills")
-    hold.hold("s1", branch="b", checkout=one)
-    hold.hold("s1", branch="b", checkout=two)
-    with pytest.raises(Refusal, match="more than one checkout"):
-        hold.of_run("s1", SKILLS, "b")
+def test_moving_a_runs_hold_is_one_write_so_no_interruption_leaves_it_unheld(monkeypatch):
+    hold.hold("s1", Run(SKILLS, "b"), checkout="/one")
+    real = hold._write
+    writes: list = []
+
+    def write(session, holds):
+        writes.append(holds)
+        real(session, holds)
+
+    monkeypatch.setattr(hold, "_write", write)
+    hold.hold("s1", Run(SKILLS, "b"), checkout="/two")
+    assert writes == [[hold.Hold(Run(SKILLS, "b"), "/two")]]
 
 
 def test_the_same_branch_name_in_two_repos_is_two_holds():
     """#141: holding `fix-tests` in one repo overwrote the hold on another repo's `fix-tests`."""
-    hold.hold("s1", branch="fix-tests", checkout="/app")
-    hold.hold("s1", branch="fix-tests", checkout="/lib")
-    assert hold.release("s1", branch="fix-tests", checkout="/app")
-    assert hold.held("s1") == [hold.Hold(branch="fix-tests", checkout="/lib")]
+    hold.hold("s1", Run(NAVARI, "fix-tests"), checkout="/app")
+    hold.hold("s1", Run(SKILLS, "fix-tests"), checkout="/lib")
+    assert hold.release("s1", Run(NAVARI, "fix-tests"))
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "fix-tests"), "/lib")]
 
 
 def test_releasing_the_last_hold_leaves_no_file_for_the_stop_hook_to_find():
-    hold.hold("s1", branch="b", checkout="/app")
-    hold.release("s1", branch="b", checkout="/app")
+    hold.hold("s1", Run(SKILLS, "b"), checkout="/app")
+    hold.release("s1", Run(SKILLS, "b"))
     assert not hold.holds_dir().joinpath("s1.json").exists()
 
 
 def test_the_held_text_names_the_ways_out_and_leaves_what_to_do_to_the_gate():
     """#153: a gate-specific text here told a redesign round to fix every open problem, against the
     gate's own next step. What this gate asks for is the gate's to say."""
-    text = hold.work("add-oauth")
-    assert "`feature escalate --repo '<OWNER/NAME>' --branch add-oauth " in text
-    assert "`feature release --repo '<OWNER/NAME>' --branch add-oauth --reason " in text
-    assert "`feature release --repo '<OWNER/NAME>' --branch add-oauth --handed-over " in text
+    text = hold.work(Run(SKILLS, "add-oauth"))
+    assert "`feature escalate --repo vladsavelyev/skills --branch add-oauth " in text
+    assert "`feature release --repo vladsavelyev/skills --branch add-oauth --reason " in text
+    assert "`feature release --repo vladsavelyev/skills --branch add-oauth --handed-over " in text
     assert "`Skill(ship:ship)`" in text
     assert "fix" not in text.lower()
 
 
 def test_the_held_texts_ways_out_quote_the_branch_so_they_run_as_written():
-    commands = re.findall(r"`(feature [^`]*)`", hold.work("fix/o'neill"))
-    run = ["--repo", "<OWNER/NAME>", "--branch", "fix/o'neill"]
+    commands = re.findall(r"`(feature [^`]*)`", hold.work(Run(SKILLS, "fix/o'neill")))
+    run = ["--repo", "vladsavelyev/skills", "--branch", "fix/o'neill"]
     assert [shlex.split(c)[:7] for c in commands] == [
         ["feature", "escalate", *run, "--reason"],
         ["feature", "release", *run, "--reason"],
@@ -87,7 +90,9 @@ def test_the_held_texts_ways_out_quote_the_branch_so_they_run_as_written():
     [
         {"branch": "b"},
         [{"branch": "b"}],
-        [{"branch": "b", "checkout": "/app", "x": 1}],
+        [{"branch": "b", "checkout": "/app"}],
+        [{"repo": "vladsavelyev/skills", "branch": "b", "checkout": "/app", "x": 1}],
+        [{"repo": 1, "branch": "b", "checkout": "/app"}],
     ],
 )
 def test_a_file_that_isnt_holds_fails_loudly(entries):
@@ -102,7 +107,7 @@ def _task(description: str, type: str = "subagent") -> dict:
     return {"id": "a1", "type": type, "status": "running", "description": description, "agent_type": "general-purpose"}
 
 
-_FIX_IT = hold.Hold(branch="fix-it", checkout="/a/repo")
+_FIX_IT = hold.Hold(Run(SKILLS, "fix-it"), "/a/repo")
 
 
 @pytest.mark.parametrize("kind", hold.ROUND_KINDS)
@@ -114,8 +119,8 @@ def test_a_round_of_the_hold_runs_while_its_subagent_is_in_flight(kind):
     "tasks",
     [
         [],
-        [_task(hold.Hold(branch="fix-it-2", checkout="/a/repo").round_description("review"))],
-        [_task(hold.Hold(branch="fix-it", checkout="/b/repo").round_description("review"))],
+        [_task(hold.Hold(Run(SKILLS, "fix-it-2"), "/a/repo").round_description("review"))],
+        [_task(hold.Hold(Run(SKILLS, "fix-it"), "/b/repo").round_description("review"))],
         [_task("ship review"), _task("ship review fix-it")],
         [_task(_FIX_IT.round_description("review"), type="shell")],
     ],
@@ -127,5 +132,5 @@ def test_no_round_of_the_hold_runs_without_its_subagent(tasks):
 def test_a_hold_is_untracked_once_its_branch_has_no_tracking_issue_in_its_repo(tmp_path):
     subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
     subprocess.run(["git", "config", "branch.feat.feature-issue", "39"], cwd=tmp_path, check=True)
-    assert not hold.Hold(branch="feat", checkout=str(tmp_path)).untracked()
-    assert hold.Hold(branch="other", checkout=str(tmp_path)).untracked()
+    assert not hold.Hold(Run(SKILLS, "feat"), str(tmp_path)).untracked()
+    assert hold.Hold(Run(SKILLS, "other"), str(tmp_path)).untracked()

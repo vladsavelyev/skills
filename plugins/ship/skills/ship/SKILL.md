@@ -26,8 +26,9 @@ them, `unwatch_pull_request` if you watched the PR.
   link on the tracking issue; a run handed over at its first round held nothing, so nothing goes
   on record.
 - `STOPPED`: a reviewer can't run, no T3 project's checkout can hold the PR, the fix waits on
-  something only the user has, or the user stopped the run; released on the record (`feature
-  release --repo <OWNER/NAME> --branch <the PR's head branch> --reason "…"`, from wherever you are).
+  something only the user has, or the user stopped the run; once a `feature round` of this run
+  has held it, released on the record (`feature release --repo <OWNER/NAME> --branch <the PR's
+  head branch> --reason "…"`, from wherever you are).
 
 The **run** is the PR's repository, `OWNER/NAME` from its URL, and its head branch: pass both as
 `--repo <OWNER/NAME> --branch <the PR's head branch>` to every `feature round`, `feature release`,
@@ -76,7 +77,9 @@ says. Don't ask them to start it.
    reply, call it again with the same arguments, which T3 makes one thread. If that fails too, end
    `STOPPED`, saying a thread with that `clientRequestId` may have started.
 3. **Release.** `feature release <the run> --handed-over <the new thread's link>`, which drops
-   what an earlier round held, and end `HANDED OVER` with the link.
+   what an earlier round held, and end `HANDED OVER` with the link. A launch reply with no `link`:
+   `t3_thread_read` the `threadId` it gives, whose reply names it; with neither, launch again with
+   the same arguments. Never release with a blank link.
 
 Without T3's tools, end `STOPPED` with the refusal's message.
 

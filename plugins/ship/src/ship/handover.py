@@ -10,11 +10,10 @@ import json
 import os
 import uuid
 from dataclasses import dataclass
-from pathlib import Path
 
 from .errors import Refusal
-from .gitwiring import feature_issue, worktree_for_branch
-from .placement import Here, Repo, checkout_repos, place
+from .gitwiring import feature_issue
+from .placement import Here, NotACheckout, OtherRepo, Outside, Run, place
 
 
 @dataclass(frozen=True)
@@ -41,8 +40,8 @@ def projects_from(text: str) -> list[Project]:
 
 @dataclass(frozen=True)
 class Launch:
-    """The `t3_thread_launch` arguments that bind the new thread to `checkout`: the PR's existing worktree, or the
-    project root it gets made under. One `clientRequestId` per handover, so a launch retried after a lost reply makes
+    """The `t3_thread_launch` arguments that bind the new thread to `checkout`: the PR's linked worktree, or the
+    project root that has the branch or gets its worktree made under it. One `clientRequestId` per handover, so a launch retried after a lost reply makes
     one thread."""
 
     project_id: str
@@ -62,37 +61,43 @@ class Launch:
         )
 
 
-def plan(repo: Repo, branch: str, inside: str, projects: list[Project]) -> Launch:
-    """The thread to hand the run of `branch` of `repo` to, from this thread's checkout `inside`. Of the projects'
-    checkouts that hold it, the one whose repository tracks the branch first (its feature's record is there), its
-    existing worktree before a root, then by path, so planning again picks the same one."""
-    if isinstance(place(repo, branch, inside), Here):
-        raise Refusal(f"This thread's checkout {inside} holds '{branch}' of {repo}: run the round here.")
+def plan(run: Run, inside: str, projects: list[Project]) -> Launch:
+    """The thread to hand `run` to, from this thread's checkout `inside`. Of the projects' checkouts that hold it, the
+    one whose repository tracks the branch first (its feature's record is there), its linked worktree before a root,
+    then by path, so planning again picks the same one."""
+    if isinstance(place(run, inside), Here):
+        raise Refusal(f"This thread's checkout {inside} holds {run}: run the round here.")
     own = os.path.realpath(inside)
     ranked: list[tuple[tuple[bool, bool, str], Launch]] = []
-    passed: list[str] = []
+    rejected: list[str] = []
+    of_repo = False
     for project in projects:
-        if not Path(project.root).is_dir():
-            passed.append(f"{project.root}: not on disk")
+        placed = place(run, project.root)
+        if isinstance(placed, NotACheckout) and not placed.on_disk:
+            rejected.append(f"{project.root}: not on disk")
             continue
-        if repo not in (checkout_repos(project.root) or ()):
+        if isinstance(placed, NotACheckout | OtherRepo):
             continue
-        existing = worktree_for_branch(branch, cwd=project.root)
-        checkout = existing or project.root
-        placed = place(repo, branch, checkout)
-        if not isinstance(placed, Here):
-            passed.append(f"{project.root}: {placed}")
+        of_repo = True
+        if isinstance(placed, Here | Outside) and placed.worktree.exists and placed.worktree.linked:
+            checkout, linked = placed.worktree.path, True
+        elif isinstance(placed, Here):
+            checkout, linked = project.root, False
+        else:
+            rejected.append(f"{project.root}: {placed}")
             continue
         if os.path.realpath(checkout) == own:
-            passed.append(f"{checkout}: this thread's own checkout")
+            rejected.append(f"{checkout}: this thread's own checkout")
             continue
-        tracked = feature_issue(branch, cwd=project.root) is not None
-        launch = Launch(project.id, checkout, worktree=existing is not None, client_request_id=f"ship-{uuid.uuid4()}")
-        ranked.append(((not tracked, existing is None, os.path.realpath(checkout)), launch))
+        tracked = feature_issue(run.branch, cwd=project.root) is not None
+        launch = Launch(project.id, checkout, worktree=linked, client_request_id=f"ship-{uuid.uuid4()}")
+        ranked.append(((not tracked, not linked, os.path.realpath(checkout)), launch))
     if not ranked:
-        why = "".join(f"\n  {line}" for line in passed)
-        raise Refusal(
-            f"No T3 project's checkout can hold '{branch}' of {repo}.{why}\n"
-            f"Open a checkout of {repo} as a T3 project, then ship the PR again."
+        why = "".join(f"\n  {line}" for line in rejected)
+        next_step = (
+            f"Fix what keeps those checkouts of {run.repo} from holding it, or open another as a T3 project"
+            if of_repo
+            else f"Open a checkout of {run.repo} as a T3 project"
         )
+        raise Refusal(f"No T3 project's checkout can hold {run}.{why}\n{next_step}, then ship the PR again.")
     return min(ranked, key=lambda entry: entry[0])[1]

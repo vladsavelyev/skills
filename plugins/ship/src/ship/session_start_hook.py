@@ -33,7 +33,7 @@ def main() -> None:
 
     if feature_issue(branch) is None:
         return  # not a tracked feature; nothing to inject
-    account.use_owner_account()
+    account.use_origin()
 
     buf = io.StringIO()
     try:
