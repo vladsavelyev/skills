@@ -661,7 +661,7 @@ def test_config_refuses_a_codex_skill_that_isnt_a_folder_name():
 @pytest.mark.parametrize(
     ("synced_skills", "verdict"),
     [
-        ({"foo"}, "DRIFT   u@h: no ~/.claude/skills/foo for Codex yet, which --apply brings"),
+        ({"foo"}, "DRIFT   u@h: Codex gets skill foo once --apply links ~/.claude/skills/foo"),
         (set(), "PROBLEM u@h: codex_skills names foo, but there is no ~/.claude/skills/foo here"),
     ],
 )
@@ -679,6 +679,21 @@ def test_codex_skills_a_host_without_one_on_a_check_is_drift_only_if_apply_bring
     assert verdict in capsys.readouterr().out
     assert report.unresolved == 1
     assert (host / CODEX_FLEET_SKILLS / "foo").is_symlink()
+
+
+def test_codex_skills_a_host_whose_link_leads_nowhere_on_a_check_is_drift_apply_brings(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch)
+    _linked_skill(home, tmp_path, "foo")
+    host = tmp_path / "host"
+    (host / ".codex").mkdir(parents=True)
+    (host / fleet.SKILLS_DIR).mkdir(parents=True)
+    (host / fleet.SKILLS_DIR / "foo").symlink_to(tmp_path / "deleted")
+    report = fleet.Report()
+    config = fleet.Config(hosts=["u@h"], codex_skills=["foo"])
+    fleet.sync_codex([Machine(None), Host("u@h", host)], config, {}, frozenset({"foo"}), False, report)
+    out = capsys.readouterr().out
+    assert "DRIFT   u@h: Codex gets skill foo once --apply links ~/.claude/skills/foo" in out
+    assert "PROBLEM" not in out
 
 
 def _for_every_agent(rules: str) -> set[str]:

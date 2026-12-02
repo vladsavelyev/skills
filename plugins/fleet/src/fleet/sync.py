@@ -33,7 +33,7 @@ from pathlib import Path
 
 from . import mirrors
 from .codex import Codex, NoEntry, Target, Unusable, skill_target
-from .machine import Dir, File, Link, Machine, Missing, shown
+from .machine import Dir, Entry, File, Link, Machine, Missing, shown
 from .mirrors import Mirror
 from .shell import out, try_out
 
@@ -230,13 +230,24 @@ def sync_repo(machine: Machine, repo: str, url: str, apply: bool, report: Report
     return apply
 
 
+def skill_link_drift(entry: Entry) -> str | None:
+    """What's wrong with a host's ~/.claude/skills entry for a synced skill that sync_skill_link's --apply links: none
+    there, or a link to nothing. None when it's anything else."""
+    match entry:
+        case Missing():
+            return "is not linked"
+        case Link(target=target, dangling=True):
+            return f"is a link to {target}, which leads to nothing"
+    return None
+
+
 def sync_skill_link(machine: Machine, source: SkillSource, apply: bool, report: Report) -> None:
     link = f"{SKILLS_DIR}/{source.name}"
     want = f"{source.repo}/{source.skill_dir}"
     entry = machine.entry(link)
     match entry:
-        case Link(target=target, dangling=True):
-            report.drift(f"{machine.name}: skill {source.name} is a link to {target}, which leads to nothing", apply)
+        case _ if drift := skill_link_drift(entry):
+            report.drift(f"{machine.name}: skill {source.name} {drift}", apply)
         case Link(target=target, resolved_dir=None):
             report.problem(f"{machine.name}: skill {source.name} is a link to {target}, which fleet can't follow")
             return
@@ -249,8 +260,6 @@ def sync_skill_link(machine: Machine, source: SkillSource, apply: bool, report: 
         case File():
             report.problem(f"{machine.name}: skill {source.name} isn't a link: move it out of the way")
             return
-        case Missing():
-            report.drift(f"{machine.name}: skill {source.name} is not linked", apply)
     if apply:
         machine.run(["mkdir", "-p", SKILLS_DIR])
         # Only the dangling link the probe saw is replaced: anything else there by now makes ln fail.
@@ -623,6 +632,9 @@ def sync_codex_skills(codex: Codex, config: Config, synced_skills: frozenset[str
     unwanted = {}
     for name in config.codex_skills:
         entry = f"{SKILLS_DIR}/{name}"
+        if name in synced_skills and not apply and skill_link_drift(machine.entry(entry)):
+            report.drift(f"{machine.name}: Codex gets skill {name} once --apply links {shown(entry)}", apply)
+            continue
         match skill_target(machine, entry):
             case Target(target):
                 sync_codex_skill_link(codex, folder, name, target, apply, report)
@@ -631,8 +643,6 @@ def sync_codex_skills(codex: Codex, config: Config, synced_skills: frozenset[str
             case NoEntry() if name in config.machine_skills:
                 report.note(f"{machine.name}: no {shown(entry)}, a machine's own skill (machine_skills)")
                 unwanted[name] = "a machine's own skill this machine doesn't have"
-            case NoEntry() if name in synced_skills and not apply:
-                report.drift(f"{machine.name}: no {shown(entry)} for Codex yet, which --apply brings", apply)
             case NoEntry():
                 report.problem(f"{machine.name}: codex_skills names {name}, but there is no {shown(entry)} here")
     listed = [] if isinstance(machine.entry(codex.fleet_skills), Missing) else machine.entries(codex.fleet_skills)
