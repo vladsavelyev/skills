@@ -639,7 +639,6 @@ def test_codex_home_on_a_host_is_the_one_its_login_profile_exports(tmp_path, mon
     host = tmp_path / "host"
     host.mkdir()
     (host / ".profile").write_text('echo "Welcome to the host"\nexport CODEX_HOME="$HOME/codex"\n')
-    monkeypatch.setenv("SHELL", "/bin/sh")
     assert Codex.on(Host("u@h", host)).home == "codex"
 
 
