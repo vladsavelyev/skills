@@ -166,5 +166,16 @@ def test_the_finds_of_a_feature_closed_unmerged_are_neither_confirmed_nor_dismis
     finds = [_find(30, closed="wontfix", by=(SOL,)), _find(31, by=(SOL, OPUS))]
     features = [_feature([_round(1, finds)], outcome="close")]
     assert _table(features, "Reviewers").rows[0][:5] == ("sol", 1, 2, 0, Share(0, 0))
-    assert ("Finds confirmed (fixed, of those judged)", Share(0, 0)) in _table(features, "Overview").rows
+    assert ("Problems confirmed (fixed, of those judged)", Share(0, 0)) in _table(features, "Overview").rows
     assert [row[3] for row in _table(features, "Reviewer subsets").rows] == [0, 0, 0]
+
+
+def test_a_problem_found_again_in_a_later_round_counts_once_where_a_total_stands_for_problems():
+    rounds = [_round(1, [_find(20)], decision="review again"), _round(2, [_find(20)])]
+    features = [_feature(rounds, lines=1000)]
+    rows = dict(_table(features, "Overview").rows)
+    assert (rows["Problems found, high/med"], rows["Problems closed as fixed"]) == (1, 1)
+    assert rows["Problems confirmed (fixed, of those judged)"] == Share(1, 1)
+    assert _table(features, "Reviewers").rows[0][:5] == ("sol", 2, 1, 0, Share(1, 1))
+    (size,) = _table(features, "By PR size").rows
+    assert (size[4], size[5]) == (Mean(2, 2), Median((1.0,)))

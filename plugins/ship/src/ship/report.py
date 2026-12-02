@@ -70,6 +70,8 @@ def render(features: list[Feature]) -> str:
 
 @dataclass(frozen=True)
 class _Judged(Find):
+    # Its repo and number: a problem found again in a later round is one problem, found twice.
+    problem: tuple[str, int]
     verdict: str | None
 
 
@@ -87,7 +89,8 @@ def _judged(feature: Feature) -> Feature:
         if not isinstance(round_, Round) or round_.finds is None:
             return round_
         found = [
-            {fl.name: getattr(f, fl.name) for fl in fields(Find)} | {"verdict": _verdict(feature, f)}
+            {fl.name: getattr(f, fl.name) for fl in fields(Find)}
+            | {"problem": (feature.repo, f.number), "verdict": _verdict(feature, f)}
             for f in round_.finds
         ]
         return replace(round_, finds=tuple(_Judged(**f) for f in found))
@@ -124,16 +127,20 @@ def _credited(round_: Round | stats.Unrecorded) -> bool:
     return isinstance(round_, Round) and round_.credited and round_.finds is not None
 
 
+def _distinct(finds: Iterable[_Judged]) -> list[_Judged]:
+    return list({f.problem: f for f in finds}.values())
+
+
 def _confirmed(finds: Iterable[_Judged]) -> Share:
-    judged = [f for f in finds if f.verdict is not None]
+    judged = [f for f in _distinct(finds) if f.verdict is not None]
     return Share(sum(f.verdict == CONFIRMED for f in judged), len(judged))
 
 
-_CLOSE_LABELS = {stats.OPEN: "Finds still open", problems.UNKNOWN_CLOSE: "Finds whose issue is gone"}
+_CLOSE_LABELS = {stats.OPEN: "Problems still open", problems.UNKNOWN_CLOSE: "Problems whose issue is gone"}
 
 
 def _overview(features: list[Feature], rounds: list[Round | stats.Unrecorded]) -> Table:
-    finds = [f for r in _with_finds(rounds) for f in r.finds]
+    finds = _distinct(f for r in _with_finds(rounds) for f in r.finds)
     closes = Counter(f.closed_as for f in finds)
     rows = [
         ("Features", len(features)),
@@ -141,14 +148,14 @@ def _overview(features: list[Feature], rounds: list[Round | stats.Unrecorded]) -
         ("Review rounds", len(rounds)),
         ("Rounds with their finds by severity", len(_with_finds(rounds))),
         ("Rounds crediting each find to its reviewers", sum(_credited(r) for r in rounds)),
-        ("Finds, high/med", sum(f.serious for f in finds)),
-        ("Finds, low", sum(not f.serious for f in finds)),
-        *((_CLOSE_LABELS.get(how, f"Finds closed as {how}"), count) for how, count in closes.most_common()),
-        ("Finds confirmed (fixed, of those judged)", _confirmed(finds)),
+        ("Problems found, high/med", sum(f.serious for f in finds)),
+        ("Problems found, low", sum(not f.serious for f in finds)),
+        *((_CLOSE_LABELS.get(how, f"Problems closed as {how}"), count) for how, count in closes.most_common()),
+        ("Problems confirmed (fixed, of those judged)", _confirmed(finds)),
     ]
     note = (
         "Every repo in the exports together. A feature is merged when its PR merged, or `feature merge --force` "
-        "recorded it merged."
+        "recorded it merged. A problem found again in a later round counts once."
     )
     return Table("Overview", note, ("", "Count"), rows)
 
@@ -167,7 +174,7 @@ def _reviewers(credited: list[Round]) -> Table:
             found[reviewer].extend(f for f in round_.finds if reviewer in f.found_by)
     rows = []
     for reviewer in sorted(ran, key=lambda r: -ran[r]):
-        mine = found[reviewer]
+        mine = _distinct(found[reviewer])
         alone = [f for f in mine if f.found_by == (reviewer,)]
         rows.append(
             (
@@ -183,9 +190,9 @@ def _reviewers(credited: list[Round]) -> Table:
         )
     return Table(
         "Reviewers",
-        "Rounds that credit each find to its reviewers. Confirmed: fixed, of its finds judged. Confirmed high/med "
-        "caught: of the confirmed high/med finds of the rounds it ran in, the share it found. Unique: found by no "
-        "other reviewer of the round.",
+        "Rounds that credit each find to its reviewers. Its finds count each problem once, however many rounds it "
+        "found it in. Confirmed: fixed, of its finds judged. Confirmed high/med caught: of the confirmed high/med "
+        "finds of each round it ran in, the share it found. Unique: found by no other reviewer of the round.",
         (
             "Reviewer",
             "Rounds",
@@ -212,7 +219,8 @@ def _agreement(credited: list[Round]) -> Table:
     return Table(
         "Agreement",
         "Finds by how many of the round's reviewers found each: whether a find more of them agree on is more often "
-        "high/med, or more often confirmed.",
+        "high/med, or more often confirmed. A problem found again in a later round is a find of each round, and "
+        "counts once in Confirmed.",
         ("Reviewers in the round", "Found by", "Finds", "High/med", "Confirmed"),
         rows,
     )
@@ -325,7 +333,7 @@ def _density(feature: Feature) -> float | None:
     known = _with_finds(feature.rounds)
     if feature.pr is None or not feature.pr.lines or not feature.rounds or len(known) < len(feature.rounds):
         return None
-    return 1000 * sum(x.serious for r in known for x in r.finds) / feature.pr.lines
+    return 1000 * sum(x.serious for x in _distinct(x for r in known for x in r.finds)) / feature.pr.lines
 
 
 _OUTCOME_COLUMNS = (
