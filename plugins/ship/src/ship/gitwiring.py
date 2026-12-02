@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import account
-from .shell import run, try_run
+from .shell import CommandFailed, run, try_run
 
 WORKTREE_ROOT = ".claude/worktrees"
 
@@ -28,8 +28,18 @@ def repo_root(cwd: str | None = None) -> str:
     return run(["git", "rev-parse", "--show-toplevel"], cwd=cwd)
 
 
+def is_work_tree(path: str) -> bool:
+    """Whether `path` is in a git work tree. Only git's "not a git repository" means no; any other failure raises."""
+    try:
+        return run(["git", "rev-parse", "--is-inside-work-tree"], cwd=path) == "true"
+    except CommandFailed as failed:
+        if "not a git repository" in failed.stderr:
+            return False
+        raise
+
+
 def remote_repos(cwd: str | None = None) -> set[str]:
-    """`OWNER/NAME` of each GitHub repo a remote of the checkout points at, lowercased: a fork's checkout has both."""
+    """`OWNER/NAME` of each GitHub repo a remote of the checkout points at, lowercased."""
     remotes = run(["git", "remote"], cwd=cwd).split()
     urls = (run(["git", "remote", "get-url", remote], cwd=cwd) for remote in remotes)
     return {repo.lower() for url in urls if (repo := account.remote_repo(url))}

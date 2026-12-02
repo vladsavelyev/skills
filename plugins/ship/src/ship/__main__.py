@@ -33,6 +33,7 @@ from .gitwiring import (
     merge_base,
     new_worktree_path,
     parent_branch,
+    is_work_tree,
     remote_ref,
     remote_repos,
     remote_tip,
@@ -286,39 +287,40 @@ def cmd_describe(args: argparse.Namespace) -> None:
 
 
 def cmd_worktree(args: argparse.Namespace) -> None:
-    """The worktree a round reviews `branch` in: the one that has it checked out, else the one to make, where
-    `feature start` puts them. Refuses one that isn't `--inside` the thread's checkout, changing nothing: every
-    reviewer starts there and enters the worktree with a `cd`, which holds only inside the folder it started in.
-    Refuses, too, a checkout of another repo than the PR's `--repo`: it has no worktree of the PR's branch to give.
-    """
-    checkout = args.inside
-    if args.repo.lower() not in remote_repos(cwd=checkout):
-        raise Refusal(
-            f"This thread's checkout {checkout} isn't a checkout of {args.repo}, the PR's repository. "
-            f"Ship the PR from a thread on a checkout of {args.repo}."
-        )
-    existing = worktree_for_branch(args.branch, cwd=checkout)
-    worktree = existing or str(new_worktree_path(args.branch, cwd=checkout))
-    on_disk = Path(os.path.realpath(worktree))
-    if not on_disk.is_relative_to(os.path.realpath(checkout)):
-        root = main_checkout_root(cwd=checkout)
-        root_on_disk = Path(os.path.realpath(root))
-        threads = {on_disk: f"its worktree {worktree}"} if existing else {}
-        if on_disk.is_relative_to(root_on_disk):
-            threads[root_on_disk] = f"the project root {root}"
-        ship_from = (
-            f"Ship the PR from a thread on {' or on '.join(threads.values())}."
-            if threads
-            else f"It isn't inside the project root {root} either, so no thread's checkout holds it yet."
-        )
-        raise Refusal(
-            f"The worktree of '{args.branch}', {worktree} (on disk {on_disk}), isn't inside this thread's checkout "
-            f"{checkout}, where every reviewer starts: a `cd` holds only inside it. {ship_from}"
-        )
+    worktree, existing = _pr_worktree(args.branch, args.repo, args.inside)
     if existing:
         print(f"Worktree: {worktree}")
     else:
         print(f"Worktree to make: {worktree} (no checkout has '{args.branch}')")
+
+
+def _pr_worktree(branch: str, repo: str, checkout: str) -> tuple[str, bool]:
+    """The worktree a round reviews `branch` of `repo` in, and whether it exists: the one that has it checked out,
+    else the one to make, where `feature start` puts them. Refuses, changing nothing, unless `checkout`, the thread's,
+    holds it: every reviewer starts there and enters the worktree with a `cd`, which holds only inside the folder it
+    started in. The refusal's `Ship from:` lines name the checkouts a thread could ship the PR from, for the handover.
+    """
+    if not is_work_tree(checkout) or repo.lower() not in remote_repos(cwd=checkout):
+        raise Refusal(
+            f"This thread's checkout {checkout} isn't a checkout of {repo}, the PR's repository.\n"
+            f"Ship from: a checkout of {repo}"
+        )
+    existing = worktree_for_branch(branch, cwd=checkout)
+    worktree = existing or str(new_worktree_path(branch, cwd=checkout))
+    on_disk = Path(os.path.realpath(worktree))
+    if on_disk.is_relative_to(os.path.realpath(checkout)):
+        return worktree, existing is not None
+    root = main_checkout_root(cwd=checkout)
+    root_on_disk = Path(os.path.realpath(root))
+    ship_from = {on_disk: f"worktree {worktree} (project root {root})"} if existing else {}
+    if on_disk.is_relative_to(root_on_disk):
+        ship_from[root_on_disk] = f"root {root}"
+    nowhere = "" if ship_from else f" It isn't inside the project root {root} either, so no checkout can hold it."
+    lines = "".join(f"\nShip from: {where}" for where in ship_from.values() or ["none"])
+    raise Refusal(
+        f"The worktree of '{branch}', {worktree} (on disk {on_disk}), isn't inside this thread's checkout "
+        f"{checkout}, where every reviewer starts: a `cd` holds only inside it.{nowhere}{lines}"
+    )
 
 
 def cmd_reviewer(args: argparse.Namespace) -> None:
@@ -973,11 +975,15 @@ def _record_redesign(args: argparse.Namespace, branch: str, change: feature.Draf
 
 
 def cmd_round(args: argparse.Namespace) -> None:
+    """Hold the branch for the round, only where the round can run: a hold taken in a thread whose checkout
+    can't hold the PR (another repo's, where a branch of the same name may be a tracked feature) would be
+    released with a stop on that feature's record."""
     branch = args.branch or current_branch()
     session = hold.current_session()
     if session is None:
         sys.exit("`feature round` holds the Claude session driving the ship run, and this command isn't in one.")
-    held = hold.hold(session, branch=branch, checkout=main_checkout_root())
+    _pr_worktree(branch, args.repo, args.inside)
+    held = hold.hold(session, branch=branch, checkout=main_checkout_root(cwd=args.inside))
     print(f"Holding '{branch}'. Start the {args.kind} round as a background subagent with this description:")
     print(f"  {held.round_description(args.kind)}")
     print("While it runs you may end your turn: its completion wakes you.")
@@ -1635,6 +1641,8 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser("round", help="Hold the branch for this session, and name the round of its ship run it starts")
     c.add_argument("kind", choices=hold.ROUND_KINDS, help="The round: a review or a batch of fixes")
     c.add_argument("--branch")
+    c.add_argument("--repo", required=True, help="The PR's repository, OWNER/NAME")
+    c.add_argument("--inside", required=True, help="This thread's checkout, where every reviewer starts")
     c.set_defaults(func=cmd_round)
 
     c = sub.add_parser("release", help="Let this session end its turn with the gate still shut, on the record")
