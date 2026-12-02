@@ -657,8 +657,10 @@ def _claude(tmp_path, monkeypatch, plugins: list[dict], market, details: dict | 
     for plugin in plugins:
         given = (details or {}).get(plugin["id"]) or _loaded(plugin)
         skills = f"  Skills ({len(given.skills)})" + (f"  {', '.join(given.skills)}" if given.skills else "")
+        # Claude Code shows a plugin's version after its name, unless it's a commit hash.
+        version = f" {plugin['version']}" if plugin["version"][0].isdigit() else ""
         (about / plugin["id"]).write_text(
-            f"{given.namespace}\n  Source: {plugin['id']}\n\nComponent inventory\n{skills}\n  Agents (0)\n"
+            f"{given.namespace}{version}\n  Source: {plugin['id']}\n\nComponent inventory\n{skills}\n  Agents (0)\n"
         )
     _command(
         tmp_path,
@@ -937,6 +939,12 @@ def test_plugin_details_reads_what_claude_prints_not_its_warnings(tmp_path, monk
     _cdt_plugin(tmp_path, monkeypatch, "annotate")
     _claude_warning_first(tmp_path, monkeypatch)
     assert plugin_details(Machine(None), ["cdt@mk"]) == {"cdt@mk": PluginDetails("cdt", ["annotate"])}
+
+
+def test_plugin_details_read_the_namespace_without_the_version_after_it(tmp_path, monkeypatch):
+    _home(tmp_path, monkeypatch)
+    _claude(tmp_path, monkeypatch, [{**_installed("msgraph-base@mk", tmp_path), "version": "0.9.3"}], tmp_path)
+    assert plugin_details(Machine(None), ["msgraph-base@mk"]) == {"msgraph-base@mk": PluginDetails("msgraph-base", [])}
 
 
 def test_plugin_details_of_a_plugin_claude_cant_show_says_why(tmp_path, monkeypatch):

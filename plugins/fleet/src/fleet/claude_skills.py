@@ -37,8 +37,9 @@ type ClaudeSkill = Linkable | Unlinkable
 # A plugin `source` Claude Code resolves under the marketplace's `metadata.pluginRoot`; any other is relative to the
 # marketplace's root.
 BARE_SOURCE = re.compile(r"[A-Za-z0-9][-A-Za-z0-9._]*")
-# The plugin's namespace on a line of its own, then its indented fields, `Source` among them.
-DETAILS_HEADER = re.compile(r"(?P<namespace>\S+)\n(?:  .*\n)*?  Source: (?P<source>\S+)\n")
+# The plugin's namespace, and its version unless that's a commit hash, on a line of their own; then its indented
+# fields, `Source` among them.
+DETAILS_HEADER = re.compile(r"(?P<namespace>\S+)(?: \S+)?\n(?:  .*\n)*?  Source: (?P<source>\S+)\n")
 DETAILS_SKILLS = re.compile(r"^  Skills \((?P<count>\d+)\)(?:  (?P<names>.+))?$", re.MULTILINE)
 
 
