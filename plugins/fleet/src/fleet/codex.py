@@ -8,14 +8,16 @@ from enum import IntEnum
 from . import frontmatter
 from .machine import Dir, Link, Machine, Missing, shown
 
-# Whether an executable file named codex is in a folder on the login shell's PATH, an empty entry being the current folder. Not
-# `command -v`, which finds a shell function or alias of that name too.
-CODEX_ON_PATH = """
-found=0 rest=$PATH:
-while [ -n "$rest" ]; do
-  folder=${rest%%:*} rest=${rest#*:}
-  if [ -f "${folder:-.}/codex" ] && [ -x "${folder:-.}/codex" ]; then found=1; break; fi
-done
+# Not `command -v`, which finds a shell function or alias of that name too. An empty PATH entry is the current folder.
+DEFINE_CODEX_ON_PATH = """
+codex_on_path() {
+  rest=$PATH:
+  while [ -n "$rest" ]; do
+    folder=${rest%%:*} rest=${rest#*:}
+    if [ -f "${folder:-.}/codex" ] && [ -x "${folder:-.}/codex" ]; then return 0; fi
+  done
+  return 1
+}
 """
 
 
@@ -30,13 +32,16 @@ class Codex:
 
     @classmethod
     def on(cls, machine: Machine) -> "Codex":
-        probe = CODEX_ON_PATH + 'printf "\\0%s\\0%s\\0%s\\0" "$HOME" "${CODEX_HOME:-$HOME/.codex}" "$found"'
-        _, user_home, home, found, _ = machine.run_login(probe).stdout.split("\0")
+        probe = DEFINE_CODEX_ON_PATH + (
+            "if codex_on_path; then on=1; else on=0; fi; "
+            'printf "\\0%s\\0%s\\0%s\\0" "$HOME" "${CODEX_HOME:-$HOME/.codex}" "$on"'
+        )
+        _, user_home, home, on, _ = machine.run_login(probe).stdout.split("\0")
         if not home.startswith("/"):
             raise RuntimeError(f"{machine.name}: CODEX_HOME is {home}, not an absolute path")
         home, user_home = (re.sub("/+", "/", path).rstrip("/") or "/" for path in (home, user_home))
         relative = home.removeprefix(f"{user_home}/") if home.startswith(f"{user_home}/") else home
-        return cls(machine, relative, on_path=found == "1")
+        return cls(machine, relative, on_path=on == "1")
 
     @property
     def agents_md(self) -> str:

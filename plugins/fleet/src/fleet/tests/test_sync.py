@@ -804,24 +804,29 @@ def _fake_codex(tmp_path, monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("profile", "on_path"),
+    ("profile", "on_path", "found"),
     [
-        ("", True),
-        ("codex() { :; }\nalias codex=:\n", False),
-        ('PATH="$HOME/plain:$PATH"\n', False),
-        ('PATH="$HOME/folder:$PATH"\n', False),
+        ("", True, True),
+        ("codex() { :; }\nalias codex=:\n", False, False),
+        ('PATH="$HOME/plain:$PATH"\n', False, False),
+        ('PATH="$HOME/folder:$PATH"\n', False, False),
+        ('PATH=":$PATH"\n', False, True),
+        ('PATH="$PATH:"\n', False, True),
+        ('PATH="$PATH::$HOME/plain"\n', False, True),
     ],
 )
-def test_codex_counts_as_on_path_only_as_an_executable_file_there(tmp_path, monkeypatch, profile, on_path):
+def test_codex_counts_as_on_path_only_as_an_executable_file_there(tmp_path, monkeypatch, profile, on_path, found):
     host = tmp_path / "host"
     (host / "plain").mkdir(parents=True)
     (host / "plain" / "codex").write_text("#!/bin/sh\n")
     (host / "folder" / "codex").mkdir(parents=True)
     (host / "folder" / "codex").chmod(0o755)
+    (host / "codex").write_text("#!/bin/sh\n")
+    (host / "codex").chmod(0o755)
     (host / ".profile").write_text(profile)
     if on_path:
         _fake_codex(tmp_path, monkeypatch)
-    assert Codex.on(Host("u@h", host)).on_path is on_path
+    assert Codex.on(Host("u@h", host)).on_path is found
 
 
 def test_codex_installed_but_never_run_gets_its_home_rules_and_links(tmp_path, monkeypatch, capsys):
