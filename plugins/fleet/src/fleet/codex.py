@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 from enum import IntEnum
 
+from . import frontmatter
 from .machine import Dir, Link, Machine, Missing, shown
 
 
@@ -75,9 +76,6 @@ class Unusable:
 
 type SkillTarget = Target | NoEntry | Unusable
 
-# A top-level `name:` or `description:` with a value, on its line or indented below it.
-FRONTMATTER_KEY = re.compile(r"^(?P<key>name|description):(?:[ \t]*[^\s#]|[ \t]*\n[ \t]+\S)", re.MULTILINE)
-
 
 class ProbeExit(IntEnum):
     NO_ENTRY = 3
@@ -94,7 +92,7 @@ unset CDPATH
 if [ ! -e "$1" ] && [ ! -L "$1" ]; then exit {ProbeExit.NO_ENTRY}; fi
 f=$(realpath "$1/SKILL.md" 2>/dev/null) && [ -f "$f" ] || exit {ProbeExit.NO_SKILL_MD}
 printf '%s\\0' "$f"
-sed -n '1{{/^---[[:space:]]*$/!q;d;}};/^---[[:space:]]*$/q;p' "$f" || exit 1
+cat "$f" || exit 1
 printf '\\0'
 walk() (
   cd -P -- "$1" 2>/dev/null || exit 0
@@ -112,12 +110,12 @@ walk "${{f%/*}}" 0
 
 def skill_target(machine: Machine, entry: str) -> SkillTarget:
     """What Codex's link for the Claude Code skill at `entry` points at: the real folder of its SKILL.md, since Codex
-    doesn't follow a linked SKILL.md, reads only a file of that name, needs its `name` and `description`, and reads
-    every SKILL.md under the folder it's given."""
+    doesn't follow a linked SKILL.md, reads only a file of that name, needs frontmatter it lists (frontmatter.py), and
+    reads every SKILL.md under the folder it's given."""
     proc = machine.run(["sh", "-c", SKILL_PROBE, "sh", entry], check=False)
     match proc.returncode:
         case 0:
-            skill_md, frontmatter, *found = proc.stdout.split("\0")[:-1]
+            skill_md, text, *found = proc.stdout.split("\0")[:-1]
         case ProbeExit.NO_ENTRY:
             return NoEntry()
         case ProbeExit.NO_SKILL_MD:
@@ -127,8 +125,8 @@ def skill_target(machine: Machine, entry: str) -> SkillTarget:
     folder, name = posixpath.split(skill_md)
     if name != "SKILL.md":
         return Unusable(f"its SKILL.md is a link to {skill_md}, and Codex reads only a file named SKILL.md")
-    if lacking := {"name", "description"} - {m["key"] for m in FRONTMATTER_KEY.finditer(frontmatter)}:
-        return Unusable(f"{skill_md} has no {' or '.join(sorted(lacking))} in its frontmatter, so Codex skips it")
+    if why := frontmatter.problem(text, posixpath.basename(entry)):
+        return Unusable(f"{skill_md} {why}")
     if nested := sorted(set(found) - {skill_md}):
         return Unusable(
             f"its folder {folder} holds other skills too ({', '.join(nested)}), which Codex would get with it"

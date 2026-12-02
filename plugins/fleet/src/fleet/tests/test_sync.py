@@ -486,12 +486,11 @@ def test_codex_skills_an_unreadable_folder_of_links_raises(tmp_path, monkeypatch
 @pytest.mark.parametrize(
     ("frontmatter", "why"),
     [
-        ("no frontmatter\n", "has no description or name in its frontmatter"),
-        ("---\nname: x\n---\n", "has no description in its frontmatter"),
-        ("---\nname: x\ndescription:\n---\n", "has no description in its frontmatter"),
-        ("---\nname: x\ndescription: # none\n---\n", "has no description in its frontmatter"),
-        ("---\nname: x\ndescription:\n  Use it.\n---\n", None),
-        ("---\nname: x\ndescription: >\n  Use it.\n---\n", None),
+        ("no frontmatter\n", "SKILL.md has no frontmatter: its first line isn't ---"),
+        ("---\nname: x\ndescription: x\n", "SKILL.md has no --- closing its frontmatter"),
+        ("---\nname: x\ndescription: ''\n---\n", "SKILL.md has no description in its frontmatter"),
+        ('---\n"name": x\n"description": Use it.\n---\n', None),
+        ("---\ndescription: >\n  Use it.\n---\n", None),
     ],
 )
 def test_codex_skills_a_skill_md_codex_skips_is_a_problem_not_a_link(tmp_path, monkeypatch, capsys, frontmatter, why):
