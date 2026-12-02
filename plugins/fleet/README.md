@@ -57,33 +57,33 @@ What it covers:
   Pointing `agents_md` into a plugin marketplace clone means the marketplace update at session start
   keeps Claude Code's import current between `fleet` runs.
   The rules name skills in prose (not in a code block), written as ``the `navari-stack` skill`` or,
-  for a plugin's, ``the `cdt:annotate` skill``, and Claude Code reads them too, so a named skill Claude Code lacks on a
-  machine is a problem there, unless it's in `machine_skills`; on a host, one `--apply` brings over
-  (a skill repo's link, a synced plugin) is drift. Codex doesn't get Claude Code's skills either: it reads every
-  `SKILL.md` under `~/.codex/skills`. So fleet keeps `~/.codex/skills/claude-code/`, a folder of its
-  own, holding a link to Claude Code's copy of each skill the rules name, and nothing else: a link
-  there to a skill Codex no longer gets on that machine (the rules stopped naming it, or Claude Code
-  there lost it) is removed. A `~/.claude/skills` entry is linked to as is, so Codex
-  follows wherever it leads, unless the entry holds a linked `SKILL.md`, which Codex doesn't follow:
-  then the folder that `SKILL.md` is in, provided the file it links to is named `SKILL.md` too, the
-  only name Codex reads. Codex reads every `SKILL.md` under a linked folder (outside dot folders), so
-  a folder holding other skills too isn't linked: both are problems. Claude Code has a plugin's skill when `claude plugin details`
-  lists it, from the installed version it loads. Codex's link goes to the plugin's own folder instead:
-  in its marketplace's clone, which the marketplace update at session start keeps current, not the
-  installed version, which the next plugin update deletes (or the folder Claude Code reads a
-  directory marketplace's plugin or a `~/.claude/skills` plugin from). There the skill is the folder
-  named like it that holds a `SKILL.md`, since Claude Code names a plugin's skill after that folder.
-  When the installed version has the skill and the clone doesn't, the two are at different versions:
-  a problem until they agree. A plugin from outside its marketplace's clone (a `git-subdir` or
-  `github` source), a plugin built into Claude Code and a plugin's command have no such folder, so
-  Codex can't get those skills: a problem, until the rules mark them Claude Code only. fleet sees the
-  skills in `~/.claude/skills` and in plugins, not the ones built into Claude Code itself
-  (`/code-review`), so the rules don't name those in the skill form. A skill that needs a tool only
-  Claude Code has is written ``the `x` skill (Claude Code only: …)`` and isn't linked. The rest of
-  `~/.codex/skills` is left alone, but once linked, fleet checks what Codex lists
-  (`codex debug prompt-input`): a linked skill Codex doesn't list, or one it also gets from another
-  copy under a name it shares, is a problem, and one it lists under another name than the rules'
-  is noted. fleet never writes its folder inside `~/.claude` (when
+  for a plugin's, ``the `cdt:annotate` skill``, and Claude Code reads them too, so a named skill
+  Claude Code lacks on a machine is a problem there, unless it's in `machine_skills`; on a host, one
+  `--apply` brings over (a skill repo's link, a synced plugin) is drift. Codex doesn't get Claude
+  Code's skills either: it reads every `SKILL.md` under `~/.codex/skills`. So fleet keeps
+  `~/.codex/skills/claude-code/`, a folder of its own, holding a link to Claude Code's copy of each
+  skill the rules name, and nothing else: a link there to a skill Codex no longer gets on that machine
+  (the rules stopped naming it, or Claude Code there lost it) is removed. A `~/.claude/skills` entry
+  is linked to as is, so Codex follows wherever it leads, unless the entry holds a linked `SKILL.md`,
+  which Codex doesn't follow: then the folder that `SKILL.md` is in, provided the file it links to is
+  named `SKILL.md` too, the only name Codex reads. Codex reads every `SKILL.md` under a linked folder
+  (outside dot folders), so a folder holding other skills too isn't linked: both are problems. Claude
+  Code has a plugin's skill when `claude plugin details` lists it, from the installed version it
+  loads. Codex's link goes to the plugin's own folder instead: in its marketplace's clone, which the
+  marketplace update at session start keeps current, not the installed version, which the next plugin
+  update deletes (or the folder Claude Code reads a directory marketplace's plugin or a
+  `~/.claude/skills` plugin from). There the skill is the folder named like it that holds a
+  `SKILL.md`, since Claude Code names a plugin's skill after that folder. When the installed version
+  has the skill and the clone doesn't, the two are at different versions: a problem until they agree.
+  A plugin from outside its marketplace's clone (a `git-subdir` or `github` source), a plugin built
+  into Claude Code and a plugin's command have no such folder, so Codex can't get those skills: a
+  problem, until the rules mark them Claude Code only. fleet sees the skills in `~/.claude/skills` and
+  in plugins, not the ones built into Claude Code itself (`/code-review`), so the rules don't name
+  those in the skill form. A skill that needs a tool only Claude Code has is written ``the `x` skill
+  (Claude Code only: …)`` and isn't linked. The rest of `~/.codex/skills` is left alone, but once
+  linked, fleet checks what Codex lists (`codex debug prompt-input`): a linked skill Codex doesn't
+  list, or one it also gets from another copy under a name it shares, is a problem, and one it lists
+  under another name than the rules' is noted. fleet never writes its folder inside `~/.claude` (when
   `~/.codex/skills` leads there), nor removes or replaces a link of its own that a `~/.claude/skills`
   entry resolves through: both are problems for a human.
 - **`~/.claude/settings*.json`**: every key is copied except `machine_settings`. Values go over stdin
