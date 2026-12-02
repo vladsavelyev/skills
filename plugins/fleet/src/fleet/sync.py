@@ -234,8 +234,11 @@ def sync_skill_link(machine: Machine, source: SkillSource, apply: bool, report: 
     link = f"{SKILLS_DIR}/{source.name}"
     want = f"{source.repo}/{source.skill_dir}"
     match machine.entry(link):
+        case Link(target=target, dangling=True):
+            report.drift(f"{machine.name}: skill {source.name} is a link to {target}, which leads to nothing", apply)
         case Link(target=target, resolved_dir=None):
-            report.drift(f"{machine.name}: skill {source.name} is a link to {target}, which leads to no folder", apply)
+            report.problem(f"{machine.name}: skill {source.name} is a link to {target}, which fleet can't follow")
+            return
         case Link(resolved_dir=resolved) | Dir(resolved_dir=resolved):
             if resolved == machine.resolved_dir(want):
                 report.ok(f"{machine.name}: skill {source.name} -> ~/{want}")

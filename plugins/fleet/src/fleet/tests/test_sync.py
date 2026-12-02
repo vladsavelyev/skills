@@ -719,14 +719,32 @@ def test_entry_tells_each_kind_of_path_apart_with_cdpath_exported(tmp_path, monk
     (home / "file").write_text("x")
     (home / "link").symlink_to(home / "dir")
     (home / "dangling").symlink_to(home / "gone")
+    (home / "-dangling").symlink_to(home / "gone")
+    (home / "to-file").symlink_to(home / "file")
+    (home / "loop").symlink_to(home / "loop")
+    (home / "locked").mkdir(mode=0o000)
+    (home / "to-locked").symlink_to(home / "locked")
+    (home / "through-locked").symlink_to(home / "locked" / "gone")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("CDPATH", f"{home}:.")
     machine = Machine(None)
-    assert machine.entry("dir") == Dir(str(home / "dir"))
-    assert machine.entry("file") == File()
-    assert machine.entry("link") == Link(str(home / "dir"), str(home / "dir"))
-    assert machine.entry("dangling") == Link(str(home / "gone"), None)
-    assert machine.entry("missing") == Missing()
+    try:
+        assert machine.entry("dir") == Dir(str(home / "dir"))
+        assert machine.entry("file") == File()
+        assert machine.entry("link") == Link(str(home / "dir"), str(home / "dir"), dangling=False)
+        assert machine.entry("dangling") == Link(str(home / "gone"), None, dangling=True)
+        assert machine.entry("-dangling") == Link(str(home / "gone"), None, dangling=True)
+        assert machine.entry(str(home / "dangling")) == Link(str(home / "gone"), None, dangling=True)
+        for name, target in [
+            ("to-file", "file"),
+            ("loop", "loop"),
+            ("to-locked", "locked"),
+            ("through-locked", "locked/gone"),
+        ]:
+            assert machine.entry(name) == Link(str(home / target), None, dangling=False)
+        assert machine.entry("missing") == Missing()
+    finally:
+        (home / "locked").chmod(0o755)
 
 
 def test_skill_target_with_cdpath_exported_is_the_skills_real_folder(tmp_path, monkeypatch):
@@ -780,7 +798,7 @@ def test_skill_link_on_a_host_that_leads_nowhere_is_drift_apply_replaces(tmp_pat
     report = fleet.Report()
     fleet.sync_skill_link(Host("u@h", host), source, False, report)
     assert report.unresolved == 1
-    assert f"is a link to {tmp_path / 'deleted'}, which leads to no folder" in capsys.readouterr().out
+    assert f"is a link to {tmp_path / 'deleted'}, which leads to nothing" in capsys.readouterr().out
     report = fleet.Report()
     fleet.sync_skill_link(Host("u@h", host), source, True, report)
     assert report.unresolved == 0
@@ -797,3 +815,19 @@ def test_skill_link_on_a_host_that_isnt_a_link_is_a_problem_left_alone(tmp_path,
     assert report.unresolved == 1
     assert "skill navari-stack isn't a link: move it out of the way" in capsys.readouterr().out
     assert (host / fleet.SKILLS_DIR / "navari-stack").read_text() == "hand-written\n"
+
+
+def test_skill_link_on_a_host_that_cant_be_followed_now_is_a_problem_left_alone(tmp_path, capsys):
+    host = tmp_path / "host"
+    source = _source(host)
+    (host / fleet.SKILLS_DIR).mkdir(parents=True)
+    (tmp_path / "locked").mkdir(mode=0o000)
+    (host / fleet.SKILLS_DIR / "navari-stack").symlink_to(tmp_path / "locked")
+    report = fleet.Report()
+    try:
+        fleet.sync_skill_link(Host("u@h", host), source, True, report)
+    finally:
+        (tmp_path / "locked").chmod(0o755)
+    assert report.unresolved == 1
+    assert f"skill navari-stack is a link to {tmp_path / 'locked'}, which fleet can't follow" in capsys.readouterr().out
+    assert (host / fleet.SKILLS_DIR / "navari-stack").readlink() == tmp_path / "locked"

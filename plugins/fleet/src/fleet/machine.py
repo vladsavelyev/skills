@@ -16,6 +16,9 @@ SSH_OPTS = ["-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/fleet-%C", "-o
 class Link:
     target: str
     resolved_dir: str | None
+    # Nothing is at the target, every link followed. A target that is there but can't be reached (a folder it may not
+    # enter, a loop of links) isn't.
+    dangling: bool
 
 
 @dataclass(frozen=True)
@@ -107,9 +110,14 @@ class Machine:
         return proc.returncode == 0
 
     def entry(self, path: str) -> Entry:
-        # CDPATH is unset: `cd` through CDPATH prints the directory it found, which would read as the path.
+        # CDPATH is unset: `cd` through CDPATH prints the directory it found, which would read as the path. `find -L`
+        # takes a link for one (-type l) only when its target's stat finds nothing (ENOENT); any other failure to
+        # follow it (no permission, a loop) is find's error.
         probe = (
-            'unset CDPATH; if [ -L "$1" ]; then printf "link\\0%s\\0" "$(readlink "$1")"; '
+            "unset CDPATH; case $1 in /*) p=$1 ;; *) p=./$1 ;; esac; "
+            'if [ -L "$1" ]; then '
+            'if [ -n "$(find -L "$p" -prune -type l 2>/dev/null)" ]; then kind=dangling; else kind=link; fi; '
+            'printf "%s\\0%s\\0" "$kind" "$(readlink "$p")"; '
             'elif [ -d "$1" ]; then printf "dir\\0\\0"; elif [ -e "$1" ]; then printf "file\\0\\0"; '
             'else printf "missing\\0\\0"; fi; (cd -P -- "$1" 2>/dev/null && pwd -P) || :'
         )
@@ -117,7 +125,9 @@ class Machine:
         resolved = resolved.removesuffix("\n") or None
         match kind:
             case "link":
-                return Link(written, resolved)
+                return Link(written, resolved, dangling=False)
+            case "dangling" if resolved is None:
+                return Link(written, None, dangling=True)
             case "dir" if resolved:
                 return Dir(resolved)
             case "file":
