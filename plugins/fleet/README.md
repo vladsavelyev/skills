@@ -58,8 +58,8 @@ What it covers:
   keeps Claude Code's import current between `fleet` runs.
   The rules name skills in prose (not in a code block), written as ``the `navari-stack` skill`` or,
   for a plugin's, ``the `cdt:annotate` skill``, and Claude Code reads them too, so a named skill Claude Code lacks on a
-  machine is a problem there, unless it's in `machine_skills`; on a host, one this machine has is
-  drift that `--apply` brings over. Codex doesn't get Claude Code's skills either: it reads every
+  machine is a problem there, unless it's in `machine_skills`; on a host, one `--apply` brings over
+  (a skill repo's link, a synced plugin) is drift. Codex doesn't get Claude Code's skills either: it reads every
   `SKILL.md` under `~/.codex/skills`. So fleet keeps `~/.codex/skills/claude-code/`, a folder of its
   own, holding a link to Claude Code's copy of each skill the rules name, and nothing else: a link
   there the rules no longer name is removed. A `~/.claude/skills` entry is linked to as is, so Codex

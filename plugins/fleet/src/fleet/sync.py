@@ -352,7 +352,8 @@ def sync_skill_link(machine: Machine, source: SkillSource, apply: bool, report: 
         report.fixed(f"{machine.name}: linked skill {source.name} -> ~/{want}")
 
 
-def sync_skills(machines: list[Machine], config: Config, apply: bool, report: Report) -> None:
+def sync_skills(machines: list[Machine], config: Config, apply: bool, report: Report) -> frozenset[str]:
+    """Returns the names of the skills it links on the hosts."""
     report.section("Skill repos")
     sources = skill_sources(config, report)
     repos = {s.repo: s.url for s in sources}
@@ -365,6 +366,7 @@ def sync_skills(machines: list[Machine], config: Config, apply: bool, report: Re
         names = set(m.out(["sh", "-c", 'if [ -d "$1" ]; then ls "$1"; fi', "sh", SKILLS_DIR]).split())
         for extra in sorted(names - {s.name for s in sources} - set(config.machine_skills)):
             report.note(f"{m.name}: skill {extra} exists only there")
+    return frozenset(s.name for s in sources)
 
 
 # --- plugins ---
@@ -388,7 +390,8 @@ def marketplace_source(entry: dict) -> str:
     raise RuntimeError(f"marketplace {entry['name']} has no repo or url to add it from: {entry}")
 
 
-def sync_plugins(machines: list[Machine], apply: bool, report: Report) -> None:
+def sync_plugins(machines: list[Machine], apply: bool, report: Report) -> frozenset[str]:
+    """Returns the ids of the plugins it installs on the hosts."""
     report.section("Plugins (user scope)")
     here = plugins(machines[0])
     wanted = {pid: p for pid, p in here.items() if p["enabled"]}
@@ -447,6 +450,7 @@ def sync_plugins(machines: list[Machine], apply: bool, report: Report) -> None:
                     )
         if stale and apply:
             report.note("plugin updates apply from the next Claude Code session")
+    return frozenset(wanted)
 
 
 # --- CLAUDE.md ---
@@ -567,46 +571,6 @@ def codex_agents_md(agents_md: str, rules: str, own: str) -> str:
         "marker; edit those, not this -->"
     )
     return f"{header}\n\n{rules.strip()}\n\n{own.strip()}\n"
-
-
-def sync_agents_md(machines: list[Machine], config: Config, apply: bool, report: Report) -> None:
-    """The file CLAUDE.md imports has to exist everywhere: a missing `@` import loads nothing, without a
-    word, and every session runs without its rules. It has to be the same everywhere too, so its clone is
-    checked (`sync_rules_repo`). Codex has no imports: it reads one global file, `~/.codex/AGENTS.md`,
-    which fleet generates from the same rules plus the machine's own part of CLAUDE.md."""
-    path = config.agents_md
-    if path is None:
-        return
-    report.section(f"~/{path}")
-    source = machines[0].read(CLAUDE_MD)
-    if source is None:
-        raise RuntimeError(f"{machines[0].name} has no ~/{CLAUDE_MD} to import ~/{path} from")
-    shared, _ = split_claude_md(source, machines[0].name)
-    if import_line(path) not in shared.splitlines():
-        report.problem(f"the shared part of ~/{CLAUDE_MD} doesn't import it: add the line `{import_line(path)}`")
-    source_skills = ClaudeSkills(machines[0])
-    for machine in machines:
-        if machine.read(path) is None:
-            report.problem(
-                f"{machine.name}: no ~/{path}, so its CLAUDE.md imports nothing and its Codex instructions can't "
-                "be generated. Pull the repo it lives in there (for a plugin marketplace, "
-                "`claude plugin marketplace update <name>`)"
-            )
-            continue
-        if not sync_rules_repo(machine, path, apply, report):
-            continue
-        rules = machine.read(path)
-        if rules is None:
-            report.problem(f"{machine.name}: ~/{path} is gone from its repo's default branch: update `agents_md`")
-            continue
-        named = named_skills(rules)
-        skills = source_skills if machine is machines[0] else ClaudeSkills(machine)
-        check_named_skills(named, skills, source_skills, config, apply, report)
-        if not machine.test("-d", CODEX_DIR):
-            report.ok(f"{machine.name}: no Codex (~/{CODEX_DIR}), nothing to generate or link")
-            continue
-        sync_codex_agents_md(machine, path, rules, apply, report)
-        sync_codex_skills(named, skills, apply, report)
 
 
 def sync_rules_repo(machine: Machine, agents_md: str, apply: bool, report: Report) -> bool:
@@ -884,18 +848,37 @@ class ClaudeSkills:
         return Linkable(path)
 
 
+@dataclass(frozen=True)
+class Plan:
+    """What `sync_skills` and `sync_plugins` bring to each host: skills by name, plugins by id."""
+
+    skills: frozenset[str]
+    plugins: frozenset[str]
+
+    def brings(self, skill: SkillId, source: ClaudeSkills) -> bool:
+        if skill.plugin is None and skill.skill in self.skills:
+            return True
+        plugin = source.plugin_skills.get(skill)
+        return plugin is not None and plugin["id"] in self.plugins
+
+
 def check_named_skills(
-    named: NamedSkills, skills: ClaudeSkills, source: ClaudeSkills, config: Config, apply: bool, report: Report
+    named: NamedSkills,
+    skills: ClaudeSkills,
+    source: ClaudeSkills,
+    plan: Plan,
+    config: Config,
+    apply: bool,
+    report: Report,
 ) -> None:
-    """Claude Code reads the rules too, so it needs every skill they name, Claude Code only or not. A host lacking one
-    `source` has is drift the earlier steps fix: `sync_skills` links it, `sync_plugins` installs its plugin."""
+    """Claude Code reads the rules too, so it needs every skill they name, Claude Code only or not."""
     machine = skills.machine
     for skill in dict.fromkeys([*named.for_every_agent, *named.claude_code_only]):
         if skills.find(skill) is not None:
             report.ok(f"{machine.name}: Claude Code has skill {skill}")
         elif str(skill) in config.machine_skills:
             report.note(f"{machine.name}: no skill {skill}, a machine's own (machine_skills)")
-        elif skills is not source and source.find(skill) is not None:
+        elif skills is not source and plan.brings(skill, source):
             if apply:
                 report.problem(
                     f"{machine.name}: still no skill {skill} after --apply, though {source.machine.name} has it"
@@ -904,6 +887,11 @@ def check_named_skills(
                 report.drift(
                     f"{machine.name}: no skill {skill}, which --apply brings from {source.machine.name}", False
                 )
+        elif skills is not source and source.find(skill) is not None:
+            report.problem(
+                f"{machine.name}: no skill {skill}, which {source.machine.name} has but --apply doesn't bring: fleet "
+                "brings skills in a git repo under the home folder and enabled user-scope plugins (see above)"
+            )
         else:
             seen = (
                 "" if skill.plugin else " (fleet sees ~/.claude/skills and plugins, not skills built into Claude Code)"
@@ -960,6 +948,46 @@ def sync_codex_skill_link(machine: Machine, skill: SkillId, target: str, apply: 
         machine.run(["mkdir", "-p", CODEX_FLEET_SKILLS])
         machine.run(["ln", "-sfn", target, link])
         report.fixed(f"{machine.name}: linked ~/{link} -> {target}")
+
+
+def sync_agents_md(machines: list[Machine], config: Config, plan: Plan, apply: bool, report: Report) -> None:
+    """The file CLAUDE.md imports has to exist everywhere: a missing `@` import loads nothing, without a
+    word, and every session runs without its rules. It has to be the same everywhere too, so its clone is
+    checked (`sync_rules_repo`). Codex has no imports: it reads one global file, `~/.codex/AGENTS.md`,
+    which fleet generates from the same rules plus the machine's own part of CLAUDE.md."""
+    path = config.agents_md
+    if path is None:
+        return
+    report.section(f"~/{path}")
+    source = machines[0].read(CLAUDE_MD)
+    if source is None:
+        raise RuntimeError(f"{machines[0].name} has no ~/{CLAUDE_MD} to import ~/{path} from")
+    shared, _ = split_claude_md(source, machines[0].name)
+    if import_line(path) not in shared.splitlines():
+        report.problem(f"the shared part of ~/{CLAUDE_MD} doesn't import it: add the line `{import_line(path)}`")
+    source_skills = ClaudeSkills(machines[0])
+    for machine in machines:
+        if machine.read(path) is None:
+            report.problem(
+                f"{machine.name}: no ~/{path}, so its CLAUDE.md imports nothing and its Codex instructions can't "
+                "be generated. Pull the repo it lives in there (for a plugin marketplace, "
+                "`claude plugin marketplace update <name>`)"
+            )
+            continue
+        if not sync_rules_repo(machine, path, apply, report):
+            continue
+        rules = machine.read(path)
+        if rules is None:
+            report.problem(f"{machine.name}: ~/{path} is gone from its repo's default branch: update `agents_md`")
+            continue
+        named = named_skills(rules)
+        skills = source_skills if machine is machines[0] else ClaudeSkills(machine)
+        check_named_skills(named, skills, source_skills, plan, config, apply, report)
+        if not machine.test("-d", CODEX_DIR):
+            report.ok(f"{machine.name}: no Codex (~/{CODEX_DIR}), nothing to generate or link")
+            continue
+        sync_codex_agents_md(machine, path, rules, apply, report)
+        sync_codex_skills(named, skills, apply, report)
 
 
 # --- settings ---
@@ -1091,10 +1119,9 @@ def sync(apply: bool) -> int:
     machines = [Machine(None), *(Machine(h) for h in config.hosts)]
     report = Report()
     sync_claude_code(machines, apply, report)
-    sync_skills(machines, config, apply, report)
-    sync_plugins(machines, apply, report)
+    plan = Plan(sync_skills(machines, config, apply, report), sync_plugins(machines, apply, report))
     sync_claude_md(machines, apply, report)
-    sync_agents_md(machines, config, apply, report)
+    sync_agents_md(machines, config, plan, apply, report)
     sync_settings(machines, config, apply, report)
     check_helpers(machines, config, report)
     check_t3(machines, report)

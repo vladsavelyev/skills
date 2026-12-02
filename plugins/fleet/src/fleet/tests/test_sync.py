@@ -154,7 +154,7 @@ def _home(tmp_path, monkeypatch, *, imports: bool = True, rules: bool = True, te
 def _sync(apply: bool, machine_skills: list[str] | None = None) -> fleet.Report:
     report = fleet.Report()
     config = fleet.Config(hosts=["u@h"], agents_md=AGENTS, machine_skills=machine_skills or [])
-    fleet.sync_agents_md([fleet.Machine(None)], config, apply, report)
+    fleet.sync_agents_md([fleet.Machine(None)], config, fleet.Plan(frozenset(), frozenset()), apply, report)
     return report
 
 
@@ -512,7 +512,16 @@ class _LocalHost(fleet.Machine):
         return proc
 
 
-def test_codex_skills_a_host_lacking_a_skill_this_machine_has_is_drift_not_a_problem(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize(
+    ("brought", "verdict"),
+    [
+        ({"foo"}, "DRIFT   u@h: no skill foo, which --apply brings from this machine"),
+        (set(), "PROBLEM u@h: no skill foo, which this machine has but --apply doesn't bring"),
+    ],
+)
+def test_codex_skills_a_host_lacking_a_skill_this_machine_has_is_drift_only_if_apply_brings_it(
+    tmp_path, monkeypatch, capsys, brought, verdict
+):
     home = _home(tmp_path, monkeypatch, text="Load the `foo` skill.\n")
     _claude_skill(home, tmp_path, "foo")
     host = tmp_path / "host"
@@ -520,13 +529,12 @@ def test_codex_skills_a_host_lacking_a_skill_this_machine_has_is_drift_not_a_pro
     (host / fleet.CLAUDE_MD).write_text((home / fleet.CLAUDE_MD).read_text())
     _git("clone", "-q", str(tmp_path / "origin"), str((host / AGENTS).parent.parent), cwd=tmp_path)
     report = fleet.Report()
-    fleet.sync_agents_md(
-        [fleet.Machine(None), _LocalHost(host)], fleet.Config(hosts=["u@h"], agents_md=AGENTS), False, report
-    )
+    config = fleet.Config(hosts=["u@h"], agents_md=AGENTS)
+    plan = fleet.Plan(frozenset(brought), frozenset())
+    fleet.sync_agents_md([fleet.Machine(None), _LocalHost(host)], config, plan, False, report)
     out = capsys.readouterr().out
     assert report.unresolved == 1
-    assert "DRIFT   u@h: no skill foo, which --apply brings from this machine" in out
-    assert "PROBLEM" not in out
+    assert verdict in out
 
 
 def test_a_probe_that_cannot_reach_its_machine_raises():
