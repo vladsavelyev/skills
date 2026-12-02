@@ -8,7 +8,7 @@ from enum import IntEnum
 from . import frontmatter
 from .machine import Dir, Link, Machine, Missing, shown
 
-# Whether an executable file named codex is in a folder on PATH, an empty entry being the current folder. Not
+# Whether an executable file named codex is in a folder on the login shell's PATH, an empty entry being the current folder. Not
 # `command -v`, which finds a shell function or alias of that name too.
 CODEX_ON_PATH = """
 found=0 rest=$PATH:
@@ -26,8 +26,7 @@ class Codex:
 
     machine: Machine
     home: str
-    # The `codex` command is on the login shell's PATH. Codex makes its home only when it first runs.
-    installed: bool
+    on_path: bool
 
     @classmethod
     def on(cls, machine: Machine) -> "Codex":
@@ -37,7 +36,7 @@ class Codex:
             raise RuntimeError(f"{machine.name}: CODEX_HOME is {home}, not an absolute path")
         home, user_home = (re.sub("/+", "/", path).rstrip("/") or "/" for path in (home, user_home))
         relative = home.removeprefix(f"{user_home}/") if home.startswith(f"{user_home}/") else home
-        return cls(machine, relative, installed=found == "1")
+        return cls(machine, relative, on_path=found == "1")
 
     @property
     def agents_md(self) -> str:

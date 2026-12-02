@@ -675,7 +675,7 @@ def sync_codex(
     for machine in machines:
         codex = Codex.on(machine)
         if not machine.test("-d", codex.home):
-            if not codex.installed:
+            if not codex.on_path:
                 report.ok(f"{machine.name}: no Codex ({shown(codex.home)}), nothing to generate or link")
                 continue
             report.drift(f"{machine.name}: Codex is installed but has no {shown(codex.home)} yet", apply)

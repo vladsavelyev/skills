@@ -804,7 +804,7 @@ def test_codex_counts_as_on_path_only_as_an_executable_file_there(tmp_path, monk
     (host / ".profile").write_text(profile)
     if on_path:
         _fake_codex(tmp_path, monkeypatch)
-    assert Codex.on(Host("u@h", host)).installed is on_path
+    assert Codex.on(Host("u@h", host)).on_path is on_path
 
 
 def test_codex_installed_but_never_run_gets_its_home_rules_and_links(tmp_path, monkeypatch, capsys):
