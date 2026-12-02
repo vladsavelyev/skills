@@ -82,7 +82,7 @@ def test_pr_states_batches_into_one_aliased_query(monkeypatch):
 
     def fake_run(cmd, **kwargs):
         calls.append(cmd)
-        if cmd[:3] == ["gh", "repo", "view"]:
+        if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
             return "acme\tnavari"
         return '{"p2494": {"number": 2494, "state": "MERGED"}, "p2506": {"number": 2506, "state": "OPEN"}}'
 
@@ -111,7 +111,7 @@ def test_feature_issues_flattens_paginated_pages(monkeypatch):
     page2 = '[{"number": 2, "title": "B", "state": "OPEN", "body": "y"}]'
 
     def fake_run(cmd, **kwargs):
-        if cmd[:3] == ["gh", "repo", "view"]:
+        if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
             return "acme\tnavari"
         assert "--paginate" in cmd
         return f"{page1}\n{page2}"
@@ -124,7 +124,7 @@ def test_sub_issues_say_how_each_problem_was_closed(monkeypatch):
     node = {"number": 5, "title": "A", "state": "CLOSED", "stateReason": "NOT_PLANNED", "labels": {"nodes": []}}
 
     def fake_run(cmd, **kwargs):
-        if cmd[:3] == ["gh", "repo", "view"]:
+        if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
             return "acme\tnavari"
         assert "stateReason" in next(arg for arg in cmd if arg.startswith("query="))
         return json.dumps([node])
@@ -138,7 +138,7 @@ def test_sub_issues_say_how_each_problem_was_closed(monkeypatch):
 def test_pr_changed_paths_pages_the_files_listing(monkeypatch):
     # `gh pr diff` 406s on any PR over 300 files; the REST listing must be paginated instead.
     def fake_run(cmd, **kwargs):
-        if cmd[:3] == ["gh", "repo", "view"]:
+        if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
             return "acme\tnavari"
         assert cmd[:3] == ["gh", "api", "repos/acme/navari/pulls/7/files?per_page=100"]
         assert "--paginate" in cmd
@@ -152,7 +152,7 @@ def test_pr_changed_paths_refuses_a_truncated_listing(monkeypatch):
     # GitHub stops the listing at 3000 files without an error; a short list must crash, not
     # quietly size the budget on the paths it happened to return.
     def fake_run(cmd, **kwargs):
-        if cmd[:3] == ["gh", "repo", "view"]:
+        if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
             return "acme\tnavari"
         return "a.py\nb.py"
 
@@ -170,7 +170,7 @@ def _fake_timeline(monkeypatch, pages: list[list[dict]]) -> None:
     `gh api graphql --paginate --jq` prints them."""
 
     def fake_run(cmd):
-        if cmd[:3] == ["gh", "repo", "view"]:
+        if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
             return "o\tr"
         assert cmd[:4] == ["gh", "api", "graphql", "--paginate"] and "n=7" in cmd, cmd
         return "\n".join(json.dumps(page) for page in pages)

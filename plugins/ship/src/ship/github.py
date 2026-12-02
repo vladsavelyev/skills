@@ -72,7 +72,8 @@ def _node_id(number: int) -> str:
 
 
 def _owner_repo() -> tuple[str, str]:
-    out = _gh(["gh", "repo", "view", "--json", "owner,name", "--jq", "[.owner.login, .name] | @tsv"])
+    # Not `gh repo view`, which ignores `GH_REPO` and picks a remote itself.
+    out = _gh(["gh", "api", "repos/{owner}/{repo}", "--jq", "[.owner.login, .name] | @tsv"])
     owner, name = out.split("\t")
     return owner, name
 
