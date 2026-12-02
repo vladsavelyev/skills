@@ -21,16 +21,18 @@ LEVELS = ("low", "med", "high")
 # a one-way door can't (stored data rewritten, data sent out, a cutover others now depend on).
 DOORS = ("one-way", "two-way")
 
-# (max files, max changed lines) per size bucket; anything beyond L is XL. M's ceiling matches
+# (max files, max changed lines) per size bucket; anything beyond L is XL (`BEYOND`). M's ceiling matches
 # budget.py's "large diff" threshold, so the size label and the extra review round agree.
-_SIZE_CEILINGS = (("S", 5, 100), ("M", 15, 500), ("L", 40, 1500))
+SIZE_CEILINGS = (("S", 5, 100), ("M", 15, 500), ("L", 40, 1500))
+BEYOND = "XL"
+SIZES = (*(name for name, _, _ in SIZE_CEILINGS), BEYOND)
 
 
 def size_bucket(changed_files: int, changed_lines: int) -> str:
-    for name, max_files, max_lines in _SIZE_CEILINGS:
+    for name, max_files, max_lines in SIZE_CEILINGS:
         if changed_files <= max_files and changed_lines <= max_lines:
             return name
-    return "XL"
+    return BEYOND
 
 
 # Paths whose bugs rarely cost anything: docs and tests. `fnmatch`'s `*` crosses `/`.

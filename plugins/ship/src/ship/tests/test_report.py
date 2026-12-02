@@ -201,3 +201,10 @@ def test_a_round_that_kept_only_its_counts_counts_in_the_metrics_that_need_only_
     assert row[:5] == (1, 3, Mean(4, 2), Mean(2, 2), Share(1, 3))
     (size,) = _table(features, "By PR size").rows
     assert size[4] == Mean(4, 2)
+
+
+def test_the_size_note_names_the_buckets_the_pr_body_labels_by(monkeypatch):
+    monkeypatch.setattr(report.assess, "SIZE_CEILINGS", (("S", 2, 10), ("M", 9, 90)))
+    assert _table([], "By PR size").note.endswith(
+        "S up to 2 files and 10 changed lines, M up to 9 files and 90 changed lines, XL beyond."
+    )

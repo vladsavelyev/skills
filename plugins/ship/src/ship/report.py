@@ -27,7 +27,6 @@ from .stats import Feature, Find, Round
 
 CONFIRMED = "confirmed"
 DISMISSED = "dismissed"
-SIZES = ("S", "M", "L", "XL")
 DECISIONS = (stats.REVIEW_AGAIN, stats.REDESIGN, stats.MERGE, stats.CLOSE, stats.ESCALATE, stats.PENDING)
 
 
@@ -353,6 +352,13 @@ _OUTCOME_COLUMNS = (
 )
 
 
+def _buckets() -> str:
+    ceilings = ", ".join(
+        f"{name} up to {files} files and {lines} changed lines" for name, files, lines in assess.SIZE_CEILINGS
+    )
+    return f"{ceilings}, {assess.BEYOND} beyond"
+
+
 def _by_size(features: list[Feature]) -> Table:
     reviewed = [f for f in features if f.pr is not None and f.rounds]
     groups = defaultdict(list)
@@ -361,9 +367,9 @@ def _by_size(features: list[Feature]) -> Table:
     return Table(
         "By PR size",
         "Reviewed features by their PR's size now (for a merged PR, what merged), bucketed as the PR body's size "
-        "label is: S up to 5 files and 100 changed lines, M 15 and 500, L 40 and 1500, XL beyond.",
+        f"label is: {_buckets()}.",
         ("Size", *_OUTCOME_COLUMNS),
-        [_outcome_row(size, groups[size]) for size in SIZES if groups[size]],
+        [_outcome_row(size, groups[size]) for size in assess.SIZES if groups[size]],
     )
 
 
