@@ -7,10 +7,11 @@ gate's question of whether a commit needs a review at all.
 """
 
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from fnmatch import fnmatch
+from functools import partial
 
 from . import problems
 from .state import found_in
@@ -175,23 +176,39 @@ def _cell(text: str) -> str:
     return text.replace("|", "\\|")
 
 
-def _reviewer_cell(
-    found: dict[str, list[int]],
-    finds: Mapping[Reviewer, frozenset[int]],
-    reviewer: Reviewer,
-    tally: Counter[int],
-    closes: Mapping[int, str | None],
-    unlinked: AbstractSet[str],
-) -> str:
-    """What `reviewer` found in a round, then, when it found any beside other reviewers, those no other one found:
-    in italics, `3/4 med (…); *unique: 1 med (#42)*`. A dash for a reviewer that didn't run in the round."""
-    if reviewer not in finds:
+@dataclass(frozen=True)
+class _Finds:
+    found: frozenset[int]
+    # None when the round has no other reviewer to compare with, or this one found nothing.
+    unique: frozenset[int] | None
+
+
+@dataclass(frozen=True)
+class _RoundFinds:
+    by_reviewer: Mapping[Reviewer, _Finds]
+    found_by_several: frozenset[int]
+
+    @classmethod
+    def of(cls, credits: list[Credit]) -> "_RoundFinds":
+        reviewers_per_problem = Counter(n for c in credits for n in c.found)
+        compared = len(credits) >= 2
+        by_reviewer = {
+            c.reviewer: _Finds(
+                c.found,
+                frozenset(n for n in c.found if reviewers_per_problem[n] == 1) if compared and c.found else None,
+            )
+            for c in credits
+        }
+        several = frozenset(n for n, k in reviewers_per_problem.items() if k >= _FOUND_BY_AT_LEAST)
+        return cls(by_reviewer, several)
+
+
+def _reviewer_cell(finds: _Finds | None, show: Callable[[AbstractSet[int]], str]) -> str:
+    if finds is None:
         return _DIDNT_RUN
-    cell = _tally(found, finds[reviewer], closes, unlinked)
-    if len(finds) < 2 or not finds[reviewer]:
-        return cell
-    unique = frozenset(n for n in finds[reviewer] if tally[n] == 1)
-    return f"{cell}; *unique: {_tally(found, unique, closes, unlinked)}*"
+    if finds.unique is None:
+        return show(finds.found)
+    return f"{show(finds.found)}; *unique: {show(finds.unique)}*"
 
 
 def _rounds_table(shown: list[dict], closes: Mapping[int, str | None], unlinked: AbstractSet[str]) -> list[str]:
@@ -211,11 +228,10 @@ def _rounds_table(shown: list[dict], closes: Mapping[int, str | None], unlinked:
             cells = [_NOT_RECORDED if c in ran else _DIDNT_RUN for c in columns]
             rows.append([str(entry["run"]), _problems_cell(entry, closes, unlinked), *cells, _NOT_RECORDED])
             continue
-        finds = {c.reviewer: c.found for c in _credits(entry)}
-        tally = Counter(n for f in finds.values() for n in f)
-        cells = [_reviewer_cell(entry["found"], finds, c, tally, closes, unlinked) for c in columns]
-        agreed = frozenset(n for n, k in tally.items() if k >= _FOUND_BY_AT_LEAST)
-        found_by = _tally(entry["found"], agreed, closes, unlinked)
+        round_finds = _RoundFinds.of(_credits(entry))
+        show = partial(_tally, entry["found"], closes=closes, unlinked=unlinked)
+        cells = [_reviewer_cell(round_finds.by_reviewer.get(c), show) for c in columns]
+        found_by = show(round_finds.found_by_several)
         rows.append([str(entry["run"]), _problems_cell(entry, closes, unlinked), *cells, found_by])
     return [f"| {' | '.join(_cell(c) for c in row)} |" for row in rows]
 
