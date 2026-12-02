@@ -44,9 +44,13 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 
 ## Review round
 
-1. **Track the PR.** Take the PR the caller named, else the current branch's open PR
-   (`gh pr view --json number,url,headRefName,baseRefName,isDraft,state`; its repository, the `OWNER/NAME` in
-   its `url`). No PR → don't review;
+1. **Track the PR.** Take the PR the caller named, else the current branch's open PR in the
+   repository of this checkout's `origin` (`git remote get-url origin`). Look it up with that
+   repository named: `gh pr view <PR#, URL or branch> --repo <OWNER/NAME> --json
+   number,url,headRefName,baseRefName,isDraft,state`. Without `--repo`, gh picks among the
+   checkout's remotes itself, preferring `upstream`, so PR #N can resolve in another repo. The PR's
+   repository is the `OWNER/NAME` in its `url`; every `gh` command this round runs names it with
+   `--repo`. No PR → don't review;
    report that one must be opened against the parent branch. Load the T3 tools the round uses
    with ToolSearch now: `t3_worktree_status` here, and step 3's `orchestrator_capabilities`,
    `delegate_task`, `t3_thread_wait`, `t3_thread_read` and `task_cancel`.
@@ -57,8 +61,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    - Exit 3, changing nothing: this thread's checkout can't hold the PR (it's another repo's, or
      the worktree isn't inside it), so a reviewer's `cd` into it wouldn't hold. Don't review, and
      report `Blocked:` this thread's checkout can't hold the PR, with its message and the PR's URL.
-   - `Worktree to make`: `git worktree add --detach <the worktree>`, then `gh pr checkout <PR#>`
-     inside it.
+   - `Worktree to make`: `git worktree add --detach <the worktree>`, then `gh pr checkout <PR#> --repo <the PR's
+     repository>` inside it.
    - Untracked branch (`feature status` says so): `feature adopt`. It links the open PR and takes the PR's base as the parent, or refuses if
      the branch's git-town parent differs.
    - Tracked branch with no PR linked: `feature pr <PR#>`.
@@ -148,7 +152,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    The reviewer's brief:
    ```
    Review PR #<n> in <owner/repo> at its head <the head feature reviewer printed>, which <the
-   worktree feature reviewer printed> has checked out. `gh pr view <n>` for its description, and
+   worktree feature reviewer printed> has checked out. `gh pr view <n> --repo <owner/repo>` for its description, and
    its diff as `git diff <the range feature reviewer printed>` in that worktree; read code only
    there, never another checkout. Read-only: no edits, commits, pushes or GitHub comments.
 

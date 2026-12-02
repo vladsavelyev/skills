@@ -32,7 +32,9 @@ them, `unwatch_pull_request` if you watched the PR.
 
 The **run** is the PR's repository, `OWNER/NAME` from its URL, and its head branch: pass both as
 `--repo <OWNER/NAME> --branch <the PR's head branch>` to every `feature round`, `feature release`,
-`feature escalate` and `feature handover`. **This thread's checkout** is the folder every reviewer
+`feature escalate` and `feature handover`, and name the repository with `--repo <OWNER/NAME>` on
+every `gh` command you run: without it gh picks among the checkout's remotes itself, preferring
+`upstream`. **This thread's checkout** is the folder every reviewer
 starts in: `t3_worktree_status` gives it, its `worktreePath` when `attached`, else its
 `projectWorkspaceRoot`.
 
@@ -91,7 +93,8 @@ Without T3's tools, end `STOPPED` with the refusal's message.
    for the whole run; otherwise the
    round takes the defaults. Then, by its report:
    - `Blocked:` no PR, or its base isn't the tracked parent: open a draft against the parent (`gh
-     pr create --draft --base <parent>`) or retarget it (`gh pr edit <PR#> --base <parent>`), and
+     pr create --repo <OWNER/NAME> --draft --base <parent>`) or retarget it (`gh pr edit <PR#>
+     --repo <OWNER/NAME> --base <parent>`), and
      review again.
    - `Blocked:` a reviewer unavailable or failed: end `STOPPED` with its error.
    - `Blocked:` this thread's checkout can't hold the PR: something moved since `feature round`
@@ -139,7 +142,7 @@ Without T3's tools, end `STOPPED` with the refusal's message.
    it and add the evidence "Prove the PR works" in your instructions asks for, with `feature
    describe`: place each screencast or screenshot as `![](./<file>)` in the body and
    pass `--attach ./<file>` for it, which uploads it to GitHub. If the user asked to ship it and
-   it's a draft, `gh pr ready <PR#>`. The PR is **ready** when, at
+   it's a draft, `gh pr ready <PR#> --repo <OWNER/NAME>`. The PR is **ready** when, at
    its head:
    - the required checks pass, and the review bots the repo uses have reviewed it;
    - every review thread is resolved, and no requested review is pending: once you've answered a
@@ -157,8 +160,8 @@ Without T3's tools, end `STOPPED` with the refusal's message.
 - Never lower a severity, or the reviewers' grade, to buy a cheaper review.
 - Pre-existing bugs (ones the review lists, a check that fails on the base too) aren't this PR's
   and don't hold its gate. Ask the user, for each, whether to fix it in a separate PR
-  (`Skill(ship:start)` off the base branch) or file an issue for it (`gh issue create`, with the
-  failure scenario, `file:line` and the root-cause fix).
+  (`Skill(ship:start)` off the base branch) or file an issue for it (`gh issue create --repo
+  <OWNER/NAME>`, with the failure scenario, `file:line` and the root-cause fix).
 - The CLI fails fast. Report its errors, don't work around them.
 
 ## Reply
