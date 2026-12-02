@@ -35,7 +35,7 @@ def with_rounds(body: str, table: list[str]) -> str:
     without = _SECTION_RE.sub("", body, count=1)
     if not table:
         return without
-    at = without.index(state.BEGIN)
+    at = state.block_start(without)
     # A table needs a blank line between it and the tags: GitHub reads an HTML comment's line as an HTML block, and
     # the blank line is what ends one.
     section = "\n".join([BEGIN, "", *table, "", END])

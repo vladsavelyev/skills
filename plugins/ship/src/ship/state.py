@@ -6,6 +6,7 @@ idempotently regardless of what humans write around it. We never blind-string-re
 
 import json
 import re
+from typing import NamedTuple
 
 from . import problems
 
@@ -33,9 +34,8 @@ class NoStateBlock(ValueError):
     """The issue body has no state block: it isn't a feature ship tracks."""
 
 
-# Non-greedy match of everything between the markers, across newlines.
-_BLOCK_RE = re.compile(re.escape(BEGIN) + r"(.*?)" + re.escape(END), re.DOTALL)
 _JSON_RE = re.compile(r"```json\s*(\{.*?\})\s*```", re.DOTALL)
+_FENCE_RE = re.compile(r" {0,3}(`{3,}|~{3,})")
 
 
 def render_block(state: dict) -> str:
@@ -44,13 +44,51 @@ def render_block(state: dict) -> str:
     return f"{BEGIN}\n```json\n{body}\n```\n{END}"
 
 
-def _block(body: str) -> re.Match | None:
-    """The state block of `body`, or None when it has neither marker. One marker without the other, or the two out
-    of order, is a block edited out of shape, not an absent one."""
-    match = _BLOCK_RE.search(body)
-    if match is None and (BEGIN in body or END in body):
+class _Block(NamedTuple):
+    start: int
+    end: int
+    inner: str
+
+
+def _block(body: str) -> _Block | None:
+    """The state block of `body`, or None when it has no marker. A marker is one where `render_block` puts it: alone
+    on its line, outside fenced Markdown code. Elsewhere it is quoted, as a feature request that names it may be. A
+    marker without the other, or the two out of order, is a block edited out of shape, not an absent one."""
+    markers = _markers(body)
+    if not markers:
+        return None
+    if [marker for marker, _, _ in markers[:2]] != [BEGIN, END]:
         raise ValueError(f"FEATURE-STATE block is malformed: it needs {BEGIN} and, after it, {END}")
-    return match
+    (_, start, inner_start), (_, inner_end, end) = markers[:2]
+    return _Block(start, end, body[inner_start:inner_end])
+
+
+def _markers(body: str) -> list[tuple[str, int, int]]:
+    """Each marker of `body` (`_block`), with where its line starts and ends. A fence never closed fences nothing."""
+    lines = body.splitlines(keepends=True)
+    fenced: set[int] = set()
+    fence, opened = None, 0
+    for i, line in enumerate(lines):
+        if (run := _FENCE_RE.match(line)) is None:
+            continue
+        if fence is None:
+            fence, opened = run.group(1), i
+        elif line.strip() == run.group(1) and run.group(1)[0] == fence[0] and len(run.group(1)) >= len(fence):
+            fenced.update(range(opened, i + 1))
+            fence = None
+    markers, at = [], 0
+    for i, line in enumerate(lines):
+        if (text := line.strip()) in (BEGIN, END) and i not in fenced:
+            markers.append((text, at, at + len(line.rstrip("\r\n"))))
+        at += len(line)
+    return markers
+
+
+def block_start(body: str) -> int:
+    """Where the state block of `body` starts."""
+    if (block := _block(body)) is None:
+        raise NoStateBlock("No FEATURE-STATE block found in issue body")
+    return block.start
 
 
 def parse_block_raw(state_body: str) -> dict:
@@ -59,10 +97,10 @@ def parse_block_raw(state_body: str) -> dict:
     Only the migration path should use this — everything else wants `parse_block`, which refuses
     to operate on a state block it doesn't understand.
     """
-    block_match = _block(state_body)
-    if block_match is None:
+    block = _block(state_body)
+    if block is None:
         raise NoStateBlock("No FEATURE-STATE block found in issue body")
-    json_match = _JSON_RE.search(block_match.group(1))
+    json_match = _JSON_RE.search(block.inner)
     if not json_match:
         raise ValueError("FEATURE-STATE block present but contains no ```json fence")
     return json.loads(json_match.group(1))
@@ -90,8 +128,8 @@ def replace_block(issue_body: str, state: dict) -> str:
     If no block exists yet, append one. Idempotent w.r.t. surrounding human-written text.
     """
     new_block = render_block(state)
-    if _block(issue_body):
-        return _BLOCK_RE.sub(lambda _m: new_block, issue_body, count=1)
+    if (block := _block(issue_body)) is not None:
+        return f"{issue_body[: block.start]}{new_block}{issue_body[block.end :]}"
     sep = "" if issue_body.endswith("\n") else "\n"
     return f"{issue_body}{sep}\n{new_block}\n"
 

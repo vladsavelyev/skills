@@ -78,6 +78,21 @@ def test_a_block_missing_one_of_its_markers_is_malformed_not_absent(cut):
         assert not isinstance(exc.value, NoStateBlock)
 
 
+def test_a_marker_quoted_in_prose_or_in_code_is_no_marker():
+    block = render_block(new_state(branch="feat-x", base="main", updated="t0"))
+    for quoted in (f"Please document the `{BEGIN}` marker.", f"It looks like:\n\n````md\n{block}\n````\n"):
+        with pytest.raises(NoStateBlock):
+            parse_block_raw(quoted)
+        assert replace_block(quoted, {"schema": 2}) == f"{quoted.rstrip(chr(10))}\n\n{render_block({'schema': 2})}\n"
+        assert parse_block(f"{quoted}\n\n{block}\n")["branch"] == "feat-x"
+        assert replace_block(f"{quoted}\n\n{block}\n", {"schema": 2}) == f"{quoted}\n\n{render_block({'schema': 2})}\n"
+
+
+def test_a_marker_in_a_fence_never_closed_is_a_marker():
+    block = render_block(new_state(branch="feat-x", base="main", updated="t0"))
+    assert parse_block(f"Half an example:\n\n~~~\n\n{block}\n")["branch"] == "feat-x"
+
+
 def test_a_block_whose_markers_are_out_of_order_is_malformed():
     with pytest.raises(ValueError, match="FEATURE-STATE block is malformed"):
         parse_block_raw(f"{END}\n```json\n{{}}\n```\n{BEGIN}")
