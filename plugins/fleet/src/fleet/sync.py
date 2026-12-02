@@ -674,15 +674,27 @@ def sync_codex(
     report.section("Codex")
     for machine in machines:
         codex = Codex.on(machine)
-        if not machine.test("-d", codex.home):
-            if not codex.on_path:
+        match machine.entry(codex.home):
+            case Dir() | Link(resolved_dir=str()):
+                pass
+            case _ if not codex.on_path:
                 report.ok(f"{machine.name}: no Codex ({shown(codex.home)}), nothing to generate or link")
                 continue
-            report.drift(f"{machine.name}: Codex is installed but has no {shown(codex.home)} yet", apply)
-            if not apply:
+            case Missing():
+                report.drift(f"{machine.name}: Codex is installed but has no {shown(codex.home)} yet", apply)
+                if not apply:
+                    continue
+                machine.run(["mkdir", "-p", codex.home])
+                report.fixed(f"{machine.name}: made {shown(codex.home)}")
+            case File():
+                report.problem(f"{machine.name}: Codex is on PATH, but {shown(codex.home)}, its home, is a file")
                 continue
-            machine.run(["mkdir", "-p", codex.home])
-            report.fixed(f"{machine.name}: made {shown(codex.home)}")
+            case Link(target=target):
+                report.problem(
+                    f"{machine.name}: Codex is on PATH, but its home {shown(codex.home)} is a link to {target}, "
+                    "which isn't a folder fleet can enter"
+                )
+                continue
         report.note(f"{machine.name}: Codex's home is {shown(codex.home)}")
         if config.agents_md is not None and machine.name in rules:
             sync_codex_agents_md(codex, config.agents_md, rules[machine.name], apply, report)

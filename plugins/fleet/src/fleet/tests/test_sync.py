@@ -820,6 +820,29 @@ def test_codex_installed_but_never_run_gets_its_home_rules_and_links(tmp_path, m
     assert _sync(apply=False, codex_skills=["navari-stack"]).unresolved == 0
 
 
+@pytest.mark.parametrize(
+    ("make", "verdict"),
+    [
+        (lambda path, tmp_path: path.write_text("x\n"), "~/.codex, its home, is a file"),
+        (
+            lambda path, tmp_path: path.symlink_to(tmp_path / "unmounted" / "codex"),
+            "its home ~/.codex is a link to {tmp_path}/unmounted/codex, which isn't a folder fleet can enter",
+        ),
+    ],
+)
+def test_codex_on_path_whose_home_isnt_a_folder_is_a_problem_left_alone(tmp_path, monkeypatch, capsys, make, verdict):
+    home = _home(tmp_path, monkeypatch)
+    _fake_codex(tmp_path, monkeypatch)
+    make(home / ".codex", tmp_path)
+    for apply in (False, True):
+        assert _sync(apply=apply).unresolved == 1
+        assert (
+            f"PROBLEM this machine: Codex is on PATH, but {verdict.format(tmp_path=tmp_path)}"
+            in capsys.readouterr().out
+        )
+    assert (home / ".codex").is_symlink() or (home / ".codex").read_text() == "x\n"
+
+
 def _source(home) -> fleet.SkillSource:
     (home / "skills-repo" / "navari-stack").mkdir(parents=True)
     (home / "skills-repo" / "navari-stack" / "SKILL.md").write_text("---\nname: navari-stack\n---\n")
