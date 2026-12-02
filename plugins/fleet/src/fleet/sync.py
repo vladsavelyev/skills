@@ -668,7 +668,9 @@ SKILL_MENTION = re.compile(
     r"(?P<claude_code_only>\s+\(Claude\s+Code\s+only\b)?"
 )
 # A fenced code block, which shows text rather than saying it; one left open runs to the end, as in CommonMark.
-CODE_FENCE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}(?P=fence)[`~]*[ \t]*$|\Z)", re.M | re.S)
+CODE_FENCE = re.compile(
+    r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}(?P=fence)[`~]*[ \t]*$|\Z)", re.MULTILINE | re.DOTALL
+)
 
 
 @dataclass(frozen=True)
