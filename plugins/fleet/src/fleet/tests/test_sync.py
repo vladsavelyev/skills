@@ -679,7 +679,7 @@ def _installed(plugin_id: str, install_path) -> dict:
 
 def _market(tmp_path, *entries: dict):
     market = tmp_path / "market"
-    (market / ".claude-plugin").mkdir(parents=True)
+    (market / ".claude-plugin").mkdir(parents=True, exist_ok=True)
     (market / ".claude-plugin" / "marketplace.json").write_text(json.dumps({"name": "mk", "plugins": list(entries)}))
     return market
 
@@ -886,6 +886,43 @@ def test_codex_skills_leave_a_dotfile_in_their_folder_alone(tmp_path, monkeypatc
     (home / CODEX_FLEET_SKILLS / ".DS_Store").write_text("finder")
     assert _sync(apply=True).unresolved == 0
     assert (home / CODEX_FLEET_SKILLS / ".DS_Store").is_file()
+
+
+def test_codex_skills_a_plugin_its_marketplace_no_longer_lists_is_a_problem_for_its_skills(
+    tmp_path, monkeypatch, capsys
+):
+    home = _home(tmp_path, monkeypatch, text="Measure with the `cdt:measure` skill.\n")
+    (home / ".codex").mkdir()
+    _cdt_plugin(tmp_path, monkeypatch, "measure")
+    _market(tmp_path)
+    assert _sync(apply=True).unresolved == 1
+    assert "Codex can't get skill cdt:measure: marketplace mk no longer lists plugin cdt" in capsys.readouterr().out
+
+
+def test_codex_skills_a_marketplace_without_a_catalog_is_a_problem_for_its_plugins_skills(
+    tmp_path, monkeypatch, capsys
+):
+    home = _home(tmp_path, monkeypatch, text="Measure with the `cdt:measure` skill.\n")
+    (home / ".codex").mkdir()
+    _cdt_plugin(tmp_path, monkeypatch, "measure")
+    (tmp_path / "market" / ".claude-plugin" / "marketplace.json").unlink()
+    assert _sync(apply=True).unresolved == 1
+    assert "Codex can't get skill cdt:measure: its marketplace mk has no" in capsys.readouterr().out
+
+
+def test_codex_skills_two_plugins_giving_one_skill_id_is_a_problem_for_that_skill_alone(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch, text="The `cdt:measure` skill, the `navari-stack` skill.\n")
+    (home / ".codex").mkdir()
+    _cdt_plugin(tmp_path, monkeypatch, "measure")
+    installed = tmp_path / "cache" / "cdt" / "1"
+    plugins = [_installed("cdt@mk", installed), _installed("cdt-fork@mk", installed)]
+    details = {"cdt@mk": PluginDetails("cdt", ["measure"]), "cdt-fork@mk": PluginDetails("cdt", ["measure"])}
+    _claude(tmp_path, monkeypatch, plugins, tmp_path / "market", details)
+    assert _sync(apply=True).unresolved == 2
+    out = capsys.readouterr().out
+    assert "ok      this machine: Claude Code has skill cdt:measure" in out
+    assert "Codex can't get skill cdt:measure: plugins cdt-fork@mk and cdt@mk both give it" in out
+    assert "the rules name skill navari-stack, which Claude Code here doesn't have" in out
 
 
 def _claude_warning_first(tmp_path, monkeypatch) -> None:

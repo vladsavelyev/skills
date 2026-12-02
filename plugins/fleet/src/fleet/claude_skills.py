@@ -75,7 +75,7 @@ class ClaudeSkills:
     def __init__(self, machine: Machine):
         self.machine = machine
         self.found: dict[SkillId, ClaudeSkill | None] = {}
-        self.catalogs: dict[str, dict] = {}
+        self.catalogs: dict[str, dict | Unlinkable] = {}
 
     @functools.cached_property
     def home(self) -> str:
@@ -90,29 +90,26 @@ class ClaudeSkills:
         return marketplaces(self.machine)
 
     @functools.cached_property
-    def plugin_skills(self) -> dict[SkillId, dict]:
-        """The enabled plugin giving each skill Claude Code has from one, by the id Claude Code lists it under."""
+    def plugin_skills(self) -> dict[SkillId, list[dict]]:
+        """The enabled plugins giving each skill Claude Code has from one, by the id Claude Code lists it under."""
         enabled = [p for p in self.plugins.values() if p["enabled"]]
         details = plugin_details(self.machine, [p["id"] for p in enabled]) if enabled else {}
-        skills: dict[SkillId, dict] = {}
+        skills: dict[SkillId, list[dict]] = {}
         for plugin in enabled:
             about = details[plugin["id"]]
             for name in about.skills:
                 # Claude Code lists a built-in plugin's skills without a `plugin:` prefix.
                 skill = SkillId(None if plugin["id"].endswith("@builtin") else about.namespace, name)
-                if skills.setdefault(skill, plugin) is not plugin:
-                    raise RuntimeError(
-                        f"{self.machine.name}: plugins {skills[skill]['id']} and {plugin['id']} both give skill {skill}"
-                    )
+                skills.setdefault(skill, []).append(plugin)
         return skills
 
-    def catalog(self, market: str) -> dict:
+    def catalog(self, market: str) -> dict | Unlinkable:
         if market not in self.catalogs:
             path = f"{self.marketplaces[market]['installLocation']}/.claude-plugin/marketplace.json"
             text = self.machine.read(path)
-            if text is None:
-                raise RuntimeError(f"{self.machine.name}: marketplace {market} has no {path}")
-            self.catalogs[market] = json.loads(text)
+            self.catalogs[market] = (
+                Unlinkable(f"its marketplace {market} has no {path}") if text is None else json.loads(text)
+            )
         return self.catalogs[market]
 
     def find(self, skill: SkillId) -> ClaudeSkill | None:
@@ -132,10 +129,14 @@ class ClaudeSkills:
             return None
         return self.codex_target(folder)
 
-    def plugin_skill(self, skill: SkillId, plugin: dict) -> ClaudeSkill:
+    def plugin_skill(self, skill: SkillId, plugins: list[dict]) -> ClaudeSkill:
         """Codex links to the plugin's own folder: its marketplace's clone, which the marketplace update at session
         start keeps current, or the folder Claude Code reads it from. Not the installed version, which the next plugin
         update deletes."""
+        if len(plugins) > 1:
+            ids = " and ".join(sorted(p["id"] for p in plugins))
+            return Unlinkable(f"plugins {ids} both give it, and fleet can't tell which one Claude Code loads")
+        [plugin] = plugins
         if "installPath" not in plugin:
             return Unlinkable(f"plugin {plugin['id']} is built into Claude Code, with no files to link to")
         root = self.plugin_folder(plugin)
@@ -172,9 +173,13 @@ class ClaudeSkills:
                 "doesn't know where its own folder is"
             )
         catalog = self.catalog(origin)
+        if isinstance(catalog, Unlinkable):
+            return catalog
         entry = next((p for p in catalog["plugins"] if p["name"] == name), None)
         if entry is None:
-            raise RuntimeError(f"{self.machine.name}: marketplace {origin} doesn't list plugin {name}")
+            return Unlinkable(
+                f"marketplace {origin} no longer lists plugin {name}, though Claude Code has it installed"
+            )
         source = entry["source"]
         if not isinstance(source, str):
             return Unlinkable(

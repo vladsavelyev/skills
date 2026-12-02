@@ -505,8 +505,7 @@ class BroughtToHosts:
     def includes(self, skill: SkillId, source: ClaudeSkills) -> bool:
         if skill.plugin is None and skill.skill in self.skill_names:
             return True
-        plugin = source.plugin_skills.get(skill)
-        return plugin is not None and plugin["id"] in self.plugin_ids
+        return any(plugin["id"] in self.plugin_ids for plugin in source.plugin_skills.get(skill, []))
 
 
 def check_named_skills(
