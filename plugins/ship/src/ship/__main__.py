@@ -45,6 +45,7 @@ from .gitwiring import (
 )
 from .state import (
     SCHEMA,
+    NoStateBlock,
     TERMINAL_STATUS,
     found_in,
     migrate,
@@ -1164,19 +1165,29 @@ def _abandoned_note(pr: int, blocking: list[dict]) -> str:
 def cmd_stats_export(args: argparse.Namespace) -> None:
     """Write a stats record (`stats.feature_record`) per feature of this repo, one JSON line each. A
     `feature`-labelled issue with no state block isn't one ship tracks (the label also marks feature
-    requests), and a schema-1 block kept no per-round detail: both are named on stderr, not exported."""
+    requests), and a schema-1 block kept no per-round detail: both are named on stderr, not exported. Any
+    other block it can't read (malformed, or a schema this CLI doesn't speak) aborts the export before it
+    writes the file: a report on what's left would read as the whole repo."""
     repo = github.current_repo()
     tracked: list[tuple[dict, dict]] = []
     skipped: list[tuple[int, str]] = []
     for row in github.feature_issues():
         try:
             state = parse_block_raw(row["body"])
-        except ValueError as exc:
+        except NoStateBlock as exc:
             skipped.append((row["number"], str(exc)))
             continue
-        if state.get("schema") != SCHEMA:
-            skipped.append((row["number"], f"state block is schema {state.get('schema')!r}, with no per-round detail"))
+        except ValueError as exc:
+            exc.add_note(f"in the state block of feature issue #{row['number']}")
+            raise
+        if state.get("schema") == 1:
+            skipped.append((row["number"], "state block is schema 1, with no per-round detail"))
             continue
+        if state.get("schema") != SCHEMA:
+            sys.exit(
+                f"Refusing to export: feature issue #{row['number']}'s state block is schema "
+                f"{state.get('schema')!r}, and this CLI reads schema {SCHEMA}."
+            )
         tracked.append((row, state))
     prs = github.pr_facts([state["pr"] for _, state in tracked if state["pr"] is not None])
     problem_issues = github.problem_issues()

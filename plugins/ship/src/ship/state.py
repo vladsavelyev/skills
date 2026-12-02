@@ -29,6 +29,10 @@ class StaleSchema(ValueError):
     that wouldn't fix it."""
 
 
+class NoStateBlock(ValueError):
+    """The issue body has no state block: it isn't a feature ship tracks."""
+
+
 # Non-greedy match of everything between the markers, across newlines.
 _BLOCK_RE = re.compile(re.escape(BEGIN) + r"(.*?)" + re.escape(END), re.DOTALL)
 _JSON_RE = re.compile(r"```json\s*(\{.*?\})\s*```", re.DOTALL)
@@ -48,7 +52,7 @@ def parse_block_raw(state_body: str) -> dict:
     """
     block_match = _BLOCK_RE.search(state_body)
     if not block_match:
-        raise ValueError("No FEATURE-STATE block found in issue body")
+        raise NoStateBlock("No FEATURE-STATE block found in issue body")
     json_match = _JSON_RE.search(block_match.group(1))
     if not json_match:
         raise ValueError("FEATURE-STATE block present but contains no ```json fence")

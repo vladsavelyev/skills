@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from ship import __main__ as cli
 from ship import github, stats
 from ship.problems import HANDED_OFF
@@ -176,3 +178,29 @@ def test_export_writes_a_line_per_feature_ship_tracks_and_names_the_issues_it_le
     err = capsys.readouterr().err
     assert "#3: No FEATURE-STATE block found in issue body" in err
     assert "#5: state block is schema 1, with no per-round detail" in err
+
+
+def _export_issues(monkeypatch, tmp_path, issues: list[dict]):
+    monkeypatch.setattr(github, "current_repo", lambda: "o/r")
+    monkeypatch.setattr(github, "feature_issues", lambda: issues)
+    monkeypatch.setattr(github, "pr_facts", lambda numbers: {})
+    monkeypatch.setattr(github, "problem_issues", lambda: {})
+    out = tmp_path / "o-r.jsonl"
+    return out, lambda: cli.main(["stats", "export", "--out", str(out)])
+
+
+def test_export_aborts_on_a_malformed_state_block_naming_its_issue_and_writes_nothing(monkeypatch, tmp_path):
+    body = render_block({**new_state(branch="b", base="main", updated="t")}).replace('"schema": 2,', '"schema": 2,,')
+    out, export = _export_issues(monkeypatch, tmp_path, [{"number": 9, "title": "T", "state": "OPEN", "body": body}])
+    with pytest.raises(json.JSONDecodeError) as exc:
+        export()
+    assert "in the state block of feature issue #9" in exc.value.__notes__
+    assert not out.exists()
+
+
+def test_export_aborts_on_a_schema_it_doesnt_speak_and_writes_nothing(monkeypatch, tmp_path):
+    body = render_block({**new_state(branch="b", base="main", updated="t"), "schema": 3})
+    out, export = _export_issues(monkeypatch, tmp_path, [{"number": 9, "title": "T", "state": "OPEN", "body": body}])
+    with pytest.raises(SystemExit, match="#9's state block is schema 3"):
+        export()
+    assert not out.exists()
