@@ -30,3 +30,5 @@ class Host(Machine):
 def isolated_environment(tmp_path, monkeypatch):
     monkeypatch.setattr(sync, "CONFIG_PATH", tmp_path / "fleet" / "config.toml")
     monkeypatch.delenv("CODEX_HOME", raising=False)
+    path = os.environ["PATH"].split(os.pathsep)
+    monkeypatch.setenv("PATH", os.pathsep.join(d for d in path if not os.access(os.path.join(d, "codex"), os.X_OK)))

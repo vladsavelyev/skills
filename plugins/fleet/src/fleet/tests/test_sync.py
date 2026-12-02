@@ -1,5 +1,6 @@
 """`fleet`: what of CLAUDE.md and the settings it copies, and what each machine keeps."""
 
+import os
 import re
 import subprocess
 import tomllib
@@ -743,3 +744,57 @@ def test_skill_target_names_a_nested_skill_whose_path_holds_a_newline(tmp_path, 
     assert skill_target(Machine(None), f"{fleet.SKILLS_DIR}/parent") == Unusable(
         f"its folder {real} holds other skills too ({real}/two\nlines/SKILL.md), which Codex would get with it"
     )
+
+
+def _fake_codex(tmp_path, monkeypatch) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "codex").write_text("#!/bin/sh\n")
+    (bin_dir / "codex").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+
+def test_codex_installed_but_never_run_gets_its_home_rules_and_links(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch)
+    real = _linked_skill(home, tmp_path, "navari-stack")
+    _fake_codex(tmp_path, monkeypatch)
+    assert _sync(apply=False, codex_skills=["navari-stack"]).unresolved == 1
+    assert "Codex is installed but has no ~/.codex yet" in capsys.readouterr().out
+    assert not (home / ".codex").exists()
+    assert _sync(apply=True, codex_skills=["navari-stack"]).unresolved == 0
+    assert _codex(home).endswith("\n\nrules\n\nmine\n")
+    assert _codex_link(home, "navari-stack").readlink() == real
+    assert _sync(apply=False, codex_skills=["navari-stack"]).unresolved == 0
+
+
+def _source(home) -> fleet.SkillSource:
+    (home / "skills-repo" / "navari-stack").mkdir(parents=True)
+    (home / "skills-repo" / "navari-stack" / "SKILL.md").write_text("---\nname: navari-stack\n---\n")
+    return fleet.SkillSource("navari-stack", "skills-repo", "navari-stack", "url")
+
+
+def test_skill_link_on_a_host_that_leads_nowhere_is_drift_apply_replaces(tmp_path, capsys):
+    host = tmp_path / "host"
+    source = _source(host)
+    (host / fleet.SKILLS_DIR).mkdir(parents=True)
+    (host / fleet.SKILLS_DIR / "navari-stack").symlink_to(tmp_path / "deleted")
+    report = fleet.Report()
+    fleet.sync_skill_link(Host("u@h", host), source, False, report)
+    assert report.unresolved == 1
+    assert f"is a link to {tmp_path / 'deleted'}, which leads to no folder" in capsys.readouterr().out
+    report = fleet.Report()
+    fleet.sync_skill_link(Host("u@h", host), source, True, report)
+    assert report.unresolved == 0
+    assert (host / fleet.SKILLS_DIR / "navari-stack" / "SKILL.md").is_file()
+
+
+def test_skill_link_on_a_host_that_isnt_a_link_is_a_problem_left_alone(tmp_path, capsys):
+    host = tmp_path / "host"
+    source = _source(host)
+    (host / fleet.SKILLS_DIR).mkdir(parents=True)
+    (host / fleet.SKILLS_DIR / "navari-stack").write_text("hand-written\n")
+    report = fleet.Report()
+    fleet.sync_skill_link(Host("u@h", host), source, True, report)
+    assert report.unresolved == 1
+    assert "skill navari-stack isn't a link: move it out of the way" in capsys.readouterr().out
+    assert (host / fleet.SKILLS_DIR / "navari-stack").read_text() == "hand-written\n"

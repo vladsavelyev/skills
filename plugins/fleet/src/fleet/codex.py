@@ -16,15 +16,18 @@ class Codex:
 
     machine: Machine
     home: str
+    # The `codex` command is on the login shell's PATH. Codex makes its home only when it first runs.
+    installed: bool
 
     @classmethod
     def on(cls, machine: Machine) -> "Codex":
-        probe = 'printf "\\0%s\\0%s\\0" "$HOME" "${CODEX_HOME:-$HOME/.codex}"'
-        _, user_home, home, _ = machine.run_login(probe).stdout.split("\0")
+        probe = 'printf "\\0%s\\0%s\\0%s\\0" "$HOME" "${CODEX_HOME:-$HOME/.codex}" "$(command -v codex)"'
+        _, user_home, home, command, _ = machine.run_login(probe).stdout.split("\0")
         if not home.startswith("/"):
             raise RuntimeError(f"{machine.name}: CODEX_HOME is {home}, not an absolute path")
         home, user_home = (re.sub("/+", "/", path).rstrip("/") or "/" for path in (home, user_home))
-        return cls(machine, home.removeprefix(f"{user_home}/") if home.startswith(f"{user_home}/") else home)
+        relative = home.removeprefix(f"{user_home}/") if home.startswith(f"{user_home}/") else home
+        return cls(machine, relative, installed=bool(command))
 
     @property
     def agents_md(self) -> str:

@@ -233,18 +233,23 @@ def sync_repo(machine: Machine, repo: str, url: str, apply: bool, report: Report
 def sync_skill_link(machine: Machine, source: SkillSource, apply: bool, report: Report) -> None:
     link = f"{SKILLS_DIR}/{source.name}"
     want = f"{source.repo}/{source.skill_dir}"
-    resolved = machine.resolved_dir(link)
-    expected = machine.resolved_dir(want)
-    if resolved and resolved == expected:
-        report.ok(f"{machine.name}: skill {source.name} -> ~/{want}")
-        return
-    if resolved:
-        report.problem(f"{machine.name}: skill {source.name} is {resolved}, not ~/{want}")
-        return
-    report.drift(f"{machine.name}: skill {source.name} is not linked", apply)
+    match machine.entry(link):
+        case Link(target=target, resolved_dir=None):
+            report.drift(f"{machine.name}: skill {source.name} is a link to {target}, which leads to no folder", apply)
+        case Link(resolved_dir=resolved) | Dir(resolved_dir=resolved):
+            if resolved == machine.resolved_dir(want):
+                report.ok(f"{machine.name}: skill {source.name} -> ~/{want}")
+            else:
+                report.problem(f"{machine.name}: skill {source.name} is {resolved}, not ~/{want}")
+            return
+        case File():
+            report.problem(f"{machine.name}: skill {source.name} isn't a link: move it out of the way")
+            return
+        case Missing():
+            report.drift(f"{machine.name}: skill {source.name} is not linked", apply)
     if apply:
         machine.run(["mkdir", "-p", SKILLS_DIR])
-        machine.run(["ln", "-s", f"{machine.out(['pwd'])}/{want}", link])
+        machine.run(["ln", "-sfn", f"{machine.out(['pwd'])}/{want}", link])
         report.fixed(f"{machine.name}: linked skill {source.name} -> ~/{want}")
 
 
@@ -654,8 +659,14 @@ def sync_codex(
     for machine in machines:
         codex = Codex.on(machine)
         if not machine.test("-d", codex.home):
-            report.ok(f"{machine.name}: no Codex ({shown(codex.home)}), nothing to generate or link")
-            continue
+            if not codex.installed:
+                report.ok(f"{machine.name}: no Codex ({shown(codex.home)}), nothing to generate or link")
+                continue
+            report.drift(f"{machine.name}: Codex is installed but has no {shown(codex.home)} yet", apply)
+            if not apply:
+                continue
+            machine.run(["mkdir", "-p", codex.home])
+            report.fixed(f"{machine.name}: made {shown(codex.home)}")
         report.note(f"{machine.name}: Codex's home is {shown(codex.home)}")
         if config.agents_md is not None and machine.name in rules:
             sync_codex_agents_md(codex, config.agents_md, rules[machine.name], apply, report)
