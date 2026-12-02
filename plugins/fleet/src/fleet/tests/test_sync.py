@@ -679,10 +679,21 @@ def test_codex_skills_a_host_without_one_on_a_check_is_drift_only_if_apply_bring
     assert (host / CODEX_FLEET_SKILLS / "foo").is_symlink()
 
 
+def _for_every_agent(rules: str) -> set[str]:
+    return set(re.findall(r"\bthe\s+`([^`]+)`\s+skill\b(?!,?\s+\(Claude\s+Code\s+only:\s*[^)\s][^)]*\))", rules))
+
+
+def test_rules_mention_a_skill_for_every_agent_unless_marked_with_a_reason():
+    rules = (
+        "the `a` skill (Claude Code only:) and the `b` skillset and the `c` skill and the `d` skill (Claude Code "
+        "only: its plugin's) and the\n`e`\nskill, (Claude Code\nonly: a reason)."
+    )
+    assert _for_every_agent(rules) == {"a", "c"}
+
+
 def test_agents_md_names_for_codex_the_skills_the_readmes_config_gives_it():
     repo = Path(__file__).parents[5]
-    rules = (repo / "agents" / "AGENTS.md").read_text()
-    for_every_agent = set(re.findall(r"\bthe\s+`([^`]+)`\s+skill(?!,?\s+\(Claude\s+Code\s+only:)", rules))
+    for_every_agent = _for_every_agent((repo / "agents" / "AGENTS.md").read_text())
     readme = (repo / "plugins" / "fleet" / "README.md").read_text()
     sample = tomllib.loads(re.search(r"```toml\n(.*?)```", readme, re.DOTALL)[1])
     assert for_every_agent == set(sample["codex_skills"])
