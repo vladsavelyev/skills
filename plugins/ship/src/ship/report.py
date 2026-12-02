@@ -388,7 +388,7 @@ def _buckets() -> str:
     ceilings = ", ".join(
         f"{c.name} up to {c.max_files} files and {c.max_lines} changed lines" for c in assess.SIZE_CEILINGS
     )
-    return f"{ceilings}, {assess.BEYOND} beyond"
+    return f"{ceilings}, {assess.LARGEST_SIZE} beyond"
 
 
 def _by_size(features: list[_Feature]) -> Table:

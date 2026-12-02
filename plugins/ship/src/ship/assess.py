@@ -34,15 +34,15 @@ SIZE_CEILINGS = (
     SizeCeiling("M", budget.LARGE_FILES, budget.LARGE_LINES),
     SizeCeiling("L", 40, 1500),
 )
-BEYOND = "XL"
-SIZES = (*(c.name for c in SIZE_CEILINGS), BEYOND)
+LARGEST_SIZE = "XL"
+SIZES = (*(c.name for c in SIZE_CEILINGS), LARGEST_SIZE)
 
 
 def size_bucket(changed_files: int, changed_lines: int) -> str:
     for ceiling in SIZE_CEILINGS:
         if changed_files <= ceiling.max_files and changed_lines <= ceiling.max_lines:
             return ceiling.name
-    return BEYOND
+    return LARGEST_SIZE
 
 
 # Paths whose bugs rarely cost anything: docs and tests. `fnmatch`'s `*` crosses `/`.
