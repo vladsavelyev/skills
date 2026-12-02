@@ -13,9 +13,9 @@ it. A check reports drift; `--apply` fixes what can be fixed without a human:
 - `~/.claude/settings*.json`: every key copied, except the machine's own (`machine_settings`).
 - `agents_md` (optional): the shared agent instructions file. The shared part of `~/.claude/CLAUDE.md`
   must import it, it must exist on every machine in an unmodified clone of its repo, fast-forwarded to
-  the default branch, and wherever Codex is installed `~/.codex/AGENTS.md` is generated from it plus the
-  machine's own part of `~/.claude/CLAUDE.md`, and each skill it names for every agent is linked into
-  `~/.codex/skills/claude-code` from Claude Code's copy. Claude Code must have every skill it names.
+  the default branch, and wherever Codex is installed the AGENTS.md in its home (CODEX_HOME, else ~/.codex) is
+  generated from it plus the machine's own part of `~/.claude/CLAUDE.md`, and each skill it names for every agent is
+  linked into its home's `skills/claude-code` from Claude Code's copy. Claude Code must have every skill it names.
 
 Reported only: helper commands the statusline and hooks call (`helpers`), and T3 Code, which pins a
 remote's server to the app's own version every time it connects.
@@ -32,8 +32,8 @@ from pathlib import Path
 
 from . import mirrors
 from .claude_skills import SKILLS_DIR, ClaudeSkills, Linkable, Unlinkable, marketplaces, plugins
-from .codex import CODEX_AGENTS_MD, CODEX_DIR, CODEX_FLEET_SKILLS, codex_folder, codex_skills
-from .machine import Dir, File, Link, Machine, Missing
+from .codex import CodexHome, codex_home, codex_skills, fleet_folder
+from .machine import Dir, File, Link, Machine, Missing, shown
 from .mirrors import Mirror
 from .rules import NamedSkills, SkillId, named_skills
 from .shell import out, try_out
@@ -468,33 +468,35 @@ def sync_rules_repo(machine: Machine, agents_md: str, apply: bool, report: Repor
     return sync_repo(machine, repo, machine.out(["git", "-C", repo, "remote", "get-url", "origin"]), apply, report)
 
 
-def sync_codex_agents_md(machine: Machine, agents_md: str, rules: str, apply: bool, report: Report) -> None:
+def sync_codex_agents_md(
+    machine: Machine, codex: CodexHome, agents_md: str, rules: str, apply: bool, report: Report
+) -> None:
     claude_md = machine.read(CLAUDE_MD)
     if claude_md is None:
         report.problem(f"{machine.name}: has Codex but no ~/{CLAUDE_MD}, so Codex gets no machine instructions")
         return
     _, own = split_claude_md(claude_md, machine.name)
     new = codex_agents_md(agents_md, rules, own)
-    entry = machine.entry(CODEX_AGENTS_MD)
-    current = machine.read(CODEX_AGENTS_MD) if isinstance(entry, File) else None
+    entry = machine.entry(codex.agents_md)
+    current = machine.read(codex.agents_md) if isinstance(entry, File) else None
     if current == new:
-        report.ok(f"{machine.name}: ~/{CODEX_AGENTS_MD} current")
+        report.ok(f"{machine.name}: {shown(codex.agents_md)} current")
         return
     match entry:
         case Dir():
-            report.problem(f"{machine.name}: ~/{CODEX_AGENTS_MD} is a folder, not the file Codex reads")
+            report.problem(f"{machine.name}: {shown(codex.agents_md)} is a folder, not the file Codex reads")
             return
         case Link(written):
-            report.drift(f"{machine.name}: ~/{CODEX_AGENTS_MD} is a link to {written}", apply)
+            report.drift(f"{machine.name}: {shown(codex.agents_md)} is a link to {written}", apply)
         case Missing():
-            report.drift(f"{machine.name}: ~/{CODEX_AGENTS_MD} is missing", apply)
+            report.drift(f"{machine.name}: {shown(codex.agents_md)} is missing", apply)
         case File():
-            report.drift(f"{machine.name}: ~/{CODEX_AGENTS_MD} out of date", apply)
+            report.drift(f"{machine.name}: {shown(codex.agents_md)} out of date", apply)
             for line in difflib.unified_diff(current.splitlines(), new.splitlines(), "now", "generated", lineterm=""):
                 report.note(line)
     if apply:
-        backup = machine.write(CODEX_AGENTS_MD, new)
-        report.fixed(f"{machine.name}: generated ~/{CODEX_AGENTS_MD}{kept(backup)}")
+        backup = machine.write(codex.agents_md, new)
+        report.fixed(f"{machine.name}: generated {shown(codex.agents_md)}{kept(backup)}")
 
 
 @dataclass(frozen=True)
@@ -550,22 +552,27 @@ def check_named_skills(
 
 
 def sync_codex_skills(
-    named: NamedSkills, skills: ClaudeSkills, apply_brings: frozenset[SkillId], apply: bool, report: Report
+    named: NamedSkills,
+    skills: ClaudeSkills,
+    codex: CodexHome,
+    apply_brings: frozenset[SkillId],
+    apply: bool,
+    report: Report,
 ) -> None:
-    """Codex reads skills from anywhere under ~/.codex/skills, and nothing of Claude Code's reaches it. So fleet keeps
+    """Codex reads skills from anywhere under its home's `skills`, and nothing of Claude Code's reaches it. So fleet keeps
     a folder there holding a link to Claude Code's copy of each skill the rules name for every agent that Codex can
     get here, and nothing else: any other entry in it is a link fleet made before."""
     machine = skills.machine
     for skill in named.claude_code_only:
         report.note(f"{machine.name}: skill {skill} is Claude Code only, per the rules, so Codex doesn't get it")
-    folder = codex_folder(machine)
+    folder = fleet_folder(machine, codex)
     if folder is None:
-        report.problem(f"{machine.name}: ~/{CODEX_FLEET_SKILLS} isn't a folder; fleet keeps its Codex links there")
+        report.problem(f"{machine.name}: {shown(codex.fleet_skills)} isn't a folder; fleet keeps its Codex links there")
         return
     if claude := next((root for root in skills.roots if f"{folder}/".startswith(f"{root}/")), None):
         report.problem(
-            f"{machine.name}: ~/{CODEX_FLEET_SKILLS} is {folder}, inside Claude Code's {claude}, so fleet doesn't "
-            "write there: make ~/.codex/skills a folder of Codex's own"
+            f"{machine.name}: {shown(codex.fleet_skills)} is {folder}, inside Claude Code's {claude}, so fleet doesn't "
+            f"write there: make {shown(codex.skills)} a folder of Codex's own"
         )
         return
     kept = {str(skill) for skill in apply_brings}
@@ -580,14 +587,16 @@ def sync_codex_skills(
                 report.problem(f"{machine.name}: Codex can't get skill {skill}: {why}")
                 lacking[str(skill)] = "which it can't get from Claude Code here"
             case Linkable(target):
-                if sync_codex_skill_link(skills, folder, skill, target, apply, report):
+                if sync_codex_skill_link(skills, codex, folder, skill, target, apply, report):
                     linked[skill] = target
                 kept.add(str(skill))
-    listing = machine.out(["sh", "-c", 'if [ -d "$1" ]; then ls "$1"; fi', "sh", CODEX_FLEET_SKILLS])
+    listing = machine.out(["sh", "-c", 'if [ -d "$1" ]; then ls "$1"; fi', "sh", codex.fleet_skills])
     for name in sorted(set(listing.splitlines()) - kept):
-        path = f"{CODEX_FLEET_SKILLS}/{name}"
+        path = f"{codex.fleet_skills}/{name}"
         if not isinstance(machine.entry(path), Link):
-            report.problem(f"{machine.name}: ~/{path} isn't a link fleet made: move it out of ~/{CODEX_FLEET_SKILLS}")
+            report.problem(
+                f"{machine.name}: {shown(path)} isn't a link fleet made: move it out of {shown(codex.fleet_skills)}"
+            )
             continue
         if entries := skills.entries_through(f"{folder}/{name}"):
             leave_link(skills.machine, f"{folder}/{name}", entries, report)
@@ -596,12 +605,12 @@ def sync_codex_skills(
         report.drift(f"{machine.name}: Codex has skill {name}, {why}", apply)
         if apply:
             machine.run(["rm", path])
-            report.fixed(f"{machine.name}: removed ~/{path}")
+            report.fixed(f"{machine.name}: removed {shown(path)}")
     if linked:
-        check_codex_lists(machine, linked, report)
+        check_codex_lists(machine, codex, linked, report)
 
 
-def check_codex_lists(machine: Machine, linked: dict[SkillId, str], report: Report) -> None:
+def check_codex_lists(machine: Machine, codex: CodexHome, linked: dict[SkillId, str], report: Report) -> None:
     """Codex names a skill from its SKILL.md's frontmatter and the plugin.json above it, reads a file once whatever
     path reaches it, and skips one it can't parse: what it lists is the only word on all three."""
     listed = codex_skills(machine)
@@ -614,7 +623,7 @@ def check_codex_lists(machine: Machine, linked: dict[SkillId, str], report: Repo
         names = [listing.name for listing in listed if listing.real_path == real]
         if not names:
             report.problem(
-                f"{machine.name}: Codex doesn't list skill {skill}, though ~/{CODEX_FLEET_SKILLS}/{skill} links to "
+                f"{machine.name}: Codex doesn't list skill {skill}, though {shown(codex.fleet_skills)}/{skill} links to "
                 f"it: it can't read the frontmatter of {real}"
             )
             continue
@@ -623,7 +632,7 @@ def check_codex_lists(machine: Machine, linked: dict[SkillId, str], report: Repo
         for listing in listed:
             if listing.name == names[0] and listing.real_path != real:
                 report.problem(
-                    f"{machine.name}: Codex gets skill {listing.name} twice, from ~/{CODEX_FLEET_SKILLS}/{skill} and "
+                    f"{machine.name}: Codex gets skill {listing.name} twice, from {shown(codex.fleet_skills)}/{skill} and "
                     f"from {listing.real_path}, another copy: remove that one"
                 )
 
@@ -636,17 +645,19 @@ def leave_link(machine: Machine, link: str, entries: list[str], report: Report) 
 
 
 def sync_codex_skill_link(
-    skills: ClaudeSkills, folder: str, skill: SkillId, target: str, apply: bool, report: Report
+    skills: ClaudeSkills, codex: CodexHome, folder: str, skill: SkillId, target: str, apply: bool, report: Report
 ) -> bool:
     """Returns whether the link to `target` is in place now."""
     machine = skills.machine
-    link = f"{CODEX_FLEET_SKILLS}/{skill}"
+    link = f"{codex.fleet_skills}/{skill}"
     match machine.entry(link):
         case Link(_, now) if now is not None and now == machine.resolved_dir(target):
             report.ok(f"{machine.name}: Codex skill {skill} -> {target}")
             return True
         case Dir() | File():
-            report.problem(f"{machine.name}: ~/{link} isn't a link fleet made: move it out of ~/{CODEX_FLEET_SKILLS}")
+            report.problem(
+                f"{machine.name}: {shown(link)} isn't a link fleet made: move it out of {shown(codex.fleet_skills)}"
+            )
             return False
         case Link(written):
             if entries := skills.entries_through(f"{folder}/{skill}"):
@@ -657,9 +668,9 @@ def sync_codex_skill_link(
             state = "isn't linked"
     report.drift(f"{machine.name}: Codex skill {skill} {state} to {target}", apply)
     if apply:
-        machine.run(["mkdir", "-p", CODEX_FLEET_SKILLS])
+        machine.run(["mkdir", "-p", codex.fleet_skills])
         machine.run(["ln", "-sfn", target, link])
-        report.fixed(f"{machine.name}: linked ~/{link} -> {target}")
+        report.fixed(f"{machine.name}: linked {shown(link)} -> {target}")
     return apply
 
 
@@ -668,7 +679,7 @@ def sync_agents_md(
 ) -> None:
     """The file CLAUDE.md imports has to exist everywhere: a missing `@` import loads nothing, without a
     word, and every session runs without its rules. It has to be the same everywhere too, so its clone is
-    checked (`sync_rules_repo`). Codex has no imports: it reads one global file, `~/.codex/AGENTS.md`,
+    checked (`sync_rules_repo`). Codex has no imports: it reads one global file, the AGENTS.md in its home,
     which fleet generates from the same rules plus the machine's own part of CLAUDE.md."""
     path = config.agents_md
     if path is None:
@@ -700,11 +711,12 @@ def sync_agents_md(
             report.problem(f"{machine.name}: the rules write {mention.mention}, which {mention.why}")
         skills = source_skills if machine is machines[0] else ClaudeSkills(machine)
         apply_brings = check_named_skills(named, skills, source_skills, brought, config, apply, report)
-        if not machine.test("-d", CODEX_DIR):
-            report.ok(f"{machine.name}: no Codex (~/{CODEX_DIR}), nothing to generate or link")
+        codex = codex_home(machine)
+        if not machine.test("-d", codex.path):
+            report.ok(f"{machine.name}: no Codex ({shown(codex.path)}), nothing to generate or link")
             continue
-        sync_codex_agents_md(machine, path, rules, apply, report)
-        sync_codex_skills(named, skills, apply_brings, apply, report)
+        sync_codex_agents_md(machine, codex, path, rules, apply, report)
+        sync_codex_skills(named, skills, codex, apply_brings, apply, report)
 
 
 # --- settings ---

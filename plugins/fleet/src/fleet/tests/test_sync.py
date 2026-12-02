@@ -11,9 +11,11 @@ import pytest
 
 from fleet import sync as fleet
 from fleet.claude_skills import SKILLS_DIR, PluginDetails, plugin_details
-from fleet.codex import CODEX_AGENTS_MD, CODEX_DIR, CODEX_FLEET_SKILLS
 from fleet.machine import Dir, File, Link, Machine, Missing
 
+CODEX_DIR = ".codex"
+CODEX_AGENTS_MD = ".codex/AGENTS.md"
+CODEX_FLEET_SKILLS = ".codex/skills/claude-code"
 SHARED = "# Rules\n\nshared text\n\n" + fleet.MARKER + "\n"
 
 
@@ -156,28 +158,6 @@ def _home(tmp_path, monkeypatch, *, imports: bool = True, rules: bool = True, te
     return home
 
 
-FAKE_CODEX = """
-import json, os, pathlib, re
-root = pathlib.Path(os.environ["HOME"]) / ".codex" / "skills"
-seen, lines = set(), []
-for folder, folders, files in os.walk(root, followlinks=True):
-    folders[:] = sorted(f for f in folders if not f.startswith("."))
-    skill = pathlib.Path(folder) / "SKILL.md"
-    if "SKILL.md" not in files or skill.resolve() in seen or not skill.read_text().startswith("---"):
-        continue
-    seen.add(skill.resolve())
-    named = re.search(r"^name: *(\\S+)", skill.read_text(), re.M)
-    name = named[1] if named else skill.parent.name
-    for up in skill.resolve().parents:
-        if (up / ".claude-plugin" / "plugin.json").is_file():
-            name = json.loads((up / ".claude-plugin" / "plugin.json").read_text()).get("name", up.name) + ":" + name
-            break
-    lines.append(f"- {name}: what it does\\nover two lines (file: r0/{skill.relative_to(root)})")
-text = f"<skills_instructions>\\n### Skill roots\\n- `r0` = `{root}`\\n### Available skills\\n" + "\\n".join(lines)
-print(json.dumps([{"type": "message", "role": "developer", "content": [{"type": "input_text", "text": text}]}]))
-"""
-
-
 def _command(tmp_path, monkeypatch, name: str, script: str) -> None:
     """Put `script` on PATH as command `name`."""
     bin_dir = tmp_path / "bin"
@@ -189,9 +169,8 @@ def _command(tmp_path, monkeypatch, name: str, script: str) -> None:
 
 
 def _codex_command(tmp_path, monkeypatch) -> None:
-    """A `codex` that lists the skills under ~/.codex/skills as Codex does: by frontmatter `name` and the plugin.json
-    above, each file once, skipping dot folders and files with no frontmatter."""
-    _command(tmp_path, monkeypatch, "codex", f"#!{sys.executable}\n{FAKE_CODEX}")
+    fake = (Path(__file__).parent / "fake_codex.py").read_text()
+    _command(tmp_path, monkeypatch, "codex", f"#!{sys.executable}\n{fake}")
 
 
 def _sync(apply: bool, machine_skills: list[str] | None = None) -> fleet.Report:
@@ -558,6 +537,31 @@ def test_codex_skills_a_link_reaching_the_skill_another_way_is_current(tmp_path,
     _codex_link(home, "navari-stack").unlink()
     _codex_link(home, "navari-stack").symlink_to(tmp_path / "clone" / "navari-stack")
     assert _sync(apply=False).unresolved == 0
+
+
+def test_codex_skills_and_rules_go_where_codex_home_says(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
+    _claude_skill(home, tmp_path, "navari-stack")
+    (home / ".codex").mkdir()
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    assert _sync(apply=True).unresolved == 0
+    assert (codex_home / "skills" / "claude-code" / "navari-stack").readlink() == home / SKILLS_DIR / "navari-stack"
+    assert (codex_home / "AGENTS.md").read_text().endswith("\n\nLoad the `navari-stack` skill.\n\nmine\n")
+    assert sorted(p.name for p in (home / ".codex").iterdir()) == []
+
+
+def test_codex_skills_a_copy_in_the_home_folders_codex_skills_isnt_codexs_own_when_its_home_is_elsewhere(
+    tmp_path, monkeypatch, capsys
+):
+    home = _home(tmp_path, monkeypatch, text="Load the `navari-stack` skill.\n")
+    _claude_skill(home, tmp_path, "navari-stack")
+    _skill(home / ".codex" / "skills", "navari-stack")
+    (tmp_path / "codex-home").mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    assert _sync(apply=True).unresolved == 0
+    assert "twice" not in capsys.readouterr().out
 
 
 class _LocalHost(Machine):

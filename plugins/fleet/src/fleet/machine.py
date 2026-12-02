@@ -36,6 +36,11 @@ class Missing:
 type Entry = Link | Dir | File | Missing
 
 
+def shown(path: str) -> str:
+    """A path Machine takes, as a person reads it: `~/` before one relative to the home folder."""
+    return path if path.startswith("/") else f"~/{path}"
+
+
 class Machine:
     """Runs commands in the home directory of this machine or, over ssh, of a host.
 
