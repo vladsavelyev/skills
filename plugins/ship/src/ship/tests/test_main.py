@@ -421,7 +421,11 @@ def _stub_escalate(
     _stub_gate(monkeypatch, _merged_state(), blocking, decision)
     monkeypatch.setattr(github, "get_issue_body", lambda number: render_block(_merged_state()))
     monkeypatch.setattr(
-        cli, "_save", lambda change, published=None: posted.append((change.issue, f"saved {change.state['status']}"))
+        cli,
+        "_save",
+        lambda change, published=None: posted.append(
+            (change.issue, f"saved {change.state['status']}, escalated {change.state['escalations']}")
+        ),
     )
     monkeypatch.setattr(github, "comment", lambda number, body: posted.append((number, body)))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
@@ -452,7 +456,7 @@ def test_escalate_asks_on_each_named_problem_then_releases_the_session(monkeypat
     posted = _stub_escalate(monkeypatch, tmp_path, cli.gate.Verdict.REVIEW_AGAIN, [problem(5400, "sev:med")])
     cli.cmd_escalate(cli.argparse.Namespace(branch="add-oauth", reason="keep v1 or drop it?", problem=[5400]))
     assert posted[0] == (5400, "⏸ Waiting on the user's call: keep v1 or drop it?")
-    assert posted[1] == (7, "saved needs-decision")
+    assert posted[1] == (7, "saved needs-decision, escalated [{'run': 0, 'reason': 'keep v1 or drop it?'}]")
     assert "Needs the user's call: #5400" in posted[2][1]
     assert hold.held("s1") == []
 

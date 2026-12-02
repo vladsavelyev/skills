@@ -7,7 +7,7 @@ from . import assess, problems
 from .assess import Reviewer
 from .errors import Refusal
 from .feature import problems_among
-from .state import found, found_in, redesigns, repeats
+from .state import escalations, found, found_in, redesigns, repeats
 
 OPEN = "open"
 
@@ -148,7 +148,8 @@ def feature_record(
     filed_at = {n: sev for entry in history for sev, numbers in (found(entry) or {}).items() for n in numbers}
     at = [i for i, e in enumerate(history) if "event" not in e]
     runs = [history[i]["run"] for i in at]
-    redesigned = {r["run"] for r in redesigns(state)}
+    # What came after a round, where the run recorded it: an escalation before the redesign a human chose.
+    decided = {r["run"]: REDESIGN for r in redesigns(state)} | {e["run"]: ESCALATE for e in escalations(state)}
     linked = None if pr is None else _pr(pr)
     outcome = _outcome(state["status"], linked, reproposed=reproposed)
     return Feature(
@@ -162,7 +163,7 @@ def feature_record(
         pr=linked,
         redesigns=tuple(Redesign(r["run"], r["reason"]) for r in redesigns(state)),
         problems=tuple(_problem(n, filed_at[n], subs[n]) for n in sorted(filed_at)),
-        rounds=tuple(_round(history[i], decision=_decision(k, runs, redesigned, outcome)) for k, i in enumerate(at)),
+        rounds=tuple(_round(history[i], decision=_decision(k, runs, decided, outcome)) for k, i in enumerate(at)),
     )
 
 
@@ -191,9 +192,9 @@ def _outcome(status: str, pr: PR | None, *, reproposed: bool) -> str:
     return PENDING
 
 
-def _decision(index: int, runs: list[int], redesigned: set[int], outcome: str) -> str:
-    if runs[index] in redesigned:
-        return REDESIGN
+def _decision(index: int, runs: list[int], decided: Mapping[int, str], outcome: str) -> str:
+    if runs[index] in decided:
+        return decided[runs[index]]
     if index + 1 < len(runs):
         return REVIEW_AGAIN
     return outcome
