@@ -319,7 +319,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    highest risk and the highest complexity, `one-way` if any of them says so, the widest blast
    radius, and as `--why` the sentences of the reviewers whose grades these are. The CLI
    writes the grade into the PR body for the human. Then every reviewer, each with what step 5
-   credited to it, which the PR body's rounds table shows in a column per model, with those no other model found
+   credited to it, which the PR body's rounds table shows in a column per reviewer, with those no other reviewer found
    counted apart, for the user to compare the reviewers by: `--reviewer "<model>" <#> …` for each that ran the brief, and
    `--code-review "<model>" <#> …` for the `/code-review` one. The model is as
    `orchestrator_capabilities` listed it in step 3: its `label`, else its `id`. The numbers are the
