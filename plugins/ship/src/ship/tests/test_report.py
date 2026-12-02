@@ -27,9 +27,9 @@ def _round(
     )
 
 
-def _feature(rounds: list[Round], *, files=3, lines=50, status="merged", redesigns=()) -> Feature:
+def _feature(rounds: list[Round], *, files=3, lines=50, outcome="merge", redesigns=()) -> Feature:
     pr = PR(1, "MERGED", lines, 0, files, created_at="c", merged_at="m", closed_at="m")
-    return Feature("o/r", 1, "t", "b", "main", status, pr, tuple(redesigns), tuple(rounds))
+    return Feature("o/r", 1, "t", "b", "main", "in-review", outcome, pr, tuple(redesigns), tuple(rounds))
 
 
 def _table(features: list[dict], title: str) -> report.Table:
@@ -153,3 +153,10 @@ def test_one_model_as_both_reviewers_of_a_round_is_scored_as_two():
         ("Claude", Share(1, 1), Share(0, 1)),
         ("Claude /code-review", Share(1, 1), Share(1, 1)),
     ]
+
+
+def test_the_overview_and_the_outcome_tables_count_the_features_outcome():
+    features = [_feature([_round(1, [])], outcome=o) for o in ("merge", "escalate", "pending", "close")]
+    assert ("Features merged", 1) in _table(features, "Overview").rows
+    (row,) = _table(features, "By PR size").rows
+    assert row[7:] == (Share(1, 4), Share(1, 4))

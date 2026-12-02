@@ -112,7 +112,7 @@ def _overview(features: list[Feature], rounds: list[Round | stats.Unrecorded]) -
     closes = Counter(f.closed_as for f in finds)
     rows = [
         ("Features", len(features)),
-        ("PRs merged", sum(f.status == "merged" for f in features)),
+        ("Features merged", sum(f.outcome == stats.MERGE for f in features)),
         ("Review rounds", len(rounds)),
         ("Rounds with their finds by severity", len(_with_finds(rounds))),
         ("Rounds crediting each find to its reviewers", sum(_credited(r) for r in rounds)),
@@ -121,7 +121,11 @@ def _overview(features: list[Feature], rounds: list[Round | stats.Unrecorded]) -
         *((_CLOSE_LABELS.get(how, f"Finds closed as {how}"), count) for how, count in closes.most_common()),
         ("Finds confirmed (fixed, of those closed)", _confirmed(finds)),
     ]
-    return Table("Overview", "Every repo in the exports together.", ("", "Count"), rows)
+    note = (
+        "Every repo in the exports together. A feature is merged when its PR merged, or `feature merge --force` "
+        "recorded it merged."
+    )
+    return Table("Overview", note, ("", "Count"), rows)
 
 
 def _reviewers(credited: list[Round]) -> Table:
@@ -285,8 +289,8 @@ def _outcome_row(label: str, features: list[Feature]) -> tuple:
         Mean(serious, len(known)),
         Median(tuple(d for f in features if (d := _density(f)) is not None)),
         Share(sum(bool(f.redesigns) for f in features), len(features)),
-        Share(sum(f.status == "needs-decision" for f in features), len(features)),
-        Share(sum(f.status == "merged" for f in features), len(features)),
+        Share(sum(f.outcome == stats.ESCALATE for f in features), len(features)),
+        Share(sum(f.outcome == stats.MERGE for f in features), len(features)),
     )
 
 

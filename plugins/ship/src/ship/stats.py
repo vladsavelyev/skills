@@ -15,7 +15,6 @@ MERGE = "merge"
 CLOSE = "close"
 ESCALATE = "escalate"
 PENDING = "pending"
-_LAST = {"merged": MERGE, "abandoned": CLOSE, "needs-decision": ESCALATE}
 
 
 @dataclass(frozen=True)
@@ -89,6 +88,7 @@ class Feature:
     branch: str
     base: str
     status: str
+    outcome: str
     pr: PR | None
     redesigns: tuple[Redesign, ...]
     rounds: tuple[Round | Unrecorded, ...]
@@ -105,6 +105,8 @@ def feature_record(
     at = [i for i, e in enumerate(history) if "event" not in e]
     runs = [history[i]["run"] for i in at]
     redesigned = {r["run"] for r in redesigns(state)}
+    linked = None if pr is None else _pr(pr)
+    outcome = _outcome(state["status"], linked)
     return Feature(
         repo=repo,
         issue=issue,
@@ -112,14 +114,15 @@ def feature_record(
         branch=state["branch"],
         base=state["base"],
         status=state["status"],
-        pr=None if pr is None else _pr(pr),
+        outcome=outcome,
+        pr=linked,
         redesigns=tuple(Redesign(r["run"], r["reason"]) for r in redesigns(state)),
         rounds=tuple(
             _round(
                 history[i],
                 subs,
                 earlier=found_in(history[:i]),
-                decision=_decision(k, runs, redesigned, state["status"]),
+                decision=_decision(k, runs, redesigned, outcome),
             )
             for k, i in enumerate(at)
         ),
@@ -139,12 +142,25 @@ def _pr(pr: dict) -> PR:
     )
 
 
-def _decision(index: int, runs: list[int], redesigned: set[int], status: str) -> str:
+def _outcome(status: str, pr: PR | None) -> str:
+    """How the feature ended, or `pending` while it hasn't: a PR that merged or closed says so before the status
+    does, which only `feature merge` or `reconcile` brings up to date. A status of `merged` the PR doesn't bear out
+    was recorded with `feature merge --force`, for a feature that shipped some other way."""
+    if (pr is not None and pr.state == "MERGED") or status == "merged":
+        return MERGE
+    if (pr is not None and pr.state == "CLOSED") or status == "abandoned":
+        return CLOSE
+    if status == "needs-decision":
+        return ESCALATE
+    return PENDING
+
+
+def _decision(index: int, runs: list[int], redesigned: set[int], outcome: str) -> str:
     if runs[index] in redesigned:
         return REDESIGN
     if index + 1 < len(runs):
         return REVIEW_AGAIN
-    return _LAST.get(status, PENDING)
+    return outcome
 
 
 def _round(entry: dict, subs: Mapping[int, dict], *, earlier: set[int], decision: str) -> Round | Unrecorded:

@@ -136,9 +136,20 @@ def test_each_round_is_followed_by_another_review_a_redesign_or_the_features_out
     assert record.redesigns == (Redesign(2, "why"),)
 
 
-def test_the_last_round_reads_the_outcome_off_the_status():
-    last = {s: _record([_round(1)], status=s).rounds[0].decision for s in ("abandoned", "needs-decision", "in-review")}
-    assert last == {"abandoned": "close", "needs-decision": "escalate", "in-review": "pending"}
+def test_the_features_outcome_reads_its_prs_state_before_its_status():
+    def outcome(status: str, pr_state: str | None) -> tuple[str, str]:
+        record = _record([_round(1)], status=status, pr=None if pr_state is None else {**PR, "state": pr_state})
+        return record.outcome, record.rounds[-1].decision
+
+    assert outcome("in-review", "MERGED") == ("merge", "merge")
+    assert outcome("needs-decision", "MERGED") == ("merge", "merge")
+    assert outcome("in-review", "CLOSED") == ("close", "close")
+    assert outcome("merged", "OPEN") == ("merge", "merge")
+    assert outcome("merged", "CLOSED") == ("merge", "merge")
+    assert outcome("abandoned", "OPEN") == ("close", "close")
+    assert outcome("needs-decision", "OPEN") == ("escalate", "escalate")
+    assert outcome("in-review", "OPEN") == ("pending", "pending")
+    assert outcome("merged", None) == ("merge", "merge")
 
 
 def test_the_pr_is_its_size_and_dates_and_none_before_one_is_linked():
