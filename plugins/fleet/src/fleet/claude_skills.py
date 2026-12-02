@@ -32,7 +32,6 @@ class Unlinkable:
     why: str
 
 
-# Claude Code's copy of a skill on a machine: the folder Codex links to for it, or why there is none.
 type ClaudeSkill = Linkable | Unlinkable
 
 # A plugin `source` Claude Code resolves under the marketplace's `metadata.pluginRoot`; any other is relative to the
