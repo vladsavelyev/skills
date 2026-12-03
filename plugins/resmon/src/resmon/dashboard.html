@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>resmon</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface-1: #ffffff; --text-primary: #191919; --text-secondary: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
+  --rest: #a3a3a3; --good: #0aac23; --serious: #f18a59; --critical: #dc3c3d;
+}
+@media (prefers-color-scheme: dark) {
+  .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
+    --rest: #6b6b6b;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text-primary); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1400px; margin: 0 auto; padding: 20px 24px 48px; }
+header { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+h1 { font-size: 20px; margin: 0; }
+h2 { font-size: 15px; margin: 0 0 2px; }
+.sub { color: var(--text-secondary); font-size: 13px; }
+.controls { margin-left: auto; display: flex; gap: 4px; }
+.controls button { font: inherit; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); cursor: pointer; }
+.controls button[aria-pressed="true"] { font-weight: 600; border-color: var(--text-secondary); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 16px 0; }
+.tile, .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.tile .label { color: var(--text-secondary); font-size: 13px; }
+.tile .value { font-size: 24px; font-weight: 600; }
+.status { display: inline-flex; align-items: center; gap: 6px; }
+.status .dot { width: 10px; height: 10px; border-radius: 50%; }
+.warnings { color: var(--text-primary); border-left: 3px solid var(--serious); padding: 4px 10px; margin: 8px 0; }
+.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(560px, 1fr)); gap: 12px; }
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; height: 260px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 0 4px; color: var(--text-secondary); font-size: 12px; }
+.legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; background: var(--c); }
+.tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.12); display: none; white-space: nowrap; z-index: 2; }
+.tip .k::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; background: var(--c); }
+.tip td { padding: 0 4px; } .tip td.n { text-align: right; font-variant-numeric: tabular-nums; }
+table.data { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.data th { text-align: left; color: var(--text-secondary); font-weight: 500; border-bottom: 1px solid var(--grid); padding: 6px 8px; position: sticky; top: 0; background: var(--surface-1); }
+table.data td { border-bottom: 1px solid var(--grid); padding: 5px 8px; vertical-align: top; }
+table.data td.n, table.data th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cmd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; word-break: break-all; color: var(--text-secondary); }
+.scroll { max-height: 520px; overflow: auto; }
+section { margin-top: 12px; }
+details summary { cursor: pointer; color: var(--text-secondary); font-size: 12px; margin-top: 6px; }
+.mini { display: flex; height: 8px; border-radius: 4px; overflow: hidden; gap: 2px; min-width: 120px; margin-top: 4px; }
+.mini i { display: block; background: var(--c); }
+</style>
+</head>
+<body class="viz-root">
+<main>
+  <header>
+    <h1>resmon</h1>
+    <span class="sub" id="host"></span>
+    <span class="sub">memory = anonymous RAM + swap per process · CPU in cores · API: <a href="api">api</a></span>
+    <div class="controls" role="group" aria-label="Time range" id="ranges"></div>
+  </header>
+  <div class="tiles" id="tiles"></div>
+  <div id="warnings"></div>
+  <div class="charts">
+    <div class="card chart" id="mem"><h2>Memory by kind</h2><div class="sub">peak RAM + swap per bucket; the line is the machine's RAM</div></div>
+    <div class="card chart" id="cpu"><h2>CPU by kind</h2><div class="sub">mean cores busy per bucket; the line is all cores</div></div>
+  </div>
+  <section class="card"><h2>Now, by owner</h2><div class="sub">T3 agents by thread title and worktree, Docker containers, services</div>
+    <div class="scroll"><table class="data" id="owners"></table></div></section>
+  <section class="card"><h2 id="bigtitle">Big processes in the range</h2><div class="sub">every process that held ≥ 256 MiB or ≥ 0.5 cores, with its peaks</div>
+    <div class="scroll"><table class="data" id="big"></table></div></section>
+  <section class="card"><h2>Now, every process</h2>
+    <div class="scroll"><table class="data" id="procs"></table></div></section>
+</main>
+<script>
+// Fixed kind -> slot: a kind keeps its colour whatever else is on screen. The rest fold into one grey band.
+const SLOTS = { "claude": "--s1", "pytest": "--s2", "docker": "--s3", "browser": "--s4", "node tests": "--s5",
+                "dev server": "--s6", "t3": "--s7", "codex": "--s8", "opencode": "--s8" };
+const LABEL = { "codex": "codex, opencode", "opencode": "codex, opencode" };
+const REST = "everything else";
+const RANGES = [["1h", 1], ["6h", 6], ["24h", 24], ["7d", 168]];
+let hours = Number(new URLSearchParams(location.search).get("hours")) || 6;
+
+const css = v => getComputedStyle(document.body).getPropertyValue(v).trim();
+const gib = n => (n / 2 ** 30).toFixed(1) + " GiB";
+const mem = n => n >= 2 ** 30 ? gib(n) : (n / 2 ** 20).toFixed(0) + " MiB";
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const time = ts => new Date(ts * 1000).toLocaleString([], hours > 24 ? { weekday: "short", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
+const bandOf = kind => kind in SLOTS ? (LABEL[kind] || kind) : REST;
+const colorOf = band => band === REST ? "var(--rest)" : `var(${SLOTS[Object.keys(SLOTS).find(k => (LABEL[k] || k) === band)]})`;
+const BAND_ORDER = [...new Set(Object.keys(SLOTS).map(k => LABEL[k] || k)), REST];
+
+function renderRanges() {
+  document.getElementById("ranges").innerHTML = RANGES.map(([label, h]) =>
+    `<button aria-pressed="${h === hours}" data-h="${h}">${label}</button>`).join("");
+  document.querySelectorAll("#ranges button").forEach(b => b.onclick = () => {
+    hours = Number(b.dataset.h); history.replaceState(null, "", `?hours=${hours}`); renderRanges(); refreshHistory();
+  });
+}
+
+function niceMax(v) {
+  if (v <= 0) return 1;
+  const p = 10 ** Math.floor(Math.log10(v)), f = v / p;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
+}
+
+// A stacked area chart: bands[i] = {name, color, values[]}; ceiling = a reference line (RAM, cores).
+function stacked(el, ts, bands, ceiling, fmt) {
+  el.querySelectorAll("svg, .legend, .tip, details").forEach(n => n.remove());
+  const W = el.clientWidth - 28, H = 260, L = 56, R = 12, T = 10, B = 24;
+  const sums = ts.map((_, i) => bands.reduce((s, b) => s + b.values[i], 0));
+  const ymax = niceMax(Math.max(ceiling, ...sums));
+  const x = i => L + (ts.length < 2 ? 0 : i / (ts.length - 1)) * (W - L - R);
+  const y = v => T + (1 - v / ymax) * (H - T - B);
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(el.querySelector("h2").textContent)}">`;
+  for (let k = 0; k <= 4; k++) {
+    const v = ymax * k / 4;
+    svg += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${k ? css("--grid") : css("--axis")}" stroke-width="1"/>`;
+    svg += `<text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="${css("--text-secondary")}">${fmt(v)}</text>`;
+  }
+  const ticks = Math.min(6, ts.length);
+  for (let k = 0; k < ticks; k++) {
+    const i = Math.round(k * (ts.length - 1) / Math.max(ticks - 1, 1));
+    svg += `<text x="${x(i)}" y="${H - 6}" text-anchor="${k === 0 ? "start" : k === ticks - 1 ? "end" : "middle"}" font-size="11" fill="${css("--text-secondary")}">${time(ts[i])}</text>`;
+  }
+  const base = ts.map(() => 0);
+  for (const b of bands) {
+    const top = base.map((v, i) => v + b.values[i]);
+    const upper = ts.map((_, i) => `${x(i)},${y(top[i])}`);
+    const lower = ts.map((_, i) => `${x(i)},${y(base[i])}`).reverse();
+    svg += `<polygon points="${upper.concat(lower).join(" ")}" fill="${b.color}" fill-opacity="0.22"/>`;
+    svg += `<polyline points="${upper.join(" ")}" fill="none" stroke="${css("--surface-1")}" stroke-width="4" stroke-linejoin="round"/>`;
+    svg += `<polyline points="${upper.join(" ")}" fill="none" stroke="${b.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    top.forEach((v, i) => base[i] = v);
+  }
+  svg += `<line x1="${L}" x2="${W - R}" y1="${y(ceiling)}" y2="${y(ceiling)}" stroke="${css("--text-secondary")}" stroke-width="1"/>`;
+  svg += `<text x="${W - R}" y="${y(ceiling) - 4}" text-anchor="end" font-size="11" fill="${css("--text-secondary")}">${fmt(ceiling)}</text>`;
+  svg += `<line class="cross" y1="${T}" y2="${H - B}" stroke="${css("--axis")}" stroke-width="1" visibility="hidden"/>`;
+  svg += `<rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent"/></svg>`;
+  el.insertAdjacentHTML("beforeend", svg);
+  el.insertAdjacentHTML("beforeend", `<div class="legend">${bands.slice().reverse().map(b => `<span style="--c:${b.color}">${esc(b.name)}</span>`).join("")}</div>`);
+  const tip = document.createElement("div"); tip.className = "tip"; el.appendChild(tip);
+  const svgEl = el.querySelector("svg"), cross = svgEl.querySelector(".cross");
+  svgEl.onmousemove = ev => {
+    const r = svgEl.getBoundingClientRect(), px = (ev.clientX - r.left) * W / r.width;
+    const i = Math.max(0, Math.min(ts.length - 1, Math.round((px - L) / (W - L - R) * (ts.length - 1))));
+    cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
+    const rows = bands.slice().reverse().filter(b => b.values[i] > 0).map(b =>
+      `<tr><td class="k" style="--c:${b.color}">${esc(b.name)}</td><td class="n">${fmt(b.values[i])}</td></tr>`).join("");
+    tip.innerHTML = `<b>${time(ts[i])}</b><table>${rows}<tr><td>total</td><td class="n"><b>${fmt(sums[i])}</b></td></tr></table>`;
+    tip.style.display = "block";
+    const left = (x(i) / W) * r.width + 14;
+    tip.style.left = (left + tip.offsetWidth > el.clientWidth ? left - tip.offsetWidth - 28 : left) + "px";
+    tip.style.top = "40px";
+  };
+  svgEl.onmouseleave = () => { tip.style.display = "none"; cross.setAttribute("visibility", "hidden"); };
+  const peak = b => Math.max(0, ...b.values), last = b => b.values[b.values.length - 1] ?? 0;
+  el.insertAdjacentHTML("beforeend", `<details><summary>Table view</summary><table class="data"><tr><th>kind</th><th class="n">latest</th><th class="n">peak in range</th></tr>${
+    bands.slice().reverse().map(b => `<tr><td>${esc(b.name)}</td><td class="n">${fmt(last(b))}</td><td class="n">${fmt(peak(b))}</td></tr>`).join("")}</table></details>`);
+}
+
+function bandsFrom(series, n, pick) {
+  const acc = {};
+  for (const [kind, s] of Object.entries(series)) {
+    const band = bandOf(kind), vals = pick(s);
+    acc[band] ??= new Array(n).fill(0);
+    vals.forEach((v, i) => acc[band][i] += v);
+  }
+  return BAND_ORDER.filter(b => acc[b]).map(b => ({ name: b, color: colorOf(b), values: acc[b] }));
+}
+
+async function refreshHistory() {
+  const points = Math.max(60, Math.min(600, Math.round(document.getElementById("mem").clientWidth / 3)));
+  const h = await (await fetch(`api/history?by=kind&hours=${hours}&points=${points}`)).json();
+  const n = h.ts.length;
+  stacked(document.getElementById("mem"), h.ts, bandsFrom(h.series, n, s => s.anon.map((a, i) => a + s.swap[i])), h.system.mem_total, v => gib(v).replace(" GiB", "G"));
+  stacked(document.getElementById("cpu"), h.ts, bandsFrom(h.series, n, s => s.cpu), h.system.ncpu, v => v.toFixed(v < 10 ? 1 : 0));
+  const big = await (await fetch(`api/procs?hours=${hours}`)).json();
+  document.getElementById("bigtitle").textContent = `Big processes in the last ${RANGES.find(r => r[1] === hours)?.[0] || hours + "h"}`;
+  document.getElementById("big").innerHTML = `<tr><th class="n">peak memory</th><th class="n">peak swap</th><th class="n">peak cores</th><th class="n">pid</th><th>seen</th><th>owner</th><th>kind</th><th>command</th></tr>` +
+    (big.length ? big.map(p => `<tr><td class="n">${mem(p.peak_memory)}</td><td class="n">${mem(p.peak_swap)}</td><td class="n">${p.peak_cpu.toFixed(2)}</td><td class="n">${p.pid}</td><td class="n">${time(p.first_seen)}–${time(p.last_seen)}</td><td>${esc(p.owner_type)}: ${esc(p.owner)}</td><td>${esc(p.kind)}</td><td class="cmd">${esc(p.command)}</td></tr>`).join("")
+      : `<tr><td colspan="8" class="sub">none in this range</td></tr>`);
+}
+
+function tile(label, value, sub) { return `<div class="tile"><div class="label">${label}</div><div class="value">${value}</div><div class="sub">${sub}</div></div>`; }
+
+async function refreshNow() {
+  const r = await fetch("api/now");
+  if (!r.ok) { document.getElementById("tiles").innerHTML = tile("resmon", "starting", (await r.json()).error); return; }
+  const d = await r.json(), s = d.system, room = d.headroom;
+  document.getElementById("host").textContent = `${location.hostname} · ${new Date(d.ts * 1000).toLocaleTimeString()}`;
+  const status = room.ok ? `<span class="status"><span class="dot" style="background:var(--good)"></span>✓ room for heavy work</span>`
+                         : `<span class="status"><span class="dot" style="background:var(--critical)"></span>⚠ busy</span>`;
+  document.getElementById("tiles").innerHTML =
+    tile("Headroom", status, room.ok ? `${room.free_cores.toFixed(1)} cores, ${gib(room.mem_available)} free` : room.reasons.map(esc).join("; ")) +
+    tile("CPU", `${s.cpu_busy.toFixed(1)} / ${s.ncpu} cores`, `load ${s.load1.toFixed(1)} · pressure ${s.pressure.cpu.some_avg60.toFixed(0)}%`) +
+    tile("RAM in use", gib(s.mem_used), `of ${gib(s.mem_total)} · ${gib(s.mem_available)} available`) +
+    tile("Swap", gib(s.swap_used), `of ${gib(s.swap_total)}`) +
+    tile("Memory pressure", `${s.pressure.memory.some_avg60.toFixed(1)}%`, `full ${s.pressure.memory.full_avg60.toFixed(1)}% · avg60`) +
+    tile("Disk /", `${Math.round(100 * s.disk_used / s.disk_total)}%`, `${gib(s.disk_used)} of ${gib(s.disk_total)}`);
+  document.getElementById("warnings").innerHTML = d.warnings.map(w => `<div class="warnings">⚠ ${esc(w)}</div>`).join("");
+  document.getElementById("owners").innerHTML = `<tr><th>owner</th><th>where</th><th class="n">memory</th><th class="n">swap</th><th class="n">cores</th><th class="n">procs</th><th>by kind</th></tr>` +
+    d.by_owner.map(o => {
+      const total = o.memory || 1;
+      const bar = `<div class="mini" aria-hidden="true">${o.kinds.filter(k => k.memory > 0).map(k => `<i style="--c:${colorOf(bandOf(k.kind))};flex:${k.memory / total}"></i>`).join("")}</div>`;
+      const kinds = o.kinds.filter(k => k.memory > 0 || k.cpu >= 0.01).map(k => `${esc(k.kind)} ${mem(k.memory)}${k.cpu >= 0.01 ? " · " + k.cpu.toFixed(2) + "c" : ""}`).join(", ");
+      return `<tr><td>${esc(o.owner_type)}: ${esc(o.owner)}</td><td class="cmd">${esc(o.detail)}</td><td class="n">${mem(o.memory)}</td><td class="n">${mem(o.swap)}</td><td class="n">${o.cpu.toFixed(2)}</td><td class="n">${o.nproc}</td><td><span class="sub">${kinds}</span>${bar}</td></tr>`;
+    }).join("");
+  document.getElementById("procs").innerHTML = `<tr><th class="n">memory</th><th class="n">swap</th><th class="n">cores</th><th class="n">pid</th><th>owner</th><th>kind</th><th>command</th></tr>` +
+    d.procs.map(p => `<tr><td class="n">${mem(p.memory)}</td><td class="n">${mem(p.swap)}</td><td class="n">${p.cpu.toFixed(2)}</td><td class="n">${p.pid}</td><td>${esc(p.owner_type)}: ${esc(p.owner)}</td><td>${esc(p.kind)}</td><td class="cmd">${esc(p.command)}</td></tr>`).join("");
+}
+
+renderRanges();
+refreshNow(); refreshHistory();
+setInterval(refreshNow, 15000);
+setInterval(refreshHistory, 60000);
+addEventListener("resize", () => refreshHistory());
+</script>
+</body>
+</html>
