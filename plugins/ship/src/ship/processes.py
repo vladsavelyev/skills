@@ -61,13 +61,18 @@ def _names(name: str, argv: tuple[str, ...]) -> frozenset[str]:
 
 def _interpreter(path: str) -> str | None:
     """The name of the program the shebang of the script at `path` runs (`env`'s program for `#!/usr/bin/env node`),
-    None when `path` is no script this user can read."""
+    None when `path` is no script this user can read. The kernel runs only a regular file by its shebang, so nothing
+    else is opened: opening a FIFO waits for a writer, and a terminal for its carrier, resetting the board on a serial
+    line's far end. A path that fails to be read (gone, refused, a name too long, a socket, a stale NFS handle) is no
+    script this can tell, whichever way it fails."""
     try:
-        with open(path, "rb") as file:
-            if file.read(2) != b"#!":
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None
+        with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY), "rb") as file:
+            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode) or file.read(2) != b"#!":
                 return None
             words = os.fsdecode(file.readline()).split()
-    except (FileNotFoundError, NotADirectoryError, IsADirectoryError, PermissionError):
+    except OSError:
         return None
     if not words or os.path.basename(words[0]) != "env":
         return os.path.basename(words[0]) if words else None
@@ -242,7 +247,11 @@ class _Linux:
         path = program if os.path.isabs(program) else shutil.which(program) if program and "/" not in program else None
         if path is None or os.path.basename(path)[:15] != name or not os.path.isfile(path):
             return False
-        return bool(os.stat(path).st_mode & (stat.S_ISUID | stat.S_ISGID)) or _file_capabilities(path)
+        try:
+            return bool(os.stat(path).st_mode & (stat.S_ISUID | stat.S_ISGID)) or _file_capabilities(path)
+        except OSError as error:
+            # Named by the process, not by the path, which is its first argument: one can hold a secret.
+            raise OSError(error.errno, f"reading the program of process {pid} (`{name}`): {error.strerror}") from None
 
 
 @dataclass(frozen=True)

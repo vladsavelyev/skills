@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -1243,6 +1244,70 @@ def test_a_script_is_run_as_itself_only_by_the_interpreter_its_shebang_names(tmp
     for interpreter in ("node", "python3", "vim"):
         expected = {interpreter, "codex"} if interpreter == runs else {interpreter}
         assert procs._names(interpreter, (interpreter, str(script))) == expected
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="a process's command line is read from /proc")
+def test_a_process_waiting_on_a_fifo_its_first_argument_names_doesnt_hang_the_read(running, tmp_path):
+    """`cat <fifo>` waits for a writer: opening the FIFO to read its shebang would wait with it, for good. Only a
+    regular file can be a script the kernel ran by its shebang."""
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    cat = subprocess.Popen(["cat", str(fifo)], stdout=subprocess.PIPE, process_group=0)
+    running.started[cat.pid] = cat
+    read = "from ship import processes; print(len(processes.Processes.read().mine))"
+    subprocess.run([sys.executable, "-c", read], check=True, timeout=20, stdout=subprocess.DEVNULL)
+
+
+@pytest.mark.parametrize("kind", ["socket", "a name too long", "a terminal"])
+def test_a_first_argument_that_is_no_regular_file_is_no_script_and_isnt_opened(tmp_path, monkeypatch, kind):
+    """Opening a terminal can block on its carrier and reset the board on its far end; a socket, a name too long or
+    a stale NFS handle fails to open with an errno of its own. None is a script."""
+    match kind:
+        case "socket":
+            path = str(tmp_path / "socket")
+            with socket.socket(socket.AF_UNIX) as server:
+                server.bind(path)
+        case "a name too long":
+            path = f"/s3cr3t-{'x' * 300}"
+        case "a terminal":
+            path = "/dev/tty"
+    opened, os_open = [], os.open
+    monkeypatch.setattr(os, "open", lambda file, *args, **kwargs: opened.append(file) or os_open(file, *args, **kwargs))
+    assert procs._interpreter(path) is None and opened == []
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="a process's command line is read from /proc")
+def test_a_process_whose_first_argument_fails_to_open_is_named_by_its_executable_not_by_it(repo, running):
+    """`tail <a path over 255 bytes> -F`: the probe of its first argument fails (ENAMETOOLONG), which said nothing of
+    whether it is a script, and quoted the argument, which can hold a secret, in the error that stopped every tidy."""
+    main, checkout = repo
+    sentinel = f"/s3cr3t-token-{'x' * 300}"
+    tail = subprocess.Popen(
+        ["tail", sentinel, "-F"], cwd=checkout, stderr=subprocess.DEVNULL, stdout=subprocess.PIPE, process_group=0
+    )
+    running.started[tail.pid] = tail
+    refused = _refused()
+    assert f"process {tail.pid} (`tail`) (in {checkout}): `kill {tail.pid}` stops it" in refused
+    assert "s3cr3t" not in refused
+    _kept(main, checkout)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="a process's program is read from /proc")
+def test_a_program_whose_privileges_cant_be_read_fails_naming_the_process_not_its_path(running, tmp_path, monkeypatch):
+    """The program's path is the process's first argument, which can hold a secret."""
+    program = tmp_path / "s3cr3t-token" / "sleep"
+    program.parent.mkdir()
+    shutil.copy(shutil.which("sleep"), program)
+    sleep = subprocess.Popen([str(program), "600"], stdout=subprocess.PIPE, process_group=0)
+    running.started[sleep.pid] = sleep
+
+    def unreadable(path: str) -> bool:
+        raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+
+    monkeypatch.setattr(procs, "_file_capabilities", unreadable)
+    with pytest.raises(OSError) as failed:
+        procs._Linux._privileged(sleep.pid, "sleep")
+    assert str(failed.value) == f"[Errno 5] reading the program of process {sleep.pid} (`sleep`): Input/output error"
 
 
 def _fake_macos_ps(monkeypatch, table: list[tuple[int, int, int, int, str, list[str]]]) -> None:
