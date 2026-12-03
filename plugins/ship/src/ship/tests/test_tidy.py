@@ -348,6 +348,12 @@ def test_removes_marked_paths_whatever_object_format_new_repositories_default_to
     assert not checkout.exists()
 
 
+def _as_blobless_clone(main: Path, blob: str) -> None:
+    (main / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    _git("config", "remote.origin.promisor", "true", cwd=main)
+    _git("config", "remote.origin.partialclonefilter", "blob:none", cwd=main)
+
+
 def test_reads_a_mark_a_partial_clone_has_not_downloaded_yet(repo, monkeypatch):
     main, checkout = repo
     _commit(checkout, ".gitignore", (checkout / ".gitignore").read_text() + "/data/*\n!/data/.gitattributes\n")
@@ -355,10 +361,7 @@ def test_reads_a_mark_a_partial_clone_has_not_downloaded_yet(repo, monkeypatch):
     _commit(checkout, "data/.gitattributes", "/db.json -run-artifact\n")
     _commit(checkout, ".gitattributes", "/data/** run-artifact\n")
     _merged(checkout, monkeypatch)
-    unmark = _git("rev-parse", "HEAD:data/.gitattributes", cwd=checkout)
-    (main / ".git" / "objects" / unmark[:2] / unmark[2:]).unlink()  # what a blobless clone hasn't fetched yet
-    _git("config", "remote.origin.promisor", "true", cwd=main)
-    _git("config", "remote.origin.partialclonefilter", "blob:none", cwd=main)
+    _as_blobless_clone(main, _git("rev-parse", "HEAD:data/.gitattributes", cwd=checkout))
     (checkout / "data" / "db.json").write_text("{}\n")
     assert "data/db.json" in _refused()
     _kept(main, checkout)
