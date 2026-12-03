@@ -125,8 +125,6 @@ _DROP_MEANINGS = {
     DropReason.PRE_EXISTING: "real, but not caused by the PR",
 }
 
-# A finding dropped as the same as a problem of the feature, open or closed as not relevant, is that problem's:
-# judged by how it closes, as a filed finding is.
 MATCHED = "matched"
 
 
