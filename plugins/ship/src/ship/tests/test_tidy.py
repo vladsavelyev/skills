@@ -1661,7 +1661,8 @@ def test_who_is_rooted_where_lists_the_processes_after_reading_docker_and_t3(mon
     """The listing the decision is made on comes last: one before it finds T3's servers, and none per source."""
     reads = []
     monkeypatch.setattr(roots, "_system", lambda: roots._Linux)
-    monkeypatch.setattr(roots._Linux, "mine", classmethod(lambda cls: reads.append("processes") or []))
+    this = roots.Process(os.getpid(), frozenset({"pytest"}), os.getppid(), os.getpgid(0), "pytest")
+    monkeypatch.setattr(roots._Linux, "mine", classmethod(lambda cls: reads.append("processes") or [this]))
     monkeypatch.setattr(roots, "containers", lambda: reads.append("docker") or [])
     threads = roots.t3_threads
     monkeypatch.setattr(roots, "t3_threads", lambda processes: reads.append("t3") or threads(processes))
