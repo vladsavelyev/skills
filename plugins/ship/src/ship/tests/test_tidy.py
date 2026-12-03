@@ -470,6 +470,22 @@ def test_a_fork_keeps_its_checkout_once_the_thread_it_was_forked_from_is_archive
     _kept(main, checkout)
 
 
+def test_the_threads_one_thread_owns_in_one_folder_are_one_root_counting_them(repo):
+    """A shipping thread starts a thread for each reviewer and round, all in its folder: thousands of them on a busy
+    machine, each of which would be resolved again for every checkout a sweep asks about."""
+    main, checkout = repo
+    _t3_thread("mcp:ship-feat", checkout)
+    for n in range(50):
+        _t3_thread(f"review:{n}", checkout, parent="mcp:ship-feat", relationship="subagent")
+    _t3_thread("review:main", main, parent="mcp:ship-feat", relationship="subagent")
+    found = roots.t3_threads(roots.Processes.read())
+    assert sorted(found, key=lambda root: root.folder) == [
+        roots.Root(str(main), roots.Thread("mcp:ship-feat", "Ship mcp:ship-feat", 1)),
+        roots.Root(str(checkout), roots.Thread("mcp:ship-feat", "Ship mcp:ship-feat", 51)),
+    ]
+    assert "until it's archived: 51 of its threads (it, or its subagents) are here" in _refused()
+
+
 def test_a_subagent_whose_thread_is_gone_from_the_table_keeps_its_checkout(repo):
     main, checkout = repo
     _t3_thread("orphan", checkout, parent="gone", relationship="subagent")
@@ -913,7 +929,7 @@ def test_a_process_is_named_with_the_nearest_of_its_parents_rooted_there_and_a_s
     elsewhere = roots.Running(15, "vim", (10, 1))
     everyone = [roots.Root("/w", holder) for holder in (shell, session, server, job, worker)]
     everyone.append(roots.Root("/elsewhere", elsewhere))
-    assert [str(held) for held in roots.rooted_in("/w", everyone)] == [
+    assert [str(held) for held in roots.rooted_in("/w", roots.Everyone(everyone))] == [
         "process 10 (`bash`), with the processes it started: process 13 (`sleep`) (in /w): `kill 10 13` stops them",
         "the Claude session of process 11, with the processes it started: process 12 (`node`), process 14 (`node`) "
         "(in /w)",
@@ -935,7 +951,7 @@ def test_a_parent_of_this_command_in_another_checkout_keeps_it(repo, running):
     shell, [command] = running(START_A_CHILD.replace("Popen(", f"Popen(cwd={str(main)!r}, args="), checkout, prints=1)
     processes = roots.Processes.read()
     everyone = roots.running_processes(processes, roots.agent_sessions(processes), command, str(main))
-    assert [str(held) for held in roots.rooted_in(str(checkout), everyone)] == [
+    assert [str(held) for held in roots.rooted_in(str(checkout), roots.Everyone(everyone))] == [
         f"process {shell} (`{PYTHON}`), which this `feature` command runs under (in {checkout})"
     ]
 
@@ -1136,7 +1152,7 @@ def test_names_only_the_containers_of_a_compose_project_that_are_from_the_checko
         _compose_container("stack-db-1", "stack", "/other"),
         _compose_container("stack-web-1", "stack", "/third"),
     )
-    assert [str(held) for held in roots.rooted_in("/w", roots.containers())] == [
+    assert [str(held) for held in roots.rooted_in("/w", roots.Everyone(roots.containers()))] == [
         "the Docker Compose project stack's containers stack-rio-1 (stopped: exited), and not its others (stack-db-1, "
         "stack-web-1), which aren't from here (in /w): `docker rm -f stack-rio-1` removes it"
     ]
@@ -1149,7 +1165,7 @@ def test_takes_down_a_compose_project_all_from_the_checkout_with_its_one_off_con
         _compose_container("p-app-1", "p", "/w"),
         _compose_container("p-app-run-1", "p", "/w/sub", oneoff=True),
     )
-    assert [str(held) for held in roots.rooted_in("/w", roots.containers())] == [
+    assert [str(held) for held in roots.rooted_in("/w", roots.Everyone(roots.containers()))] == [
         "the Docker Compose project p (p-app-1 (stopped: exited), p-app-run-1 (stopped: exited)) (in /w, /w/sub): "
         "`docker compose -p p down --remove-orphans` removes its containers and networks (`--volumes` its volumes too)"
     ]

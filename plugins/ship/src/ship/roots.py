@@ -44,13 +44,14 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 
-from .paths import within
+from .paths import resolved
 from .shell import CommandFailed, run, try_run
 
 
@@ -92,10 +93,12 @@ class Running:
 
 @dataclass(frozen=True)
 class Thread:
-    """A live T3 thread: its subagents' threads, and theirs, are rooted as it."""
+    """A live T3 thread, as it is rooted in one folder: its subagents' threads, and theirs, are rooted as it, and
+    `threads` of them, it among them, are in that folder."""
 
     id: str
     title: str | None
+    threads: int
 
     def __str__(self) -> str:
         return (
@@ -152,7 +155,7 @@ type Holder = Session | Running | Thread | Container | ThisCommand | CommandPare
 
 @dataclass(frozen=True)
 class Root:
-    """`holder` is live in `folder`: a root for each folder it is live in, and a thread one for each of its threads."""
+    """`holder` is live in `folder`: a root for each folder it is live in."""
 
     folder: str
     holder: Holder
@@ -595,13 +598,13 @@ _LIVE_THREADS = """
 
 
 def t3_threads(processes: Processes) -> list[Root]:
-    """A root for each live thread, as the thread that owns it: a shipping thread starts a thread for each reviewer
-    and round, all in its folder, and archiving the thread that started them is what ends them all."""
+    """One root per folder and live owning thread, counting its threads there: a shipping thread starts a thread for
+    each reviewer and round, all in its folder, and archiving the thread that started them is what ends them all."""
     rows: list[tuple[str, str, str | None]] = []
     for db in _t3_databases(processes):
         with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
             rows += conn.execute(_LIVE_THREADS).fetchall()
-    return [Root(folder, Thread(owner, title)) for folder, owner, title in rows]
+    return [Root(folder, Thread(owner, title, n)) for (folder, owner, title), n in Counter(rows).items()]
 
 
 class Unknown(Exception):
@@ -609,18 +612,39 @@ class Unknown(Exception):
     checkout, so whatever was deciding on checkouts stops."""
 
 
-def live() -> list[Root]:
+@dataclass(frozen=True)
+class Everyone:
+    """Everyone rooted anywhere, as one read found them: `roots`, each of whose folders has its symlinks resolved once
+    for every checkout asked about."""
+
+    roots: list[Root]
+
+    @cached_property
+    def _resolved(self) -> dict[str, tuple[str, ...]]:
+        """Each folder's parts, resolved: a folder is inside another when its parts start with the other's, which
+        `Path.is_relative_to` tells as slowly as it builds each parent."""
+        return {folder: resolved(folder).parts for folder in dict.fromkeys(root.folder for root in self.roots)}
+
+    def within(self, checkout: str) -> list[Root]:
+        """The roots whose folder is `checkout` or a folder inside it, once both have their symlinks resolved."""
+        inside = resolved(checkout).parts
+        return [root for root in self.roots if self._resolved[root.folder][: len(inside)] == inside]
+
+
+def live() -> Everyone:
     """Everyone rooted anywhere, read now from one listing of the processes: who is rooted in each checkout is
     `rooted_in` of this. Any failure to read it is `Unknown`."""
     try:
         processes = Processes.read()
         sessions = agent_sessions(processes)
-        return [
-            *sessions,
-            *running_processes(processes, sessions, os.getpid(), os.getcwd()),
-            *t3_threads(processes),
-            *containers(),
-        ]
+        return Everyone(
+            [
+                *sessions,
+                *running_processes(processes, sessions, os.getpid(), os.getcwd()),
+                *t3_threads(processes),
+                *containers(),
+            ]
+        )
     except Exception as error:
         raise Unknown(f"Couldn't read who is rooted where, so no checkout can be taken as free: {error}") from error
 
@@ -639,8 +663,9 @@ class Held:
         return f"{here}: {self.stop}" if self.stop else here
 
 
-def rooted_in(checkout: str, everyone: list[Root]) -> list[Held]:
-    """Those of `everyone` whose folder is `checkout` or a folder inside it, each once.
+def rooted_in(checkout: str, everyone: Everyone) -> list[Held]:
+    """Those of `everyone` whose folder is `checkout` or a folder inside it, each once: a thread once for each folder
+    its threads are in.
 
     A process is named with the nearest of its parents rooted there too, and so with whatever started that one, up to
     a session or a process nothing rooted there started: a session's are named as the session's, and a process's are
@@ -649,9 +674,8 @@ def rooted_in(checkout: str, everyone: list[Root]) -> list[Held]:
     containers another checkout made can be the project's too.
     """
     here: dict[Holder, list[str]] = {}
-    for root in everyone:
-        if within(root.folder, checkout):
-            here.setdefault(root.holder, []).append(root.folder)
+    for root in everyone.within(checkout):
+        here.setdefault(root.holder, []).append(root.folder)
     processes = {holder.pid: holder for holder in here if isinstance(holder, Session | Running)}
 
     def lead(holder: Holder) -> Holder:
@@ -677,8 +701,7 @@ def rooted_in(checkout: str, everyone: list[Root]) -> list[Held]:
         match holder:
             case Session() | Running() if lead(holder) == holder:
                 found.append(_process(holder, started.get(holder, []), folders(holder, *started.get(holder, []))))
-            case Thread():
-                n = len(here[holder])
+            case Thread(threads=n):
                 its = f"{n} of its threads (it, or its subagents) are" if n > 1 else "it, or a subagent of it, is"
                 found.append(Held(f"{holder}, until it's archived: {its} here", folders(holder)))
             case Container(project=None):

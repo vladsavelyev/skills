@@ -422,7 +422,7 @@ def judge(
 type Outcome = Tidied | Kept | Open | InUse | Failed
 
 
-def _swept(tree: ListedWorktree, main: str, did: Callable[[str], None], everyone: list[roots.Root]) -> Outcome | None:
+def _swept(tree: ListedWorktree, main: str, did: Callable[[str], None], everyone: roots.Everyone) -> Outcome | None:
     """The sweep's outcome for `tree`, None for one of no tracked feature. One in use is passed over before GitHub is
     asked about it."""
     if tree.path == main or tree.branch is None or feature_issue(tree.branch, cwd=main) is None:
