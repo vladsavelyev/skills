@@ -7,16 +7,52 @@ import pytest
 from ship import github
 
 
+def _fake_pr_list(monkeypatch, prs: list[dict]) -> None:
+    """Stub github.run as `gh pr list --head <branch> --state <state> --json <fields>` over `prs`, newest
+    first, which matches the head branch by name in any repo, as gh does: a fork's PR from its own
+    branch of that name is listed too, marked `isCrossRepository`."""
+
+    def fake_run(cmd):
+        assert cmd[:3] == ["gh", "pr", "list"] and "--jq" not in cmd, cmd
+        head, state, fields = (cmd[cmd.index(flag) + 1] for flag in ("--head", "--state", "--json"))
+        listed = [pr for pr in prs if pr["headRefName"] == head and pr["state"] == state]
+        return json.dumps([{field: pr[field] for field in fields.split(",")} for pr in listed])
+
+    monkeypatch.setattr(github, "run", fake_run)
+
+
+def _pr(number: int, head: str, state: str, *, fork: bool = False) -> dict:
+    return {"number": number, "headRefName": head, "state": state, "isCrossRepository": fork}
+
+
 def test_open_pr_for_branch_returns_number_when_present(monkeypatch):
-    monkeypatch.setattr(github, "run", lambda cmd: "1910")
+    _fake_pr_list(monkeypatch, [_pr(1910, "repl-persistent-kernel", "open")])
     assert github.open_pr_for_branch("repl-persistent-kernel") == 1910
 
 
 def test_open_pr_for_branch_returns_none_when_no_pr(monkeypatch):
-    # `gh pr list ... --jq '.[0].number // empty'` prints nothing when no PR matches;
-    # that empty result is a real "no PR", not a swallowed error.
-    monkeypatch.setattr(github, "run", lambda cmd: "")
+    # `gh pr list` prints `[]` when no PR matches; that is a real "no PR", not a swallowed error.
+    _fake_pr_list(monkeypatch, [_pr(1910, "other-branch", "open")])
     assert github.open_pr_for_branch("some-branch") is None
+
+
+def test_open_pr_for_branch_skips_a_fork_pr_from_a_branch_of_the_same_name(monkeypatch):
+    # This repo's `docs` had PR #10, closed unmerged; an outsider's fork PR #40 from their own `docs`
+    # is no PR of this branch's, so `reconcile` must not send the user to it, nor `adopt` link it.
+    _fake_pr_list(monkeypatch, [_pr(40, "docs", "open", fork=True), _pr(10, "docs", "closed")])
+    assert github.open_pr_for_branch("docs") is None
+
+
+def test_open_pr_for_branch_finds_this_repo_pr_behind_a_newer_fork_pr(monkeypatch):
+    _fake_pr_list(monkeypatch, [_pr(40, "docs", "open", fork=True), _pr(12, "docs", "open")])
+    assert github.open_pr_for_branch("docs") == 12
+
+
+def test_merged_pr_for_branch_skips_a_fork_pr_from_a_branch_of_the_same_name(monkeypatch):
+    # A stacked feature's parent `parent` is unmerged here; a fork's merged PR from its own `parent`
+    # must not read as the parent having landed.
+    _fake_pr_list(monkeypatch, [_pr(41, "parent", "merged", fork=True), _pr(8, "parent", "open")])
+    assert github.merged_pr_for_branch("parent") is None
 
 
 def _fake_pr_body_editor(monkeypatch, body: str) -> dict:

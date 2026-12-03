@@ -91,22 +91,29 @@ def open_pr_for_branch(branch: str) -> int | None:
     """Return the number of the open PR whose head is `branch`, or None if there is none.
 
     Used by `adopt` so wiring a branch that already has a PR links it automatically instead
-    of leaving `pr: null` until someone remembers to run `feature pr`. `gh pr list` returns
-    an empty array (not an error) when nothing matches, so no result is a real "no PR" — not
-    a swallowed failure — and we surface that as None.
+    of leaving `pr: null` until someone remembers to run `feature pr`, and by `reconcile` to
+    find the PR that took over from a closed one.
     """
-    out = _gh(
-        ["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number", "--jq", ".[0].number // empty"]
-    )
-    return int(out) if out else None
+    return _pr_for_branch(branch, "open")
 
 
 def merged_pr_for_branch(branch: str) -> int | None:
     """The number of the merged PR whose head was `branch`, or None if there is none."""
-    out = _gh(
-        ["gh", "pr", "list", "--head", branch, "--state", "merged", "--json", "number", "--jq", ".[0].number // empty"]
+    return _pr_for_branch(branch, "merged")
+
+
+def _pr_for_branch(branch: str, state: str) -> int | None:
+    """The newest PR in `state` whose head is `branch` of this repo, or None if there is none.
+
+    `gh pr list --head` matches the branch name in any repo, so a fork's PR from its own `docs` or
+    `main` would pass for this repo's `docs` or `main`: the fork's PRs are dropped. `gh pr list`
+    returns an empty array (not an error) when nothing matches, so None is a real "no PR", not a
+    swallowed failure.
+    """
+    prs = json.loads(
+        _gh(["gh", "pr", "list", "--head", branch, "--state", state, "--json", "number,isCrossRepository"])
     )
-    return int(out) if out else None
+    return next((pr["number"] for pr in prs if not pr["isCrossRepository"]), None)
 
 
 def set_pr_block(pr: int, content: str, issue: int) -> bool:
