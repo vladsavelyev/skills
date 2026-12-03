@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .gitwiring import feature_issue
-from .placement import Repo, Run
+from .placement import Repo, Run, checkout_repo
 from .statedir import ship_state_dir
 
 # The id Claude Code gives every Bash command of a session, subagents and forked skills included;
@@ -84,11 +84,31 @@ def _encode(h: Hold) -> dict:
 def _decode(entry: object, path: Path) -> Hold:
     if not (
         isinstance(entry, dict)
-        and entry.keys() == {"repo", "branch", "checkout"}
+        and entry.keys() in ({"repo", "branch", "checkout"}, {"branch", "checkout"})
         and all(isinstance(v, str) for v in entry.values())
     ):
         raise ValueError(f"{path} holds {entry!r}, not a hold: {{repo, branch, checkout}}")
+    if "repo" not in entry:
+        return Hold(Run(_repo_of_legacy_hold(entry, path), entry["branch"]), entry["checkout"])
     return Hold(Run(Repo.parse(entry["repo"]), entry["branch"]), entry["checkout"])
+
+
+def _repo_of_legacy_hold(entry: dict, path: Path) -> Repo:
+    """The repository of a hold that names none, its checkout's origin.
+
+    Deliberate legacy support, not cruft: holds written before #630 named no repository, and
+    sessions in the middle of a ship run still have them on disk; without this, every hold-reading
+    command of those sessions failed after the plugin updated. The next write of the session's holds
+    stores the repo. The checkout is the repository's main checkout, whose origin is where the
+    hold's run was made."""
+    checkout = entry["checkout"]
+    repo = checkout_repo(checkout)
+    if repo is None:
+        raise ValueError(
+            f"{path} holds {entry!r}, a hold written before #630 that names no repository, and its checkout "
+            f"{checkout} isn't a checkout of a GitHub repository to tell it by. Delete the file to drop the hold."
+        )
+    return repo
 
 
 def held(session: str) -> list[Hold]:
