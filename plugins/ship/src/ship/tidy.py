@@ -5,12 +5,12 @@ running the project made there. Work blocks the removal: a modified or untracked
 a file hidden from `status` by assume-unchanged or skip-worktree, a repository inside it. An ignored path is what the project made when the main checkout has it too (`.env`, a local config, logs: every
 checkout that runs the project carries them), when it is a cache any checkout rebuilds (`.venv`, `node_modules`,
 `__pycache__`), or when the repository says running it makes that path: the `.gitattributes` committed on the branch
-the PR merged into, as origin has it now, gives the path the `run-artifact` attribute (`mcp/rio/data run-artifact`),
-for what only some checkouts make, such as an app one runs in the feature's worktree alone, so the main checkout
-never has it. That tree holds the feature's own marks, merged, and any the repository took or revoked since. A mark
-it doesn't hold (in a working tree, on an unmerged branch, in `info/attributes` or the user's own attributes file)
-deletes nothing: no one reviewed it as the repository's word. Any other ignored path, eval results say, may be the
-user's, so it blocks until they accept it.
+the PR merged into, as origin has it now, gives the path, or the nearest folder above it that says either way, the
+`run-artifact` attribute (`/mcp/rio/data run-artifact`), for what only some checkouts make, such as an app one runs
+in the feature's worktree alone, so the main checkout never has it. That tree holds the feature's own marks, merged,
+and any the repository took or revoked since. A mark it doesn't hold (in a working tree, on an unmerged branch, in
+`info/attributes` or the user's own attributes file) deletes nothing: no one reviewed it as the repository's word.
+Any other ignored path, eval results say, may be the user's, so it blocks until they accept it.
 
 A repository inside the checkout (a clone, a worktree, a submodule, a bare repo) blocks wherever it sits, whatever
 state it is in, until the user accepts it: its work is its own (an uncommitted edit, a stash, a commit a reflog
@@ -115,18 +115,14 @@ def rebuildable(path: str) -> bool:
 RUN_ARTIFACT = "run-artifact"
 
 
-def run_artifacts(main: str, marks: str, paths: list[str]) -> set[str]:
-    """Those of `paths` (relative to a checkout's root) that the `.gitattributes` committed in `marks`, a commit of
-    the repository `main` checks out, mark as made by running the project. A folder is marked by its own path
-    (`mcp/rio/data`): a gitattributes pattern never matches a folder by a trailing slash.
+def _marks(main: str, marks: str, names: list[str]) -> dict[str, str]:
+    """The `run-artifact` value (`set`, `unset`, `unspecified`, or a value given) that the `.gitattributes` committed
+    in `marks`, a commit of the repository `main` checks out, give each of `names`.
 
     `check-attr --source` reads that commit's tree in place of a working tree and index, but still adds the
     repository's `info/attributes` and the user's and system's attribute files, which no one reviewed as the
     repository's word. So it runs in an empty repository of its own, borrowing the objects of `main`'s.
     """
-    if not paths:
-        return set()
-    names = [path.rstrip("/") for path in paths]
     asked = b"".join(os.fsencode(name) + b"\0" for name in names)
     objects = run(["git", "-C", main, "rev-parse", "--path-format=absolute", "--git-path", "objects"])
     with tempfile.TemporaryDirectory(prefix="ship-marks.") as bare:
@@ -148,8 +144,51 @@ def run_artifacts(main: str, marks: str, paths: list[str]) -> set[str]:
             env={**os.environ, "GIT_ATTR_NOSYSTEM": "1"},
         )
     fields = nul_fields(out)
-    marked = {path for path, value in zip(fields[0::3], fields[2::3]) if value == "set"}
-    return {path for path, name in zip(paths, names) if name in marked}
+    return dict(zip(fields[0::3], fields[2::3], strict=True))
+
+
+def _files(checkout: str, entry: str) -> list[str] | None:
+    """The files an ignored entry `git status` reported stands for, relative to the checkout's root: a folder's are
+    every file under it, a symlink counting as a file, as git counts it. None when a folder in it can't be read, so the
+    entry stays unexplained (and `scan` reports the folder)."""
+    if not entry.endswith("/"):
+        return [entry]
+    files, unreadable = [], []
+    for top, dirs, names in os.walk(Path(checkout) / entry, onerror=unreadable.append):
+        rel = os.path.relpath(top, checkout)
+        files += [f"{rel}/{name}" for name in names + [d for d in dirs if os.path.islink(os.path.join(top, d))]]
+    return None if unreadable else files
+
+
+def _spellings(path: str) -> list[tuple[str, ...]]:
+    """What to ask about a file to find its mark, nearest first: the file, then each folder above it, in both the
+    spellings a pattern may match it by (`results`, and `results/` for a pattern written with a trailing slash)."""
+    folders = [str(folder) for folder in Path(path).parents if folder != Path(".")]
+    return [(path,), *((folder, folder + "/") for folder in folders)]
+
+
+def _marked(path: str, values: dict[str, str]) -> bool:
+    """Whether the nearest mark on a file or a folder above it says running the project made it. Git doesn't pass an
+    attribute from a folder to what it holds, so tidy does: `/results run-artifact` marks `results/app/db.json`, unless
+    `/results/app -run-artifact` unmarks it."""
+    for names in _spellings(path):
+        said = {values[name] for name in names} - {"unspecified"}
+        if said:
+            return said == {"set"}
+    return False
+
+
+def run_artifacts(checkout: str, main: str, marks: str, entries: list[str]) -> set[str]:
+    """Those of the ignored `entries` the repository marks as made by running it, in the `.gitattributes` committed in
+    `marks`: an entry is, when every file it stands for is."""
+    files = {entry: _files(checkout, entry) for entry in entries}
+    names = sorted(
+        {name for listed in files.values() for path in listed or [] for spelt in _spellings(path) for name in spelt}
+    )
+    values = _marks(main, marks, names) if names else {}
+    return {
+        entry for entry, listed in files.items() if listed is not None and all(_marked(path, values) for path in listed)
+    }
 
 
 def unexpected_ignored(checkout: str, main: str, marks: str, accepted: set[str]) -> list[str]:
@@ -163,7 +202,7 @@ def unexpected_ignored(checkout: str, main: str, marks: str, accepted: set[str])
         for path in ignored
         if not rebuildable(path) and not (Path(main) / path).exists() and path.rstrip("/") not in accepted
     ]
-    made = run_artifacts(main, marks, unexplained)
+    made = run_artifacts(checkout, main, marks, unexplained)
     return [path for path in unexplained if path not in made]
 
 

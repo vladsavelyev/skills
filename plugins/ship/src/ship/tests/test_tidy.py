@@ -193,6 +193,56 @@ def test_keeps_an_ignored_path_beside_one_the_repository_marks(repo, monkeypatch
     _kept(main, checkout)
 
 
+def test_removes_a_marked_folder_inside_a_folder_git_reports_whole(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", "results/app run-artifact\n")
+    _merged(checkout, monkeypatch)
+    (checkout / "results" / "app").mkdir(parents=True)
+    (checkout / "results" / "app" / "db.json").write_text("{}\n")
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
+def test_removes_a_marked_folder_git_reports_as_an_unmarked_parent(repo, monkeypatch):
+    main, checkout = repo
+    _ignore(checkout, monkeypatch, "/local/generated/", "local/generated run-artifact\n")
+    (checkout / "local" / "generated").mkdir(parents=True)
+    (checkout / "local" / "generated" / "db.json").write_text("{}\n")
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
+def test_removes_a_marked_folder_git_reports_as_its_files(repo, monkeypatch):
+    main, checkout = repo
+    (checkout / "mcp" / "rio" / "data").mkdir(parents=True)
+    _commit(checkout, "mcp/rio/data/.gitkeep", "")
+    _ignore(checkout, monkeypatch, "mcp/rio/data/*\n!mcp/rio/data/.gitkeep", "mcp/rio/data run-artifact\n")
+    (checkout / "mcp" / "rio" / "data" / "db.sqlite").write_text("")
+    (checkout / "mcp" / "rio" / "data" / "sub").mkdir()
+    (checkout / "mcp" / "rio" / "data" / "sub" / "x").write_text("")
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
+def test_removes_a_folder_marked_the_gitignore_way_with_a_trailing_slash(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", "results/ run-artifact\n")
+    _merged(checkout, monkeypatch)
+    _results(checkout)
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
+def test_keeps_a_folder_a_marked_folder_holds_but_unmarks(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", "results run-artifact\nresults/keep -run-artifact\n")
+    _merged(checkout, monkeypatch)
+    (checkout / "results" / "keep").mkdir(parents=True)
+    (checkout / "results" / "keep" / "run1.json").write_text("{}\n")
+    assert "results/" in _refused()
+    _kept(main, checkout)
+
+
 def _results(checkout: Path) -> None:
     (checkout / "results").mkdir()
     (checkout / "results" / "run1.json").write_text("{}\n")
