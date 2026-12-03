@@ -6,7 +6,7 @@ The `addSubIssue` mutation is still preview-ish; its behavior is pinned here.
 
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 from . import account, prbody
@@ -227,39 +227,38 @@ def pr_facts(numbers: list[int]) -> dict[int, dict]:
 
 
 def _prs(numbers: list[int], fields: str) -> dict[int, dict]:
-    """Map PR number → its GraphQL `fields` (and `number`), batched into aliased GraphQL queries.
+    """Map PR number → its GraphQL `fields` (and `number`) (`_by_number`). A number with no such PR makes the whole
+    query fail rather than reading as an absent PR: a state block pointing at a PR that doesn't exist is corruption,
+    not a normal case."""
+    return _by_number("pullRequest", f"number {fields}", numbers, lambda repo, pr: pr, may_be_gone=False)
 
-    Batched because the reconcile sweep and the stats export ask about every tracked feature at once, and a
-    `gh pr view` per PR turns a one-second command into a minute of round trips. A number with no
-    such PR makes the whole query fail (GraphQL reports it as an error) rather than reading as an
-    absent PR — a state block pointing at a PR that doesn't exist is corruption, not a normal case.
-    """
+
+def _by_number[T](
+    kind: str, fields: str, numbers: Iterable[int], read: Callable[[Repository, dict], T], *, may_be_gone: bool
+) -> dict[int, T | None]:
+    """Map each of `numbers` → `read(repo, node)` of the current repo's `kind` node (`pullRequest`, `issue`) of that
+    number, with its GraphQL `fields`, or, where `may_be_gone`, None for a number the repo has none of; otherwise
+    that number fails the query. Batched into aliased GraphQL queries, because the reconcile sweep and the stats
+    export ask about every tracked feature at once, and a call per number turns a one-second command into a minute
+    of round trips."""
     unique = sorted({int(n) for n in numbers})
     if not unique:
         return {}  # nothing to ask about; don't even resolve the repo
     repo = current_repository()
-    prs: dict[int, dict] = {}
+    nodes: dict[int, T | None] = {}
     for start in range(0, len(unique), _BATCH):
-        aliased = " ".join(f"p{n}: pullRequest(number:{n}){{number {fields}}}" for n in unique[start : start + _BATCH])
+        aliases = {f"n{n}": n for n in unique[start : start + _BATCH]}
+        aliased = " ".join(f"{alias}: {kind}(number:{n}){{{fields}}}" for alias, n in aliases.items())
         q = f"query($o:String!,$r:String!){{repository(owner:$o,name:$r){{{aliased}}}}}"
-        out = _gh(
-            [
-                "gh",
-                "api",
-                "graphql",
-                "-f",
-                f"query={q}",
-                "-f",
-                f"o={repo.owner}",
-                "-f",
-                f"r={repo.name}",
-                "--jq",
-                ".data.repository",
-            ]
+        cmd = ["gh", "api", "graphql", "-f", f"query={q}", "-f", f"o={repo.owner}", "-f", f"r={repo.name}"]
+        found = (
+            _repository_where_some_are_missing(cmd, aliases)
+            if may_be_gone
+            else json.loads(_gh(cmd))["data"]["repository"]
         )
-        for pr in json.loads(out).values():
-            prs[pr["number"]] = pr
-    return prs
+        for alias, n in aliases.items():
+            nodes[n] = None if (node := found[alias]) is None else read(repo, node)
+    return nodes
 
 
 def pr_state(number: int) -> str:
@@ -426,39 +425,21 @@ def feature_issues() -> list[dict]:
 def problems_by_number(numbers: list[int]) -> dict[int, dict | None]:
     """Map issue number → that issue as a problem (`_problem`) with `closed_at` (None while open) and `parent`, the
     number of the issue of this repo it is a sub-issue of (None for none, and for one of another repo, as GitHub
-    allows), or None where the repo has no issue of that number (deleted, or transferred out). Looked up by number,
-    so a problem whose label someone removed still reads as how it closed. Batched into aliased GraphQL queries, as
-    `_prs` is."""
-    unique = sorted(set(numbers))
-    if not unique:
-        return {}
-    repo = current_repository()
+    allows), or None where the repo has no issue of that number (deleted, or transferred out) (`_by_number`). Looked
+    up by number, so a problem whose label someone removed still reads as how it closed."""
     fields = f"number title state stateReason closedAt {_LABELS} parent{{number repository{{id}}}}"
-    problems: dict[int, dict | None] = {}
-    for start in range(0, len(unique), _BATCH):
-        aliases = {f"i{n}": n for n in unique[start : start + _BATCH]}
-        aliased = " ".join(f"{alias}: issue(number:{n}){{{fields}}}" for alias, n in aliases.items())
-        q = f"query($o:String!,$r:String!){{repository(owner:$o,name:$r){{id {aliased}}}}}"
-        found = _repository_where_some_are_missing(
-            ["gh", "api", "graphql", "-f", f"query={q}", "-f", f"o={repo.owner}", "-f", f"r={repo.name}"], aliases
-        )
-        for alias, n in aliases.items():
-            node = found[alias]
-            if node is None:
-                problems[n] = None
-                continue
-            problems[n] = {**_problem(node), "closed_at": node["closedAt"], "parent": _parent_in(found["id"], node)}
-    return problems
+    return _by_number("issue", fields, numbers, _numbered_problem, may_be_gone=True)
 
 
-def _parent_in(repository: str, node: dict) -> int | None:
+def _numbered_problem(repo: Repository, node: dict) -> dict:
     parent = node["parent"]
-    return None if parent is None or parent["repository"]["id"] != repository else parent["number"]
+    in_repo = parent is not None and parent["repository"]["id"] == repo.id
+    return {**_problem(node), "closed_at": node["closedAt"], "parent": parent["number"] if in_repo else None}
 
 
 def _repository_where_some_are_missing(cmd: list[str], aliases: Iterable[str]) -> dict:
-    """The `repository` that GraphQL query `cmd` asks for, where one of its issue `aliases` GitHub resolves to no
-    issue is None. `gh` exits 1 on any GraphQL error, with what data it has on stdout: the call fails as `gh` did
+    """The `repository` that GraphQL query `cmd` asks for, where one of its `aliases` GitHub resolves to no node is
+    None. `gh` exits 1 on any GraphQL error, with what data it has on stdout: the call fails as `gh` did
     unless every error is a `NOT_FOUND` of one of `aliases`."""
     try:
         return json.loads(_gh(cmd))["data"]["repository"]

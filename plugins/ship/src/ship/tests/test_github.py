@@ -99,7 +99,16 @@ def test_pr_states_batches_into_one_aliased_query(monkeypatch):
         calls.append(cmd)
         if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
             return "R_navari\tacme\tnavari"
-        return '{"p2494": {"number": 2494, "state": "MERGED"}, "p2506": {"number": 2506, "state": "OPEN"}}'
+        return json.dumps(
+            {
+                "data": {
+                    "repository": {
+                        "n2494": {"number": 2494, "state": "MERGED"},
+                        "n2506": {"number": 2506, "state": "OPEN"},
+                    }
+                }
+            }
+        )
 
     monkeypatch.setattr(github, "run", fake_run)
     assert github.pr_states([2506, 2494, 2506]) == {2494: "MERGED", 2506: "OPEN"}
@@ -107,8 +116,15 @@ def test_pr_states_batches_into_one_aliased_query(monkeypatch):
     # too slow to run from a hook).
     assert len(calls) == 2
     query = next(arg for arg in calls[1] if arg.startswith("query="))
-    assert "p2494: pullRequest(number:2494)" in query
-    assert "p2506: pullRequest(number:2506)" in query
+    assert "n2494: pullRequest(number:2494)" in query
+    assert "n2506: pullRequest(number:2506)" in query
+
+
+def test_pr_states_fails_on_a_pr_the_repo_has_none_of(monkeypatch):
+    gone = {"type": "NOT_FOUND", "path": ["repository", "n99"], "message": "Could not resolve to a PullRequest"}
+    _stub_partial_graphql_failure(monkeypatch, {"n99": None}, [gone])
+    with pytest.raises(CommandFailed, match="Could not resolve to a PullRequest"):
+        github.pr_states([99])
 
 
 REPO_ID = "R_navari"
@@ -145,8 +161,7 @@ def _stub_partial_graphql_failure(
         calls.append(cmd)
         if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
             return "R_navari\tacme\tnavari"
-        data = None if repository is None else {"id": REPO_ID, **repository}
-        answer = json.dumps({"data": {"repository": data}, "errors": errors}) if stdout is None else stdout
+        answer = json.dumps({"data": {"repository": repository}, "errors": errors}) if stdout is None else stdout
         raise CommandFailed(1, cmd, answer, "gh: " + "; ".join(e["message"] for e in errors))
 
     monkeypatch.setattr(github, "run", fake_run)
@@ -154,8 +169,8 @@ def _stub_partial_graphql_failure(
 
 
 def test_problems_by_number_reads_an_issue_whatever_its_labels_and_none_for_one_gone(monkeypatch):
-    gone = {"type": "NOT_FOUND", "path": ["repository", "i99"], "message": "Could not resolve to an Issue"}
-    repository = {"i77": _issue_node(77, labels=()), "i78": _issue_node(78, parent=7), "i99": None}
+    gone = {"type": "NOT_FOUND", "path": ["repository", "n99"], "message": "Could not resolve to an Issue"}
+    repository = {"n77": _issue_node(77, labels=()), "n78": _issue_node(78, parent=7), "n99": None}
     calls = _stub_partial_graphql_failure(monkeypatch, repository, [gone])
     got = github.problems_by_number([99, 77, 78, 77])
     assert got[99] is None
@@ -170,8 +185,8 @@ def test_problems_by_number_reads_an_issue_whatever_its_labels_and_none_for_one_
 
 
 def test_problems_by_number_fails_on_any_other_graphql_error(monkeypatch):
-    denied = {"type": "FORBIDDEN", "path": ["repository", "i77"], "message": "Resource not accessible"}
-    _stub_partial_graphql_failure(monkeypatch, {"i77": None}, [denied])
+    denied = {"type": "FORBIDDEN", "path": ["repository", "n77"], "message": "Resource not accessible"}
+    _stub_partial_graphql_failure(monkeypatch, {"n77": None}, [denied])
     with pytest.raises(CommandFailed, match="Resource not accessible"):
         github.problems_by_number([77])
 
@@ -179,10 +194,10 @@ def test_problems_by_number_fails_on_any_other_graphql_error(monkeypatch):
 @pytest.mark.parametrize(
     ("repository", "errors", "stdout"),
     [
-        ({"i77": None}, [{"message": "502 Bad Gateway"}], "<html>502</html>"),
-        ({"i77": None}, [{"message": "Something went wrong"}], None),
+        ({"n77": None}, [{"message": "502 Bad Gateway"}], "<html>502</html>"),
+        ({"n77": None}, [{"message": "Something went wrong"}], None),
         (None, [{"type": "NOT_FOUND", "path": ["repository"], "message": "Could not resolve to a Repository"}], None),
-        ({"i77": None}, [{"type": "NOT_FOUND", "path": ["repository", "i78"], "message": "Not asked"}], None),
+        ({"n77": None}, [{"type": "NOT_FOUND", "path": ["repository", "n78"], "message": "Not asked"}], None),
     ],
 )
 def test_problems_by_number_fails_as_gh_did_unless_only_issues_it_asked_for_are_missing(
@@ -195,12 +210,12 @@ def test_problems_by_number_fails_as_gh_did_unless_only_issues_it_asked_for_are_
 
 def test_a_problem_under_an_issue_of_another_repo_has_no_parent_here(monkeypatch):
     repository = {
-        "i20": _issue_node(20, parent=7, parent_repo="R_other"),
-        "i21": _issue_node(21, parent=7),
-        "i22": None,
+        "n20": _issue_node(20, parent=7, parent_repo="R_other"),
+        "n21": _issue_node(21, parent=7),
+        "n22": None,
     }
     _stub_partial_graphql_failure(
-        monkeypatch, repository, [{"type": "NOT_FOUND", "path": ["repository", "i22"], "message": "x"}]
+        monkeypatch, repository, [{"type": "NOT_FOUND", "path": ["repository", "n22"], "message": "x"}]
     )
     got = github.problems_by_number([20, 21, 22])
     assert (got[20]["parent"], got[21]["parent"], got[22]) == (None, 7, None)
@@ -208,8 +223,8 @@ def test_a_problem_under_an_issue_of_another_repo_has_no_parent_here(monkeypatch
 
 def test_a_problem_with_more_labels_than_one_page_is_refused(monkeypatch):
     node = {**_issue_node(20), "labels": {"totalCount": 101, "nodes": _labels(*map(str, range(100)))["nodes"]}}
-    missing = [{"type": "NOT_FOUND", "path": ["repository", "i21"], "message": "x"}]
-    _stub_partial_graphql_failure(monkeypatch, {"i20": node, "i21": None}, missing)
+    missing = [{"type": "NOT_FOUND", "path": ["repository", "n21"], "message": "x"}]
+    _stub_partial_graphql_failure(monkeypatch, {"n20": node, "n21": None}, missing)
     with pytest.raises(ValueError, match="Issue #20 has 101 labels, more than the 100"):
         github.problems_by_number([20, 21])
 
