@@ -1,8 +1,10 @@
 """Tests for the GitHub layer helpers that have branching logic worth pinning."""
 
 import json
+import os
 import re
 import subprocess
+import sys
 from urllib.parse import unquote
 
 import pytest
@@ -347,3 +349,31 @@ def test_every_reader_of_an_issue_body_gets_it_with_its_line_ends_normalised(mon
     read = {github.get_issue_body(7), github.get_issue(7)["body"], github.feature_issues()[0]["body"]}
     assert read == {body.replace("\r\n", "\n")}
     assert problems.repeated(github.get_issue_body(7)) == 42
+
+
+# Answers `gh issue view` with an issue whose title isn't ASCII, and keeps the body `gh issue edit` sends it, in UTF-8
+# as gh always reads and writes.
+_UTF8_GH = """#!/bin/sh
+case "$1 $2" in
+"issue view") printf '%s\\n' '{"number": 7, "title": "café", "state": "OPEN", "body": ""}' ;;
+"issue edit") cat > "$SENT" ;;
+esac
+"""
+
+
+def test_gh_reads_and_writes_utf8_in_a_python_whose_locale_is_ascii(tmp_path):
+    """In an ASCII locale with Python's UTF-8 mode off, ship read gh's output as ASCII and crashed on the title."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(_UTF8_GH, encoding="utf-8")
+    (bin_dir / "gh").chmod(0o755)
+    sent = tmp_path / "sent"
+    # In escapes, since Python in this locale reads its command line as ASCII too.
+    script = r"from ship import github; t = github.get_issue(7)['title']; github.set_issue_body(7, t + ' \u2192')"
+    script += "; print(ascii(t))"
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONIOENCODING"}
+    env |= {"LC_ALL": "C", "PYTHONUTF8": "0", "PATH": f"{bin_dir}{os.pathsep}{env['PATH']}", "SENT": str(sent)}
+    result = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "'caf\\xe9'\n"
+    assert sent.read_bytes() == "café →".encode()

@@ -31,6 +31,7 @@ def run(
     timeout: float | None = None,
     ok: tuple[int, ...] = (0,),
     env: Mapping[str, str] | None = None,
+    encoding: str | None = None,
 ) -> str:
     """Run a command, return stdout stripped. Raises CommandFailed on an exit code outside `ok`
     (`git merge-tree`, say, exits 1 on a conflict and still prints the tree it wrote).
@@ -38,7 +39,8 @@ def run(
     We deliberately do NOT swallow errors: a missing branch, an unauthenticated gh, or a
     failed GraphQL call must crash loudly, not produce a misleading empty result. A `timeout`
     (seconds) guards against a hung child (e.g. `claude -p` stalling on a flaky API) — on
-    expiry subprocess raises TimeoutExpired, which propagates rather than hanging forever.
+    expiry subprocess raises TimeoutExpired, which propagates rather than hanging forever. With no `encoding`, the
+    command's input and output are text in Python's own encoding: UTF-8 when ship runs from its `bin/` wrappers.
     """
     result = subprocess.run(
         cmd,
@@ -48,6 +50,7 @@ def run(
         text=True,
         timeout=timeout,
         env=env,
+        encoding=encoding,
     )
     if result.returncode not in ok:
         raise CommandFailed(result.returncode, cmd, result.stdout, result.stderr)
@@ -56,8 +59,9 @@ def run(
 
 def run_gh(cmd: list[str], **kwargs) -> str:
     """`run` for a `gh` command, in this process's environment (with the `GH_TOKEN` and `GH_REPO` `account` set) and
-    with colour off, so its output parses whatever the user's terminal settings."""
-    return run(cmd, env=os.environ | _GH_NO_COLOR, **kwargs)
+    with colour off, so its output parses whatever the user's terminal settings. In UTF-8 both ways, since gh reads and
+    writes nothing else whatever the locale."""
+    return run(cmd, env=os.environ | _GH_NO_COLOR, encoding="utf-8", **kwargs)
 
 
 def run_raw(
