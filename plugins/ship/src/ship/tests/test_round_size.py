@@ -10,6 +10,7 @@ from ship import measure
 from ship.errors import Refusal
 from ship.gate import Verdict
 from ship.measure import Measured, RoundSize, Size, Unmeasured, round_size
+from ship.shell import CommandFailed
 from ship.tests.test_coverage import commit, git, merge
 
 
@@ -109,6 +110,21 @@ def test_the_diff_size_is_the_two_commits_whatever_the_clone_its_user_or_the_env
     head = commit("d/a.txt", "1\n2\n", "two renames, a submodule, and a file in d")
     _set_outside_the_commits(setting, monkeypatch, tmp_path)
     assert diff_size(start, head) == Size(files=4, additions=5, deletions=0)
+
+
+@pytest.mark.parametrize("trusted", [True, False])
+def test_a_clone_another_user_owns_is_measured_as_the_users_git_trusts_it(fork, monkeypatch, tmp_path, trusted):
+    head = commit("a.txt", "1\n", "add a")
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text("[safe]\n\tdirectory = *\n" if trusted else "")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    if trusted:
+        assert diff_size(fork, head) == Size(files=1, additions=1, deletions=0)
+    else:
+        with pytest.raises(CommandFailed, match="dubious ownership"):
+            diff_size(fork, head)
 
 
 def test_what_was_written_since_leaves_out_what_a_merge_of_the_base_brought(fork):

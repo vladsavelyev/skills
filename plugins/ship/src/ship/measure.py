@@ -139,10 +139,9 @@ def round_size(fork: str, head: str, before: Reviewed | Unmeasured | None, clone
         return RoundSize(fork, git.size(fork, head), since)
 
 
-def _git(args: list[str], *, env: dict[str, str], cwd: str | None = None, ok: tuple[int, ...] = (0,)):
-    """The one way this module runs git: in an environment built from nothing but `env`, so no `GIT_*` variable,
-    `-c` passed down, or user or system config or attributes file reaches it, and read as bytes, which hold paths
-    that need not be text."""
+def _git(args: list[str], *, env: dict[str, str] | None, cwd: str | None = None, ok: tuple[int, ...] = (0,)):
+    """Run git in `env`, or the caller's environment when None, and read its output as bytes, which hold paths that
+    need not be text."""
     cmd = ["git", *args]
     result = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True)
     if result.returncode not in ok:
@@ -153,7 +152,12 @@ def _git(args: list[str], *, env: dict[str, str], cwd: str | None = None, ok: tu
 @contextmanager
 def _sealed(clone: str | None) -> Iterator["_Sealed"]:
     """A throwaway bare repository over the objects of `clone` and nothing else of it: no config, no attributes, no
-    refs (so no replace refs), no worktree. What it writes (a replayed tree) stays out of the clone."""
+    refs (so no replace refs), no worktree. Its git runs in an environment built from nothing, so no `GIT_*`
+    variable, `-c` passed down, or user or system config or attributes file reaches it either. What it writes (a
+    replayed tree) stays out of the clone. Only the clone is asked where its objects are, by git as the user runs it,
+    which trusts the clone as the user's config says (`safe.directory`)."""
+    _, objects = _git(["rev-parse", "--path-format=absolute", "--git-path", "objects"], env=None, cwd=clone)
+    _, object_format = _git(["rev-parse", "--show-object-format"], env=None, cwd=clone)
     with tempfile.TemporaryDirectory(prefix="ship-measure-") as home:
         env = {
             "PATH": os.environ["PATH"],
@@ -163,8 +167,6 @@ def _sealed(clone: str | None) -> Iterator["_Sealed"]:
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_ATTR_NOSYSTEM": "1",
         }
-        _, objects = _git(["rev-parse", "--path-format=absolute", "--git-path", "objects"], env=env, cwd=clone)
-        _, object_format = _git(["rev-parse", "--show-object-format"], env=env, cwd=clone)
         gitdir = Path(home) / "measure.git"
         _git(
             ["init", "-q", "--bare", "--template=", f"--object-format={object_format.decode().strip()}", str(gitdir)],
