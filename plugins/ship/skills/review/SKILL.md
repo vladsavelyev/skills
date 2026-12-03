@@ -64,9 +64,10 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    - `Worktree to make`: `git worktree add --detach <the worktree>`, then `gh pr checkout <PR#> --repo <the PR's
      repository>` inside it.
    - Untracked branch (`feature status` says so): `feature adopt`. It links the open PR and takes the PR's base as the parent, or refuses if
-     the branch's git-town parent differs. When it refuses because another feature issue links the PR, run the
-     `git config` it prints to wire the branch to that issue; when it prints none (several issues link the PR,
-     or the one that does is finished), don't review, and report `Blocked:` with its message.
+     the branch's git-town parent differs. When another feature issue links the PR already and is the branch's one
+     live record, it wires the branch to that issue instead: go on. When it refuses over whose the PR is (several
+     issues link it, the one that does is finished or tracks another branch, or a state block can't be read),
+     don't review, and report `Blocked:` feature ownership, with its message.
    - Tracked branch with no PR linked: `feature pr <PR#>`.
    - The PR's base isn't the tracked parent: don't review. Report the mismatch.
    - Unpushed commits in the worktree: push them first. The review reads the PR, not the disk.
@@ -354,5 +355,5 @@ Review: <provider> <model> for each reviewer, the /code-review one marked; grade
 Gate: <the gate line from `feature review record` or `feature gate`, its reasons included, or not run>
 Open: #<n> [sev] <title> — <file:line>, fix: <root-cause fix>   (every open problem, low included, one per line; or none)
 Pre-existing: [sev] <title> — <file:line>, <failure scenario>, fix: <root-cause fix>   (bugs this PR didn't cause, one per line; or none)
-Blocked: <only when the round couldn't run: no PR, the PR's base isn't the tracked parent, this thread's checkout can't hold the PR, a PR linked by feature issues with no one live to wire to, a reviewer unavailable or failed; what it needs>
+Blocked: <only when the round couldn't run: no PR, the PR's base isn't the tracked parent, this thread's checkout can't hold the PR, feature ownership (adopt's refusal over whose the PR is), a reviewer unavailable or failed; what it needs>
 ```
