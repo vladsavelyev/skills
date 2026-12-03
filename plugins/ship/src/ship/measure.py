@@ -45,16 +45,23 @@ class Size:
 class Unmeasured(StrEnum):
     """Why what the branch wrote since the round before wasn't measured."""
 
-    # This clone lacks the round before's head or the commit its PR's diff was from: force-pushed away, and the
-    # round is recorded from a clone that never fetched it.
     GONE = "gone"
-    # The round before kept no head or no such commit: a round from before the schema-2 upgrade, or from before
-    # ship measured its rounds.
     UNRECORDED = "unrecorded"
-    # Replaying the round before's patch onto this round's fork leaves a path git can't merge line by line: one side
-    # deleted, renamed or replaced what the other changed. Neither side is then what the branch had before it wrote
-    # its resolution, so there is nothing to measure that resolution from.
     CONFLICTED = "conflicted"
+
+    @property
+    def meaning(self) -> str:
+        return _UNMEASURED_MEANINGS[self]
+
+
+_UNMEASURED_MEANINGS = {
+    Unmeasured.GONE: "its head, or the commit its PR's diff was from, force-pushed away and missing from the clone "
+    "that recorded the round",
+    Unmeasured.UNRECORDED: "it kept neither, recorded before the schema-2 upgrade or before ship measured its rounds",
+    Unmeasured.CONFLICTED: "its patch, replayed onto the round's fork, leaves a path git can't merge line by line, "
+    "one side having deleted, renamed or replaced what the other changed, so neither side is what the branch had "
+    "before it wrote its resolution",
+}
 
 
 @dataclass(frozen=True)

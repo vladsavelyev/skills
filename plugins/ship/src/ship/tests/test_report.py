@@ -362,6 +362,13 @@ def test_rounds_are_bucketed_by_the_prs_size_when_they_reviewed_it():
     ]
 
 
+@pytest.mark.parametrize("why", Unmeasured)
+def test_a_round_whose_round_before_cant_be_compared_is_left_out_and_the_note_says_why(why):
+    round_ = _round_and_problems(2, [], measured=_measured(Size(1, 5, 0), since_last=why))
+    table = _table([_feature([round_])], "By what was written since")
+    assert table.rows == [] and why.meaning in table.note
+
+
 def test_rounds_after_the_first_are_bucketed_by_what_was_written_since_the_round_before():
     first = _round_and_problems(1, [], measured=_measured(Size(1, 5, 0), since_last=None))
     nothing = _round_and_problems(
