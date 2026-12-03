@@ -1514,6 +1514,9 @@ def _is_number(text: str) -> bool:
     return text.isascii() and text.isdigit()
 
 
+_DROP_REASONS_HELP = "; ".join(f"{r} ({r.meaning})" for r in assess.DropReason)
+
+
 class _AppendCredit(argparse.Action):
     def __init__(self, *args, code_review: bool, **kwargs):
         super().__init__(*args, **kwargs)
@@ -1528,15 +1531,15 @@ class _AppendCredit(argparse.Action):
         numbers = [v for v in rest if "=" not in v]
         if bad := [n for n in numbers if not _is_number(n)]:
             raise argparse.ArgumentError(self, f"a problem is its issue number, not {bad[0]!r}")
-        dropped = dict.fromkeys(assess.DROP_REASONS, 0)
+        dropped = dict.fromkeys(assess.DropReason, 0)
         for reason, _, count in (v.partition("=") for v in rest if "=" in v):
-            if reason not in dropped or not _is_number(count):
+            if reason not in assess.DropReason or not _is_number(count):
                 raise argparse.ArgumentError(
                     self,
-                    f"a drop is <reason>=<count>, the reason one of {', '.join(assess.DROP_REASONS)}: not "
+                    f"a drop is <reason>=<count>, the reason one of {', '.join(assess.DropReason)}: not "
                     f"{reason}={count}",
                 )
-            dropped[reason] += int(count)
+            dropped[assess.DropReason(reason)] += int(count)
         credit = assess.Credit(assess.Reviewer(name, self.code_review), frozenset(int(n) for n in numbers), dropped)
         setattr(namespace, self.dest, [*(getattr(namespace, self.dest) or []), credit])
 
@@ -1685,7 +1688,7 @@ def build_parser() -> argparse.ArgumentParser:
             help=f"{who}: the model it ran, as T3 lists it (its label, else its id), which names its column in "
             f"the PR body's rounds table, then the problems of --found its findings went into, and how many of its "
             f"findings the round dropped instead of filing, as <reason>=<count> with the reason one of "
-            f"{', '.join(assess.DROP_REASONS)}",
+            f"{_DROP_REASONS_HELP}",
         )
     r.add_argument("--branch")
     r.set_defaults(func=cmd_review_record)

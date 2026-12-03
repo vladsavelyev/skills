@@ -10,9 +10,8 @@ import pytest
 
 from ship import __main__ as cli
 from ship import github, report, stats
-from ship.assess import Door, Level, Reviewer
+from ship.assess import Credit, Door, DropReason, Level, Reviewer
 from ship.problems import HANDED_OFF
-from ship.assess import Credit
 from ship.gate import Verdict
 from ship.gitwiring import Size
 from ship.measure import Measured, RoundSize
@@ -243,10 +242,18 @@ _MEASURED = {
 
 def test_a_round_keeps_each_reviewers_drops_its_size_and_the_gates_verdict():
     (round_,) = _record([_round(1, found={}, reviewers=_DROPPING, **_MEASURED)]).rounds
-    assert [
-        (c.reviewer.heading, c.dropped["unconfirmed"], c.dropped["pre-existing"]) for c in round_.attribution.credits
-    ] == [("sol", 2, 0), ("opus /code-review", 0, 1)]
+    assert [(c.reviewer.heading, c.dropped) for c in round_.attribution.credits] == [
+        ("sol", {**dict.fromkeys(DropReason, 0), DropReason.UNCONFIRMED: 2}),
+        ("opus /code-review", {**dict.fromkeys(DropReason, 0), DropReason.PRE_EXISTING: 1}),
+    ]
+    assert all(type(r) is DropReason for c in round_.attribution.credits for r in c.dropped)
     assert round_.measured == Measured(RoundSize(Size(4, 120, 30), Size(1, 5, 1)), Verdict.OPEN)
+
+
+def test_a_round_that_dropped_a_finding_for_no_known_reason_fails_to_load():
+    reviewers = [{"model": "sol", "code_review": False, "found": [], "dropped": {"duplicate": 1}}]
+    with pytest.raises(ValueError, match="'duplicate' is not a valid DropReason"):
+        _record([_round(1, found={}, reviewers=reviewers)])
 
 
 def test_a_round_from_before_ship_counted_drops_and_sized_rounds_has_none_of_them():

@@ -7,7 +7,7 @@ from enum import StrEnum
 from itertools import combinations
 
 from . import assess, problems, stats
-from .assess import Door, Level, Reviewer
+from .assess import Door, DropReason, Level, Reviewer
 from .gate import Verdict
 from .gitwiring import Size
 from .stats import AFTER_ROUND, Credited, Feature, Outcome, Round, Unrecorded
@@ -400,7 +400,7 @@ def _by_size(features: list[_Judged]) -> Table:
 def _drops(credited: list[_RoundWithFinds]) -> Table:
     ran: Counter[Reviewer] = Counter()
     filed: Counter[Reviewer] = Counter()
-    dropped: dict[Reviewer, Counter[str]] = defaultdict(Counter)
+    dropped: dict[Reviewer, Counter[DropReason]] = defaultdict(Counter)
     for round_ in credited:
         credits = round_.round.attribution.credits
         if any(c.dropped is None for c in credits):
@@ -419,17 +419,16 @@ def _drops(credited: list[_RoundWithFinds]) -> Table:
                 ran[reviewer],
                 reported,
                 filed[reviewer],
-                *(drops[reason] for reason in assess.DROP_REASONS),
-                Share(reported - drops["unconfirmed"] - drops["wontfix"], reported),
+                *(drops[reason] for reason in DropReason),
+                Share(reported - drops[DropReason.UNCONFIRMED] - drops[DropReason.WONTFIX], reported),
             )
         )
     return Table(
         "Findings dropped before filing",
         "Rounds that count each reviewer's dropped findings. Reported: its findings in the round, filed or "
-        "dropped. Unconfirmed: didn't hold up against the code. Tracked: an open problem already. Wontfix: a problem "
-        "closed as wontfix, its reason unanswered. Pre-existing: real, but not caused by the PR. Held up: of what it "
-        "reported, the share that wasn't unconfirmed or a wontfix again.",
-        ("Reviewer", "Rounds", "Reported", "Filed", *(r.capitalize() for r in assess.DROP_REASONS), "Held up"),
+        f"dropped. {' '.join(f'{r.capitalize()}: {r.meaning}.' for r in DropReason)} Held up: of what it reported, the "
+        "share that wasn't unconfirmed or a wontfix again.",
+        ("Reviewer", "Rounds", "Reported", "Filed", *(r.capitalize() for r in DropReason), "Held up"),
         rows,
     )
 
@@ -578,9 +577,9 @@ _INTRO = (
     "one the last round that found it filed it at. Confirmed: fixed, of the finds judged (a find "
     "closed without a fix, as wontfix, not planned or a duplicate, is dismissed). A find still open, one whose issue "
     "is gone, and a wontfix one of a feature closed unmerged that closed only once its PR had, as its close-out "
-    "wontfixes every problem it leaves open, are not judged either way. What a round dropped before filing isn't recorded, and neither is a bug "
-    "every reviewer missed, so a reviewer's share is of what the reviewers found between them, not of the bugs in "
-    "the PR."
+    "wontfixes every problem it leaves open, are not judged either way. A bug "
+    "every reviewer missed isn't recorded, so a reviewer's share is of what the reviewers found between them, not of "
+    "the bugs in the PR. What a round dropped before filing has a table of its own."
 )
 
 

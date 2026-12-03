@@ -109,30 +109,51 @@ class Reviewer:
         return f"{self.model}{CODE_REVIEW_MARK}" if self.code_review else self.model
 
 
-# Why the review dropped a reviewer's finding instead of filing it: it didn't hold up against the code, it is an
-# open problem already, it is a problem closed as wontfix and nothing answers the reason, or this PR didn't cause it.
-DROP_REASONS = ("unconfirmed", "tracked", "wontfix", "pre-existing")
+class DropReason(StrEnum):
+    """Why the review dropped a reviewer's finding instead of filing it."""
+
+    UNCONFIRMED = "unconfirmed"
+    TRACKED = "tracked"
+    WONTFIX = "wontfix"
+    PRE_EXISTING = "pre-existing"
+
+    @property
+    def meaning(self) -> str:
+        return _DROP_MEANINGS[self]
+
+
+_DROP_MEANINGS = {
+    DropReason.UNCONFIRMED: "didn't hold up against the code, or its citation doesn't say what it claims",
+    DropReason.TRACKED: "an open problem already",
+    DropReason.WONTFIX: "a problem closed as wontfix, its reason unanswered",
+    DropReason.PRE_EXISTING: "real, but not caused by the PR",
+}
 
 
 @dataclass(frozen=True)
 class Credit:
     """A reviewer of a round, the problems of the round's `found` its findings went into, and how many of its
-    findings the round dropped, by reason (`DROP_REASONS`)."""
+    findings the round dropped, by reason."""
 
     reviewer: Reviewer
     found: frozenset[int]
-    dropped: Mapping[str, int] | None
+    dropped: Mapping[DropReason, int] | None
 
     @classmethod
     def parse(cls, stored: dict) -> "Credit":
         # A round recorded before the drops were counted has none: None, not zero. Kept ON PURPOSE, as those
         # rounds are written into the feature issues.
-        return cls(Reviewer(stored["model"], stored["code_review"]), frozenset(stored["found"]), stored.get("dropped"))
+        dropped = stored.get("dropped")
+        return cls(
+            Reviewer(stored["model"], stored["code_review"]),
+            frozenset(stored["found"]),
+            None if dropped is None else {DropReason(reason): count for reason, count in dropped.items()},
+        )
 
     def stored(self) -> dict:
         stored = {"model": self.reviewer.model, "code_review": self.reviewer.code_review, "found": sorted(self.found)}
         if self.dropped is not None:
-            stored["dropped"] = dict(self.dropped)
+            stored["dropped"] = {reason.value: count for reason, count in self.dropped.items()}
         return stored
 
 

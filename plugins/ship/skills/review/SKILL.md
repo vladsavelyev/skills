@@ -263,11 +263,14 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 4. **Now load state**: `feature problem list --open`, plus closed problems for regression checks.
 5. **Verify and dedup each finding** of every reviewer against the real code. Keep which reviewer
    each finding came from, so each problem steps 5–6 file or block is credited to every reviewer
-   whose findings went into it, and count, per reviewer, each finding you drop by why (step 7
-   records them): `unconfirmed` (it didn't hold up against the code, or its citation doesn't say
-   what it claims), `tracked` (an OPEN problem already), `wontfix` (a WONTFIX problem, its reason
-   unanswered) or `pre-existing` (real, but this PR didn't cause it). A finding merged with
-   another reviewer's isn't dropped: it is credited.
+   whose findings went into it, and count, per reviewer, each finding you drop under the reason step
+   7 records it by: `unconfirmed` (stuck at cited, or it didn't hold up against the code: a citation
+   that doesn't say what it claims, a spec gap whose quoted intent doesn't, a rule breach the cited
+   rule doesn't cover, a comment the brief's keep list covers), `tracked` (the same meaning as an
+   OPEN problem), `wontfix` (the same as a WONTFIX problem, its reason unanswered) or `pre-existing`
+   (real, but this PR didn't cause it: a smell outside the PR's own code and a comment the PR didn't
+   add or rewrite among them). A finding merged into a problem is credited, not dropped, whoever
+   else found it, and two findings of one reviewer that are the same defect are one finding of it.
    - The same defect from several reviewers is one finding: merge them, keeping the better
      evidence and failure scenario, and credit its problem to each of them.
    - Take its evidence at least to traced, and to ran when a script or test against the real

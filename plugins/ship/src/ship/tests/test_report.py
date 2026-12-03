@@ -1,9 +1,8 @@
 from dataclasses import replace
 
 from ship import report
-from ship.assess import Door, Level, Reviewer, SizeCeiling
+from ship.assess import Credit, Door, DropReason, Level, Reviewer, SizeCeiling
 from ship.report import Mean, Median, Share
-from ship.assess import Credit
 from ship.gate import Verdict
 from ship.gitwiring import Size
 from ship.measure import Measured, PreviousGone, RoundSize
@@ -32,7 +31,7 @@ def _round(
     grade=None,
     credited=True,
     filed: int = 0,
-    dropped: dict[Reviewer, dict[str, int]] | None = None,
+    dropped: dict[Reviewer, dict[DropReason, int]] | None = None,
     measured: Measured | None = None,
 ) -> tuple[Round, list[Problem]]:
     credits = tuple(
@@ -304,9 +303,8 @@ def test_the_finds_of_a_round_with_one_reviewer_are_none_of_them_unique():
     assert (row[0], row[1], row[6], row[7]) == ("opus /code-review", 2, 1, Share(1, 1))
 
 
-def _drops(**counts: int) -> dict[str, int]:
-    none = {"unconfirmed": 0, "tracked": 0, "wontfix": 0, "pre-existing": 0}
-    return {**none, **{k.replace("_", "-"): v for k, v in counts.items()}}
+def _drops(**counts: int) -> dict[DropReason, int]:
+    return {r: counts.get(r.name.lower(), 0) for r in DropReason}
 
 
 def test_a_reviewers_findings_held_up_unless_dropped_as_unconfirmed_or_a_wontfix_again():

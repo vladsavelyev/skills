@@ -520,7 +520,7 @@ report can weigh dropping a reviewer, or keeping one, without running a round to
 reviewer's false positives mostly never reach a problem: the review drops a finding that doesn't
 hold up against the code before filing it, so wontfix is rare and every confirmed share sits near
 100%. That is why each round counts, per reviewer, the findings it dropped and why
-(`assess.DROP_REASONS`), which the report reads as how much of what each reviewer reported held up;
+(`assess.DropReason`), which the report reads as how much of what each reviewer reported held up;
 a round from before then has no counts and is left out of that table. What the report still can't
 weigh is the bugs every reviewer missed. Its shares are of what the reviewers found between them, never of the bugs in the PR. A
 feature closed unmerged closes its open problems as `wontfix` because they never landed, not because
