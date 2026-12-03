@@ -347,20 +347,8 @@ def _load_round(stored: dict) -> Round | Unrecorded:
         **{
             **fields,
             "attribution": _load_attribution(fields["attribution"]),
-            "grade": None if fields["grade"] is None else _load_grade(fields["grade"]),
+            "grade": None if fields["grade"] is None else Grade.parse(fields["grade"]),
             "finds": None if finds is None else tuple(Find(**f) for f in finds),
-        }
-    )
-
-
-def _load_grade(stored: dict) -> Grade:
-    door = stored["door"]
-    return Grade(
-        **{
-            **stored,
-            "risk": Level(stored["risk"]),
-            "complexity": Level(stored["complexity"]),
-            "door": None if door is None else Door(door),
         }
     )
 
