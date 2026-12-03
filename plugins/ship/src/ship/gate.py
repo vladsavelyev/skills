@@ -47,13 +47,17 @@ _NEXT_MERGED = "Don't review: the PR has merged. Close the feature out with `Ski
 # The budget limits review rounds, not fixes. An older wording offered "ship the rest as debt", so
 # an agent at a spent budget left real problems open that it could have fixed in minutes. Nothing
 # ships as debt: every open problem is fixed, or closed as `wontfix` because it isn't relevant.
+_SPLIT = (
+    "split it (move parts to new PRs, then `feature split --into <PR#>… --reason '<what went where>'` on this "
+    "PR's branch)"
+)
 _NEXT_DECISION = (
     "STOP reviewing, but still close every open problem (`Skill(ship:fix)`: it fixes each, or closes it "
     "as `wontfix` if it isn't relevant). The budget limits review rounds, not fixes, and nothing "
     "ships as debt. Then `feature escalate --repo <OWNER/NAME> --branch <b> --reason '<what you recommend>'`, "
     "and a human decides "
     "whether to review the fixes in another round (`feature budget --set <n>`), merge with them "
-    "unreviewed, redesign the PR, or split it (move parts to new PRs, then `feature split --into <PR#>…`)."
+    f"unreviewed, redesign the PR, or {_SPLIT}."
 )
 # Why the run redesigns without asking: docs/motivation.md #15.
 _NEXT_REDESIGN = (
@@ -73,7 +77,7 @@ _NEXT_REDESIGN_FAILED = (
     "the redesign found the same kind of bug again, so its diagnosis of the cause missed. Then `feature "
     "escalate --repo <OWNER/NAME> --branch <b> --reason '<what the redesign missed, and what you recommend>'`. "
     "A human decides: redesign again, "
-    "review the fixes in another round (`feature budget --set <n>` buys the round either way), or split the PR."
+    f"review the fixes in another round (`feature budget --set <n>` buys the round either way), or {_SPLIT}."
 )
 
 

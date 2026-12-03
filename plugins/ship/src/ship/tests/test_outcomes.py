@@ -1,6 +1,8 @@
 """What came after a round, beyond another round: an escalation, a split, a redesign, and the bugs that got past a
 merged PR's review. Recorded by `feature escalate`, `feature split` and `feature escaped`, read by the stats."""
 
+import re
+import shlex
 from dataclasses import replace
 
 import pytest
@@ -258,3 +260,10 @@ def test_escalate_records_the_escalation_after_the_last_round(monkeypatch):
     cli._escalate(cli.argparse.Namespace(reason="budget spent; split or ship?", problem=[]), "b", change)
     (escalation,) = change.state["escalations"]
     assert (escalation["run"], escalation["reason"], escalation["problems"]) == (3, "budget spent; split or ship?", [])
+
+
+@pytest.mark.parametrize("next_step", [cli.gate._NEXT_DECISION, cli.gate._NEXT_REDESIGN_FAILED])
+def test_each_needs_decision_next_step_names_feature_split_as_the_cli_takes_it(next_step):
+    (command,) = re.findall(r"`(feature split [^`]*)`", next_step)
+    words = shlex.split(command.replace("<PR#>…", "20 21"))
+    assert cli.build_parser().parse_args(words[1:]).func is cli.cmd_split
