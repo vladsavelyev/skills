@@ -1,6 +1,7 @@
 import errno
 import json
 import os
+import re
 import subprocess
 import sys
 from dataclasses import replace
@@ -411,6 +412,57 @@ def test_stats_refuse_an_out_that_exists_and_leave_it_as_it_was(monkeypatch, tmp
     with pytest.raises(SystemExit, match=f"Refusing to write to {out}: it exists"):
         cli.main(["stats", command, *read, "--out", str(out)])
     assert (real.read_text(), out.is_symlink()) == (held, existing in (_a_link_to_a_file, _a_dangling_link))
+
+
+def _out_no_name(tmp_path):
+    return "/", "it names a directory, not a file"
+
+
+def _out_dot(tmp_path):
+    return ".", "it names a directory, not a file"
+
+
+def _out_slashed(tmp_path):
+    return f"{tmp_path}/missing/", "it names a directory, not a file"
+
+
+def _out_in_a_missing_directory(tmp_path):
+    return f"{tmp_path}/exports/o-r.jsonl", f"its directory {tmp_path}/exports doesn't exist"
+
+
+def _out_too_long(tmp_path):
+    return f"{tmp_path}/{'n' * 256}", f"its name is 256 bytes, and {tmp_path} takes names of up to 255"
+
+
+@pytest.mark.parametrize("bad", [_out_no_name, _out_dot, _out_slashed, _out_in_a_missing_directory, _out_too_long])
+@pytest.mark.parametrize("command", ["export", "report"])
+def test_stats_refuse_an_out_they_cant_make_before_their_work(monkeypatch, tmp_path, command, bad):
+    out, why = bad(tmp_path)
+    monkeypatch.setattr(github, "current_repo", lambda: pytest.fail("swept GitHub for an export it can't write"))
+    read = [str(tmp_path / "unread.jsonl")] if command == "report" else []
+    with pytest.raises(SystemExit, match=f"Refusing to write to {re.escape(out)}: {why}"):
+        cli.main(["stats", command, *read, "--out", out])
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("command", ["export", "report"])
+def test_stats_fail_before_their_work_where_the_directory_takes_no_hard_links(monkeypatch, tmp_path, command):
+    def link(src, dst):
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(os, "link", link)
+    monkeypatch.setattr(github, "current_repo", lambda: pytest.fail("swept GitHub for an export it can't write"))
+    read = [str(tmp_path / "unread.jsonl")] if command == "report" else []
+    with pytest.raises(OSError, match="Operation not permitted") as exc:
+        cli.main(["stats", command, *read, "--out", str(tmp_path / "out")])
+    assert exc.value.__notes__ == [f"Hard-linking a file in {tmp_path} failed, and the stats make their file that way."]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_stats_make_an_out_whose_name_is_as_long_as_its_directory_takes(tmp_path):
+    export, out = _export_file(tmp_path), tmp_path / ("n" * 255)
+    cli.main(["stats", "report", str(export), "--out", str(out)])
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted([export.name, out.name])
 
 
 def _while_working(monkeypatch, tmp_path, command: str, work):

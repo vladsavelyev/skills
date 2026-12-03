@@ -1190,7 +1190,19 @@ def _abandoned_note(pr: int, blocking: list[dict]) -> str:
 
 
 def cmd_stats_export(args: argparse.Namespace) -> None:
-    newfile.refuse_existing(args.out)
+    with newfile.making(args.out) as make:
+        repo, records, skipped = _export()
+        make("".join(f"{stats.dumps(r)}\n" for r in records))
+    rounds = sum(len(r.rounds) for r in records)
+    print(f"Wrote {len(records)} feature(s) of {repo.name}, {rounds} review round(s), to {args.out}")
+    if skipped:
+        print(f"Not exported, {len(skipped)} feature issue(s):", file=sys.stderr)
+        for number, why in skipped:
+            print(f"  #{number}: {why}", file=sys.stderr)
+
+
+def _export() -> tuple[stats.Repo, list[stats.Feature], list[tuple[int, str]]]:
+    """This repo, the stats record of each feature it tracks, and each `feature`-labelled issue it doesn't, with why."""
     repo = stats.Repo(github.current_repo_id(), github.current_repo())
     tracked: list[_Tracked] = []
     skipped: list[tuple[int, str]] = []
@@ -1218,13 +1230,7 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
                 reproposed=feature.reproposed(t.state, None if pr is None else pr["state"]) is not None,
             )
         records.append(record)
-    newfile.publish(args.out, "".join(f"{stats.dumps(r)}\n" for r in records))
-    rounds = sum(len(r.rounds) for r in records)
-    print(f"Wrote {len(records)} feature(s) of {repo.name}, {rounds} review round(s), to {args.out}")
-    if skipped:
-        print(f"Not exported, {len(skipped)} feature issue(s):", file=sys.stderr)
-        for number, why in skipped:
-            print(f"  #{number}: {why}", file=sys.stderr)
+    return repo, records, skipped
 
 
 class _Tracked(NamedTuple):
@@ -1244,8 +1250,9 @@ def _of_feature_issue(number: int) -> Iterator[None]:
 
 
 def cmd_stats_report(args: argparse.Namespace) -> None:
-    features = stats.read(args.exports)
-    newfile.publish(args.out, report.render(features))
+    with newfile.making(args.out) as make:
+        features = stats.read(args.exports)
+        make(report.render(features))
     print(f"Wrote the report on {len(features)} feature(s) to {args.out}")
 
 
