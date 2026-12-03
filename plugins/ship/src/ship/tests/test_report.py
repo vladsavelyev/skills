@@ -31,6 +31,7 @@ def _round_and_problems(
     *,
     reviewers=(SOL, OPUS),
     after="merge",
+    redesigned=False,
     grade=None,
     credited=True,
     filed: int = 0,
@@ -51,6 +52,7 @@ def _round_and_problems(
         finds=None if finds is None else tuple(Find(p.number, p.severity, None) for p, _ in finds),
         measured=measured,
         after=after,
+        redesigned=redesigned,
     )
     return round_, [*(p for p, _ in finds or ()), *matched]
 
@@ -145,18 +147,21 @@ def test_agreement_counts_finds_by_how_many_reviewers_found_each():
 def test_by_round_sets_each_features_round_n_beside_the_others_and_counts_what_came_after():
     features = [
         _feature([_round_and_problems(1, [_find(1)], after="review again"), _round_and_problems(2, [], after="merge")]),
-        _feature([_round_and_problems(1, None, after="redesign")]),
+        _feature([_round_and_problems(1, None, after="close", redesigned=True)], outcome="close"),
     ]
     rows = _table(features, "By round").rows
     assert rows[0][:7] == (1, 2, Mean(1, 2), Mean(1, 1), Mean(0, 1), Share(0, 1), Share(1, 1))
-    assert rows[0][7:] == (1, 1, 0, 0, 0, 0)
+    assert rows[0][7:] == (1, 1, 0, 1, 0, 0)
     assert rows[1][:6] == (2, 1, Mean(0, 1), Mean(0, 1), Mean(0, 1), Share(1, 1))
 
 
 def test_by_size_buckets_features_as_the_pr_bodys_size_label_does():
     small = _feature([_round_and_problems(1, [])], files=2, lines=40)
     large = _feature(
-        [_round_and_problems(1, [_find(1), _find(2)], after="redesign"), _round_and_problems(2, [])],
+        [
+            _round_and_problems(1, [_find(1), _find(2)], after="review again", redesigned=True),
+            _round_and_problems(2, []),
+        ],
         files=20,
         lines=1000,
         redesigns=[Redesign(1, "r")],

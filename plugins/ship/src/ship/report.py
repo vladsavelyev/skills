@@ -320,13 +320,15 @@ def _by_round(rounds: list[Round | Unrecorded], with_finds: list[_RoundWithFinds
                 Mean(sum(len(r.finds) - _serious(r) for r in found), len(found)),
                 Share(sum(not _serious(r) for r in found), len(found)),
                 _confirmed(_problems(found)),
+                sum(r.redesigned for r in all_),
                 *(after[a] for a in AFTER_ROUND),
             )
         )
     return Table(
         "By round",
         "Each feature's round n beside every other feature's round n: what a further round still finds, and what "
-        "came after it. Filed per round: the problems each recorded round filed, new ones and ones found again. "
+        "came after it: another round, or the feature's outcome, whether or not the round was answered by a redesign "
+        "(Redesigned). Filed per round: the problems each recorded round filed, new ones and ones found again. "
         "High/med, Low and Clean (no high/med problem) are of the rounds that kept their finds: a round recorded "
         "before ship kept them has only its counts, whose split by severity can't be told from the schema-1 migration's guess, which counted "
         "every problem as high/med.",
@@ -338,6 +340,7 @@ def _by_round(rounds: list[Round | Unrecorded], with_finds: list[_RoundWithFinds
             "Low per round",
             "Clean",
             "Confirmed",
+            "Redesigned",
             *(f"→ {a}" for a in AFTER_ROUND),
         ),
         rows,

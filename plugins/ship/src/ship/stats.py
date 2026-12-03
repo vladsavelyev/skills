@@ -24,7 +24,6 @@ class Outcome(StrEnum):
 
 class Rework(StrEnum):
     REVIEW_AGAIN = "review again"
-    REDESIGN = "redesign"
 
 
 AfterRound = Rework | Outcome
@@ -144,6 +143,7 @@ class Round:
     # into feature issues, which the stats read in full.
     measured: Measured | None
     after: AfterRound
+    redesigned: bool
 
 
 @dataclass(frozen=True)
@@ -152,6 +152,7 @@ class Unrecorded:
 
     run: int
     after: AfterRound
+    redesigned: bool
 
 
 @dataclass(frozen=True)
@@ -215,7 +216,9 @@ def feature_record(
         pr=pr,
         redesigns=tuple(Redesign(r["run"], r["reason"]) for r in redesigns(state)),
         problems=tuple(_problem(n, sev, subs[n], records) for n, sev in sorted((filed_at | unfiled_at).items())),
-        rounds=tuple(_round(e, after=_after(k, runs, redesigned, outcome)) for k, e in enumerate(entries)),
+        rounds=tuple(
+            _round(e, after=_after(k, runs, outcome), redesigned=e["run"] in redesigned) for k, e in enumerate(entries)
+        ),
     )
 
 
@@ -229,8 +232,6 @@ def _labelled(sub: dict | None) -> str:
 
 
 def _outcome(status: str, pr: PullRequest | None, *, reproposed: bool) -> Outcome:
-    # `merged` can be a human's word over the PR's (`feature merge --force`: it shipped some other way), so it stands;
-    # `abandoned` is only `feature reconcile`'s reading of a closed PR, which the PR's state now gives first hand.
     if (pr is not None and pr.state == "MERGED") or status == "merged":
         return Outcome.MERGE
     if pr is not None and pr.state == "CLOSED" and not reproposed:
@@ -240,17 +241,13 @@ def _outcome(status: str, pr: PullRequest | None, *, reproposed: bool) -> Outcom
     return Outcome.PENDING
 
 
-def _after(index: int, runs: list[int], redesigned: set[int], outcome: Outcome) -> AfterRound:
-    if runs[index] in redesigned:
-        return Rework.REDESIGN
-    if index + 1 < len(runs):
-        return Rework.REVIEW_AGAIN
-    return outcome
+def _after(index: int, runs: list[int], outcome: Outcome) -> AfterRound:
+    return Rework.REVIEW_AGAIN if index + 1 < len(runs) else outcome
 
 
-def _round(entry: dict, *, after: AfterRound) -> Round | Unrecorded:
+def _round(entry: dict, *, after: AfterRound, redesigned: bool) -> Round | Unrecorded:
     if entry.get("placeholder"):
-        return Unrecorded(entry["run"], after)
+        return Unrecorded(entry["run"], after, redesigned)
     by_severity = found(entry)
     credits = assess.credits(entry)
     if credits is not None and by_severity is None:
@@ -264,6 +261,7 @@ def _round(entry: dict, *, after: AfterRound) -> Round | Unrecorded:
         finds=None if by_severity is None else _finds(entry, by_severity),
         measured=None if "measured" not in entry else Measured.parse(entry["measured"]),
         after=after,
+        redesigned=redesigned,
     )
 
 
