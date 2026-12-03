@@ -73,8 +73,6 @@ AGENTS = {"claude": Agent("Claude"), "codex": Agent("Codex", ("-C", "--cd"))}
 
 @dataclass(frozen=True)
 class Session:
-    """A live session of `agent`: the process `pid`."""
-
     pid: int
     agent: Agent
 
@@ -755,9 +753,9 @@ def live() -> Everyone:
     """Everyone rooted anywhere, read now: who is rooted in each checkout is `rooted_in` of this. Any failure to read
     it is `Unknown`.
 
-    Docker and T3 are read first, Docker waiting up to its timeout, and the processes and their folders last, right
-    before the caller decides: a process that starts in a checkout after they are listed isn't seen, so nothing slow
-    sits between the listing and the decision. T3's state is found through its servers, from a listing of its own.
+    Docker and T3 are read first, and the processes and their folders last, right before the caller decides: a
+    process that starts in a checkout after they are listed isn't seen, so nothing slow sits between the listing and
+    the decision. T3's state is found through its servers, from a listing of its own.
     """
     try:
         held_by_containers = containers()

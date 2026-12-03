@@ -3,7 +3,6 @@ from pathlib import Path
 
 
 def resolved(path: str) -> Path:
-    """`path` with its symlinks resolved."""
     return Path(os.path.realpath(path))
 
 

@@ -1149,6 +1149,18 @@ def test_the_other_commands_of_this_commands_pipeline_in_its_folder_are_this_com
     ]
 
 
+def test_nothing_this_command_runs_to_read_who_is_rooted_where_is_among_them(monkeypatch):
+    """The processes are listed before anything that reads their folders and arguments starts (`lsof` on macOS), and
+    what ran before the listing (Docker's commands, `ps`, which lists itself) has ended by then: none of it is a
+    process for the user to kill."""
+    monkeypatch.setattr(roots, "containers", lambda: run([sys.executable, "-c", ""]) and [])
+    read, listings = roots.Processes.read, []
+    monkeypatch.setattr(roots.Processes, "read", lambda: listings.append(listed := read()) or listed)
+    roots.live()
+    assert len(listings) == 2
+    assert [proc for listed in listings for proc in listed.mine if proc.ppid == os.getpid()] == []
+
+
 def test_a_parent_of_this_command_in_another_checkout_keeps_it(repo, running):
     """A shell in the checkout runs `(cd <main> && feature tidy --branch feat)`: removing the checkout would leave
     the shell in a deleted folder."""
