@@ -17,7 +17,6 @@ event on the PR, so a push after your review looks like a new request.
 """
 
 import fcntl
-import itertools
 import json
 import logging
 import os
@@ -149,10 +148,8 @@ def snapshot(login: str, known: Iterable[str]) -> Snapshot:
     env = gh.environment(os.environ["PATH"])
     token = command.run(["gh", "auth", "token", "--user", login], env=env).stdout.strip()
     env = {**env, "GH_TOKEN": token}
-    search = ["gh", "api", "search/issues", "--paginate", "--slurp", "-X", "GET"]
-    fields = ["-f", f"q={SEARCH_QUERY}", "-f", "per_page=100"]
-    listed = parse_search(json.loads(command.run([*search, *fields], env=env).stdout))
-    nodes = _read_nodes(PULL_REQUESTS_QUERY, dict.fromkeys([*listed, *known]), {}, "reviewRequests", set(listed), env)
+    listed = gh.search_prs(SEARCH_QUERY, env)
+    nodes = gh.read_nodes(PULL_REQUESTS_QUERY, dict.fromkeys([*listed, *known]), {}, "reviewRequests", set(listed), env)
     reviewers = {id: parse_reviewers(node["reviewRequests"]) for id, node in nodes.items()}
     requested_teams = {who.id for pr in reviewers.values() for who in pr.values() if isinstance(who, Team)}
     your_teams = _your_teams(requested_teams, login, env)
@@ -163,58 +160,9 @@ def snapshot(login: str, known: Iterable[str]) -> Snapshot:
     return Snapshot(frozenset(listed), prs)
 
 
-def parse_search(pages: list[dict]) -> list[str]:
-    if any(page["incomplete_results"] for page in pages):
-        raise NotifierError("GitHub search returned incomplete results")
-    ids = list(dict.fromkeys(item["node_id"] for page in pages for item in page["items"]))
-    total = max(page["total_count"] for page in pages)
-    if len(ids) < total:
-        raise NotifierError(f"GitHub search returned {len(ids)} of {total} PRs (it lists 1000 at most)")
-    return ids
-
-
-def parse_nodes(response: dict, ids: tuple[str, ...], required: set[str]) -> dict[str, dict]:
-    absent = {}
-    for error in response.get("errors", []):
-        match error:
-            case {"type": "NOT_FOUND", "path": ["nodes", int(index)]} if (
-                response["data"]["nodes"][index] is None and ids[index] not in required
-            ):
-                absent[ids[index]] = error["message"]
-            case _:
-                raise NotifierError(f"GitHub GraphQL: {error['message']}")
-    nodes = {}
-    for id, node in zip(ids, response["data"]["nodes"], strict=True):
-        if id in absent:
-            log.info("forgetting %s: %s", id, absent[id])
-        elif node is None:
-            raise NotifierError(f"GitHub GraphQL returned no node for {id}")
-        else:
-            nodes[id] = node
-    return nodes
-
-
-def _read_nodes(
-    query: str, ids: Iterable[str], variables: dict, connection: str, required: set[str], env: dict[str, str]
-) -> dict[str, dict]:
-    """Each node of `ids` that `parse_nodes` keeps, its `connection` replaced by the nodes of all
-    its pages."""
-    nodes = {}
-    reads = [(batch, None) for batch in itertools.batched(ids, 100)]
-    while reads:
-        batch, after = reads.pop(0)
-        response = _graphql(query, {**variables, "ids": batch, "after": after}, env)
-        for id, node in parse_nodes(response, batch, required if after is None else set(batch)).items():
-            page = node[connection]
-            nodes.setdefault(id, node | {connection: []})[connection] += page["nodes"]
-            if page["pageInfo"]["hasNextPage"]:
-                reads.append(((id,), page["pageInfo"]["endCursor"]))
-    return nodes
-
-
 def _your_teams(teams: Iterable[str], login: str, env: dict[str, str]) -> set[str]:
     teams = sorted(teams)
-    return parse_teams(_read_nodes(TEAM_MEMBERS_QUERY, teams, {"login": login}, "members", set(teams), env), login)
+    return parse_teams(gh.read_nodes(TEAM_MEMBERS_QUERY, teams, {"login": login}, "members", set(teams), env), login)
 
 
 def parse_teams(nodes: dict[str, dict], login: str) -> set[str]:
@@ -259,37 +207,11 @@ def parse_pr(id: str, node: dict, your_request_ids: frozenset[str]) -> PR:
         repo=node["repository"]["nameWithOwner"],
         number=node["number"],
         title=node["title"],
-        author=parse_author(node["author"]),
+        author=gh.parse_author(node["author"]),
         state=node["state"],
         archived=node["repository"]["isArchived"],
         your_request_ids=your_request_ids,
     )
-
-
-def parse_author(author: dict | None) -> str:
-    """The author's name, else their login: a bot has no name, nor does a user who set none. A
-    deleted account is GitHub's `ghost` user, named `Deleted user`."""
-    if author is None:
-        raise NotifierError("GitHub GraphQL returned a PR with no author")
-    return author.get("name") or author["login"]
-
-
-def _graphql(query: str, variables: dict, env: dict[str, str]) -> dict:
-    """gh exits 1 when the response carries errors but still prints it, so the caller can tell a
-    PR GitHub no longer shows you from a failed read. It prints any other failed response's body
-    too, such as a gateway's HTML page."""
-    body = json.dumps({"query": query, "variables": variables})
-    done = command.run(["gh", "api", "graphql", "--input", "-"], env=env, input=body, check=False)
-    if done.returncode == 0:
-        return json.loads(done.stdout)
-    try:
-        response = json.loads(done.stdout)
-    except json.JSONDecodeError:
-        raise command.failed(done) from None
-    match response:
-        case {"errors": [_, *_]}:
-            return response
-    raise command.failed(done)
 
 
 def notify(pr: PR) -> None:

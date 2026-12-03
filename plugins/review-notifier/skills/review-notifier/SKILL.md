@@ -1,6 +1,6 @@
 ---
 name: review-notifier
-description: Desktop popups on the Mac for GitHub review requests, from a launchd job. Use when the user asks to set up, check or fix those popups, says one didn't show or showed for a PR they'd already reviewed, or asks why Gitify shows nothing.
+description: Desktop popups on the Mac for GitHub review requests, from a launchd job, and a list of the PRs waiting on the user's review. Use when the user asks which PRs wait on their review, to set up, check or fix those popups, says one didn't show or showed for a PR they'd already reviewed, or asks why Gitify shows nothing.
 ---
 
 # review-notifier
@@ -13,6 +13,10 @@ request for the user, or a team they're in, that it hasn't announced yet. A re-r
 request, so it pops up again; the user's own reviews and comments make none. The plugin's README
 says why it uses search and not notification threads.
 
+- **Which PRs wait on the user's review**: `review-notifier pending` prints one line per open PR
+  where someone asked gh's active account for a review by name, newest first. It leaves out
+  requests from CODEOWNERS and to the user's teams, and merged and closed PRs; a PR the user
+  already reviewed shows only when someone asked them again, and its line says so.
 - **Set up or refresh**: `review-notifier install` (the plugin's `bin` is on your Bash tool's PATH).
   It watches the account gh has active then, with the default gh config. Run it again after `uv`,
   `gh` or `terminal-notifier` moves, since the job's PATH is fixed at install, or to watch another

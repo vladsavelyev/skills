@@ -1,0 +1,82 @@
+"""The open PRs where someone asked for your review by name, as gh's active account.
+
+A request to a team you're in doesn't count, nor does one GitHub made because CODEOWNERS names you
+(its ReviewRequest says `asCodeOwner`). Submitting a review deletes the request to you, so a PR you
+reviewed is listed only when someone asked you again since, and says so. Merged and closed PRs,
+and those in archived repos, aren't listed.
+"""
+
+from dataclasses import dataclass
+from datetime import datetime
+
+from . import gh
+
+SEARCH_QUERY = "is:pr is:open archived:false user-review-requested:@me"
+PULL_REQUESTS_QUERY = """
+query($ids: [ID!]!, $after: String) {
+  nodes(ids: $ids) {
+    ... on PullRequest {
+      url
+      title
+      createdAt
+      author { login ... on User { name } ... on Mannequin { name } }
+      viewerLatestReview { submittedAt }
+      reviewRequests(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          asCodeOwner
+          requestedReviewer { ... on User { isViewer } }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+@dataclass(frozen=True)
+class Pending:
+    url: str
+    title: str
+    author: str
+    created: datetime
+    reviewed: datetime | None
+    """When you last submitted a review, for a PR someone asked you about again since."""
+
+    def line(self) -> str:
+        line = f"{self.url}  {self.title}, by {self.author}"
+        if self.reviewed is not None:
+            line += f" (asked again since your review of {self.reviewed:%Y-%m-%d})"
+        return line
+
+
+def fetch() -> list[Pending]:
+    """Newest PR first."""
+    ids = gh.search_prs(SEARCH_QUERY, env=None)
+    nodes = gh.read_nodes(PULL_REQUESTS_QUERY, ids, {}, "reviewRequests", set(ids), env=None)
+    pending = [pr for pr in map(parse, nodes.values()) if pr is not None]
+    return sorted(pending, key=lambda pr: pr.created, reverse=True)
+
+
+def parse(node: dict) -> Pending | None:
+    """The PR, if one of its review requests asks for you by name and not as a code owner. A
+    request to a team reads as `{}` (the query selects no team fields), to a deleted account as
+    null."""
+    if not any(_asks_you(request) for request in node["reviewRequests"]):
+        return None
+    review = node["viewerLatestReview"]
+    submitted = review and review["submittedAt"]
+    return Pending(
+        url=node["url"],
+        title=node["title"],
+        author=gh.parse_author(node["author"]),
+        created=datetime.fromisoformat(node["createdAt"]),
+        reviewed=datetime.fromisoformat(submitted) if submitted else None,
+    )
+
+
+def _asks_you(request: dict) -> bool:
+    match request:
+        case {"asCodeOwner": False, "requestedReviewer": {"isViewer": True}}:
+            return True
+    return False
