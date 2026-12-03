@@ -202,7 +202,7 @@ def _reviewers(credited: list[_RoundOf]) -> Table:
             serious_confirmed_in_its_rounds[reviewer] += len(serious_confirmed)
             serious_confirmed_found[reviewer] += sum(reviewer in f.found_by for f in serious_confirmed)
             found[reviewer] |= {f.problem for f in round_.finds if reviewer in f.found_by}
-            if assess.comparable(round_.reviewers):
+            if assess.has_several_reviewers(round_.reviewers):
                 alone[reviewer] |= {f.problem for f in round_.finds if f.found_by == (reviewer,)}
     rows = []
     for reviewer in sorted(ran, key=lambda r: -ran[r]):
@@ -267,7 +267,7 @@ def _reviewer_sets(credited: list[_RoundOf]) -> Iterator[Table]:
     for round_ in credited:
         by_set[tuple(sorted(round_.reviewers, key=lambda r: r.heading))].append(round_)
     for reviewers, rounds in sorted(by_set.items(), key=lambda kv: -len(kv[1])):
-        if not assess.comparable(reviewers):
+        if not assess.has_several_reviewers(reviewers):
             continue
         finds = [f for round_ in rounds for f in round_.finds]
         every = {f.problem for f in finds}

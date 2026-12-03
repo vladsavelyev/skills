@@ -199,8 +199,7 @@ def _cell(text: str) -> str:
     return text.replace("|", "\\|")
 
 
-def comparable(reviewers: Sized) -> bool:
-    """Whether a round's reviewers can be compared: what the one reviewer of a round found, no other could miss."""
+def has_several_reviewers(reviewers: Sized) -> bool:
     return len(reviewers) >= 2
 
 
@@ -219,7 +218,7 @@ class _RoundFinds:
     @classmethod
     def of(cls, credits: list[Credit]) -> "_RoundFinds":
         reviewers_per_problem = Counter(n for c in credits for n in c.found)
-        compared = comparable(credits)
+        compared = has_several_reviewers(credits)
         by_reviewer = {
             c.reviewer: _Finds(
                 c.found,
