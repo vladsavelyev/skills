@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from ship.shell import CommandFailed, nul_fields, run, try_run
+from ship.shell import CommandFailed, nul_fields, run, run_raw_with_stderr, try_run
 
 
 def test_run_returns_stripped_stdout():
@@ -37,3 +37,7 @@ def test_try_run_reports_exit_1_as_absent():
 def test_try_run_still_raises_on_other_failures():
     with pytest.raises(CommandFailed):
         try_run(["sh", "-c", "echo bad >&2; exit 2"])
+
+
+def test_run_raw_with_stderr_returns_a_successful_command_s_warning():
+    assert run_raw_with_stderr(["sh", "-c", "printf 'a\\0'; echo careful >&2"]) == (b"a\0", "careful\n")

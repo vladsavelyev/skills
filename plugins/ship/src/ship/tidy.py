@@ -30,7 +30,6 @@ found first, and nothing is removed while any remain.
 import os
 import pwd
 import stat
-import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -38,7 +37,7 @@ from pathlib import Path
 
 from .errors import Refusal
 from .gitwiring import fetch_tip, probe, status
-from .shell import CommandFailed, nul_fields, run, run_raw, try_run
+from .shell import nul_fields, run, run_raw, run_raw_with_stderr, try_run
 
 # Folder names whose contents any checkout rebuilds: environments, dependency trees, bytecode, tool caches.
 REBUILDABLE = frozenset(
@@ -213,18 +212,17 @@ class BaseMarks:
                 (Path(scratch) / path).parent.mkdir(parents=True, exist_ok=True)
                 (Path(scratch) / path).write_bytes(text)
             run_raw([*git, "init", "--quiet", "--template=", scratch], env=env)
-            cmd = [*git, "check-attr", "--stdin", "-z", RUN_ARTIFACT]
-            result = subprocess.run(cmd, cwd=scratch, input=asked, env=env, capture_output=True)
-        warned = result.stderr.decode(errors="replace").strip()
-        if result.returncode != 0:
-            raise CommandFailed(result.returncode, cmd, result.stdout, warned)
+            out, warned = run_raw_with_stderr(
+                [*git, "-C", scratch, "check-attr", "--stdin", "-z", RUN_ARTIFACT], input_bytes=asked, env=env
+            )
+        warned = warned.strip()
         if warned:  # a rule git dropped, such as a negative pattern, which can't back a deletion
             raise Refusal(
                 f"git drops rules of the .gitattributes on the PR's base {self.branch}, which can't back a deletion:"
                 f"\n{warned}\nA pattern takes no `!`, and only `-{RUN_ARTIFACT}` unmarks. Fix them in a PR to"
                 f" {self.branch}, then tidy again."
             )
-        fields = nul_fields(result.stdout)
+        fields = nul_fields(out)
         return dict(zip(fields[0::3], fields[2::3], strict=True))
 
     def marked(self, checkout: str, entries: list[str]) -> set[str]:

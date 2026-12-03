@@ -52,10 +52,18 @@ def run_raw(
 ) -> bytes:
     """Run a command, return stdout as the bytes it wrote. For NUL-delimited output (`git … -z`): `run`'s decoding
     reads a CR in a path as a newline, and its stripping eats the leading space of a first path. Raises like `run`."""
+    return run_raw_with_stderr(cmd, cwd=cwd, input_bytes=input_bytes, env=env)[0]
+
+
+def run_raw_with_stderr(
+    cmd: list[str], *, cwd: str | None = None, input_bytes: bytes | None = None, env: dict[str, str] | None = None
+) -> tuple[bytes, str]:
+    """`run_raw`'s stdout, and what the command wrote to stderr though it succeeded: a warning."""
     result = subprocess.run(cmd, cwd=cwd, input=input_bytes, env=env, capture_output=True)
+    stderr = result.stderr.decode(errors="replace")
     if result.returncode != 0:
-        raise CommandFailed(result.returncode, cmd, result.stdout, result.stderr.decode(errors="replace"))
-    return result.stdout
+        raise CommandFailed(result.returncode, cmd, result.stdout, stderr)
+    return result.stdout, stderr
 
 
 def nul_fields(out: bytes) -> list[str]:
