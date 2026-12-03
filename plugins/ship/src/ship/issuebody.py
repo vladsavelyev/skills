@@ -40,8 +40,6 @@ ROUNDS_BEGIN = "<!--SHIP-ROUNDS:BEGIN-->"
 ROUNDS_END = "<!--SHIP-ROUNDS:END-->"
 
 _BLOCK = ((STATE_BEGIN, "```json"), ("```", STATE_END))
-# A table needs a blank line between it and the tags: GitHub reads an HTML comment's line as an HTML block, and the
-# blank line is what ends one.
 _SECTION = ((ROUNDS_BEGIN, ""), ("", ROUNDS_END))
 _SHAPES = ((STATE_BEGIN, STATE_END), (ROUNDS_BEGIN, ROUNDS_END, STATE_BEGIN, STATE_END))
 _MARKERS = frozenset(marker for shape in _SHAPES for marker in shape)

@@ -1318,7 +1318,6 @@ def _upgrade(state: dict) -> str:
 
 
 def _reconcile_one(row: dict, swept: dict, pr_state: str, unreadable: list[tuple[int, str]]) -> Outcome | None:
-    """Reconcile feature issue `row`, read as `swept`, under its lock: the outcome, None if it did nothing."""
     with feature.locked(swept["branch"]):
         row = github.get_issue(row["number"])
         if (now := _swept_state(row, unreadable)) is None:

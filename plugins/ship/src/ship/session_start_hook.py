@@ -25,8 +25,7 @@ class _Args:
 def main() -> None:
     # The only "expected absent" case is running outside a git repo: `git rev-parse` exits
     # non-zero. That's not an error for a hook that may fire anywhere, so we return quietly.
-    # ANY OTHER failure (broken wiring, gh unauthenticated, malformed state) propagates and
-    # aborts loudly — per repo policy we never hide problems behind a blanket catch.
+    # ANY OTHER failure (broken wiring, gh unauthenticated) propagates and aborts loudly — per repo policy we never hide problems behind a blanket catch.
     try:
         branch = current_branch()
     except subprocess.CalledProcessError:
@@ -53,7 +52,6 @@ def main() -> None:
         print("</feature-context>")
         return
     except UnreadableBody as exc:
-        # The other failure whose fix the message names: ship's part of the issue body, damaged by hand.
         print("<feature-context>")
         print(f"This branch is a TRACKED FEATURE, but its issue body could not be read: {exc}")
         print("</feature-context>")

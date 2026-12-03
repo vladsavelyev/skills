@@ -1,5 +1,3 @@
-"""Tests for the issue-body codec: what `Body.render` writes `parse` reads back, and nothing else."""
-
 from dataclasses import replace
 
 import pytest

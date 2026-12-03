@@ -1,5 +1,3 @@
-"""Tests for the feature state: its schema, its lifecycle and what records into it."""
-
 import pytest
 
 from ship.gate import rounds_since_invalidation
