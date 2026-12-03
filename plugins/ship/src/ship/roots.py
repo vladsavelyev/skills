@@ -40,6 +40,7 @@ import json
 import os
 import pwd
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -718,7 +719,7 @@ def rooted_in(checkout: str, everyone: Everyone) -> list[Held]:
                 its = f"{n} of its threads (it, or its subagents) are" if n > 1 else "it, or a subagent of it, is"
                 found.append(Passing(f"{holder}, until it's archived: {its} here", folders(holder)))
             case Container(project=None):
-                stop = f"`docker rm -f {holder.name}` removes it"
+                stop = f"`{shlex.join(['docker', 'rm', '-f', holder.name])}` removes it"
                 found.append(LeftRunning(f"the Docker container {holder}", folders(holder), stop))
             case Container(project=Project() as project) if projects[project][0] == holder:
                 found.append(_project(project, projects[project], folders(*projects[project])))
@@ -731,23 +732,24 @@ def _process(lead: Session | Running, started: list[Running], folders: tuple[str
     who = f"{lead}, with the processes it started: {', '.join(map(str, started))}" if started else str(lead)
     if isinstance(lead, Session):
         return Passing(who, folders)
-    pids = " ".join(str(proc.pid) for proc in (lead, *started))
-    return LeftRunning(who, folders, f"`kill {pids}` stops {'them' if started else 'it'}")
+    kill = shlex.join(["kill", *(str(proc.pid) for proc in (lead, *started))])
+    return LeftRunning(who, folders, f"`{kill}` stops {'them' if started else 'it'}")
 
 
 def _project(project: Project, here: list[Container], folders: tuple[str, ...]) -> Held:
     names = [container.name for container in here]
     if project.containers == set(names):
-        orphans = " --remove-orphans" if project.oneoff else ""
+        down = shlex.join(
+            ["docker", "compose", "-p", project.name, "down", *(["--remove-orphans"] if project.oneoff else [])]
+        )
         return LeftRunning(
             f"the Docker Compose project {project.name} ({', '.join(map(str, here))})",
             folders,
-            f"`docker compose -p {project.name} down{orphans}` removes its containers and networks (`--volumes` its "
-            "volumes too)",
+            f"`{down}` removes its containers and networks (`--volumes` its volumes too)",
         )
     return LeftRunning(
         f"the Docker Compose project {project.name}'s containers {', '.join(map(str, here))}, and not its others "
         f"({', '.join(sorted(project.containers - set(names)))}), which aren't from here",
         folders,
-        f"`docker rm -f {' '.join(names)}` removes {'them' if len(names) > 1 else 'it'}",
+        f"`{shlex.join(['docker', 'rm', '-f', *names])}` removes {'them' if len(names) > 1 else 'it'}",
     )

@@ -1142,7 +1142,7 @@ def _fake_containers(tmp_path, monkeypatch, *found: dict) -> None:
         tmp_path,
         monkeypatch,
         f"""case "$1" in
-    ps) printf '{"".join(f"{c['Name'][1:]}\\n" for c in found)}' ;;
+    ps) printf '{"".join(f"{c['Id']}\\n" for c in found)}' ;;
     container) echo '{json.dumps(list(found))}' ;;
 esac""",
     )
@@ -1174,6 +1174,21 @@ def test_takes_down_a_compose_project_all_from_the_checkout_with_its_one_off_con
     assert [str(held) for held in roots.rooted_in("/w", roots.Everyone(roots.containers()))] == [
         "the Docker Compose project p (p-app-1 (stopped: exited), p-app-run-1 (stopped: exited)) (in /w, /w/sub): "
         "`docker compose -p p down --remove-orphans` removes its containers and networks (`--volumes` its volumes too)"
+    ]
+
+
+def test_the_stop_named_for_a_container_quotes_what_docker_reports_as_one_argument(tmp_path, monkeypatch):
+    """A Compose project label is free text when `docker run --label` or an image sets it."""
+    found = [
+        _compose_container("two words", "two words; touch pwned", "/w"),
+        _compose_container("other", "two words; touch pwned", "/other"),
+        _compose_container("$(id)", "$(id)", "/w"),
+    ]
+    _fake_containers(tmp_path, monkeypatch, *(container | {"Id": f"id{i}"} for i, container in enumerate(found)))
+    stops = [held.stop for held in roots.rooted_in("/w", roots.Everyone(roots.containers()))]
+    assert stops == [
+        "`docker rm -f 'two words'` removes it",
+        "`docker compose -p '$(id)' down` removes its containers and networks (`--volumes` its volumes too)",
     ]
 
 
