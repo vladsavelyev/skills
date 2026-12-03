@@ -1,5 +1,7 @@
 """Tests for the feature-state block parser/replacer — the deterministic core."""
 
+import json
+
 import pytest
 
 from ship.gate import rounds_since_invalidation
@@ -10,6 +12,7 @@ from ship.state import (
     SCHEMA,
     fixes,
     found_in,
+    load,
     migrate,
     new_state,
     parse_block,
@@ -22,13 +25,32 @@ from ship.state import (
     unlinked,
 )
 
+from ship.records import LOGGED
+
 from .factories import problem
 
 
 def test_round_trip():
+    """The block holds the state but its records, which `load` takes from the chain the block points to."""
     state = new_state(branch="feat-x", base="main", updated="2026-07-13T00:00:00Z")
     body = f"## Title\n\nblurb\n\n{render_block(state)}\n"
-    assert parse_block(body) == state
+    assert load(parse_block(body), []) == state
+    _recorded(state, "aaa", 1)
+    head = {"prev": None, "review_history": state["review_history"]}
+    assert load(parse_block(render_block(state | {"records": 5})), [head]) == state | {"records": 5}
+
+
+def test_a_schema_2_block_loads_with_its_records_in_no_comment_yet():
+    """Its next write posts them all (`feature.save`), since the state points to no comment holding any. Blocks from
+    before `fixes`, `unlinked` and `redesigns` have none."""
+    state = new_state(branch="feat-x", base="main", updated="t0")
+    _recorded(state, "aaa", 1)
+    record_fix(state, 4, ["aaa"])
+    inline = {k: v for k, v in state.items() if k != "records"} | {"schema": 2}
+    body = f"{BEGIN}\n```json\n{json.dumps(inline, indent=2)}\n```\n{END}"
+    assert load(parse_block(body), []) == state
+    older = {k: v for k, v in inline.items() if k not in ("fixes", "unlinked", "redesigns")}
+    assert load(older, []) == state | {"fixes": {}}
 
 
 def test_replace_is_idempotent_and_preserves_human_text():
@@ -104,7 +126,7 @@ SCHEMA_1_STATE = {
 def test_migrate_treats_old_findings_as_blocking():
     """Schema 1 had no severity split; assuming blocking keeps a closed gate closed."""
     migrated = migrate(dict(SCHEMA_1_STATE))
-    assert migrated["schema"] == SCHEMA
+    assert migrated["schema"] == 2
     assert migrated["last_review"]["new_blocking"] == 3
     assert migrated["last_review"]["regressions"] == 0
     assert migrated["review_history"][-1] | {"summary": "found three"} == migrated["last_review"]
@@ -112,7 +134,7 @@ def test_migrate_treats_old_findings_as_blocking():
     # Untouched fields survive.
     assert migrated["pr"] == 123
     assert migrated["last_prompt"] == "do the thing"
-    assert parse_block(render_block(migrated)) == migrated
+    assert load(migrated, [])["schema"] == SCHEMA
 
 
 def test_migrate_preserves_rounds_already_spent():
@@ -145,8 +167,7 @@ def _recorded(state: dict, sha: str, blocking: int) -> dict:
 
 
 def test_only_the_last_review_keeps_its_summary():
-    """Each round's summary is in its comment on the feature issue; kept in every round it outgrew the rest of the
-    block. A block written before this holds one in each round, and the next round drops them."""
+    """Each round's summary is in its comment on the feature issue, its record. Rounds recorded with one keep it."""
     state = new_state(branch="feat-x", base="main", updated="t0")
     state["review_history"] = [
         {"run": 1, "sha": "aaa", "new_blocking": 1, "new_low": 0, "regressions": 0, "summary": "old prose"}
@@ -155,7 +176,7 @@ def test_only_the_last_review_keeps_its_summary():
     last = record_review(
         state, sha="bbb", new_blocking=0, new_low=1, regressions=0, summary="new prose", details={"found": {"low": [9]}}
     )
-    assert [e.get("summary") for e in state["review_history"]] == [None, None]
+    assert [e.get("summary") for e in state["review_history"]] == ["old prose", None]
     assert state["review_history"][-1] == {
         "run": 2,
         "sha": "bbb",
@@ -165,11 +186,10 @@ def test_only_the_last_review_keeps_its_summary():
         "found": {"low": [9]},
     }
     assert last == state["last_review"] == state["review_history"][-1] | {"summary": "new prose"}
-    assert parse_block(render_block(state)) == state
 
 
-def test_the_block_is_one_compact_line_per_key():
-    """Indenting every round's and problem's record nearly doubled a block that counts toward GitHub's body limit."""
+def test_the_block_is_one_compact_line_per_key_and_holds_no_records():
+    """The block counts toward GitHub's body limit: the records live in comments (`records`), and the rest is compact."""
     state = new_state(branch="feat-x", base="main", updated="t0")
     _recorded(state, "aaa", 2)
     record_unlinked(state, problem(7, "sev:low", closed="fixed") | {"title": "Naïve “quotes”"}, linked=set())
@@ -177,9 +197,11 @@ def test_the_block_is_one_compact_line_per_key():
     lines = block.splitlines()
     assert lines[:3] == [BEGIN, "```json", "{"]
     assert lines[-3:] == ["}", "```", END]
-    assert [line.split(":", 1)[0] for line in lines[3:-3]] == [f'"{key}"' for key in state]
-    assert '"unlinked": [[7,"sev:low","fixed","Naïve “quotes”"]],' in lines
-    assert parse_block(block) == state
+    assert [line.split(":", 1)[0] for line in lines[3:-3]] == [f'"{key}"' for key in state if key not in LOGGED]
+    assert (
+        '"last_review": {"run":1,"sha":"aaa","new_blocking":2,"new_low":0,"regressions":0,"summary":"at aaa"},' in lines
+    )
+    assert "Naïve" not in block and "review_history" not in block
 
 
 def test_record_review_spends_one_round_per_call():
@@ -215,15 +237,12 @@ def test_recording_a_run_takes_a_parked_feature_back_into_review():
     assert state["status"] == "in-review"
 
 
-def test_record_fix_is_idempotent_and_a_block_from_before_fixes_has_none():
+def test_record_fix_is_idempotent():
     state = new_state(branch="feat-x", base="main", updated="t0")
     record_fix(state, 5, ["aaa", "bbb"])
     record_fix(state, 5, ["aaa"])
     record_fix(state, 6, ["aaa"])
     assert fixes(state) == {"aaa": [5, 6], "bbb": [5]}
-    older = new_state(branch="feat-x", base="main", updated="t0")
-    del older["fixes"]
-    assert fixes(older) == {}
 
 
 def test_found_in_is_every_problem_a_recorded_round_found():

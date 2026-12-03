@@ -58,7 +58,7 @@ def _stub_pr(
     monkeypatch.setattr(github, "merge_queue_enabled", lambda number, repo: queue)
     monkeypatch.setattr(merge_guard, "has_object", lambda sha: True)
     monkeypatch.setattr(github, "get_issue_body", lambda n: "")
-    monkeypatch.setattr(merge_guard, "parse_block", lambda body: {"pr": 5355})
+    monkeypatch.setattr(merge_guard.feature, "read", lambda issue, body: {"pr": 5355, "unlinked": []})
     monkeypatch.setattr(
         github,
         "sub_issues",

@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
-from . import budget, gate, github, issuebody, problems
+from . import budget, gate, github, issuebody, problems, records
 from .errors import Refusal
 from .gitwiring import (
     auto_merge_tree,
@@ -28,7 +28,18 @@ from .gitwiring import (
     remote_ref,
     sensitive_patterns,
 )
-from .state import budget_run, fixes, parse_block, parse_block_raw, redesigns, render_block, replace_block, unlinked
+from .state import (
+    budget_run,
+    fixes,
+    load,
+    migrate,
+    parse_block,
+    parse_block_raw,
+    redesigns,
+    render_block,
+    replace_block,
+    unlinked,
+)
 from .statedir import ship_state_dir
 
 # GitHub refuses an issue body longer than this many characters.
@@ -46,11 +57,19 @@ def resolve_issue(branch: str) -> int:
 
 
 def load_state(branch: str, *, raw: bool = False) -> tuple[int, dict, str]:
-    """Return (issue_number, state_dict, raw_body) for a branch's feature issue. `raw` skips the schema check, for
-    `feature migrate`, which upgrades the block."""
+    """Return (issue_number, state_dict, raw_body) for a branch's feature issue (`read`)."""
     issue = resolve_issue(branch)
     body = github.get_issue_body(issue)
-    return issue, (parse_block_raw if raw else parse_block)(body), body
+    return issue, read(issue, body, upgrade=raw), body
+
+
+def read(issue: int, body: str, *, upgrade: bool = False) -> dict:
+    """The state of feature `issue`, whose body is `body`: its block, and the records in the comments it points to
+    (`records`). `upgrade` reads a schema-1 block as `migrate` upgrades it, for the commands that write one back (an
+    upgrade, a close-out); every other reader refuses it (`parse_block`)."""
+    block = migrate(parse_block_raw(body)) if upgrade else parse_block(body)
+    head = block.get("records")
+    return load(block, [] if head is None else records.chain(head, github.issue_comments(issue)))
 
 
 def problems_of(issue: int, state: dict) -> list[dict]:
@@ -118,15 +137,22 @@ def locked(branch: str) -> Iterator[None]:
 
 @dataclass
 class Draft:
-    """A feature's state as a command changing it read it, under `locked`, and what it will write back (`save`)."""
+    """A feature's state as a command changing it read it, under `locked`, and what it will write back (`save`).
+    `block_json` is the block as the body held it, for the conflict check; `recorded` the records the comment the
+    state points to holds (none while it points to none), for `save` to post what the state added to them."""
 
     issue: int
     state: dict
     body: str
-    baseline_json: str = field(init=False)
+    block_json: str = field(init=False)
+    recorded: dict = field(init=False)
 
     def __post_init__(self) -> None:
-        self.baseline_json = _canonical(self.state)
+        self._read_back()
+
+    def _read_back(self) -> None:
+        self.block_json = _canonical(parse_block_raw(self.body))
+        self.recorded = records.empty() if self.state["records"] is None else records.logged(self.state)
 
     def snapshot(self) -> Snapshot:
         return Snapshot(self.issue, self.state, self.body, problems_of(self.issue, self.state))
@@ -150,7 +176,7 @@ def changing(branch: str, *, raw: bool = False) -> Iterator[Draft]:
 
 def _unchanged_body(change: Draft, *, written: str) -> str:
     current = github.get_issue_body(change.issue)
-    if _canonical(parse_block_raw(current)) != change.baseline_json:
+    if _canonical(parse_block_raw(current)) != change.block_json:
         raise StateChanged(
             f"#{change.issue}'s state changed since this command read it, by another machine or by hand. Writing it "
             f"back would undo that change, so {written}: run the command again."
@@ -167,26 +193,44 @@ def check(change: Draft, *, done: str | None = None) -> None:
     )
 
 
-def save(change: Draft, *, updated: str, published: str | None = None) -> None:
-    """Write `change`'s state into its issue's body as it is now, so an edit to the prose around the block is kept.
-    Refuses if the block changed since the read: a command on another machine, which the lock doesn't reach, or a
-    hand edit. Writing it back would undo that change. Refuses too a body past GitHub's limit, which GitHub would
-    refuse after the command had done the rest. `published` names what the command published before, for the
-    refusal to say."""
+# Longer than any comment id GitHub gives, for checking a body's size before the comment it points to exists.
+_LONGEST_ID = 2**63 - 1
+
+
+def save(change: Draft, *, updated: str, published: str | None = None, note: str | None = None) -> None:
+    """Write `change`'s state into its issue as it is now: what it added to its records as one comment (`records`),
+    `note` for people above it (else a line saying what it records), then the block into the body, pointing to that
+    comment, so an edit to the prose around the block is kept. Refuses if the block changed since the read: a command
+    on another machine, which the lock doesn't reach, or a hand edit. Writing it back would undo that change. Refuses
+    too a comment or body past GitHub's limit, which GitHub would refuse after the command had done the rest.
+    `published` names what the command published before, for the refusal to say.
+
+    The comment goes first, so a body write that fails leaves it off the chain, counting for nothing, and the retry
+    posts it again."""
     written = "nothing was written" if published is None else f"the state wasn't written, though {published} went out"
     current = _unchanged_body(change, written=written)
     change.state["updated"] = updated
-    body = replace_block(current, change.state)
+    record = records.delta(change.recorded, records.logged(change.state))
+    if note is not None and record is None:
+        raise ValueError("a note to record with a write that records nothing")
+    head = change.state["records"] if record is None else _LONGEST_ID
+    body = replace_block(current, change.state | {"records": head})
     if len(body) > ISSUE_BODY_LIMIT:
         raise Refusal(
             f"#{change.issue}'s body would be {len(body)} characters, past GitHub's limit of {ISSUE_BODY_LIMIT}, so "
-            f"{written}. Its state block is {len(render_block(change.state))} of them, holding "
-            f"{len(change.state['review_history'])} review rounds and {len(unlinked(change.state))} problems "
-            f"unlinked at the sub-issue limit."
+            f"{written}. Its state block is {len(render_block(change.state))} of them."
         )
-    change.body = body
+    if record is not None:
+        text = records.comment(note or records.describe(record), {"prev": change.state["records"]} | record)
+        if len(text) > ISSUE_BODY_LIMIT:
+            raise Refusal(
+                f"#{change.issue}'s record comment would be {len(text)} characters, past GitHub's limit of "
+                f"{ISSUE_BODY_LIMIT}, so {written}."
+            )
+        change.state["records"] = github.add_comment(change.issue, text)
+    change.body = replace_block(current, change.state)
     github.set_issue_body(change.issue, change.body)
-    change.baseline_json = _canonical(change.state)
+    change._read_back()
 
 
 def save_rounds(change: Draft, table: list[str], *, published: str) -> None:

@@ -50,7 +50,6 @@ from .state import (
     VALID_STATUS,
     found_in,
     has_block,
-    migrate,
     new_state,
     parse_block_raw,
     render_block,
@@ -71,8 +70,8 @@ def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _save(change: feature.Draft, *, published: str | None = None) -> None:
-    feature.save(change, updated=_now(), published=published)
+def _save(change: feature.Draft, *, published: str | None = None, note: str | None = None) -> None:
+    feature.save(change, updated=_now(), published=published, note=note)
 
 
 def _blocking(issue: int, state: dict) -> list[dict]:
@@ -525,20 +524,21 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
 
     # ORDER IS THE RETRY STRATEGY: every fallible call happens BEFORE the single state write, so a
     # failure anywhere leaves the round unrecorded and re-running the command records it exactly
-    # once. (A duplicated timeline comment, the one thing a retry can repeat, is harmless noise; a
-    # half-recorded round is not.) Reporting the verdict here is the point of the command — it's when
-    # the agent learns whether to fix and review again or to stop and escalate.
+    # once. (The round's comment, its record, goes out just before the body points to it; one a
+    # failed body write left behind is off the chain (`records`), harmless noise.) Reporting the
+    # verdict here is the point of the command — it's when the agent learns whether to fix and
+    # review again or to stop and escalate.
     blocking = problems.blocking(subs)
     _publish_block(change)
     decision = feature.decide(branch, state, subs, feature.pr_merged(state))
-    github.comment(
-        issue,
-        f"🔍 Review run {run_num} ({args.sha}): {new_serious} new high/med, {new_low} new low, "
+    _save(
+        change,
+        published="the PR's ship block",
+        note=f"🔍 Review run {run_num} ({args.sha}): {new_serious} new high/med, {new_low} new low, "
         f"{len(regressed)} regression(s). {len(blocking)} problem(s) open, every one blocking. "
         f"{args.summary}\n\n"
         f"Gate: {decision}",
     )
-    _save(change, published="the PR's ship block and the round's comment")
     print(f"Recorded review run {run_num} for #{issue}")
     print(f"GATE {decision}")
     print(f"  → {decision.next_step}")
@@ -967,15 +967,13 @@ def _record_redesign(args: argparse.Namespace, branch: str, change: feature.Draf
     rounds = max(decision.budget, used + 1)
     chains = gate.redesign_chains(state["review_history"], dismissed=feature.dismissed(subs))
     record_redesign(state, rounds=rounds, chains=chains, reason=args.reason)
-    feature.check(change)
-    github.comment(
-        issue,
-        f"🔁 **Redesigned** after run {state['review_runs']}. {args.reason}\n\n"
+    _save(
+        change,
+        note=f"🔁 **Redesigned** after run {state['review_runs']}. {args.reason}\n\n"
         f"Why: {'; '.join(decision.reasons)}\n\n"
         f"Review budget {rounds} round(s), so a review covers the redesign: "
         f"{', '.join(sha[:9] for sha in commits)}.",
     )
-    _save(change, published="the redesign's comment")
     print(f"Recorded the redesign on #{issue}; review budget {rounds} round(s). Review it next.")
 
 
@@ -1040,11 +1038,10 @@ def cmd_migrate(args: argparse.Namespace) -> None:
     branch = args.branch or current_branch()
     github.init_labels()
     with feature.changing(branch, raw=True) as change:
-        was = change.state.get("schema")
+        was = parse_block_raw(change.body)["schema"]
         if was == SCHEMA:
             print(f"Workflow labels are up to date; #{change.issue} is already at schema {SCHEMA}.")
             return
-        change.state = migrate(change.state)
         _save(change)
     print(f"Workflow labels are up to date; migrated #{change.issue} state from schema {was} to {SCHEMA}.")
 
@@ -1234,7 +1231,9 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
     for row, swept in pending:
         pr_state = states[swept["pr"]]
         if args.dry_run:
-            decision = _decide(row, swept, pr_state, claims)
+            if (whole := _whole(row, swept, unreadable)) is None:
+                continue
+            decision = _decide(row, whole, pr_state, claims)
             print(decision.line)
             tally[decision.outcome] += 1
             continue
@@ -1248,8 +1247,10 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
                     f"#{now['pr']} and '{now['status']}', so left as it is"
                 )
                 continue
-            decision = _decide(row, now, pr_state, claims)
-            if _carry_out(decision, row, feature.Draft(row["number"], now, row["body"]), unreadable):
+            if (whole := _whole(row, now, unreadable)) is None:
+                continue
+            decision = _decide(row, whole, pr_state, claims)
+            if _carry_out(decision, row, whole, unreadable):
                 tally[decision.outcome] += 1
 
     scope = f"feature for branch '{args.branch}'" if args.branch else f"{len(rows)} feature issue(s)"
@@ -1283,13 +1284,26 @@ def _swept_state(row: dict, unreadable: list[tuple[int, str]]) -> dict | None:
     except ValueError as exc:
         unreadable.append((row["number"], str(exc)))
         return None
-    if state.get("schema") not in (1, SCHEMA):
+    if state.get("schema") not in (1, 2, SCHEMA):
         unreadable.append((row["number"], f"state block has unknown schema {state.get('schema')!r}"))
         return None
     if (why := _swept_fields_wrong(state)) is not None:
         unreadable.append((row["number"], why))
         return None
     return state
+
+
+def _whole(row: dict, block: dict, unreadable: list[tuple[int, str]]) -> dict | None:
+    """The whole state of feature issue `row`, whose block is `block` (`_swept_state`), records and all, or None once
+    `unreadable` says why it can't be read. An old schema is upgraded, right here: `feature migrate` resolves its
+    issue through the branch's git config and these branches are gone. The review budget and convergence trend the
+    migration reconstructs no longer decide anything for a finished feature — but the block still has to be readable
+    by every later command, and hand-editing 20 issue bodies is not a plan."""
+    try:
+        return feature.read(row["number"], row["body"], upgrade=True)
+    except ValueError as exc:
+        unreadable.append((row["number"], f"could not read its schema-{block['schema']} state: {exc}"))
+        return None
 
 
 def _swept_fields_wrong(state: dict) -> str | None:
@@ -1502,9 +1516,7 @@ def _claimant(row: dict, pr: int) -> feature.Draft | None:
         sys.exit(f"#{row['number']}'s state block can't be read now, so nothing was changed: {unreadable[0][1]}")
     if state["pr"] != pr:
         return None
-    change = feature.Draft(row["number"], state, row["body"])
-    change.state = migrate(change.state)
-    return change
+    return feature.Draft(row["number"], feature.read(row["number"], row["body"], upgrade=True), row["body"])
 
 
 class Outcome(Enum):
@@ -1530,7 +1542,7 @@ def _decide(row: dict, state: dict, pr_state: str, claims: _Claims) -> _Decision
         # branch, where `feature migrate` can upgrade it loudly and the gate can be re-derived.
         # Whether the body actually needs an edit is only knowable by reading it, which is what
         # the real run does — so a dry run doesn't claim a count it can't know.
-        return _Decision(Outcome.REPAIRED, f"{subject}: PR #{pr} open → block repaired if stale{_stale(state)}")
+        return _Decision(Outcome.REPAIRED, f"{subject}: PR #{pr} open → block repaired if stale{_stale(row)}")
     if pr_state == "CLOSED":
         # Closed unmerged: the work never landed, so this ends as `abandoned`, never `merged`.
         # First rule out the one case where the feature is alive anyway — the branch was
@@ -1572,7 +1584,7 @@ def _decide(row: dict, state: dict, pr_state: str, claims: _Claims) -> _Decision
     would = "would close out" if merged else "would close as abandoned"
     return _Decision(
         Outcome.MERGED if merged else Outcome.ABANDONED,
-        f"{subject}: PR #{pr} {pr_state}, status '{state['status']}' → {would}{_upgrade(state)}",
+        f"{subject}: PR #{pr} {pr_state}, status '{state['status']}' → {would}{_upgrade(row)}",
         blocking,
     )
 
@@ -1581,35 +1593,32 @@ def _prs(numbers: list[int]) -> str:
     return f"PR #{numbers[0]}" if len(numbers) == 1 else "PRs " + ", ".join(f"#{n}" for n in numbers)
 
 
-def _stale(state: dict) -> str:
-    return "" if state["schema"] == SCHEMA else f" (state is schema {state['schema']}; run `feature migrate`)"
+def _written(row: dict) -> int:
+    """The schema feature issue `row`'s block is written in."""
+    return parse_block_raw(row["body"])["schema"]
 
 
-def _upgrade(state: dict) -> str:
-    return "" if state["schema"] == SCHEMA else f" + state upgraded from schema {state['schema']}"
+def _stale(row: dict) -> str:
+    return "" if _written(row) == SCHEMA else f" (state is schema {_written(row)}; run `feature migrate`)"
 
 
-def _carry_out(decision: _Decision, row: dict, change: feature.Draft, unreadable: list[tuple[int, str]]) -> bool:
-    subject, state, pr = f"#{row['number']} ({row['title']})", change.state, change.state["pr"]
+def _upgrade(row: dict) -> str:
+    return "" if _written(row) == SCHEMA else f" + state upgraded from schema {_written(row)}"
+
+
+def _carry_out(decision: _Decision, row: dict, state: dict, unreadable: list[tuple[int, str]]) -> bool:
+    """Do what `decision` says for feature issue `row`, whose whole state is `state` (`_whole`)."""
+    subject, pr = f"#{row['number']} ({row['title']})", state["pr"]
     if decision.outcome is Outcome.HUMAN:
         print(decision.line)
         return True
+    change = feature.Draft(row["number"], state, row["body"])
     if decision.outcome is Outcome.REPAIRED:
         if not _publish_block(change):
             return False
-        print(f"{subject}: block repaired — PR #{pr} closes it on merge{_stale(state)}")
+        print(f"{subject}: block repaired — PR #{pr} closes it on merge{_stale(row)}")
         return True
-    # The feature reaches a terminal status, so the state block gets written — which means an old
-    # schema has to be upgraded first, right here: `feature migrate` resolves its issue through the
-    # branch's git config and these branches are gone. The review budget and convergence trend the
-    # migration reconstructs no longer decide anything for a finished feature — but the block still
-    # has to be readable by every later command, and hand-editing 20 issue bodies is not a plan.
-    upgrade = _upgrade(state)
-    try:
-        change.state = migrate(state)
-    except ValueError as exc:
-        unreadable.append((row["number"], f"could not migrate its schema-{state['schema']} state block: {exc}"))
-        return False
+    upgrade = _upgrade(row)
     merged = decision.outcome is Outcome.MERGED
     _record_outcome(
         change,
@@ -1656,11 +1665,13 @@ def _record_sync(change: feature.Draft, after: str) -> None:
     if stale:
         state["review_history"].append({"event": "base-advanced", "sha": after, "at": _now()})
     state["last_review"] = None
-    _save(change)
     note = f"🔄 Synced with base — now at {after} (reviewed at {last['sha']}), resolving conflicts in a merge."
     if stale:
-        note += " Previous review invalidated; re-review and `feature review record` before merge."
-    github.comment(issue, note)
+        # The marker is the comment's record.
+        _save(change, note=note + " Previous review invalidated; re-review and `feature review record` before merge.")
+    else:
+        _save(change)
+        github.comment(issue, note)
     print(f"Synced to {after}." + (" The merge resolved conflicts, so the review was invalidated." if stale else ""))
 
 

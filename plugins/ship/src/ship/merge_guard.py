@@ -31,7 +31,6 @@ from typing import Literal
 
 from . import account, feature, github, prbody, problems, shellscan
 from .gitwiring import fetch_pr_head, has_object
-from .state import parse_block
 
 OVERRIDE = "SHIP_PAST_GATE"
 T3_MERGE = "mcp__t3-code__pull_request_merge"
@@ -283,7 +282,7 @@ def check(call: MergeCall) -> str | None:
     head = call.head or pr["headRefOid"]
     if not has_object(head):
         fetch_pr_head(pr["number"])
-    state = parse_block(github.get_issue_body(issue))
+    state = feature.read(issue, github.get_issue_body(issue))
     subs = feature.problems_of(issue, state)
     decision = feature.decide(pr["headRefName"], state, subs, False, head=head)
     deferral = _deferral(call, pr)
