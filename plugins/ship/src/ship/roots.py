@@ -3,8 +3,9 @@ checkout goes.
 
 - An agent session is a process of this user named for its agent (`AGENTS`): on Linux by its kernel name or its
   first argument, on macOS by its executable, where Claude Code's native installer runs it as
-  `~/.local/share/claude/versions/<version>`, which the kernel names for its version. Its folder is the one it started in (`PWD` in its environment, what Claude Code's hooks get as
-  `CLAUDE_PROJECT_DIR`) and its current one (its cwd).
+  `~/.local/share/claude/versions/<version>`, which the kernel names for its version. Its folder is the one it
+  started in (`PWD` in its environment, what Claude Code's hooks get as `CLAUDE_PROJECT_DIR`), its current one (its
+  cwd), and the one its command line names for it to work in, which it doesn't make its cwd (Codex's `-C`/`--cd`).
 - A T3 thread's folder is its own worktree (`worktreePath`), else its project's folder (`workspace_root`), as T3
   records them in its state database. It is rooted there until it, or the thread it is a subagent of (followed up
   through subagents of subagents), is archived or deleted: archiving a thread leaves its subagents' threads
@@ -37,7 +38,17 @@ from pathlib import Path
 from .paths import within
 from .shell import CommandFailed, run, try_run
 
-AGENTS = {"claude": "Claude", "codex": "Codex"}
+
+@dataclass(frozen=True)
+class Agent:
+    """An agent whose sessions run as processes named for it: `title` names it to people, `folder_flags` are the
+    options of its command line that name the folder it works in."""
+
+    title: str
+    folder_flags: tuple[str, ...] = ()
+
+
+AGENTS = {"claude": Agent("Claude"), "codex": Agent("Codex", ("-C", "--cd"))}
 
 
 @dataclass(frozen=True)
@@ -235,22 +246,28 @@ def agent_sessions(processes: Processes) -> list[Root]:
     agents = {proc.pid: min(agent) for proc in processes.mine if (agent := proc.names & AGENTS.keys())}
     cwds = system.cwds(list(agents))
     roots = []
-    for pid, agent in agents.items():
+    for pid, name in agents.items():
         if (cwd := cwds.get(pid)) is None or (args := system.args(pid)) is None:
             continue
-        who = f"the {AGENTS[agent]} session of process {pid}"
-        roots.append(Root(cwd, who))
-        started = args.environ.get("PWD")
-        if started is not None and os.path.isabs(started) and started != cwd:
-            roots.append(Root(started, who))
+        agent = AGENTS[name]
+        folders = [cwd]
+        if (started := args.environ.get("PWD")) is not None and os.path.isabs(started):
+            folders.append(started)
+        for flag in agent.folder_flags:
+            if (folder := _option(args.argv, flag)) is not None:
+                folders.append(os.path.normpath(os.path.join(cwd, folder)))
+        roots += [Root(folder, f"the {agent.title} session of process {pid}") for folder in dict.fromkeys(folders)]
     return roots
 
 
-def _base_dir(argv: list[str]) -> str | None:
-    for flag, value in zip(argv, argv[1:]):
-        if flag == "--base-dir":
-            return value
-    return next((arg.removeprefix("--base-dir=") for arg in argv if arg.startswith("--base-dir=")), None)
+def _option(argv: list[str], flag: str) -> str | None:
+    """The value `argv` gives the option `flag`, as `flag <value>` or `flag=<value>`."""
+    for i, arg in enumerate(argv[1:], start=1):
+        if arg == flag and i + 1 < len(argv):
+            return argv[i + 1]
+        if arg.startswith(f"{flag}="):
+            return arg.removeprefix(f"{flag}=")
+    return None
 
 
 def _serving(argv: list[str]) -> bool:
@@ -262,7 +279,7 @@ def _t3_server_homes(processes: Processes) -> list[Path]:
     for proc in processes.mine:
         if "t3" not in proc.names or (args := system.args(proc.pid)) is None or not _serving(args.argv):
             continue
-        home = _base_dir(args.argv) or args.environ.get("T3CODE_HOME")
+        home = _option(args.argv, "--base-dir") or args.environ.get("T3CODE_HOME")
         if home is None:
             home = os.path.join(args.environ.get("HOME") or pwd.getpwuid(os.getuid()).pw_dir, ".t3")
         elif not os.path.isabs(home):

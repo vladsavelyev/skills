@@ -461,7 +461,8 @@ goes on: the feature is closed out before tidy runs, and the report says what st
 
 Who is rooted where (`roots.py`) is read, not tracked. A `claude` or `codex` process of the user's
 is a live agent session, rooted in the folder it started in (`PWD` in its environment, when it is an
-absolute path; Claude Code's `CLAUDE_PROJECT_DIR`) and in its cwd. Linux names it in `/proc`; macOS
+absolute path; Claude Code's `CLAUDE_PROJECT_DIR`), in its cwd, and in the folder its command line
+names for it to work in (Codex's `-C`/`--cd`, which leaves its cwd where it was started). Linux names it in `/proc`; macOS
 names a process for the file the kernel ran, and Claude Code's native installer runs
 `~/.local/share/claude/versions/<version>`, so there a session is found by its executable (`ps`), its
 cwd by `lsof` and its environment by `KERN_PROCARGS2`. A process that ended while it was read has no

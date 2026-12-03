@@ -579,7 +579,7 @@ def test_the_command_line_and_environment_macos_gives_keep_each_argument_whole()
     args = roots.parse_procargs2(data)
     assert args.argv == [os.fsdecode(arg) for arg in argv]
     assert args.environ == {"HOME": "/Users/v", "T3CODE_HOME": "/Users/v/t3", "EMPTY": ""}
-    assert roots._base_dir(args.argv) == "/Users/v/Library/T3 Code" and roots._serving(args.argv)
+    assert roots._option(args.argv, "--base-dir") == "/Users/v/Library/T3 Code" and roots._serving(args.argv)
 
 
 def test_on_macos_a_claude_session_of_the_native_installer_is_found_by_its_executable(monkeypatch):
@@ -601,12 +601,13 @@ def agent_process(tmp_path):
     binaries.mkdir()
     started: list[subprocess.Popen] = []
 
-    def start(name: str, *, cwd: Path, pwd: Path | bytes) -> subprocess.Popen:
+    def start(name: str, *args: str, cwd: Path, pwd: Path | bytes) -> subprocess.Popen:
+        """A process named `name`, with `args` on its command line: a shell waiting on its stdin."""
         binary = binaries / name
         if not binary.exists():
-            shutil.copy(shutil.which("sleep"), binary)
+            shutil.copy("/bin/sh", binary)
         env = os.environb | {b"PWD": pwd if isinstance(pwd, bytes) else os.fsencode(pwd)}
-        proc = subprocess.Popen([str(binary), "60"], cwd=cwd, env=env)
+        proc = subprocess.Popen([str(binary), "-c", "read _", name, *args], cwd=cwd, env=env, stdin=subprocess.PIPE)
         started.append(proc)
         return proc
 
@@ -622,12 +623,24 @@ def test_keeps_a_checkout_a_live_agent_session_started_in_after_it_left(repo, ag
     """The close skill says to leave the checkout first, but a session whose root it is can't leave its root."""
     main, checkout = repo
     proc = agent_process(agent, cwd=main, pwd=checkout)
-    assert f"the {roots.AGENTS[agent]} session of process {proc.pid} (in {checkout})" in _refused()
+    assert f"the {roots.AGENTS[agent].title} session of process {proc.pid} (in {checkout})" in _refused()
     _kept(main, checkout)
     proc.kill()
     proc.wait()
     cli.main(["tidy", "--branch", "feat"])
     assert not checkout.exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="a session's command line is read from /proc")
+@pytest.mark.parametrize("flag", [["-C", "{}"], ["--cd", "{}"], ["--cd={}"]], ids=["-C", "--cd", "--cd="])
+@pytest.mark.parametrize("relative", [False, True], ids=["absolute", "relative"])
+def test_keeps_the_checkout_a_codex_session_was_started_on_with_its_folder_flag(repo, agent_process, flag, relative):
+    """`codex -C <dir>` works in <dir> and leaves its process's cwd, and `PWD`, where it was started."""
+    main, checkout = repo
+    folder = os.path.relpath(checkout, main) if relative else str(checkout)
+    proc = agent_process("codex", *(arg.format(folder) for arg in flag), cwd=main, pwd=main)
+    assert f"the Codex session of process {proc.pid} (in {checkout})" in _refused()
+    _kept(main, checkout)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="a session's start folder is read from /proc")
