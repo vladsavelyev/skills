@@ -47,14 +47,14 @@ _LOCAL_DOCKER = ("unix://", "npipe://")
 _DOCKER_TIMEOUT = 30
 
 
-def _inspect(kind: str, names: list[str], key: str) -> list[dict]:
+def _inspect(docker: list[str], kind: str, names: list[str], key: str) -> list[dict]:
     """What Docker says of each object of `kind` (`container`, `volume`) of `names` that still exists, each found by
     its `key`: one removed since it was listed (a `docker run --rm` container that exited, and its anonymous volumes
     with it) is left out. Docker fails then, saying so of it (`No such container: <id>`, `get <name>: no such
     volume`); a failure that leaves any of `names` neither inspected nor said to be gone (a `docker` killed, one saying
     nothing) fails the read."""
     names = list(dict.fromkeys(names))
-    cmd = ["docker", kind, "inspect", *names]
+    cmd = [*docker, kind, "inspect", *names]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=_DOCKER_TIMEOUT)
     found = json.loads(result.stdout) if result.stdout.strip() else []
     listed = "|".join(map(re.escape, names))
@@ -71,13 +71,13 @@ def _local_volume(mount: dict) -> bool:
     return mount["Type"] == "volume" and mount["Driver"] == "local"
 
 
-def _bound_volumes(names: list[str]) -> dict[str, str]:
+def _bound_volumes(docker: list[str], names: list[str]) -> dict[str, str]:
     """The host folder each local volume of `names` binds, if it binds one: one made with `--opt o=bind --opt
     device=<folder>` (Compose's `driver_opts` for a host folder), whose mount Docker reports as a volume's, in its own
     folder under `/var/lib/docker/volumes`."""
     if not names:
         return {}
-    options = {volume["Name"]: volume["Options"] or {} for volume in _inspect("volume", names, "Name")}
+    options = {volume["Name"]: volume["Options"] or {} for volume in _inspect(docker, "volume", names, "Name")}
     return {
         name: their["device"]
         for name, their in options.items()
@@ -87,7 +87,9 @@ def _bound_volumes(names: list[str]) -> dict[str, str]:
 
 def read() -> list[tuple[str, Container]]:
     """Each folder each container is rooted in, read from this machine's daemon, which must answer: a remote one's
-    bind mounts are of another machine's folders."""
+    bind mounts are of another machine's folders. Each `docker` after the first is pinned to the daemon it names
+    (`--host`): each resolves the current context anew, and `docker context use` in another shell meanwhile would
+    have the rest read a daemon other than the one judged this machine's."""
     if shutil.which("docker") is None:
         return []
     endpoint = run(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"])
@@ -96,9 +98,10 @@ def read() -> list[tuple[str, Container]]:
             f"Docker reads its containers from {endpoint}, not this machine's daemon, so which checkouts here they hold "
             "can't be read: point it at this machine's (unset DOCKER_HOST, or `docker context use` a local context)."
         )
+    docker = ["docker", "--host", endpoint]
     unread = "which checkouts its containers hold can't be read without it"
     try:
-        ids = run(["docker", "ps", "--all", "--quiet", "--no-trunc"], timeout=_DOCKER_TIMEOUT).split()
+        ids = run([*docker, "ps", "--all", "--quiet", "--no-trunc"], timeout=_DOCKER_TIMEOUT).split()
     except subprocess.TimeoutExpired as error:
         raise RuntimeError(
             f"Docker is installed, but its daemon at {endpoint} didn't answer within {_DOCKER_TIMEOUT} seconds, and "
@@ -113,9 +116,9 @@ def read() -> list[tuple[str, Container]]:
         return []
     found = []
     members: dict[str, list[tuple[str, bool]]] = {}
-    inspected = _inspect("container", ids, "Id")
+    inspected = _inspect(docker, "container", ids, "Id")
     local = [mount["Name"] for c in inspected for mount in c["Mounts"] if _local_volume(mount)]
-    bound = _bound_volumes(local)
+    bound = _bound_volumes(docker, local)
     for container in inspected:
         name, labels = container["Name"].removeprefix("/"), container["Config"]["Labels"] or {}
         folders = [

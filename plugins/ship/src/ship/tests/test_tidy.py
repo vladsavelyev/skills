@@ -1423,12 +1423,24 @@ def test_keeps_a_checkout_a_named_volume_of_a_container_binds(repo, docker_conta
     assert not checkout.exists()
 
 
-def _fake_docker(tmp_path, monkeypatch, script: str, host: str = "unix:///var/run/docker.sock") -> None:
-    """A `docker` that runs `script`, but for `docker context inspect`, which names `host` as its daemon's."""
+def _fake_docker(
+    tmp_path, monkeypatch, script: str, host: str = "unix:///var/run/docker.sock", then: str | None = None
+) -> None:
+    """A `docker` whose daemon at `host` runs `script`, the current context's (`docker context inspect` names it) or
+    the one `--host` names. Another daemon has nothing to say. `then` is the context another shell switches to right
+    after the first `docker context inspect`."""
     binaries = tmp_path / "fake-docker"
     binaries.mkdir()
-    context = f'[ "$1" = context ] && {{ echo {host}; exit 0; }}'
-    (binaries / "docker").write_text(f"#!/bin/sh\n{context}\n{script}\n")
+    (binaries / "context").write_text(f"{host}\n")
+    switch = f"echo {then} > {binaries / 'context'}" if then else ":"
+    (binaries / "docker").write_text(
+        f"""#!/bin/sh
+[ "$1" = context ] && {{ cat {binaries / "context"}; {switch}; exit 0; }}
+if [ "$1" = --host ]; then daemon=$2; shift 2; else daemon=$(cat {binaries / "context"}); fi
+[ "$daemon" = {host} ] || exit 0
+{script}
+"""
+    )
     (binaries / "docker").chmod(0o755)
     monkeypatch.setenv("PATH", f"{binaries}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(containers, "read", CONTAINERS)
@@ -1476,6 +1488,21 @@ def test_a_docker_set_to_read_another_machines_daemon_stops_tidy(repo, tmp_path,
     with pytest.raises(roots.Unknown, match=f"reads its containers from {host}, not this machine's daemon"):
         cli.main(["tidy", "--branch", "feat"])
     _kept(main, checkout)
+
+
+def test_containers_are_read_from_the_daemon_judged_this_machines_while_another_shell_switches_context(
+    tmp_path, monkeypatch
+):
+    """`docker context use` elsewhere between the check and the listing would have tidy read another daemon's
+    containers, none of this machine's, and free the checkout a local one holds."""
+    found = {"Id": "aaa", "Name": "/kept", "State": {"Status": "running"}, "Config": {"Labels": None}}
+    found["Mounts"] = [{"Type": "bind", "Source": "/work"}]
+    script = f"""case "$1" in
+    ps) printf 'aaa\\n' ;;
+    container) echo '{json.dumps([found])}' ;;
+esac"""
+    _fake_docker(tmp_path, monkeypatch, script, then="unix:///run/user/1000/docker.sock")
+    assert containers.read() == [("/work", containers.Container("kept", "running", None))]
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="needs the docker client")

@@ -509,7 +509,9 @@ deleted folder. Without `docker` installed there are no containers; a `docker` t
 daemon down, fails the read rather than reading as none, so tidy needs Docker running wherever it
 is installed, and says so. A daemon that doesn't answer in 30 seconds fails it too, rather than
 hanging tidy, and so does a `docker` set (`DOCKER_HOST`, its context) to read another machine's
-daemon, whose bind mounts are that machine's folders. An undumpable process (one that runs a
+daemon, whose bind mounts are that machine's folders. Every `docker` after that check names the
+daemon it judged (`--host`), so a `docker context use` in another shell meanwhile can't move the
+read to a daemon whose list holds none of this machine's containers. An undumpable process (one that runs a
 setuid, setgid or file-capability program, as `ping` is on Ubuntu, or a hardened server that made
 itself so) has no folder the kernel lets its user read, and may run from any checkout, so it fails
 the read too, naming it. Only those that run from `/` by design (`sshd`'s for each of the
