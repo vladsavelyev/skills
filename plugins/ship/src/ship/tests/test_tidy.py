@@ -1020,7 +1020,7 @@ def test_a_docker_that_fails_stops_tidy_rather_than_reading_as_no_containers(rep
 
 
 def test_a_container_removed_after_docker_listed_it_is_left_out(tmp_path, monkeypatch):
-    found = {"Name": "/kept", "State": {"Status": "running"}, "Config": {"Labels": None}}
+    found = {"Id": "aaa", "Name": "/kept", "State": {"Status": "running"}, "Config": {"Labels": None}}
     found["Mounts"] = [{"Type": "bind", "Source": "/work"}, {"Type": "volume", "Source": "/var/lib/docker/v"}]
     _fake_docker(
         tmp_path,
@@ -1033,10 +1033,33 @@ esac""",
     assert roots.containers() == [roots.Root("/work", roots.Container("kept", "running", None))]
 
 
+@pytest.mark.parametrize(
+    "inspect",
+    [
+        "kill -9 $$",
+        "echo '[]'; exit 1",
+        "echo 'Error response from daemon: No such container: aaa' >&2; exit 1",
+    ],
+    ids=["killed, saying nothing", "failed, saying nothing", "saying one of two is gone"],
+)
+def test_a_docker_inspect_that_leaves_a_container_unaccounted_for_fails_the_read(tmp_path, monkeypatch, inspect):
+    """Read as no containers, it would free the checkout a container still holds."""
+    _fake_docker(
+        tmp_path,
+        monkeypatch,
+        f"""case "$1" in
+    ps) printf 'aaa\\nbbb\\n' ;;
+    container) {inspect} ;;
+esac""",
+    )
+    with pytest.raises(roots.CommandFailed):
+        roots.containers()
+
+
 def _compose_container(name: str, project: str, folder: str, *, oneoff: bool = False) -> dict:
     labels = {"com.docker.compose.project": project, "com.docker.compose.project.working_dir": folder}
     labels["com.docker.compose.oneoff"] = str(oneoff)
-    return {"Name": f"/{name}", "State": {"Status": "exited"}, "Config": {"Labels": labels}, "Mounts": []}
+    return {"Id": name, "Name": f"/{name}", "State": {"Status": "exited"}, "Config": {"Labels": labels}, "Mounts": []}
 
 
 def _fake_containers(tmp_path, monkeypatch, *found: dict) -> None:

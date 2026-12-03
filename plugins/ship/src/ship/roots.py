@@ -407,14 +407,19 @@ _COMPOSE_ONEOFF = "com.docker.compose.oneoff"
 
 
 def _inspect(ids: list[str]) -> list[dict]:
-    """What Docker says of each container of `ids` that still exists: one removed since it was listed is left out."""
+    """What Docker says of each container of `ids` that still exists: one removed since it was listed is left out.
+    Docker fails then, saying so of it; a failure that leaves any of `ids` neither inspected nor said to be gone (a
+    `docker` killed, one saying nothing) fails the read."""
     cmd = ["docker", "container", "inspect", *ids]
     result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.returncode != 0:
-        removed = re.compile(rf"(?i).*no such (container|object): ({'|'.join(map(re.escape, ids))})")
-        if not all(removed.fullmatch(line) for line in result.stderr.strip().splitlines()):
-            raise CommandFailed(result.returncode, cmd, result.stdout, result.stderr)
-    return json.loads(result.stdout or "[]")
+    found = json.loads(result.stdout) if result.stdout.strip() else []
+    removed = re.compile(rf"(?i).*no such (?:container|object): ({'|'.join(map(re.escape, ids))})")
+    said = [removed.fullmatch(line) for line in result.stderr.strip().splitlines()]
+    gone = {match.group(1) for match in said if match}
+    failed_otherwise = result.returncode != 0 and not (said and all(said))
+    if failed_otherwise or {container["Id"] for container in found} | gone != set(ids):
+        raise CommandFailed(result.returncode, cmd, result.stdout, result.stderr)
+    return found
 
 
 def containers() -> list[Root]:
