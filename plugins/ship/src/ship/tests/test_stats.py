@@ -357,6 +357,17 @@ def test_export_aborts_on_a_state_field_reconcile_cant_read_naming_its_issue(mon
     assert not out.exists()
 
 
+def test_export_aborts_on_a_pr_the_repo_has_none_of_naming_the_feature_issue_that_links_it(monkeypatch, tmp_path):
+    state = {**new_state(branch="b", base="main", updated="t"), "pr": 4040}
+    issue = {"number": 9, "title": "T", "state": "OPEN", "body": render_block(state)}
+    out, export = _export_issues(monkeypatch, tmp_path, [issue])
+    monkeypatch.setattr(github, "pr_facts", lambda numbers: dict.fromkeys(numbers))
+    with pytest.raises(SystemExit) as exc:
+        export()
+    assert str(exc.value) == "Its state block links PR #4040, which this repo has none of.\nin feature issue #9"
+    assert not out.exists()
+
+
 @pytest.mark.parametrize("missing", ["pr", "review_history"])
 def test_export_aborts_on_a_state_block_missing_what_it_reads_naming_its_issue(monkeypatch, tmp_path, missing):
     state = new_state(branch="b", base="main", updated="t")

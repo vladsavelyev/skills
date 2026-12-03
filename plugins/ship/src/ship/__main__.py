@@ -1267,7 +1267,10 @@ def _export() -> tuple[stats.Repo, list[stats.Feature], list[tuple[int, str]]]:
     records: list[stats.Feature] = []
     for t in sorted(tracked, key=lambda t: t.row["number"]):
         with _of_feature_issue(t.row["number"]):
-            pr = None if t.pr is None else prs[t.pr]
+            if t.pr is None:
+                pr = None
+            elif (pr := prs[t.pr]) is None:
+                raise Refusal(f"Its state block links PR #{t.pr}, which this repo has none of.")
             record = stats.feature_record(
                 repo=repo,
                 issue=t.row["number"],

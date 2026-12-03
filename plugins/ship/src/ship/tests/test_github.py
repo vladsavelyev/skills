@@ -269,6 +269,12 @@ def test_pr_facts_asks_for_each_field_of_a_pull_request_and_decodes_it(monkeypat
     )
 
 
+def test_pr_facts_reads_a_pr_the_repo_has_none_of_as_none(monkeypatch):
+    gone = {"type": "NOT_FOUND", "path": ["repository", "n99"], "message": "Could not resolve to a PullRequest"}
+    _stub_partial_graphql_failure(monkeypatch, {"n99": None}, [gone])
+    assert github.pr_facts([99]) == {99: None}
+
+
 def test_pr_states_fails_on_a_pr_the_repo_has_none_of(monkeypatch):
     gone = {"type": "NOT_FOUND", "path": ["repository", "n99"], "message": "Could not resolve to a PullRequest"}
     _stub_partial_graphql_failure(monkeypatch, {"n99": None}, [gone])
