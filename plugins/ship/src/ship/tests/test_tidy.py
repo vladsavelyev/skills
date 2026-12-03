@@ -936,6 +936,12 @@ def test_a_process_is_named_with_the_nearest_of_its_parents_rooted_there_and_a_s
     ]
 
 
+def test_a_process_s_parents_are_only_this_user_s():
+    """The line stops below the first parent that isn't this user's: root's `sshd`, or pid 1."""
+    mine = [roots.Process(30, frozenset({"bash"}), 20, "bash"), roots.Process(40, frozenset({"vim"}), 30, "vim")]
+    assert roots.Processes(roots._system(), mine).parents(40) == (30,)
+
+
 def test_this_command_and_the_shell_that_ran_it_are_its_own_root_not_processes(repo):
     """Not the user's to kill: in this command's folder its own root stands for them."""
     processes = roots.Processes.read()

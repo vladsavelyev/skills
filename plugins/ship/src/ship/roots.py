@@ -390,7 +390,7 @@ class Processes:
     def parents(self, pid: int) -> tuple[int, ...]:
         """The line of parent processes of `pid`, nearest first, as far up as they are this user's."""
         line: list[int] = []
-        while (pid := self._parent.get(pid, 0)) and pid not in line:
+        while (pid := self._parent.get(pid, 0)) in self._parent and pid not in line:
             line.append(pid)
         return tuple(line)
 
