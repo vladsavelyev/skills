@@ -30,9 +30,9 @@ run from it, and this command, which lose it if the checkout goes.
 This user's processes are listed once per read, from `/proc` on Linux and on macOS with `ps`, and each one's folder
 and arguments read from there, or with `lsof` and the kernel's `KERN_PROCARGS2`. One that ended since it was listed has
 no folder; one still running whose folder can't be read fails, one that made itself undumpable (Linux gives its
-`/proc` entries to root) among them, but for those a system service starts as the user in `/` (`sshd`'s for each
-connection, systemd's `(sd-pam)`), which have no folder either. Any failure to read who is rooted where is `Unknown`, which stops whatever was deciding on checkouts rather
-than freeing them all.
+`/proc` entries to root) among them, but for those that run from `/` by design (`sshd`'s for each connection,
+systemd's `(sd-pam)`, a daemonized `ssh-agent`), which have no folder either. Any failure to read who is rooted where
+is `Unknown`, which stops whatever was deciding on checkouts rather than freeing them all.
 """
 
 import ctypes
@@ -181,10 +181,12 @@ def _environ(entries: list[bytes]) -> dict[str, str]:
     return {key: value for key, sep, value in (os.fsdecode(e).partition("=") for e in entries) if sep}
 
 
-# The undumpable processes, by kernel name, that a system service starts as the user, all in `/`, which holds no
-# checkout: OpenSSH's for each of the user's connections (`sshd-session` from OpenSSH 9.8), and the PAM helper of
-# systemd's service manager for the user.
-_UNDUMPABLE_IN_SLASH = frozenset({"sshd", "sshd-session", "(sd-pam)"})
+# The undumpable processes, by kernel name, that run from `/` by design, so never from a checkout: OpenSSH's for each
+# of the user's connections (`sshd-session` from OpenSSH 9.8), the PAM helper of systemd's service manager for the
+# user, and `ssh-agent`, which chdirs to `/` when it daemonizes. Failing on them would stop every tidy on a Linux
+# machine the user reaches over ssh. Matched by name alone, a foreground `ssh-agent -D` started in a checkout counts as
+# in no folder too: that is rare, and the name is all the kernel lets this user read of an undumpable process.
+_UNDUMPABLE_IN_SLASH = frozenset({"sshd", "sshd-session", "(sd-pam)", "ssh-agent"})
 _PF_EXITING = 0x4  # the kernel's flag (the ninth field of `/proc/<pid>/stat`) of a process that has begun to exit
 
 

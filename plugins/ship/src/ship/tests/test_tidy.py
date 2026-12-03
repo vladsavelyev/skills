@@ -945,8 +945,8 @@ UNDUMPABLE = "import ctypes, sys; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); {}prin
 
 @pytest.mark.skipif(sys.platform != "linux", reason="only Linux keeps an undumpable process's folder from its user")
 def test_a_process_that_made_itself_undumpable_fails_the_read_naming_it(repo, running):
-    """A foreground `ssh-agent -D` started in the checkout: Linux gives its `/proc` entries to root, so where it runs
-    can't be read, and it may run from the checkout."""
+    """A hardened server started in the checkout: Linux gives its `/proc` entries to root, so where it runs can't be
+    read, and it may run from the checkout."""
     main, checkout = repo
     undumpable, _ = running(UNDUMPABLE.format(""), checkout, prints=1)
     with pytest.raises(roots.Unknown, match=rf"which folder process {undumpable} \(`{PYTHON}`\) runs in.*undumpable"):
@@ -955,12 +955,14 @@ def test_a_process_that_made_itself_undumpable_fails_the_read_naming_it(repo, ru
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="only Linux keeps an undumpable process's folder from its user")
-def test_the_undumpable_processes_a_system_service_starts_as_the_user_have_no_folder(repo, running):
-    """`sshd`'s for each of the user's connections, which runs from `/`: failing on it would stop every tidy on a
-    machine reached over ssh."""
+@pytest.mark.parametrize("name", ["sshd", "sshd-session", "(sd-pam)", "ssh-agent"])
+def test_the_undumpable_processes_that_run_from_slash_by_design_have_no_folder(repo, running, name):
+    """`sshd`'s for each of the user's connections, systemd's `(sd-pam)`, a daemonized `ssh-agent`: failing on them
+    would stop every tidy on a machine reached over ssh."""
     _, checkout = repo
-    sshd, _ = running(UNDUMPABLE.format("ctypes.CDLL(None).prctl(15, b'sshd', 0, 0, 0); "), checkout, prints=1)
-    assert roots._Linux.cwds([sshd]) == {}
+    renamed = f"ctypes.CDLL(None).prctl(15, {name.encode()!r}, 0, 0, 0); "
+    exempt, _ = running(UNDUMPABLE.format(renamed), checkout, prints=1)
+    assert roots._Linux.cwds([exempt]) == {}
 
 
 def _docker(*args: str) -> str:

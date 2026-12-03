@@ -503,11 +503,10 @@ daemon down, fails the read rather than reading as none, so tidy needs Docker ru
 is installed, and says so. A daemon that doesn't answer in 30 seconds fails it too, rather than
 hanging tidy, and so does a `docker` set (`DOCKER_HOST`, its context) to read another machine's
 daemon, whose bind mounts are that machine's folders. A process that made itself undumpable (a
-foreground `ssh-agent -D`, a hardened server) has no folder the kernel lets its user read, and may
-run from any checkout, so it fails the read too, naming it. Only those a system service starts as
-the user in `/` (`sshd`'s for each of the user's connections, systemd's `(sd-pam)`), known by
-their kernel names, count as in no folder: failing on them would stop every tidy on a machine
-reached over ssh.
+hardened server) has no folder the kernel lets its user read, and may run from any checkout, so it
+fails the read too, naming it. Only those that run from `/` by design (`sshd`'s for each of the
+user's connections, systemd's `(sd-pam)`, a daemonized `ssh-agent`), known by their kernel names,
+count as in no folder: failing on them would stop every tidy on a machine reached over ssh.
 
 T3's state database is `userdata/statev2.sqlite` in T3's home: the home of each running `t3 serve`
 (T3 doesn't pass its home to its agents), as the server takes it: its `--base-dir`, else the
