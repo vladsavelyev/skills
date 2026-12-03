@@ -156,12 +156,18 @@ type Holder = Session | Running | Thread | Container | ThisCommand | CommandPare
 
 @dataclass(frozen=True)
 class Root:
-    """`holder` is live in `folder`: a root for each folder it is live in, standing for `threads` of its threads there
-    (a T3 thread's subagents' are its own), one for any other holder."""
+    """`holder` is live in `folder`: a root for each folder it is live in."""
 
     folder: str
     holder: Holder
-    threads: int = 1
+
+
+@dataclass(frozen=True)
+class ThreadRoot(Root):
+    """A T3 thread's root, standing for `threads` of its threads in `folder`: its subagents' are its own."""
+
+    holder: Thread
+    threads: int
 
 
 @dataclass(frozen=True)
@@ -695,7 +701,7 @@ def t3_threads(processes: Processes) -> list[Root]:
     for db in _t3_databases(processes):
         with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
             rows += conn.execute(_LIVE_THREADS).fetchall()
-    return [Root(folder, Thread(owner, title), n) for (folder, owner, title), n in Counter(rows).items()]
+    return [ThreadRoot(folder, Thread(owner, title), n) for (folder, owner, title), n in Counter(rows).items()]
 
 
 class Unknown(Exception):
@@ -786,10 +792,11 @@ def rooted_in(checkout: str, everyone: Everyone) -> list[Held]:
     containers another checkout made can be the project's too.
     """
     here: dict[Holder, list[str]] = {}
-    threads: Counter[Holder] = Counter()
+    threads: Counter[Thread] = Counter()
     for root in everyone.within(checkout):
         here.setdefault(root.holder, []).append(root.folder)
-        threads[root.holder] += root.threads
+        if isinstance(root, ThreadRoot):
+            threads[root.holder] += root.threads
     processes = {holder.pid: holder for holder in here if isinstance(holder, Session | Running)}
 
     def lead(holder: Holder) -> Holder:

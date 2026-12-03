@@ -481,8 +481,8 @@ def test_the_threads_one_thread_owns_in_one_folder_are_one_root_counting_them(re
     _t3_thread("review:main", main, parent="mcp:ship-feat", relationship="subagent")
     found = roots.t3_threads(roots.Processes.read())
     assert sorted(found, key=lambda root: root.folder) == [
-        roots.Root(str(main), roots.Thread("mcp:ship-feat", "Ship mcp:ship-feat"), 1),
-        roots.Root(str(checkout), roots.Thread("mcp:ship-feat", "Ship mcp:ship-feat"), 51),
+        roots.ThreadRoot(str(main), roots.Thread("mcp:ship-feat", "Ship mcp:ship-feat"), 1),
+        roots.ThreadRoot(str(checkout), roots.Thread("mcp:ship-feat", "Ship mcp:ship-feat"), 51),
     ]
     assert "until it's archived: 51 of its threads (it, or its subagents) are here" in _refused()
 
