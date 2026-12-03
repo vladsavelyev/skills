@@ -4,6 +4,7 @@ import re
 import shlex
 import subprocess
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -30,26 +31,31 @@ def test_a_round_in_another_checkout_moves_the_runs_one_hold_there():
     assert hold.held("s1") == [hold.Hold(Run(SKILLS, "b"), "/two")]
 
 
+def _writes(monkeypatch) -> list:
+    """What each write of a holds file writes, as it replaces the file."""
+    writes: list = []
+    replace = hold.os.replace
+
+    def write(src, dst):
+        writes.append(json.loads(Path(src).read_text()))
+        replace(src, dst)
+
+    monkeypatch.setattr(hold.os, "replace", write)
+    return writes
+
+
 def test_holding_a_run_again_where_it_is_held_writes_nothing(monkeypatch):
     hold.hold("s1", Run(SKILLS, "b"), checkout="/one")
-    writes: list = []
-    monkeypatch.setattr(hold, "_write", lambda session, holds: writes.append(holds))
+    writes = _writes(monkeypatch)
     hold.hold("s1", Run(SKILLS, "b"), checkout="/one")
     assert writes == []
 
 
 def test_moving_a_runs_hold_is_one_write_so_no_interruption_leaves_it_unheld(monkeypatch):
     hold.hold("s1", Run(SKILLS, "b"), checkout="/one")
-    real = hold._write
-    writes: list = []
-
-    def write(session, holds):
-        writes.append(holds)
-        real(session, holds)
-
-    monkeypatch.setattr(hold, "_write", write)
+    writes = _writes(monkeypatch)
     hold.hold("s1", Run(SKILLS, "b"), checkout="/two")
-    assert writes == [[hold.Hold(Run(SKILLS, "b"), "/two")]]
+    assert writes == [[{"repo": str(SKILLS), "branch": "b", "checkout": "/two"}]]
 
 
 def test_the_same_branch_name_in_two_repos_is_two_holds():
@@ -219,6 +225,47 @@ def test_a_hold_without_its_repo_whose_checkout_is_gone_is_dropped_with_the_hold
     assert hold.drop_gone("s1") == [hold.Gone("a", gone), hold.Gone("c", str(tmp_path / "also-gone"))]
     assert json.loads(path.read_text()) == [{"repo": str(SKILLS), "branch": "b", "checkout": str(tmp_path)}]
     assert hold.drop_gone("s1") == []
+
+
+@pytest.mark.parametrize("change", ["hold", "release"])
+def test_a_change_of_the_holds_keeps_a_hold_without_its_repo_whose_checkout_is_gone_for_the_stop_hook_to_report(
+    tmp_path, change
+):
+    navari = _checkout(tmp_path / "navari", "https://github.com/azu-oncology-rd/navari")
+    gone = str(tmp_path / "gone")
+    _old_holds({"branch": "a", "checkout": gone}, {"branch": "b", "checkout": navari})
+    if change == "hold":
+        hold.hold("s1", Run(NAVARI, "b"), checkout=navari)
+    else:
+        assert hold.release("s1", Run(NAVARI, "b"))
+    assert hold.drop_gone("s1") == [hold.Gone("a", gone)]
+    assert hold.drop_gone("s1") == []
+
+
+def _wired(checkout: str, branch: str, issue: int) -> str:
+    subprocess.run(["git", "config", f"branch.{branch}.feature-issue", str(issue)], cwd=checkout, check=True)
+    return checkout
+
+
+def test_holds_without_their_repo_of_one_branch_in_two_clones_are_the_one_wired_to_its_feature(tmp_path):
+    """Ship before its holds named their repository held a branch by its checkout, so in two clones at once."""
+    origin = "https://github.com/azu-oncology-rd/navari"
+    untracked = _checkout(tmp_path / "untracked", origin)
+    wired = _wired(_checkout(tmp_path / "wired", origin), "feat", 7)
+    _old_holds({"branch": "feat", "checkout": untracked}, {"branch": "feat", "checkout": wired})
+    assert hold.held("s1") == [hold.Hold(Run(NAVARI, "feat"), wired)]
+    assert hold.release("s1", Run(NAVARI, "feat"))
+    assert hold.held("s1") == []
+
+
+def test_holds_without_their_repo_of_one_branch_in_two_clones_both_wired_fail_naming_the_file(tmp_path):
+    origin = "https://github.com/azu-oncology-rd/navari"
+    one = _wired(_checkout(tmp_path / "one", origin), "feat", 7)
+    two = _wired(_checkout(tmp_path / "two", origin), "feat", 8)
+    path = _old_holds({"branch": "feat", "checkout": one}, {"branch": "feat", "checkout": two})
+    with pytest.raises(ValueError) as failed:
+        hold.held("s1")
+    assert str(path) in str(failed.value) and one in str(failed.value) and two in str(failed.value)
 
 
 def _task(description: str, type: str = "subagent") -> dict:

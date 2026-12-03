@@ -684,11 +684,14 @@ the plugin holds the session instead (`hold.py`):
   repos is two holds, and parallel sessions never share one. The file outlives the plugin version
   that wrote it, since a session mid-run reads it with whatever version the plugin updated to: a hold
   from before runs named their repository (`{branch, checkout}`) takes its checkout's origin's, and
-  the session's next `hold` or `release` writes it back that way (reading writes nothing: the Stop
-  hook and a session's commands read at once, and each change is a read-modify-write under one lock
-  through a temporary file of its own). One whose checkout is gone needs no repository: the Stop hook
-  drops it, as it drops any hold whose checkout is gone. One whose checkout can't tell it (no
-  clone's own root, or no GitHub origin) fails naming the file and the fix.
+  the session's next change of its holds writes it back that way (reading writes nothing: the Stop
+  hook and a session's commands read at once, and the one way to change a holds file,
+  `hold._changing`, reads and writes it under one lock through a temporary file of its own). One
+  whose checkout is gone needs no repository: it stays on file as it was until the Stop hook drops
+  it and says so, as it drops any hold whose checkout is gone, there or when it goes to judge it. Such
+  a hold was a branch in a checkout, so a session could hold one branch in two clones: the one
+  wired to the feature is the run's hold, and two wired fail naming the file. One whose checkout
+  can't tell its repository (no clone's own root, or no GitHub origin) fails naming the file and the fix.
 - The Stop hook (`stop_hook.py`) runs whenever the agent is about to end its turn; a subagent's
   end is a `SubagentStop`, so it never holds a round itself. For each branch the session holds it
   first looks for the branch's round among the session's in-flight background tasks, which Claude

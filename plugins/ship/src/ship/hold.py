@@ -98,9 +98,9 @@ _KEYS = {"repo", "branch", "checkout"}
 # Deliberate legacy support, not cruft: ship before #630 wrote each hold as `{branch, checkout}`, without its
 # repository. A holds file outlives the plugin version that wrote it: a session mid-run when the plugin updates
 # reads its holds with the new version (navari#8341 stopped dead on one). The repository is the hold's checkout's
-# origin, as `placement.checkout_repo` resolves a run's anyway, and the next `hold` or `release` writes it back, so
-# each file migrates once. One whose checkout is gone needs no repository: it is only dropped. Remove once no
-# session from before #630 can still be running.
+# origin, as `placement.checkout_repo` resolves a run's anyway, and the next change of the holds writes it back, so
+# each file migrates once. One whose checkout is gone needs no repository: it stays as it is until `drop_gone`
+# drops it and says so. Remove once no session from before #630 can still be running.
 _LEGACY_KEYS = {"branch", "checkout"}
 
 
@@ -118,87 +118,113 @@ def _legacy_repo(entry: dict, path: Path) -> Repo:
     return repo
 
 
-@dataclass(frozen=True)
-class _Read:
+def _clones_dropped(migrated: list[Hold], path: Path) -> set[Hold]:
+    """The legacy holds of `migrated` to drop, so each run keeps one: a legacy hold was a branch in a checkout, so
+    one session could hold a branch in two clones of a repository. The one wired to the feature is the run's."""
+    dropped = set()
+    for run in {h.run for h in migrated}:
+        clones = list(dict.fromkeys(h for h in migrated if h.run == run))
+        if len(clones) < 2:
+            continue
+        wired = [h for h in clones if not h.untracked()]
+        if len(wired) > 1:
+            raise ValueError(
+                f"{path} holds {run.branch} in {', '.join(h.checkout for h in wired)}, clones of {run.repo} each "
+                "wired to a feature of it, in holds an earlier ship wrote without their repository: delete the holds "
+                "of the clones the session doesn't ship it from."
+            )
+        dropped |= set(clones) - {(wired or clones)[0]}
+    return dropped
+
+
+@dataclass
+class _File:
+    """A session's holds file: its holds, and the legacy ones whose checkout is gone, kept as they were written."""
+
     holds: list[Hold]
     gone_legacy: list[Gone]
-    outdated: bool
+
+    def entries(self) -> list[dict]:
+        return [_encode(h) for h in self.holds] + [
+            {"branch": g.branch, "checkout": g.checkout} for g in self.gone_legacy
+        ]
 
 
-def _read(session: str) -> _Read:
-    path = _path(session)
+def _entries(path: Path) -> list:
     if not path.exists():
-        return _Read([], [], outdated=False)
+        return []
     entries = json.loads(path.read_text())
     if not isinstance(entries, list):
         raise ValueError(f"{path} holds {entries!r}, not a list of holds")
-    holds, gone, outdated = [], [], False
+    return entries
+
+
+def _read(path: Path, entries: list) -> _File:
+    holds, migrated, gone = [], [], []
     for entry in entries:
         if not (isinstance(entry, dict) and all(isinstance(v, str) for v in entry.values())):
             raise ValueError(f"{path} holds {entry!r}, not a hold: {{repo, branch, checkout}}")
         if entry.keys() == _KEYS:
             holds.append(Hold(Run(Repo.parse(entry["repo"]), entry["branch"]), entry["checkout"]))
         elif entry.keys() == _LEGACY_KEYS:
-            outdated = True
             if Path(entry["checkout"]).is_dir():
-                holds.append(Hold(Run(_legacy_repo(entry, path), entry["branch"]), entry["checkout"]))
+                migrated.append(Hold(Run(_legacy_repo(entry, path), entry["branch"]), entry["checkout"]))
+                holds.append(migrated[-1])
             else:
                 gone.append(Gone(entry["branch"], entry["checkout"]))
         else:
             raise ValueError(f"{path} holds {entry!r}, not a hold: {{repo, branch, checkout}}")
-    return _Read(holds, gone, outdated)
+    dropped = _clones_dropped(migrated, path)
+    return _File([h for h in dict.fromkeys(holds) if h not in dropped], gone)
 
 
 def held(session: str) -> list[Hold]:
     """The holds of `session`, oldest first."""
-    return _read(session).holds
+    path = _path(session)
+    return _read(path, _entries(path)).holds
+
+
+@contextmanager
+def _changing(session: str) -> Iterator[_File]:
+    """`session`'s holds, under this machine's lock on the holds files, written back as the block leaves them: the
+    Stop hook and the commands of one session can change its holds at once."""
+    lock_path = ship_state_dir() / "locks" / "holds.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = _path(session)
+        before = _entries(path)
+        file = _read(path, before)
+        yield file
+        if (after := file.entries()) == before:
+            return
+        if not after:
+            path.unlink()
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            "w", dir=path.parent, prefix=f".{session}.", suffix=".tmp", delete_on_close=False
+        ) as tmp:
+            tmp.write(json.dumps(after, indent=2) + "\n")
+            tmp.close()
+            os.replace(tmp.name, path)
 
 
 def drop_gone(session: str) -> list[Gone]:
     """Drop `session`'s holds whose checkout is gone, and return them."""
-    with _locked():
-        read = _read(session)
-        kept = [h for h in read.holds if Path(h.checkout).is_dir()]
-        gone = read.gone_legacy + [Gone(h.run.branch, h.checkout) for h in read.holds if h not in kept]
-        if gone:
-            _write(session, kept)
+    with _changing(session) as file:
+        gone = file.gone_legacy + [Gone(h.run.branch, h.checkout) for h in file.holds if not Path(h.checkout).is_dir()]
+        file.holds = [h for h in file.holds if Path(h.checkout).is_dir()]
+        file.gone_legacy = []
     return gone
-
-
-@contextmanager
-def _locked() -> Iterator[None]:
-    """This machine's lock on the holds files, held by each read-modify-write of one: the Stop hook and the commands
-    of one session can change its holds at once."""
-    path = ship_state_dir() / "locks" / "holds.lock"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
-
-
-def _write(session: str, holds: list[Hold]) -> None:
-    path = _path(session)
-    if not holds:
-        path.unlink(missing_ok=True)
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        "w", dir=path.parent, prefix=f".{session}.", suffix=".tmp", delete_on_close=False
-    ) as tmp:
-        tmp.write(json.dumps([_encode(h) for h in holds], indent=2) + "\n")
-        tmp.close()
-        os.replace(tmp.name, path)
 
 
 def hold(session: str, run: Run, checkout: str) -> Hold:
     """Hold `run` for `session` by `checkout`, its repository's main checkout, in place of the run's hold before."""
     new = Hold(run, checkout)
-    with _locked():
-        read = _read(session)
-        before = read.holds
-        after = before if new in before else [*(h for h in before if h.run != run), new]
-        if after != before or read.outdated:
-            _write(session, after)
+    with _changing(session) as file:
+        if new not in file.holds:
+            file.holds = [*(h for h in file.holds if h.run != run), new]
     return new
 
 
@@ -209,11 +235,10 @@ def of_run(session: str, run: Run) -> Hold | None:
 
 def release(session: str, run: Run) -> bool:
     """Drop `session`'s hold of `run`. Returns whether there was one."""
-    with _locked():
-        before = _read(session).holds
-        kept = [h for h in before if h.run != run]
-        _write(session, kept)
-    return len(kept) != len(before)
+    with _changing(session) as file:
+        before = len(file.holds)
+        file.holds = [h for h in file.holds if h.run != run]
+    return len(file.holds) != before
 
 
 def work(run: Run) -> str:
