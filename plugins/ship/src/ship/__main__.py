@@ -50,6 +50,7 @@ from .state import (
     TERMINAL_STATUS,
     VALID_STATUS,
     found_in,
+    has_block,
     migrate,
     new_state,
     parse_block_raw,
@@ -1304,7 +1305,9 @@ class _Claims:
 
     The state block's `pr` is the one record of which feature a PR belongs to: a branch name says
     nothing, since one is reused by a later feature, and the PR body's `closes #<issue>` only shows
-    on GitHub for a PR into the default branch.
+    on GitHub for a PR into the default branch. An issue with no state block at all is no feature's
+    record, only an issue that shares the `feature` label (a repo's own feature requests), so it is
+    passed over, not counted as a block that can't be read.
     """
 
     def __init__(self, read: Callable[[], list[dict]]):
@@ -1314,7 +1317,7 @@ class _Claims:
     def _index(self) -> tuple[dict[int, list[_Claim]], list[tuple[int, str]]]:
         by_pr: dict[int, list[_Claim]] = {}
         unreadable: list[tuple[int, str]] = []
-        for row in self._read():
+        for row in filter(lambda row: has_block(row["body"]), self._read()):
             if (state := _swept_state(row, unreadable)) is not None and state["pr"] is not None:
                 by_pr.setdefault(state["pr"], []).append(_Claim(row["number"], state["status"], row["state"] == "OPEN"))
         return by_pr, unreadable

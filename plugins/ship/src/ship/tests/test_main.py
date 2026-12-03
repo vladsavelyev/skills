@@ -18,7 +18,7 @@ from ship.errors import Refusal
 from ship.placement import Repo, Run
 from ship.reviewer import Reviewer
 from ship.shell import CommandFailed, run
-from ship.state import BEGIN, SCHEMA, StaleSchema, new_state, parse_block, record_review, render_block
+from ship.state import BEGIN, END, SCHEMA, StaleSchema, new_state, parse_block, record_review, render_block
 
 from .factories import problem
 
@@ -220,14 +220,26 @@ def test_adopt_does_not_wire_the_branch_to_a_finished_feature_that_links_the_pr(
     assert did["issue"] is None
 
 
+_MANGLED = f"{BEGIN}\nThe JSON was deleted by hand.\n{END}"
+
+
 def test_adopt_refuses_while_another_feature_issues_block_cannot_say_whose_the_pr_is(monkeypatch):
     did = _stub_adopt(monkeypatch, parent="main", pr=25, pr_base="main")
-    did["other_features"].append(
-        {"number": 9, "title": "Child", "state": "OPEN", "body": "The block was deleted by hand."}
-    )
-    with pytest.raises(SystemExit, match=r"^Can't tell whether PR #25 is another feature's, .*#9: No FEATURE-STATE"):
+    did["other_features"].append({"number": 9, "title": "Child", "state": "OPEN", "body": _MANGLED})
+    with pytest.raises(
+        SystemExit, match=r"^Can't tell whether PR #25 is another feature's, .*#9: FEATURE-STATE block present but"
+    ):
         cli.main(["adopt", "--branch", "child"])
     assert did["issue"] is None
+
+
+def test_adopt_passes_over_an_issue_that_shares_the_feature_label_but_has_no_state_block(monkeypatch):
+    did = _stub_adopt(monkeypatch, parent="main", pr=25, pr_base="main")
+    did["other_features"].append(
+        {"number": 5189, "title": "A feature request", "state": "OPEN", "body": "Please add X."}
+    )
+    cli.main(["adopt", "--branch", "child"])
+    assert did["issue"] == "main"
 
 
 def test_adopt_without_a_pr_or_parent_bases_on_main(monkeypatch):
@@ -2436,15 +2448,29 @@ def test_reconcile_closes_a_feature_as_abandoned_when_another_feature_reuses_its
 def test_reconcile_hands_back_a_feature_when_another_features_block_cannot_say_whose_the_new_pr_is(monkeypatch, capsys):
     repo = _Repo(monkeypatch, _merged_state(), {123: "CLOSED"})
     repo.open_prs = [130]
-    repo.other_features = [_another_feature(9, "The block was deleted by hand.")]
+    repo.other_features = [_another_feature(9, _MANGLED)]
     with pytest.raises(SystemExit, match="Fix those by hand"):
         cli.main(["reconcile"])
     assert (repo.state["status"], repo.issue["state"], repo.notes) == ("in-review", "OPEN", [])
     assert (
         "#7 (A feature): PR #123 was closed unmerged, and branch 'add-oauth' has open PR #130. Can't tell whether "
         "PR #130 is another feature's, as these feature issues' state blocks can't be read: "
-        "#9: No FEATURE-STATE block found in issue body\n"
+        "#9: FEATURE-STATE block present but contains no ```json fence\n"
     ) in capsys.readouterr().out
+
+
+def test_reconcile_hands_back_a_feature_beside_an_issue_that_shares_the_feature_label_but_has_no_state_block(
+    monkeypatch, capsys
+):
+    repo = _Repo(monkeypatch, _merged_state(), {123: "CLOSED"})
+    repo.open_prs = [130]
+    repo.other_features = [_another_feature(5189, "Please add X.")]
+    with pytest.raises(SystemExit, match="Fix those by hand"):
+        cli.main(["reconcile"])
+    assert (repo.state["status"], repo.issue["state"], repo.notes) == ("in-review", "OPEN", [])
+    assert capsys.readouterr().out.startswith(
+        "#7 (A feature): PR #123 was closed unmerged, but branch 'add-oauth' has open PR #130 — run `feature pr 130`\n"
+    )
 
 
 @pytest.mark.parametrize(
