@@ -18,16 +18,16 @@ from ship.state import migrate, new_state
 from ship.stats import Credited, Find, Grade, Problem, Redesign, Roster, Unrecorded
 from ship.tests.factories import problem
 
-PR = {
-    "number": 12,
-    "state": "MERGED",
-    "additions": 120,
-    "deletions": 30,
-    "changedFiles": 4,
-    "createdAt": "2026-11-01T10:00:00Z",
-    "mergedAt": "2026-11-02T10:00:00Z",
-    "closedAt": "2026-11-02T10:00:00Z",
-}
+PR = github.PullRequest(
+    number=12,
+    state="MERGED",
+    additions=120,
+    deletions=30,
+    changed_files=4,
+    created_at="2026-11-01T10:00:00Z",
+    merged_at="2026-11-02T10:00:00Z",
+    closed_at="2026-11-02T10:00:00Z",
+)
 GRADE = {"risk": "low", "door": "two-way", "blast_radius": "ship's PR bodies", "complexity": "med", "why": "…"}
 
 
@@ -194,7 +194,7 @@ def test_each_round_is_followed_by_another_review_a_redesign_or_the_features_out
 
 def test_the_features_outcome_reads_its_prs_state_before_its_status():
     def outcome(status: str, pr_state: str | None, reproposed: bool = False) -> tuple[str, str]:
-        pr = None if pr_state is None else {**PR, "state": pr_state}
+        pr = None if pr_state is None else replace(PR, state=pr_state)
         record = _record([_round(1)], status=status, pr=pr, reproposed=reproposed)
         return record.outcome, record.rounds[-1].after
 
@@ -211,17 +211,7 @@ def test_the_features_outcome_reads_its_prs_state_before_its_status():
     assert outcome("merged", None) == ("merge", "merge")
 
 
-def test_the_pr_is_its_size_and_dates_and_none_before_one_is_linked():
-    assert _record([]).pr == stats.PR(
-        number=12,
-        state="MERGED",
-        additions=120,
-        deletions=30,
-        changed_files=4,
-        created_at="2026-11-01T10:00:00Z",
-        merged_at="2026-11-02T10:00:00Z",
-        closed_at="2026-11-02T10:00:00Z",
-    )
+def test_the_pr_is_none_before_one_is_linked():
     assert _record([], pr=None).pr is None
 
 
@@ -353,7 +343,7 @@ def test_export_reads_a_closed_pr_whose_branch_is_proposed_again_as_reconcile_do
             later = {**new_state(branch="b", base="main", updated="t"), "pr": 13, "status": "in-review"}
             issues.append({"number": 10, "title": "Later", "state": "OPEN", "body": render_block(later)})
         out, export = _export_issues(monkeypatch, tmp_path, issues)
-        facts = {12: {**PR, "state": "CLOSED"}, 13: {**PR, "number": 13, "state": "OPEN"}}
+        facts = {12: replace(PR, state="CLOSED"), 13: replace(PR, number=13, state="OPEN")}
         monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: facts[n] for n in numbers})
         monkeypatch.setattr(github, "open_prs_for_branch", lambda branch: successors if branch == "b" else [])
         export()
@@ -407,6 +397,27 @@ def test_export_aborts_on_a_schema_it_doesnt_speak_and_writes_nothing(monkeypatc
     with pytest.raises(ValueError, match="Cannot migrate feature state from schema 3") as exc:
         export()
     assert "in feature issue #9" in exc.value.__notes__
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    "field, value, why",
+    [
+        ("pr", True, "state block's pr is True, not a PR number"),
+        ("pr", "12", "state block's pr is '12', not a PR number"),
+        ("status", "in-reveiw", "state block's status is 'in-reveiw', not one of"),
+        ("branch", 5, "state block's branch is 5, not a branch name"),
+    ],
+)
+def test_export_aborts_on_a_state_field_reconcile_cant_read_naming_its_issue(monkeypatch, tmp_path, field, value, why):
+    state = {**new_state(branch="b", base="main", updated="t"), "pr": 12, field: value}
+    out, export = _export_issues(
+        monkeypatch, tmp_path, [{"number": 9, "title": "T", "state": "OPEN", "body": render_block(state)}]
+    )
+    monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: replace(PR, number=n) for n in numbers})
+    with pytest.raises(SystemExit) as exc:
+        export()
+    assert str(exc.value).startswith(why) and str(exc.value).endswith("\nin feature issue #9")
     assert not out.exists()
 
 

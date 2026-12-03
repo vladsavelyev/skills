@@ -9,6 +9,7 @@ from itertools import combinations
 from . import assess, problems, stats
 from .assess import Credit, Door, DropReason, Level, Reviewer
 from .gate import Verdict
+from .github import PullRequest
 from .measure import Size, Unmeasured
 from .stats import AFTER_ROUND, Credited, Feature, Outcome, Round, Unrecorded
 
@@ -343,7 +344,7 @@ def _by_round(rounds: list[Round | Unrecorded], with_finds: list[_RoundWithFinds
     )
 
 
-def _size(pr: stats.PR) -> str:
+def _size(pr: PullRequest) -> str:
     return assess.size_bucket(pr.changed_files, pr.lines)
 
 

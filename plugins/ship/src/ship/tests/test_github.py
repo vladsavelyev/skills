@@ -234,6 +234,41 @@ def test_pr_states_batches_into_one_aliased_query(monkeypatch):
     assert "n2506: pullRequest(number:2506)" in query
 
 
+def test_pr_facts_asks_for_each_field_of_a_pull_request_and_decodes_it(monkeypatch):
+    calls: list[list[str]] = []
+    node = {"number": 12, "state": "MERGED", "additions": 120, "deletions": 30, "changedFiles": 4}
+    node |= {
+        "createdAt": "2026-11-01T10:00:00Z",
+        "mergedAt": "2026-11-02T10:00:00Z",
+        "closedAt": "2026-11-02T10:00:00Z",
+    }
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
+            return "R_navari\tacme\tnavari"
+        return json.dumps({"data": {"repository": {"n12": node}}})
+
+    monkeypatch.setattr(github, "run", fake_run)
+    assert github.pr_facts([12]) == {
+        12: github.PullRequest(
+            number=12,
+            state="MERGED",
+            additions=120,
+            deletions=30,
+            changed_files=4,
+            created_at="2026-11-01T10:00:00Z",
+            merged_at="2026-11-02T10:00:00Z",
+            closed_at="2026-11-02T10:00:00Z",
+        )
+    }
+    query = next(arg for arg in calls[1] if arg.startswith("query="))
+    assert (
+        "n12: pullRequest(number:12){number state additions deletions changedFiles createdAt mergedAt closedAt}"
+        in query
+    )
+
+
 def test_pr_states_fails_on_a_pr_the_repo_has_none_of(monkeypatch):
     gone = {"type": "NOT_FOUND", "path": ["repository", "n99"], "message": "Could not resolve to a PullRequest"}
     _stub_partial_graphql_failure(monkeypatch, {"n99": None}, [gone])

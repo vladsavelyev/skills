@@ -1292,10 +1292,13 @@ def _export() -> tuple[stats.Repo, list[stats.Feature], list[tuple[int, str]]]:
     for row in rows:
         with _of_feature_issue(row["number"]):
             try:
-                state = migrate(issuebody.parse(row["body"]).state)
+                parsed = issuebody.parse(row["body"]).state
             except issuebody.NoStateBlock as exc:
                 skipped.append((row["number"], str(exc)))
                 continue
+            if (why := _swept_fields_wrong(parsed)) is not None:
+                raise Refusal(why)
+            state = migrate(parsed)
             tracked.append(_Tracked(row, state, state["pr"], stats.named_in(state["review_history"])))
     prs = github.pr_facts([t.pr for t in tracked if t.pr is not None])
     issues = github.problems_by_number([n for t in tracked for n in t.named])
@@ -1311,7 +1314,7 @@ def _export() -> tuple[stats.Repo, list[stats.Feature], list[tuple[int, str]]]:
                 state=t.state,
                 pr=pr,
                 issues=issues,
-                reproposed=_proposed_again(t.row["number"], t.state, None if pr is None else pr["state"], claims),
+                reproposed=_proposed_again(t.row["number"], t.state, None if pr is None else pr.state, claims),
             )
         records.append(record)
     return repo, records, skipped
@@ -1429,8 +1432,9 @@ def _swept_state(row: dict, unreadable: list[tuple[int, str]]) -> dict | None:
 
 
 def _swept_fields_wrong(state: dict) -> str | None:
-    """What is wrong with the fields the sweep reads, `pr`, `status` and `branch`, or None: a block parses whatever a
-    hand edit left in them, and a quoted PR number would match no PR, a misspelled status would count as live."""
+    """What is wrong with the fields the sweep and the stats export read, `pr`, `status` and `branch`, or None: a
+    block parses whatever a hand edit left in them, and a quoted PR number would match no PR, `true` would match PR
+    #1, a misspelled status would count as live."""
     pr, status, branch = state.get("pr"), state.get("status"), state.get("branch")
     if pr is not None and type(pr) is not int:
         return f"state block's pr is {pr!r}, not a PR number"

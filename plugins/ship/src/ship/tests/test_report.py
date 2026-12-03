@@ -6,8 +6,9 @@ from ship import report
 from ship.assess import Credit, Door, DropReason, Drops, Level, Reviewer, SizeCeiling
 from ship.report import Mean, Median, Share
 from ship.gate import Verdict
+from ship.github import PullRequest
 from ship.measure import Measured, RoundSize, Size, Unmeasured
-from ship.stats import PR, Credited, Feature, Find, Grade, Problem, Redesign, Repo, Roster, Round
+from ship.stats import Credited, Feature, Find, Grade, Problem, Redesign, Repo, Roster, Round
 
 SOL, OPUS, GEMINI = Reviewer("sol", False), Reviewer("opus", True), Reviewer("gemini", False)
 CLOSED_AT = "2026-11-20T00:00:00Z"
@@ -54,7 +55,9 @@ def _round_and_problems(
 
 
 def _feature(rounds: list[tuple[Round, list[Problem]]], *, files=3, lines=50, outcome="merge", redesigns=()) -> Feature:
-    pr = PR(1, "MERGED", lines, 0, files, created_at="2026-11-01T00:00:00Z", merged_at=CLOSED_AT, closed_at=CLOSED_AT)
+    pr = PullRequest(
+        1, "MERGED", lines, 0, files, created_at="2026-11-01T00:00:00Z", merged_at=CLOSED_AT, closed_at=CLOSED_AT
+    )
     judged = {p.number: p for _, found in rounds for p in found}
     return Feature(
         Repo("R_1", "o/r"),
