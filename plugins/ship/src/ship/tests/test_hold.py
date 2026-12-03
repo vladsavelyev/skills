@@ -189,13 +189,9 @@ def _folder_in_another_repo(tmp_path) -> str:
     return str(folder)
 
 
-@pytest.mark.parametrize(
-    "origin", [None, "https://gitlab.com/someone/thing.git", "gone", "inside another repo"]
-)
+@pytest.mark.parametrize("origin", [None, "https://gitlab.com/someone/thing.git", "inside another repo"])
 def test_a_hold_without_its_repo_whose_checkout_cant_tell_it_fails_naming_the_file_and_the_way_out(tmp_path, origin):
-    if origin == "gone":
-        checkout = str(tmp_path / "gone")
-    elif origin == "inside another repo":
+    if origin == "inside another repo":
         checkout = _folder_in_another_repo(tmp_path)
     else:
         checkout = _checkout(tmp_path / "app", origin)
@@ -207,6 +203,22 @@ def test_a_hold_without_its_repo_whose_checkout_cant_tell_it_fails_naming_the_fi
     assert str(path) in message and checkout in message
     assert "isn't a checkout of a GitHub repository" in message and '"repo": "OWNER/NAME"' in message
     assert path.read_text() == before
+
+
+def test_a_hold_without_its_repo_whose_checkout_is_gone_is_dropped_with_the_holds_whose_checkout_is_gone(tmp_path):
+    gone = str(tmp_path / "gone")
+    path = _old_holds(
+        {"branch": "a", "checkout": gone},
+        {"repo": str(SKILLS), "branch": "b", "checkout": str(tmp_path)},
+        {"repo": str(SKILLS), "branch": "c", "checkout": str(tmp_path / "also-gone")},
+    )
+    assert hold.held("s1") == [
+        hold.Hold(Run(SKILLS, "b"), str(tmp_path)),
+        hold.Hold(Run(SKILLS, "c"), str(tmp_path / "also-gone")),
+    ]
+    assert hold.drop_gone("s1") == [hold.Gone("a", gone), hold.Gone("c", str(tmp_path / "also-gone"))]
+    assert json.loads(path.read_text()) == [{"repo": str(SKILLS), "branch": "b", "checkout": str(tmp_path)}]
+    assert hold.drop_gone("s1") == []
 
 
 def _task(description: str, type: str = "subagent") -> dict:

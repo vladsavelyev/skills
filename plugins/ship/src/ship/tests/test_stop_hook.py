@@ -129,6 +129,20 @@ def test_a_hold_whose_branch_isnt_tracked_is_dropped_and_the_others_still_hold(m
     assert [h.run.branch for h in hold.held("s1")] == ["feat", "fix-it"]
 
 
+def test_a_hold_an_earlier_ship_wrote_whose_checkout_is_gone_is_dropped_and_the_others_still_hold(
+    monkeypatch, capsys, tmp_path
+):
+    _two_holds(monkeypatch, tmp_path, feat_error=None)
+    path = hold.holds_dir() / "s1.json"
+    gone = str(tmp_path / "deleted")
+    path.write_text(json.dumps([{"branch": "a", "checkout": gone}, *json.loads(path.read_text())]))
+    stop_hook.main()
+    out = json.loads(capsys.readouterr().out)
+    assert f"stopped holding `a`: its checkout {gone} is gone" in out["systemMessage"]
+    assert out["decision"] == "block" and "`feat`" in out["reason"] and "`fix-it`" in out["reason"]
+    assert [entry["branch"] for entry in json.loads(path.read_text())] == ["feat", "fix-it"]
+
+
 def test_a_gate_github_cant_answer_keeps_the_hold_and_holds_the_stop_once(monkeypatch, capsys, tmp_path):
     """#147: a 503 used to drop the hold, ending the run with its problems open."""
     _two_holds(monkeypatch, tmp_path, feat_error=Refusal("gh: HTTP 503"))

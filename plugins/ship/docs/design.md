@@ -652,8 +652,9 @@ the plugin holds the session instead (`hold.py`):
   from before runs named their repository (`{branch, checkout}`) takes its checkout's origin's, and
   the session's next `hold` or `release` writes it back that way (reading writes nothing: the Stop
   hook and a session's commands read at once, and each change is a read-modify-write under one lock
-  through a temporary file of its own); one whose checkout can't tell it (gone, or no GitHub origin)
-  fails naming the file and the fix.
+  through a temporary file of its own). One whose checkout is gone needs no repository: the Stop hook
+  drops it, as it drops any hold whose checkout is gone. One whose checkout can't tell it (no
+  clone's own root, or no GitHub origin) fails naming the file and the fix.
 - The Stop hook (`stop_hook.py`) runs whenever the agent is about to end its turn; a subagent's
   end is a `SubagentStop`, so it never holds a round itself. For each branch the session holds it
   first looks for the branch's round among the session's in-flight background tasks, which Claude

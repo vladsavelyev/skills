@@ -85,55 +85,84 @@ def _encode(h: Hold) -> dict:
     return {"repo": str(h.run.repo), "branch": h.run.branch, "checkout": h.checkout}
 
 
+@dataclass(frozen=True)
+class Gone:
+    """A hold whose checkout is gone: nothing is left to judge its gate in."""
+
+    branch: str
+    checkout: str
+
+
 _KEYS = {"repo", "branch", "checkout"}
 
 # Deliberate legacy support, not cruft: ship before #630 wrote each hold as `{branch, checkout}`, without its
 # repository. A holds file outlives the plugin version that wrote it: a session mid-run when the plugin updates
 # reads its holds with the new version (navari#8341 stopped dead on one). The repository is the hold's checkout's
 # origin, as `placement.checkout_repo` resolves a run's anyway, and the next `hold` or `release` writes it back, so
-# each file migrates once. Remove once no session from before #630 can still be running.
+# each file migrates once. One whose checkout is gone needs no repository: it is only dropped. Remove once no
+# session from before #630 can still be running.
 _LEGACY_KEYS = {"branch", "checkout"}
 
 
 def _legacy_repo(entry: dict, path: Path) -> Repo:
     checkout = entry["checkout"]
     # Only the checkout's own root tells its repository: a folder left inside another clone would take that one's.
-    root = probe(["git", "rev-parse", "--show-toplevel"], cwd=checkout) if Path(checkout).is_dir() else None
+    root = probe(["git", "rev-parse", "--show-toplevel"], cwd=checkout)
     repo = checkout_repo(checkout) if root is not None and os.path.samefile(root, checkout) else None
     if repo is None:
         raise ValueError(
             f"{path} holds {entry!r}, a hold an earlier ship wrote without its repository, and its checkout "
-            f"{entry['checkout']} isn't a checkout of a GitHub repository to tell it from: add "
+            f"{checkout} isn't a checkout of a GitHub repository to tell it from: add "
             '"repo": "OWNER/NAME" (the PR\'s repository) to the hold, or delete the file to drop the session\'s holds.'
         )
     return repo
 
 
-def _decode(entry: object, path: Path) -> tuple[Hold, bool]:
-    """The hold `entry` records, and whether it is in the shape before #630, to write back in today's."""
-    if isinstance(entry, dict) and all(isinstance(v, str) for v in entry.values()):
-        if entry.keys() == _KEYS:
-            return Hold(Run(Repo.parse(entry["repo"]), entry["branch"]), entry["checkout"]), False
-        if entry.keys() == _LEGACY_KEYS:
-            return Hold(Run(_legacy_repo(entry, path), entry["branch"]), entry["checkout"]), True
-    raise ValueError(f"{path} holds {entry!r}, not a hold: {{repo, branch, checkout}}")
+@dataclass(frozen=True)
+class _Read:
+    holds: list[Hold]
+    gone_legacy: list[Gone]
+    outdated: bool
 
 
-def _read(session: str) -> tuple[list[Hold], bool]:
-    """The holds of `session`, oldest first, and whether any is in the shape before #630."""
+def _read(session: str) -> _Read:
     path = _path(session)
     if not path.exists():
-        return [], False
+        return _Read([], [], outdated=False)
     entries = json.loads(path.read_text())
     if not isinstance(entries, list):
         raise ValueError(f"{path} holds {entries!r}, not a list of holds")
-    decoded = [_decode(entry, path) for entry in entries]
-    return [h for h, _ in decoded], any(legacy for _, legacy in decoded)
+    holds, gone, outdated = [], [], False
+    for entry in entries:
+        if not (isinstance(entry, dict) and all(isinstance(v, str) for v in entry.values())):
+            raise ValueError(f"{path} holds {entry!r}, not a hold: {{repo, branch, checkout}}")
+        if entry.keys() == _KEYS:
+            holds.append(Hold(Run(Repo.parse(entry["repo"]), entry["branch"]), entry["checkout"]))
+        elif entry.keys() == _LEGACY_KEYS:
+            outdated = True
+            if Path(entry["checkout"]).is_dir():
+                holds.append(Hold(Run(_legacy_repo(entry, path), entry["branch"]), entry["checkout"]))
+            else:
+                gone.append(Gone(entry["branch"], entry["checkout"]))
+        else:
+            raise ValueError(f"{path} holds {entry!r}, not a hold: {{repo, branch, checkout}}")
+    return _Read(holds, gone, outdated)
 
 
 def held(session: str) -> list[Hold]:
     """The holds of `session`, oldest first."""
-    return _read(session)[0]
+    return _read(session).holds
+
+
+def drop_gone(session: str) -> list[Gone]:
+    """Drop `session`'s holds whose checkout is gone, and return them."""
+    with _locked():
+        read = _read(session)
+        kept = [h for h in read.holds if Path(h.checkout).is_dir()]
+        gone = read.gone_legacy + [Gone(h.run.branch, h.checkout) for h in read.holds if h not in kept]
+        if gone:
+            _write(session, kept)
+    return gone
 
 
 @contextmanager
@@ -165,9 +194,10 @@ def hold(session: str, run: Run, checkout: str) -> Hold:
     """Hold `run` for `session` by `checkout`, its repository's main checkout, in place of the run's hold before."""
     new = Hold(run, checkout)
     with _locked():
-        before, legacy = _read(session)
+        read = _read(session)
+        before = read.holds
         after = before if new in before else [*(h for h in before if h.run != run), new]
-        if after != before or legacy:
+        if after != before or read.outdated:
             _write(session, after)
     return new
 
@@ -180,7 +210,7 @@ def of_run(session: str, run: Run) -> Hold | None:
 def release(session: str, run: Run) -> bool:
     """Drop `session`'s hold of `run`. Returns whether there was one."""
     with _locked():
-        before, _ = _read(session)
+        before = _read(session).holds
         kept = [h for h in before if h.run != run]
         _write(session, kept)
     return len(kept) != len(before)

@@ -12,7 +12,6 @@ problems, review again, or leave on the record (`feature escalate`, `feature rel
 import json
 import os
 import sys
-from pathlib import Path
 
 from . import account, feature, hold, problems
 from .placement import Run
@@ -33,17 +32,12 @@ def _why(run: Run, issue: int, state: dict, blocking: list[dict], decision) -> s
 def main() -> None:
     payload = json.load(sys.stdin)
     session = payload["session_id"]
-    holds = hold.held(session)
+    gone = [f"ship: stopped holding `{g.branch}`: its checkout {g.checkout} is gone." for g in hold.drop_gone(session)]
     blocks: list[str] = []
-    gone: list[str] = []
     failed: list[str] = []
     own_token = "GH_TOKEN" in os.environ
-    for held in holds:
+    for held in hold.held(session):
         branch, checkout = held.run.branch, held.checkout
-        if not Path(checkout).is_dir():
-            hold.release(session, held.run)
-            gone.append(f"ship: stopped holding `{branch}`: its checkout {checkout} is gone.")
-            continue
         if "background_tasks" not in payload:
             failed.append(
                 f"ship can't tell whether a round of `{branch}`, which this session holds, runs: this Claude Code's "
