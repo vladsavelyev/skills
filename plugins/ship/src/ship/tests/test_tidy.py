@@ -664,33 +664,65 @@ def test_the_command_line_and_environment_macos_gives_keep_each_argument_whole()
     assert roots._option(args.argv, "--base-dir") == "/Users/v/Library/T3 Code" and roots._serving(args.argv)
 
 
-def test_on_macos_a_process_is_named_by_its_executable_not_its_first_argument(monkeypatch):
+def test_on_macos_a_process_is_shown_by_its_executable_and_found_by_its_first_argument_too(monkeypatch):
     """Claude's native installer runs `~/.local/share/claude/versions/<version>`; a login shell's first argument is
-    `-zsh`, and a program may set or rewrite its own."""
+    `-zsh`, and a program may set or rewrite its own, as npm's Claude Code, which node runs, sets it to `claude`."""
     versions = Path.home() / ".local" / "share" / "claude" / "versions"
     me = os.getuid()
     _fake_macos_ps(
         monkeypatch,
         [
-            (101, me, me, 1, f"{versions}/2.1.332", "claude"),
-            (102, me, me, 1, "/opt/homebrew/bin/codex", "codex"),
-            (103, me, me, 1, "/Applications/T3 Code.app/Contents/Resources/t3", "t3"),
-            (104, me, me, 103, "/bin/zsh", "-zsh"),
+            (101, me, me, 1, f"{versions}/2.1.332", ["claude"]),
+            (102, me, me, 1, "/opt/homebrew/bin/codex", ["codex"]),
+            (103, me, me, 1, "/Applications/T3 Code.app/Contents/Resources/t3", ["t3", "serve"]),
+            (104, me, me, 103, "/bin/zsh", ["-zsh"]),
+            (105, me, me, 1, "/opt/homebrew/bin/node", ["claude", "--resume"]),
         ],
     )
     assert roots._MacOS.mine() == [
         roots.Process(101, frozenset({"claude"}), 1, 101, "claude"),
         roots.Process(102, frozenset({"codex"}), 1, 102, "codex"),
         roots.Process(103, frozenset({"t3"}), 1, 103, "t3"),
-        roots.Process(104, frozenset({"zsh"}), 103, 104, "zsh"),
+        roots.Process(104, frozenset({"zsh", "-zsh"}), 103, 104, "zsh"),
+        roots.Process(105, frozenset({"node", "claude"}), 1, 105, "node"),
     ]
 
 
-def _fake_macos_ps(monkeypatch, table: list[tuple[int, int, int, int, str, str]]) -> None:
-    """`ps` and `proc_pidpath` as macOS runs them over `table`'s processes, each (pid, real uid, effective uid, parent
-    pid, executable, first argument), each the leader of its own process group, and Apple's `ps -o comm` prints the
-    first argument."""
-    columns = {"pid": 0, "ruid": 1, "uid": 2, "ppid": 3, "pgid": 0, "comm": 5}
+def test_on_macos_a_script_an_interpreter_runs_is_found_by_its_name(monkeypatch, tmp_path):
+    """npm's Codex is a script, `#!/usr/bin/env node`, that the kernel gives node by its path, and which starts the
+    native `codex`, an arch-named binary behind a `codex` link. A path that isn't an executable file is no script."""
+    launcher = tmp_path / "codex"
+    launcher.write_text("#!/usr/bin/env node\n")
+    launcher.chmod(0o755)
+    native = "/opt/homebrew/lib/node_modules/@openai/codex/vendor/aarch64-apple-darwin/codex/codex-aarch64-apple-darwin"
+    me = os.getuid()
+    _fake_macos_ps(
+        monkeypatch,
+        [
+            (301, me, me, 1, "/opt/homebrew/bin/node", ["node", str(launcher), "--yolo"]),
+            (302, me, me, 301, native, ["codex", "--yolo"]),
+            (303, me, me, 1, "/usr/bin/vim", ["vim", str(tmp_path / "claude")]),
+        ],
+    )
+    assert [proc.names for proc in roots._MacOS.mine()] == [
+        frozenset({"node", "codex"}),
+        frozenset({"codex-aarch64-apple-darwin", "codex"}),
+        frozenset({"vim"}),
+    ]
+
+
+def _fake_macos_ps(monkeypatch, table: list[tuple[int, int, int, int, str, list[str]]]) -> None:
+    """`ps`, `proc_pidpath` and `KERN_PROCARGS2` as macOS gives them for `table`'s processes, each (pid, real uid,
+    effective uid, parent pid, executable, arguments), each the leader of its own process group, and Apple's `ps -o
+    comm` prints the first argument."""
+    columns = {
+        "pid": lambda row: row[0],
+        "ruid": lambda row: row[1],
+        "uid": lambda row: row[2],
+        "ppid": lambda row: row[3],
+        "pgid": lambda row: row[0],
+        "comm": lambda row: row[5][0],
+    }
 
     def ps(cmd: list[str]) -> str:
         fields = [cmd[i + 1].removesuffix("=") for i, arg in enumerate(cmd) if arg == "-o"]
@@ -699,10 +731,14 @@ def _fake_macos_ps(monkeypatch, table: list[tuple[int, int, int, int, str, str]]
         else:
             assert "-A" in cmd
             rows = table
-        return "\n".join(" ".join(str(row[columns[field]]) for field in fields) for row in rows)
+        return "\n".join(" ".join(str(columns[field](row)) for field in fields) for row in rows)
+
+    def row(pid: int) -> tuple[int, int, int, int, str, list[str]]:
+        return next(row for row in table if row[0] == pid)
 
     monkeypatch.setattr(roots, "run", ps)
-    monkeypatch.setattr(roots._MacOS, "executable", lambda pid: next(row[4] for row in table if row[0] == pid))
+    monkeypatch.setattr(roots._MacOS, "executable", lambda pid: row(pid)[4])
+    monkeypatch.setattr(roots._MacOS, "args", lambda pid: roots.Args(row(pid)[5], {}))
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="proc_pidpath is macOS's")
@@ -720,12 +756,12 @@ def test_on_macos_a_setuid_process_the_user_started_isnt_theirs(monkeypatch):
     _fake_macos_ps(
         monkeypatch,
         [
-            (201, me, me, 202, "/bin/zsh", "-zsh"),
-            (202, me, 0, 1, "/usr/bin/login", "login"),
-            (1, 0, 0, 0, "/sbin/launchd", "/sbin/launchd"),
+            (201, me, me, 202, "/bin/zsh", ["-zsh"]),
+            (202, me, 0, 1, "/usr/bin/login", ["login", "-pf", "v"]),
+            (1, 0, 0, 0, "/sbin/launchd", ["/sbin/launchd"]),
         ],
     )
-    assert roots._MacOS.mine() == [roots.Process(201, frozenset({"zsh"}), 202, 201, "zsh")]
+    assert roots._MacOS.mine() == [roots.Process(201, frozenset({"zsh", "-zsh"}), 202, 201, "zsh")]
 
 
 @pytest.fixture
@@ -772,6 +808,20 @@ def test_keeps_the_checkout_a_codex_session_was_started_on_with_its_folder_flag(
     main, checkout = repo
     folder = os.path.relpath(checkout, main) if relative else str(checkout)
     proc = agent_process("codex", *(arg.format(folder) for arg in flag), cwd=main, pwd=main)
+    assert f"the Codex session of process {proc.pid} (in {checkout})" in _refused()
+    _kept(main, checkout)
+
+
+def test_keeps_the_checkout_of_an_agent_that_runs_as_a_script_an_interpreter_runs(repo, running, tmp_path):
+    """npm's Codex is `#!/usr/bin/env node`: the kernel names the process for the interpreter `env` runs, which it
+    gives the script by its path, and the process runs in the checkout as the native `codex`'s parent."""
+    main, checkout = repo
+    launcher = tmp_path / "bin" / "codex"
+    launcher.parent.mkdir()
+    launcher.write_text(f"#!/usr/bin/env {sys.executable}\nimport sys\nsys.stdin.read()\n")
+    launcher.chmod(0o755)
+    proc = subprocess.Popen([launcher], cwd=checkout, stdin=subprocess.PIPE, stdout=subprocess.PIPE, process_group=0)
+    running.started[proc.pid] = proc
     assert f"the Codex session of process {proc.pid} (in {checkout})" in _refused()
     _kept(main, checkout)
 

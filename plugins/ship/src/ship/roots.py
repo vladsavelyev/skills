@@ -1,9 +1,9 @@
 """Who has a checkout as their folder: live agent sessions and T3 threads, the processes and Docker containers that
 run from it, and this command, which lose it if the checkout goes.
 
-- An agent session is a process of this user named for its agent (`AGENTS`): on Linux by its kernel name or its
-  first argument, on macOS by its executable, where Claude Code's native installer runs it as
-  `~/.local/share/claude/versions/<version>`, which the kernel names for its version. Its folder is the one it
+- An agent session is a process of this user that runs as the name of its agent (`AGENTS`), by any of the names
+  `_names` gives it: npm's Claude Code runs under node, and names itself `claude` by its first argument, and npm's
+  Codex is a script node runs, which starts the native `codex` and stays its parent. Its folder is the one it
   started in (`PWD` in its environment, what Claude Code's hooks get as `CLAUDE_PROJECT_DIR`), its current one (its
   cwd), and the one its command line names for it to work in, which it doesn't make its cwd (Codex's `-C`/`--cd`).
 - A T3 thread's folder is its own worktree (`worktreePath`), else its project's folder (`workspace_root`), as T3
@@ -172,10 +172,10 @@ class ThreadRoot(Root):
 
 @dataclass(frozen=True)
 class Process:
-    """A process of this user's, by the names it runs as: on Linux its kernel name and its first argument's (T3's
-    server is named for its main thread), on macOS its executable's. `name` names it to people: its kernel name on
-    Linux, which is a script's own rather than its interpreter's, its executable's on macOS. Its arguments, which can
-    hold a secret (a token, a password), are kept from them."""
+    """A process of this user's, by the `names` it runs as (`_names`). `name` names it to people: its kernel name on
+    Linux, which is a script's own rather than its interpreter's (T3's server is named for its main thread), its
+    executable's on macOS, where Claude Code's native installer runs it as `~/.local/share/claude/versions/<version>`,
+    named for its version. Its arguments, which can hold a secret (a token, a password), are kept from them."""
 
     pid: int
     names: frozenset[str]
@@ -192,6 +192,18 @@ class Args:
 
 def _environ(entries: list[bytes]) -> dict[str, str]:
     return {key: value for key, sep, value in (os.fsdecode(e).partition("=") for e in entries) if sep}
+
+
+def _names(name: str, argv: list[str]) -> frozenset[str]:
+    """The names a process runs as: `name`, its kernel's or its executable's; its first argument's, which a program
+    sets (npm's Claude Code, which node runs, sets it to `claude`); and, when it is an interpreter running a script,
+    the script's, without its extension. The kernel gives the interpreter of a script's shebang the script as the
+    argument after its own, by the path it was run by (`#!/usr/bin/env node` runs `/opt/homebrew/bin/codex` as `node
+    /opt/homebrew/bin/codex`): an executable file, at an absolute path when a shell found it on the PATH."""
+    names = [name, *(os.path.basename(arg) for arg in argv[:1])]
+    if len(argv) > 1 and os.path.isabs(script := argv[1]) and os.path.isfile(script) and os.access(script, os.X_OK):
+        names.append(os.path.splitext(os.path.basename(script))[0])
+    return frozenset(name for name in names if name)
 
 
 # The undumpable processes, by kernel name, that run from `/` by design, so never from a checkout: OpenSSH's for each
@@ -268,8 +280,7 @@ class _Linux:
             stat = (task / "stat").read_bytes()
             _, ppid, pgid = stat[stat.rindex(b")") + 2 :].split()[:3]
             comm = cls._comm(pid)
-            names = frozenset(name for name in (comm, os.path.basename(argv[0])) if name)
-            return Process(pid, names, int(ppid), int(pgid), comm)
+            return Process(pid, _names(comm, argv), int(ppid), int(pgid), comm)
 
         found = []
         for proc in Path("/proc").iterdir():
@@ -368,9 +379,9 @@ class _MacOS:
             if uid == me
         ]
         return [
-            Process(pid, frozenset({name := cls.name(executable)}), ppid, pgid, name)
+            Process(pid, _names(name := cls.name(executable), args.argv), ppid, pgid, name)
             for pid, ppid, pgid in mine
-            if (executable := cls.executable(pid)) is not None
+            if (executable := cls.executable(pid)) is not None and (args := cls.args(pid)) is not None
         ]
 
     @classmethod
