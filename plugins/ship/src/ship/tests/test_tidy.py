@@ -196,6 +196,14 @@ def test_names_the_uid_of_a_folder_s_owner_the_host_has_no_account_for(repo, con
     _kept(main, checkout)
 
 
+def test_removes_the_checkout_of_a_branch_a_tag_shares_its_name_with(repo):
+    """`git symbolic-ref --short` tells such a branch from the tag as `heads/<branch>`."""
+    main, checkout = repo
+    _git("tag", "feat", cwd=main)
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists() and "feat" not in _branches(main)
+
+
 def test_keeps_a_branch_another_is_stacked_on(repo, capsys):
     main, checkout = repo
     _git("branch", "child", "feat", cwd=main)

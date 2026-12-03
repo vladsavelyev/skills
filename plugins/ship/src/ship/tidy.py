@@ -252,10 +252,9 @@ def check(tree: ListedWorktree, main: str, head: str, accepted: set[str]) -> Che
     # Git prints an ignored folder as `results/`; take it with or without the slash, but only that path, not what's under.
     accepted = {path.rstrip("/") for path in accepted}
     found.changed = [path for _, path in status(checkout, "--untracked-files=all")]
-    if (now := try_run(["git", "-C", checkout, "symbolic-ref", "--short", "-q", "HEAD"])) != tree.branch:
-        found.switched = (
-            f"it has {f'the branch {now}' if now else 'a detached HEAD'} checked out now, not {tree.branch}"
-        )
+    if (now := try_run(["git", "-C", checkout, "symbolic-ref", "-q", "HEAD"])) != f"refs/heads/{tree.branch}":
+        on = f"the branch {now.removeprefix('refs/heads/')}" if now else "a detached HEAD"
+        found.switched = f"it has {on} checked out now, not {tree.branch}"
     local = run(["git", "-C", checkout, "rev-parse", "HEAD"])
     if local != head:
         found.head_mismatch = (
