@@ -12,7 +12,7 @@ import json
 import sys
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from . import budget, gate, github, issuebody, problems
 from .errors import Refusal
@@ -28,17 +28,7 @@ from .gitwiring import (
     remote_ref,
     sensitive_patterns,
 )
-from .state import (
-    TERMINAL_STATUS,
-    budget_run,
-    fixes,
-    parse_block,
-    parse_block_raw,
-    redesigns,
-    render_block,
-    replace_block,
-    unlinked,
-)
+from .state import budget_run, fixes, redesigns, require_schema, unlinked
 from .statedir import ship_state_dir
 
 # GitHub refuses an issue body longer than this many characters.
@@ -55,26 +45,26 @@ def resolve_issue(branch: str) -> int:
     return issue
 
 
-def load_state(branch: str, *, raw: bool = False) -> tuple[int, dict, str]:
-    """Return (issue_number, state_dict, raw_body) for a branch's feature issue. `raw` skips the schema check, for
-    `feature migrate`, which upgrades the block."""
+def read(issue: int) -> issuebody.Body:
+    """Feature `issue`'s body, both of ship's parts read and checked (`issuebody.parse`) before a command acts on it."""
+    return issuebody.parse(github.get_issue_body(issue))
+
+
+def issue_state(issue: int, *, raw: bool = False) -> dict:
+    """Feature `issue`'s state. `raw` skips the schema check, for `feature migrate`, which upgrades the block."""
+    state = read(issue).state
+    return state if raw else require_schema(state)
+
+
+def load_state(branch: str, *, raw: bool = False) -> tuple[int, dict]:
+    """The feature issue of `branch` and its state (`issue_state`)."""
     issue = resolve_issue(branch)
-    body = github.get_issue_body(issue)
-    return issue, (parse_block_raw if raw else parse_block)(body), body
+    return issue, issue_state(issue, raw=raw)
 
 
 def problems_of(issue: int, state: dict) -> list[dict]:
     """The problems of feature `issue` (`with_unlinked`)."""
     return with_unlinked(github.sub_issues(issue), state)
-
-
-def reproposed(state: dict, pr_state: str | None) -> int | None:
-    """The open PR that proposes the branch of a feature again, where its linked PR (in `pr_state`) closed unmerged
-    and the feature isn't closed out, or None. A feature with one is alive, under the PR `feature pr` should link;
-    one without has ended unmerged."""
-    if pr_state != "CLOSED" or state["status"] in TERMINAL_STATUS:
-        return None
-    return github.open_pr_for_branch(state["branch"])
 
 
 def problems_among(issue: int, state: dict, issues: Mapping[int, dict | None]) -> dict[int, dict | None]:
@@ -98,7 +88,6 @@ class Snapshot:
 
     issue: int
     state: dict
-    body: str
     subs: list[dict]
 
     def problem(self, number: int) -> dict:
@@ -116,8 +105,8 @@ class Snapshot:
 
 
 def snapshot(branch: str) -> Snapshot:
-    issue, state, body = load_state(branch)
-    return Snapshot(issue, state, body, problems_of(issue, state))
+    issue, state = load_state(branch)
+    return Snapshot(issue, state, problems_of(issue, state))
 
 
 class StateChanged(Refusal):
@@ -148,35 +137,55 @@ class Draft:
 
     issue: int
     state: dict
-    body: str
     baseline_json: str = field(init=False)
 
     def __post_init__(self) -> None:
         self.baseline_json = _canonical(self.state)
 
     def snapshot(self) -> Snapshot:
-        return Snapshot(self.issue, self.state, self.body, problems_of(self.issue, self.state))
+        return Snapshot(self.issue, self.state, problems_of(self.issue, self.state))
 
 
 def _canonical(state: dict) -> str:
     return json.dumps(state, sort_keys=True)
 
 
-def draft(branch: str, *, raw: bool = False) -> Draft:
-    """The feature of `branch` read as `changing` reads it, for a command already holding its lock."""
-    return Draft(*load_state(branch, raw=raw))
-
-
 @contextmanager
 def changing(branch: str, *, raw: bool = False) -> Iterator[Draft]:
     """The feature of `branch`, read under its lock for a command that changes it (`raw` as in `load_state`)."""
     with locked(branch):
-        yield draft(branch, raw=raw)
+        yield Draft(*load_state(branch, raw=raw))
 
 
-def _unchanged_body(change: Draft, *, written: str) -> str:
-    current = github.get_issue_body(change.issue)
-    if _canonical(parse_block_raw(current)) != change.baseline_json:
+def _unwritten(done: str | None) -> str:
+    return "nothing was written" if done is None else f"nothing more was written, though {done} went out"
+
+
+def _unreadable_now(change: Draft, exc: issuebody.UnreadableBody, *, written: str) -> StateChanged:
+    return StateChanged(
+        f"#{change.issue}'s body changed since this command read it, and ship can't read it now, so {written}. {exc} "
+        "Then run the command again."
+    )
+
+
+def refreshed(change: Draft, *, done: str | None) -> Draft:
+    """`change`'s feature read again under its lock, for a command going on after it changed the feature's problems:
+    a change another machine made meanwhile is the feature's now (#241). `done` names what the command did, for the
+    refusal of a body ship can't read any more to say."""
+    try:
+        return Draft(change.issue, issue_state(change.issue))
+    except issuebody.UnreadableBody as exc:
+        raise _unreadable_now(change, exc, written=_unwritten(done)) from exc
+
+
+def _unchanged_body(change: Draft, *, written: str) -> issuebody.Body:
+    """`change`'s issue body as it is now, refused if it changed since the read: its state, by another machine or by
+    hand, which a write would undo, or into a body ship can't read."""
+    try:
+        current = read(change.issue)
+    except issuebody.UnreadableBody as exc:
+        raise _unreadable_now(change, exc, written=written) from exc
+    if _canonical(current.state) != change.baseline_json:
         raise StateChanged(
             f"#{change.issue}'s state changed since this command read it, by another machine or by hand. Writing it "
             f"back would undo that change, so {written}: run the command again."
@@ -184,53 +193,55 @@ def _unchanged_body(change: Draft, *, written: str) -> str:
     return current
 
 
-def check(change: Draft, *, done: str | None = None) -> None:
-    """Refuse, as `save` does, if the block changed since `change` was read. A command that publishes something checks
-    first, so a conflict already there stops it before that goes out. `done` names what the command did before, for
-    the refusal to say."""
-    _unchanged_body(
-        change, written="nothing was written" if done is None else f"nothing more was written, though {done} went out"
-    )
+def _sized(change: Draft, body: issuebody.Body, *, written: str) -> str:
+    """`body` rendered, refused past GitHub's limit with the size of each of its parts, so the refusal points at the
+    part that tipped it over."""
+    text = body.render()
+    if len(text) > ISSUE_BODY_LIMIT:
+        block = len(issuebody.render_block(body.state))
+        around = len(body.above) + len(body.below)
+        raise Refusal(
+            f"#{change.issue}'s body would be {len(text)} characters, past GitHub's limit of {ISSUE_BODY_LIMIT}, so "
+            f"{written}. Its state block is {block} of them, holding {len(body.state['review_history'])} review "
+            f"rounds and {len(unlinked(body.state))} problems unlinked at the sub-issue limit; its rounds table "
+            f"{len(text) - block - around}, a row per round shown; and the text around them {around}."
+        )
+    return text
 
 
-def save(change: Draft, *, updated: str, published: str | None = None) -> None:
-    """Write `change`'s state into its issue's body as it is now, so an edit to the prose around the block is kept.
-    Refuses if the block changed since the read: a command on another machine, which the lock doesn't reach, or a
-    hand edit. Writing it back would undo that change. Refuses too a body past GitHub's limit, which GitHub would
-    refuse after the command had done the rest. `published` names what the command published before, for the
-    refusal to say."""
+def _with(current: issuebody.Body, state: dict, rounds: list[str] | None) -> issuebody.Body:
+    return replace(current, state=state, rounds=current.rounds if rounds is None else tuple(rounds))
+
+
+def check(change: Draft, *, rounds: list[str] | None = None, done: str | None = None) -> None:
+    """Refuse, as `save` with the same `rounds` would, before a command publishes something: the body changed since
+    the read, or it would be past GitHub's limit. `done` names what the command did before, for the refusal to say."""
+    written = _unwritten(done)
+    _sized(change, _with(_unchanged_body(change, written=written), change.state, rounds), written=written)
+
+
+def save(change: Draft, *, updated: str, rounds: list[str] | None = None, published: str | None = None) -> None:
+    """Write `change`'s state into its issue's body as it is now, so an edit to the prose around the block is kept,
+    and, when given, the issue's `rounds` table (`issuebody`, from `assess.issue_rounds`) with it, in the one write:
+    no body holds the new table beside the old state. Refuses if the block changed since the read: a command on
+    another machine, which the lock doesn't reach, or a hand edit. Writing it back would undo that change. Refuses
+    too a body past GitHub's limit, which GitHub would refuse after the command had done the rest. `published` names
+    what the command published before, for the refusal to say."""
     written = "nothing was written" if published is None else f"the state wasn't written, though {published} went out"
     current = _unchanged_body(change, written=written)
     change.state["updated"] = updated
-    body = replace_block(current, change.state)
-    if len(body) > ISSUE_BODY_LIMIT:
-        raise Refusal(
-            f"#{change.issue}'s body would be {len(body)} characters, past GitHub's limit of {ISSUE_BODY_LIMIT}, so "
-            f"{written}. Its state block is {len(render_block(change.state))} of them, holding "
-            f"{len(change.state['review_history'])} review rounds and {len(unlinked(change.state))} problems "
-            f"unlinked at the sub-issue limit."
-        )
-    change.body = body
-    github.set_issue_body(change.issue, change.body)
+    github.set_issue_body(change.issue, _sized(change, _with(current, change.state, rounds), written=written))
     change.baseline_json = _canonical(change.state)
 
 
 def save_rounds(change: Draft, table: list[str], *, published: str) -> None:
-    """Write the issue's rounds table (`issuebody`, `table` from `assess.issue_rounds`) into its body as it is now,
-    if that changes it. Refuses as `save` does: the state block changed since the read, or a body past GitHub's
-    limit. `published` names what the command published before, for the refusal to say."""
+    """Write the issue's rounds table, for a command that left the state as it read it, if that changes the body.
+    Refuses as `save` does. `published` names what the command published before, for the refusal to say."""
     written = f"the issue's rounds table wasn't written, though {published} went out"
     current = _unchanged_body(change, written=written)
-    body = issuebody.with_rounds(current, table)
-    if body == current:
+    if current.rounds == tuple(table):
         return
-    if len(body) > ISSUE_BODY_LIMIT:
-        raise Refusal(
-            f"#{change.issue}'s body would be {len(body)} characters with its rounds table, past GitHub's limit of "
-            f"{ISSUE_BODY_LIMIT}, so {written}."
-        )
-    change.body = body
-    github.set_issue_body(change.issue, change.body)
+    github.set_issue_body(change.issue, _sized(change, replace(current, rounds=tuple(table)), written=written))
 
 
 def resolve_budget(state: dict) -> tuple[int, bool, list[str]]:
@@ -337,7 +348,7 @@ def decide(branch: str, state: dict, subs: list[dict], merged: bool, *, head: st
 
 
 def gate_for(branch: str) -> tuple[int, dict, list[dict], gate.GateDecision]:
-    issue, state, _ = load_state(branch)
+    issue, state = load_state(branch)
     return issue, state, *judge(branch, issue, state)
 
 

@@ -1,5 +1,4 @@
 import errno
-import json
 import os
 import re
 import subprocess
@@ -13,8 +12,9 @@ from ship import github, report, stats
 from ship.assess import Credit, Door, DropReason, Drops, Level, Reviewer
 from ship.problems import HANDED_OFF
 from ship.gate import Verdict
+from ship.issuebody import render_block
 from ship.measure import Measured, RoundSize, Size
-from ship.state import migrate, new_state, render_block
+from ship.state import migrate, new_state
 from ship.stats import Credited, Find, Grade, Problem, Redesign, Roster, Unrecorded
 from ship.tests.factories import problem
 
@@ -346,21 +346,26 @@ def test_export_writes_a_line_per_feature_ship_tracks_and_names_the_issues_it_le
 
 
 def test_export_reads_a_closed_pr_whose_branch_is_proposed_again_as_reconcile_does(monkeypatch, tmp_path):
-    def exported(status: str, successor: int | None) -> str:
+    def exported(status: str, successors: list[int], *, claimed: bool = False) -> str:
         state = {**new_state(branch="b", base="main", updated="t"), "pr": 12, "status": status}
-        out, export = _export_issues(
-            monkeypatch, tmp_path, [{"number": 9, "title": "T", "state": "OPEN", "body": render_block(state)}]
-        )
-        monkeypatch.setattr(github, "pr_facts", lambda numbers: {12: {**PR, "state": "CLOSED"}})
-        monkeypatch.setattr(github, "open_pr_for_branch", lambda branch: successor if branch == "b" else None)
+        issues = [{"number": 9, "title": "T", "state": "OPEN", "body": render_block(state)}]
+        if claimed:
+            later = {**new_state(branch="b", base="main", updated="t"), "pr": 13, "status": "in-review"}
+            issues.append({"number": 10, "title": "Later", "state": "OPEN", "body": render_block(later)})
+        out, export = _export_issues(monkeypatch, tmp_path, issues)
+        facts = {12: {**PR, "state": "CLOSED"}, 13: {**PR, "number": 13, "state": "OPEN"}}
+        monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: facts[n] for n in numbers})
+        monkeypatch.setattr(github, "open_prs_for_branch", lambda branch: successors if branch == "b" else [])
         export()
-        outcome = stats.loads(out.read_text()).outcome
+        outcome = next(r.outcome for r in map(stats.loads, out.read_text().splitlines()) if r.issue == 9)
         out.unlink()
         return outcome
 
-    assert exported("in-review", 13) == "pending"
-    assert exported("in-review", None) == "close"
-    assert exported("abandoned", 13) == "close"
+    assert exported("in-review", [13]) == "pending"
+    assert exported("in-review", []) == "close"
+    assert exported("abandoned", [13]) == "close"
+    # A later feature of the same branch name links the open PR: it isn't this one's.
+    assert exported("in-review", [13], claimed=True) == "close"
 
 
 def _export_issues(monkeypatch, tmp_path, issues: list[dict]):
@@ -375,9 +380,8 @@ def _export_issues(monkeypatch, tmp_path, issues: list[dict]):
 def test_export_aborts_on_a_malformed_state_block_naming_its_issue_and_writes_nothing(monkeypatch, tmp_path):
     body = render_block({**new_state(branch="b", base="main", updated="t")}).replace('"schema": 2,', '"schema": 2,,')
     out, export = _export_issues(monkeypatch, tmp_path, [{"number": 9, "title": "T", "state": "OPEN", "body": body}])
-    with pytest.raises(json.JSONDecodeError) as exc:
+    with pytest.raises(SystemExit, match="^Feature issue #9: FEATURE-STATE block is malformed: its JSON doesn't parse"):
         export()
-    assert "in feature issue #9" in exc.value.__notes__
     assert not out.exists()
 
 

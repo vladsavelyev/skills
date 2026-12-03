@@ -22,6 +22,8 @@ its problems, so those close as `wontfix`.)
 import re
 from collections.abc import Callable
 
+from .errors import Refusal
+
 UNKNOWN_SEV = "sev:?"
 LOW_SEV = "sev:low"
 WONTFIX = "wontfix"
@@ -64,7 +66,10 @@ def closed_as(sub: dict) -> str | None:
     if WONTFIX in sub["labels"] or LEGACY_WONTFIX in sub["labels"]:
         return WONTFIX
     if (reason := sub["state_reason"]) is None:
-        raise ValueError(f"#{sub['number']} is closed, but GitHub gives no reason it closed.")
+        raise Refusal(
+            f"#{sub['number']} is closed, but GitHub gives no reason it closed, so ship can't tell fixed from dismissed. "
+            f"Reopen it on GitHub and close it again as completed (fixed) or not planned (dismissed)."
+        )
     return FIXED if reason == "COMPLETED" else reason.lower().replace("_", " ")
 
 

@@ -6,6 +6,7 @@ stats. Before anyone has read a change, `path_risk` judges it from the paths it 
 gate's question of whether a commit needs a review at all.
 """
 
+import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence, Sized
 from collections.abc import Set as AbstractSet
@@ -284,16 +285,59 @@ class _RoundFinds:
         return cls(by_reviewer, several)
 
 
-def _reviewer_cell(finds: _Finds | None, show: Callable[[AbstractSet[int]], str]) -> str:
+def _reviewer_cell(finds: _Finds | None, show: Callable[[AbstractSet[int]], str], *, unique: bool) -> str:
     if finds is None:
         return _DIDNT_RUN
-    if finds.unique is None:
+    if finds.unique is None or not unique:
         return show(finds.found)
     return f"{show(finds.found)}; *unique: {show(finds.unique)}*"
 
 
-def _rounds_table(shown: list[dict], closes: Mapping[int, str | None], unlinked: AbstractSet[str]) -> list[str]:
-    """A row per round of `shown`, each cell numbering its problems but those of an `unlinked` severity."""
+def _row(cells: Sequence[str]) -> str:
+    return f"| {' | '.join(_cell(c) for c in cells)} |"
+
+
+def _cells(line: str) -> list[str] | None:
+    if not (line.startswith("| ") and line.endswith(" |")):
+        return None
+    cells = [c.replace("\\|", "|") for c in line[2:-2].split(" | ")]
+    return cells if _row(cells) == line else None
+
+
+# A group of a problems cell that numbers its problems (`_severity_group`): `(#41, #42)`, all fixed, or
+# `1 wontfix: #45`.
+_NUMBERED = re.compile(r"(?:\d+ ([^:#()]+?): |\()(#\d+(?:, #\d+)*)")
+
+
+def is_issue_rounds(lines: Sequence[str], history: list[dict]) -> bool:
+    """Whether `lines` are the table `issue_rounds` renders for some rounds of `history`, in its order, each problem
+    of theirs closed the way its row says: the table ship wrote, as against a note typed in its place, however much
+    like a row. How each problem closed is on GitHub, not in the state, so it is read off the rows' problems cells,
+    and the table rendered from it has to be `lines` exactly."""
+    parsed = [_cells(line) for line in lines]
+    if len(parsed) < 3 or None in parsed:
+        return False
+    position = {str(e["run"]): i for i, e in enumerate(history) if "run" in e}
+    at = [position.get(row[0]) for row in parsed[2:]]
+    if None in at or at != sorted(set(at)):
+        return False
+    closes: dict[int, str | None] = {}
+    for row in parsed[2:]:
+        for match in _NUMBERED.finditer(row[1]):
+            for ref in match[2].split(", "):
+                closes[int(ref[1:])] = match[1] or problems.FIXED
+    shown = [history[i] for i in at]
+    # A table written before the reviewers' cells counted their unique finds (#539, 2 Dec 2026) reads too. Kept ON
+    # PURPOSE: feature issues of PRs in flight hold one until ship next writes their table, and refusing it would stop
+    # every command on them.
+    return any(_rounds_table(shown, closes, frozenset(), unique=unique) == list(lines) for unique in (True, False))
+
+
+def _rounds_table(
+    shown: list[dict], closes: Mapping[int, str | None], unlinked: AbstractSet[str], *, unique: bool = True
+) -> list[str]:
+    """A row per round of `shown`, each cell numbering its problems but those of an `unlinked` severity, and each
+    reviewer's counting its `unique` finds apart (`_RoundFinds`)."""
     columns = sorted(dict.fromkeys(r for e in shown for r in reviewers(e)), key=lambda r: r.code_review)
     headings = [c.heading for c in columns]
     rows = [
@@ -311,10 +355,10 @@ def _rounds_table(shown: list[dict], closes: Mapping[int, str | None], unlinked:
             continue
         round_finds = _RoundFinds.of(credited)
         show = partial(_tally, found(entry), closes=closes, unlinked=unlinked)
-        cells = [_reviewer_cell(round_finds.by_reviewer.get(c), show) for c in columns]
+        cells = [_reviewer_cell(round_finds.by_reviewer.get(c), show, unique=unique) for c in columns]
         found_by = show(round_finds.found_by_several)
         rows.append([str(entry["run"]), _problems_cell(entry, closes, unlinked), *cells, found_by])
-    return [f"| {' | '.join(_cell(c) for c in row)} |" for row in rows]
+    return [_row(row) for row in rows]
 
 
 @dataclass(frozen=True)

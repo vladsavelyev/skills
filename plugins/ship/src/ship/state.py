@@ -1,16 +1,7 @@
-"""The feature-state JSON block embedded in a feature issue body.
-
-The block is delimited by HTML-comment markers so it can be located and replaced
-idempotently regardless of what humans write around it. We never blind-string-replace.
-"""
-
-import json
-import re
+"""The feature state: the dict a feature issue's state block holds (`issuebody`), and what changes it."""
 
 from . import problems
 
-BEGIN = "<!--FEATURE-STATE:BEGIN-->"
-END = "<!--FEATURE-STATE:END-->"
 SCHEMA = 2
 
 # `abandoned` is the other terminal status: the PR was closed without ever merging, so the work
@@ -29,49 +20,10 @@ class StaleSchema(ValueError):
     that wouldn't fix it."""
 
 
-class NoStateBlock(ValueError):
-    """The issue body has no state marker on a line of its own, as `render_block` writes them: it isn't a feature
-    ship tracks (the `feature` label also marks feature requests), and a marker within a line or indented is one it
-    quotes. A body with such a marker line but no readable block is damage, a plain ValueError."""
-
-
-# Non-greedy match of everything between the markers, across newlines.
-_BLOCK_RE = re.compile(re.escape(BEGIN) + r"(.*?)" + re.escape(END), re.DOTALL)
-_JSON_RE = re.compile(r"```json\s*(\{.*?\})\s*```", re.DOTALL)
-
-
-def render_block(state: dict) -> str:
-    """Render the full marker-delimited block for a state dict."""
-    body = json.dumps(state, indent=2, sort_keys=False)
-    return f"{BEGIN}\n```json\n{body}\n```\n{END}"
-
-
-def parse_block_raw(state_body: str) -> dict:
-    """Extract and parse the state dict *without* checking its schema version.
-
-    For the readers that must take a schema-1 block: `feature migrate`, which upgrades it; the reconcile
-    sweep and `stats export`, which migrate it in memory; and the write-back check, which compares blocks
-    whatever their schema. Everything else wants `parse_block`, which refuses to operate on a state block
-    it doesn't understand.
-    """
-    if not {BEGIN, END} & {line.rstrip() for line in state_body.split("\n")}:
-        raise NoStateBlock("No FEATURE-STATE block found in issue body")
-    block_match = _BLOCK_RE.search(state_body)
-    if not block_match:
-        raise ValueError("FEATURE-STATE block is malformed: the issue body has a marker but no whole block")
-    json_match = _JSON_RE.search(block_match.group(1))
-    if not json_match:
-        raise ValueError("FEATURE-STATE block present but contains no ```json fence")
-    return json.loads(json_match.group(1))
-
-
-def parse_block(issue_body: str) -> dict:
-    """Extract and parse the state dict from an issue body. Aborts if absent/malformed/stale.
-
-    A version mismatch aborts with the fix rather than limping along on missing keys: reading a
-    schema-1 block as schema 2 would mean guessing at review counts the old block never recorded.
-    """
-    state = parse_block_raw(issue_body)
+def require_schema(state: dict) -> dict:
+    """`state`, refused unless it is of the schema this CLI speaks. A version mismatch aborts with the fix rather
+    than limping along on missing keys: reading a schema-1 block as schema 2 would mean guessing at review counts the
+    old block never recorded."""
     version = state.get("schema")
     if version != SCHEMA:
         raise StaleSchema(
@@ -79,18 +31,6 @@ def parse_block(issue_body: str) -> dict:
             f"Run `feature migrate` to upgrade this feature issue's state block."
         )
     return state
-
-
-def replace_block(issue_body: str, state: dict) -> str:
-    """Return `issue_body` with its state block replaced by the rendered `state`.
-
-    If no block exists yet, append one. Idempotent w.r.t. surrounding human-written text.
-    """
-    new_block = render_block(state)
-    if _BLOCK_RE.search(issue_body):
-        return _BLOCK_RE.sub(lambda _m: new_block, issue_body, count=1)
-    sep = "" if issue_body.endswith("\n") else "\n"
-    return f"{issue_body}{sep}\n{new_block}\n"
 
 
 def set_status(state: dict, status: str) -> None:
@@ -240,8 +180,8 @@ def repeats(entry: dict) -> dict[int, int]:
     return {int(problem): repeated for problem, repeated in entry.get("repeats", {}).items()}
 
 
-def review_entry(*, run: int, sha: str, new_blocking: int, new_low: int, regressions: int, summary: str) -> dict:
-    """One review run's record, as stored in `review_history` and `last_review`.
+def review_entry(*, run: int, sha: str, new_blocking: int, new_low: int, regressions: int) -> dict:
+    """One review run's record, as stored in `review_history` (`last_review` adds the round's summary).
 
     `new_blocking` is the round's high/med (and unlabelled) finds, `new_low` its low ones. Every
     problem blocks the gate now; the key keeps its name ON PURPOSE, because it is already written
@@ -253,12 +193,26 @@ def review_entry(*, run: int, sha: str, new_blocking: int, new_low: int, regress
         "new_blocking": new_blocking,
         "new_low": new_low,
         "regressions": regressions,
-        "summary": summary,
     }
 
 
-def record_review(state: dict, *, sha: str, new_blocking: int, new_low: int, regressions: int, summary: str) -> dict:
-    """Record a review run into `state` as a new round. Always appends; never rewrites history.
+def record_review(
+    state: dict,
+    *,
+    sha: str,
+    new_blocking: int,
+    new_low: int,
+    regressions: int,
+    summary: str,
+    details: dict | None = None,
+) -> dict:
+    """Record a review run into `state` as a new round, with `details` (its reviewers, finds, grade…) beside its
+    counts. Always appends; never rewrites history. Returns the round's `last_review`.
+
+    The round's summary is kept in `last_review` only: each round's comment on the feature issue carries it
+    (`feature review record`), and kept in every round it was the largest part of the block, which GitHub caps with
+    the rest of the body (`feature.save`). So recording a round also drops the summary of every round before it,
+    which blocks written before this kept.
 
     Retry-safety is the *caller's* job, achieved by ordering: the state write must be the last
     fallible operation, so a failure anywhere leaves nothing recorded and a retry records exactly
@@ -273,28 +227,30 @@ def record_review(state: dict, *, sha: str, new_blocking: int, new_low: int, reg
         new_blocking=new_blocking,
         new_low=new_low,
         regressions=regressions,
-        summary=summary,
-    )
+    ) | (details or {})
+    for earlier in state["review_history"]:
+        earlier.pop("summary", None)
     state["review_runs"] = entry["run"]
     state["review_history"].append(entry)
-    state["last_review"] = entry
+    state["last_review"] = entry | {"summary": summary}
     # Work resumed, so a feature parked for a human decision is back in review.
     if state["status"] == "needs-decision":
         set_status(state, "in-review")
-    return entry
+    return state["last_review"]
+
+
+def record_measured(state: dict, measured: dict) -> None:
+    """Store the latest round's `measured` (its size and the gate's verdict on it) in its `review_history` entry and
+    in `last_review` alike. The verdict is only known once the round is recorded, so it can't come in with
+    `record_review`'s details."""
+    state["review_history"][-1]["measured"] = measured
+    state["last_review"]["measured"] = measured
 
 
 # A round that happened before the schema-2 upgrade: it spends budget (schema 1 counted it) but
 # carries no counts, so `gate.rising_reason` skips any trend that runs through one.
 def _placeholder_rounds(count: int) -> list[dict]:
-    return [
-        {
-            "run": run,
-            "placeholder": True,
-            "summary": "(reviewed before the schema-2 upgrade; per-round detail was not recorded)",
-        }
-        for run in range(1, count + 1)
-    ]
+    return [{"run": run, "placeholder": True} for run in range(1, count + 1)]
 
 
 # Schema 1 signalled "a base change invalidated the reviews before this" by nulling `last_review`.
@@ -331,14 +287,7 @@ def migrate(state: dict) -> dict:
         state["last_review"] = None
         return state
 
-    entry = review_entry(
-        run=old["run"],
-        sha=old["sha"],
-        new_blocking=old["new_problems"],
-        new_low=0,
-        regressions=0,
-        summary=old["summary"],
-    )
+    entry = review_entry(run=old["run"], sha=old["sha"], new_blocking=old["new_problems"], new_low=0, regressions=0)
     # Rounds already spent must survive the upgrade. The gate counts rounds by walking
     # `review_history`, so a history rebuilt from `last_review` alone would silently refund every
     # earlier round — handing an already-exhausted feature a fresh budget, the opposite of this
@@ -350,5 +299,5 @@ def migrate(state: dict) -> dict:
     # Over-counting is the safe side — it asks a human (recoverable with `feature budget --set`),
     # where under-counting would silently hand out free review rounds.
     state["review_history"] = [*_placeholder_rounds(state["review_runs"] - 1), entry]
-    state["last_review"] = entry
+    state["last_review"] = entry | {"summary": old["summary"]}
     return state

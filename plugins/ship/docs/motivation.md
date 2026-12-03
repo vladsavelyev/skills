@@ -388,6 +388,11 @@ worktree is outside, such as a T3 worktree shipped from a thread on the project 
 with a message to ship it from a thread on that worktree: the user wants a PR reviewed from its
 own thread anyway, to keep the work organized.
 
+**26. Gemini Neon off the default reviewers, for now.** The user took Gemini Neon out of
+`reviewer.BRIEF`, so a round runs two reviewers by default, Sol on the brief and `/code-review`.
+Its pin went with it: bringing it back is the one line #23 added to `reviewer.py`, with the
+OpenCode provider, since Antigravity lists the model with no reasoning-effort option.
+
 ## Deliberately deferred
 
 - Mirroring problems to PR review threads (native resolved-thread UX).
