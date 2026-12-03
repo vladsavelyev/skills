@@ -8,6 +8,7 @@ from . import assess, problems
 from .assess import Credit, Door, Level, Reviewer
 from .errors import Refusal
 from .feature import problems_among
+from .github import PullRequest
 from .state import found, found_in, redesigns, repeats
 
 OPEN = "open"
@@ -136,22 +137,6 @@ class Unrecorded:
 
 
 @dataclass(frozen=True)
-class PR:
-    number: int
-    state: str
-    additions: int
-    deletions: int
-    changed_files: int
-    created_at: str
-    merged_at: str | None
-    closed_at: str | None
-
-    @property
-    def lines(self) -> int:
-        return self.additions + self.deletions
-
-
-@dataclass(frozen=True)
 class Redesign:
     run: int
     reason: str
@@ -173,7 +158,7 @@ class Feature:
     base: str
     status: str
     outcome: Outcome
-    pr: PR | None
+    pr: PullRequest | None
     redesigns: tuple[Redesign, ...]
     problems: tuple[Problem, ...]
     rounds: tuple[Round | Unrecorded, ...]
@@ -185,12 +170,12 @@ def feature_record(
     issue: int,
     title: str,
     state: dict,
-    pr: dict | None,
+    pr: PullRequest | None,
     issues: Mapping[int, dict | None],
     reproposed: bool,
 ) -> Feature:
-    """The stats record of feature `issue` of `repo`: its schema-2 `state`, its PR's facts (`github.pr_facts`,
-    None while no PR is linked), the issues of the problems its rounds found (`github.problems_by_number`), and
+    """The stats record of feature `issue` of `repo`: its schema-2 `state`, its PR (`github.pr_facts`, None while
+    no PR is linked), the issues of the problems its rounds found (`github.problems_by_number`), and
     whether an open PR proposes its branch again after its PR closed unmerged (`__main__._proposed_again`)."""
     history = state["review_history"]
     subs = problems_among(issue, state, {n: issues[n] for n in found_in(history)})
@@ -198,8 +183,7 @@ def feature_record(
     entries = [e for e in history if "event" not in e]
     runs = [e["run"] for e in entries]
     redesigned = {r["run"] for r in redesigns(state)}
-    linked = None if pr is None else _pr(pr)
-    outcome = _outcome(state["status"], linked, reproposed=reproposed)
+    outcome = _outcome(state["status"], pr, reproposed=reproposed)
     return Feature(
         repo=repo,
         issue=issue,
@@ -208,27 +192,14 @@ def feature_record(
         base=state["base"],
         status=state["status"],
         outcome=outcome,
-        pr=linked,
+        pr=pr,
         redesigns=tuple(Redesign(r["run"], r["reason"]) for r in redesigns(state)),
         problems=tuple(_problem(n, filed_at[n], subs[n]) for n in sorted(filed_at)),
         rounds=tuple(_round(e, after=_after(k, runs, redesigned, outcome)) for k, e in enumerate(entries)),
     )
 
 
-def _pr(pr: dict) -> PR:
-    return PR(
-        number=pr["number"],
-        state=pr["state"],
-        additions=pr["additions"],
-        deletions=pr["deletions"],
-        changed_files=pr["changedFiles"],
-        created_at=pr["createdAt"],
-        merged_at=pr["mergedAt"],
-        closed_at=pr["closedAt"],
-    )
-
-
-def _outcome(status: str, pr: PR | None, *, reproposed: bool) -> Outcome:
+def _outcome(status: str, pr: PullRequest | None, *, reproposed: bool) -> Outcome:
     # `merged` can be a human's word over the PR's (`feature merge --force`: it shipped some other way), so it stands;
     # `abandoned` is only `feature reconcile`'s reading of a closed PR, which the PR's state now gives first hand.
     if (pr is not None and pr.state == "MERGED") or status == "merged":
@@ -333,7 +304,7 @@ def loads(line: str) -> Feature:
             **stored,
             "repo": Repo(**stored["repo"]),
             "outcome": Outcome(stored["outcome"]),
-            "pr": None if stored["pr"] is None else PR(**stored["pr"]),
+            "pr": None if stored["pr"] is None else PullRequest(**stored["pr"]),
             "redesigns": tuple(Redesign(**r) for r in stored["redesigns"]),
             "problems": tuple(Problem(**p) for p in stored["problems"]),
             "rounds": tuple(_load_round(r) for r in stored["rounds"]),

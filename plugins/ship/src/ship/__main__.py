@@ -1272,7 +1272,7 @@ def _export() -> tuple[stats.Repo, list[stats.Feature], list[tuple[int, str]]]:
                 state=t.state,
                 pr=pr,
                 issues=issues,
-                reproposed=_proposed_again(t.row["number"], t.state, None if pr is None else pr["state"], claims),
+                reproposed=_proposed_again(t.row["number"], t.state, None if pr is None else pr.state, claims),
             )
         records.append(record)
     return repo, records, skipped

@@ -7,7 +7,7 @@ The `addSubIssue` mutation is still preview-ish; its behavior is pinned here.
 import json
 import re
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from urllib.parse import quote
 
 from . import account, prbody
@@ -244,10 +244,35 @@ def pr_states(numbers: list[int]) -> dict[int, str]:
     return {n: pr["state"] for n, pr in _prs(numbers, "state").items()}
 
 
-def pr_facts(numbers: list[int]) -> dict[int, dict]:
-    """Map PR number → its `state`, `additions`, `deletions`, `changedFiles`, `createdAt`, `mergedAt` and
-    `closedAt` (`_prs`): what the review stats keep of each feature's PR."""
-    return _prs(numbers, "state additions deletions changedFiles createdAt mergedAt closedAt")
+@dataclass(frozen=True)
+class PullRequest:
+    """What the review stats keep of a feature's PR (`pr_facts`). Each field is the GraphQL field of its name in
+    camelCase, which `pr_facts` asks for."""
+
+    number: int
+    state: str
+    additions: int
+    deletions: int
+    changed_files: int
+    created_at: str
+    merged_at: str | None
+    closed_at: str | None
+
+    @property
+    def lines(self) -> int:
+        return self.additions + self.deletions
+
+
+_PULL_REQUEST = {f.name: re.sub(r"_(.)", lambda m: m[1].upper(), f.name) for f in fields(PullRequest)}
+
+
+def pr_facts(numbers: list[int]) -> dict[int, PullRequest]:
+    """Map PR number → its `PullRequest` (`_prs`)."""
+    asked = " ".join(wire for name, wire in _PULL_REQUEST.items() if name != "number")
+    return {
+        n: PullRequest(**{name: pr[wire] for name, wire in _PULL_REQUEST.items()})
+        for n, pr in _prs(numbers, asked).items()
+    }
 
 
 def _prs(numbers: list[int], fields: str) -> dict[int, dict]:
