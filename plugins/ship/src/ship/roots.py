@@ -3,8 +3,8 @@ containers (`containers.py`) that run from it, and this command, which lose it i
 
 - An agent session is a process of this user that runs as the name of its agent (`AGENTS`), by any of the names
   `processes._names` gives it: npm's Claude Code runs under node, and names itself `claude` by its first argument,
-  and npm's Codex is a script node runs, which starts the native `codex` and stays its parent. Its folder is the one
-  it started in (`PWD` in its environment, what Claude Code's hooks get as `CLAUDE_PROJECT_DIR`), its current one
+  and npm's Codex is a script node runs, which starts the native `codex` and stays its parent, one session
+  between them. Its folder is the one it started in (`PWD` in its environment, what Claude Code's hooks get as `CLAUDE_PROJECT_DIR`), its current one
   (its cwd), and the one its command line names for it to work in, which it doesn't make its cwd (Codex's
   `-C`/`--cd`).
 - Any other process of this user is rooted in its cwd: a server started from the checkout (`nstack rio up`'s
@@ -26,7 +26,7 @@ from functools import cached_property
 from . import containers, t3
 from .containers import Container
 from .paths import resolved
-from .processes import Processes, option
+from .processes import Process, Processes, option
 from .t3 import Thread
 
 
@@ -99,12 +99,21 @@ class ThreadRoot(Root):
     threads: int
 
 
+def _agent(proc: Process) -> str | None:
+    """The name of the agent `proc` runs as, None when it runs as none."""
+    return min(agents) if (agents := proc.names & AGENTS.keys()) else None
+
+
 def agent_sessions(processes: Processes) -> list[Root]:
+    """The folders of each agent session. A process of an agent whose parent runs as the same agent is its parent's
+    session: npm's Codex is its node launcher and the native `codex` it starts, one session for the user. One that
+    another session started through a shell (`claude -p` run by a Claude session's Bash) is a session of its own,
+    which ends on its own."""
     system = processes.system
-    agents = {proc: min(agent) for proc in processes.mine if (agent := proc.names & AGENTS.keys())}
-    cwds = system.cwds([proc.pid for proc in agents])
+    agents = {proc.pid: (proc, name) for proc in processes.mine if (name := _agent(proc)) is not None}
+    cwds = system.cwds(list(agents))
     roots = []
-    for proc, name in agents.items():
+    for proc, name in agents.values():
         if (cwd := cwds.get(proc.pid)) is None or (environ := system.environ(proc.pid)) is None:
             continue
         agent = AGENTS[name]
@@ -114,20 +123,24 @@ def agent_sessions(processes: Processes) -> list[Root]:
         for flag in agent.folder_flags:
             if (folder := option(proc.argv, flag)) is not None:
                 folders.append(os.path.normpath(os.path.join(cwd, folder)))
-        session = Session(proc.pid, agent)
+        lead, line = proc, {proc.pid}
+        while lead.ppid in agents and agents[lead.ppid][1] == name and lead.ppid not in line:
+            lead = agents[lead.ppid][0]
+            line.add(lead.pid)
+        session = Session(lead.pid, agent)
         roots += [Root(folder, session) for folder in dict.fromkeys(folders)]
     return roots
 
 
-def running_processes(processes: Processes, sessions: list[Root], me: int, here: str) -> list[Root]:
+def running_processes(processes: Processes, me: int, here: str) -> list[Root]:
     """This command, the process `me` in the folder `here`, and every other process of this user's but the agent
-    `sessions`, rooted in its cwd. This command's parents (the shell that ran it) and the processes of its process
+    sessions', rooted in its cwd. This command's parents (the shell that ran it) and the processes of its process
     group (its pipeline's other commands: `tail` in `feature tidy | tail`) are this command's: its own root stands for
     those in its folder, and a parent in another is rooted there as a parent of it, not the user's to kill. One of its
     group in another folder is rooted there as any other process: its command line can start a server there in the
     background, which runs on after it."""
     parents, group = set(processes.parents(me)), processes.group(me)
-    skipped = {me, *(root.holder.pid for root in sessions if isinstance(root.holder, Session))}
+    skipped = {me, *(proc.pid for proc in processes.mine if _agent(proc) is not None)}
     others = [proc for proc in processes.mine if proc.pid not in skipped]
     cwds = processes.system.cwds([proc.pid for proc in others])
     roots = [Root(here, ThisCommand())]
@@ -178,11 +191,10 @@ def live() -> Everyone:
         held_by_containers = [Root(folder, container) for folder, container in containers.read()]
         threads = [ThreadRoot(folder, thread, n) for folder, thread, n in t3.threads(Processes.read())]
         processes = Processes.read()
-        sessions = agent_sessions(processes)
         return Everyone(
             [
-                *sessions,
-                *running_processes(processes, sessions, os.getpid(), os.getcwd()),
+                *agent_sessions(processes),
+                *running_processes(processes, os.getpid(), os.getcwd()),
                 *threads,
                 *held_by_containers,
             ]

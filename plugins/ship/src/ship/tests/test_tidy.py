@@ -887,6 +887,53 @@ def test_keeps_the_checkout_of_an_agent_that_runs_as_a_script_an_interpreter_run
     _kept(main, checkout)
 
 
+SHELL_STARTS_A_SESSION = (
+    "import subprocess, sys; inner = subprocess.Popen(['sh', '-c', sys.argv[1] + ' -c \"import sys; sys.stdin.read()\"; :'],"
+    " cwd=sys.argv[2], stdin=subprocess.PIPE); print(inner.pid, flush=True); sys.stdin.read()"
+)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="a shell's children are read from /proc")
+def test_a_session_that_a_session_started_through_a_shell_is_its_own(repo, running, tmp_path):
+    """`claude -p` run by a Claude session's Bash in the checkout ends on its own, whatever the outer one does."""
+    main, checkout = repo
+    claude = tmp_path / "claude"
+    claude.symlink_to(sys.executable)
+    outer, [shell] = running(SHELL_STARTS_A_SESSION, main, str(claude), str(checkout), prints=1, binary=str(claude))
+    deadline = time.monotonic() + 10
+    while not (inner := [int(pid) for pid in Path(f"/proc/{shell}/task/{shell}/children").read_text().split()]):
+        assert time.monotonic() < deadline, "the shell started no session"
+        time.sleep(0.01)
+    refused = _refused()
+    assert f"the Claude session of process {inner[0]} (in {checkout})" in refused
+    assert f"session of process {outer}" not in refused
+
+
+def test_npm_s_codex_its_launcher_and_the_native_codex_it_starts_are_one_session(repo, running, tmp_path):
+    """The launcher stays the native `codex`'s parent: the user ran one agent, which ends as one."""
+    main, checkout = repo
+    native = tmp_path / "vendor" / "codex"
+    native.parent.mkdir()
+    native.symlink_to(shutil.which("sleep"))
+    launcher = tmp_path / "bin" / "codex"
+    launcher.parent.mkdir()
+    launcher.write_text(
+        f"#!/usr/bin/env {sys.executable}\nimport subprocess, sys\n"
+        f"print(subprocess.Popen([{str(native)!r}, '600'], cwd={str(checkout / 'logs')!r}).pid, flush=True)\n"
+        "sys.stdin.read()\n"
+    )
+    launcher.chmod(0o755)
+    proc = subprocess.Popen(
+        [launcher], cwd=checkout, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, process_group=0
+    )
+    running.started[proc.pid] = proc
+    child = int(proc.stdout.readline())
+    refused = _refused()
+    assert f"the Codex session of process {proc.pid} (in {checkout}, {checkout / 'logs'})" in refused
+    assert f"process {child}" not in refused
+    _kept(main, checkout)
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="a process's command line is read from /proc")
 def test_each_process_s_command_line_is_read_once_and_only_a_session_s_environment(
     agent_process, tmp_path, monkeypatch
@@ -1203,7 +1250,7 @@ def test_a_process_s_parents_are_only_this_user_s():
 def test_this_command_and_the_shell_that_ran_it_are_its_own_root_not_processes(repo):
     """Not the user's to kill: in this command's folder its own root stands for them."""
     processes = procs.Processes.read()
-    found = roots.running_processes(processes, roots.agent_sessions(processes), os.getpid(), os.getcwd())
+    found = roots.running_processes(processes, os.getpid(), os.getcwd())
     pids = {root.holder.pid for root in found if isinstance(root.holder, roots.Running)}
     assert os.getpid() not in pids and os.getppid() not in pids
 
@@ -1222,7 +1269,7 @@ def test_the_other_commands_of_this_commands_pipeline_in_its_folder_are_this_com
     main, checkout = repo
     shell, [command, tail, job] = running(PIPELINE, checkout, str(main / "logs"), prints=3)
     processes = procs.Processes.read()
-    everyone = roots.Everyone(roots.running_processes(processes, [], command, str(checkout)))
+    everyone = roots.Everyone(roots.running_processes(processes, command, str(checkout)))
     assert [str(held) for held in rooted.rooted_in(str(checkout), everyone)] == [
         f"this `feature` command (in {checkout})"
     ]
@@ -1249,7 +1296,7 @@ def test_a_parent_of_this_command_in_another_checkout_keeps_it(repo, running):
     main, checkout = repo
     shell, [command] = running(START_A_CHILD.replace("Popen(", f"Popen(cwd={str(main)!r}, args="), checkout, prints=1)
     processes = procs.Processes.read()
-    everyone = roots.running_processes(processes, roots.agent_sessions(processes), command, str(main))
+    everyone = roots.running_processes(processes, command, str(main))
     assert [str(held) for held in rooted.rooted_in(str(checkout), roots.Everyone(everyone))] == [
         f"process {shell} (`{PYTHON}`), which this `feature` command runs under (in {checkout})"
     ]
