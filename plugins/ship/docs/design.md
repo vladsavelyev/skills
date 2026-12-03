@@ -496,8 +496,9 @@ be pinned (navari's stack is), so containers other worktrees made can be the sam
 refusal names only the checkout's own, with `docker rm -f` for them, and offers `down` only when
 the whole project is the checkout's (with `--remove-orphans` when `docker compose run` left
 one-off containers, which `down` alone leaves). The
-command's own parents are its root, not processes, or the shell that ran it would keep every folder
-it ran in. Without `docker` installed there are no containers; a `docker` that fails, its daemon
+command's own parents are the command's, not processes to kill: in its folder its root stands for
+them, and one in another folder (a shell in the worktree that ran `(cd <main> && feature tidy)`)
+keeps that one, or the shell would be left in a deleted folder. Without `docker` installed there are no containers; a `docker` that fails, its daemon
 down, fails the read rather than reading as none. A process that made itself undumpable (`sshd`,
 `ssh-agent`) has no folder the kernel lets its user read, so it counts as none.
 

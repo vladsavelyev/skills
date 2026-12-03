@@ -914,10 +914,23 @@ def test_a_process_is_named_with_the_nearest_of_its_parents_rooted_there_and_a_s
 
 
 def test_this_command_and_the_shell_that_ran_it_are_its_own_root_not_processes(repo):
-    """In another checkout, they keep nothing here; in this one, this command's root keeps it."""
+    """Not the user's to kill: in this command's folder its own root stands for them."""
     processes = roots.Processes.read()
-    pids = {root.holder.pid for root in roots.running_processes(processes, roots.agent_sessions(processes))}
+    found = roots.running_processes(processes, roots.agent_sessions(processes), os.getpid(), os.getcwd())
+    pids = {root.holder.pid for root in found if isinstance(root.holder, roots.Running)}
     assert os.getpid() not in pids and os.getppid() not in pids
+
+
+def test_a_parent_of_this_command_in_another_checkout_keeps_it(repo, running):
+    """A shell in the checkout runs `(cd <main> && feature tidy --branch feat)`: removing the checkout would leave
+    the shell in a deleted folder."""
+    main, checkout = repo
+    shell, [command] = running(START_A_CHILD.replace("Popen(", f"Popen(cwd={str(main)!r}, args="), checkout, prints=1)
+    processes = roots.Processes.read()
+    everyone = roots.running_processes(processes, roots.agent_sessions(processes), command, str(main))
+    assert [str(held) for held in roots.rooted_in(str(checkout), everyone)] == [
+        f"process {shell} (`{PYTHON}`), which this `feature` command runs under (in {checkout})"
+    ]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="only Linux keeps an undumpable process's folder from its user")

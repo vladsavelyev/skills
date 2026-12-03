@@ -17,13 +17,14 @@ run from it, and this command, which lose it if the checkout goes.
 - Any other process of this user is rooted in its cwd: a server started from the checkout (`nstack rio up`'s
   uvicorn) would go on serving from a deleted folder. A process that another one rooted in the same checkout started
   (by its line of parent processes) is named with the nearest such one: a session's with the session, a server's
-  workers with the server. This command's own processes, its parents and what it runs, are this command's root, below.
+  workers with the server. This command's own processes, its parents and what it runs, are this command's, below.
 - A Docker container is rooted in the folder of its Compose project (its `com.docker.compose.project.working_dir`
   label: the folder Compose ran from) and in each folder it bind-mounts, running or stopped: removing the checkout
   would leave the project's containers, network and volumes for no one to take down. A project is taken down whole
   only when all its containers are the checkout's, its one-off ones (`docker compose run`'s) with it. Without
   `docker` installed there are none; a `docker` that fails, its daemon down say, fails the read.
-- This command is rooted in its own cwd: removing it would leave the command, and the shell that ran it, nowhere.
+- This command is rooted in its own cwd, and each of its parents (the shell that ran it) in its own: removing it
+  would leave them nowhere.
 
 This user's processes are listed once per read, from `/proc` on Linux and on macOS with `ps`, and each one's folder
 and arguments read from there, or with `lsof` and the kernel's `KERN_PROCARGS2`. One that ended since it was listed has
@@ -131,7 +132,18 @@ class ThisCommand:
         return "this `feature` command"
 
 
-type Holder = Session | Running | Thread | Container | ThisCommand
+@dataclass(frozen=True)
+class CommandParent:
+    """A parent process of this command (the shell that ran it, say) in another folder than this command's."""
+
+    pid: int
+    name: str
+
+    def __str__(self) -> str:
+        return f"process {self.pid} (`{self.name}`), which this `feature` command runs under"
+
+
+type Holder = Session | Running | Thread | Container | ThisCommand | CommandParent
 
 
 @dataclass(frozen=True)
@@ -370,19 +382,24 @@ def agent_sessions(processes: Processes) -> list[Root]:
     return roots
 
 
-def running_processes(processes: Processes, sessions: list[Root]) -> list[Root]:
-    """Every other process of this user's, rooted in its cwd: not the agent `sessions`, nor this command and its
-    parents (the shell that ran it), which its own root stands for. What it runs while it reads is `ps` alone, on
-    macOS, which has ended by the time its folder is read."""
-    me = os.getpid()
-    skipped = {me, *processes.parents(me), *(root.holder.pid for root in sessions if isinstance(root.holder, Session))}
+def running_processes(processes: Processes, sessions: list[Root], me: int, here: str) -> list[Root]:
+    """This command, the process `me` in the folder `here`, and every other process of this user's but the agent
+    `sessions`, rooted in its cwd. This command's parents (the shell that ran it) are this command's: its own root
+    stands for those in its folder, and one in another is rooted there as a parent of it, not the user's to kill.
+    What it runs while it reads is `ps` alone, on macOS, which has ended by the time its folder is read."""
+    parents = set(processes.parents(me))
+    skipped = {me, *(root.holder.pid for root in sessions if isinstance(root.holder, Session))}
     others = [proc for proc in processes.mine if proc.pid not in skipped]
     cwds = processes.system.cwds([proc.pid for proc in others])
-    return [
-        Root(cwd, Running(proc.pid, proc.name, processes.parents(proc.pid)))
-        for proc in others
-        if (cwd := cwds.get(proc.pid)) is not None
-    ]
+    roots = [Root(here, ThisCommand())]
+    for proc in others:
+        if (cwd := cwds.get(proc.pid)) is None:
+            continue
+        if proc.pid not in parents:
+            roots.append(Root(cwd, Running(proc.pid, proc.name, processes.parents(proc.pid))))
+        elif cwd != here:
+            roots.append(Root(cwd, CommandParent(proc.pid, proc.name)))
+    return roots
 
 
 _COMPOSE_PROJECT, _COMPOSE_FOLDER = "com.docker.compose.project", "com.docker.compose.project.working_dir"
@@ -548,10 +565,9 @@ def live() -> list[Root]:
         sessions = agent_sessions(processes)
         return [
             *sessions,
-            *running_processes(processes, sessions),
+            *running_processes(processes, sessions, os.getpid(), os.getcwd()),
             *t3_threads(processes),
             *containers(),
-            Root(os.getcwd(), ThisCommand()),
         ]
     except Exception as error:
         raise Unknown(f"Couldn't read who is rooted where, so no checkout can be taken as free: {error}") from error
@@ -618,7 +634,7 @@ def rooted_in(checkout: str, everyone: list[Root]) -> list[Held]:
                 found.append(Held(f"the Docker container {holder}", folders(holder), stop))
             case Container(project=Project() as project) if projects[project][0] == holder:
                 found.append(_project(project, projects[project], folders(*projects[project])))
-            case ThisCommand():
+            case ThisCommand() | CommandParent():
                 found.append(Held(str(holder), folders(holder)))
     return found
 
