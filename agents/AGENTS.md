@@ -85,16 +85,17 @@ To ask a colleague of mine at AstraZeneca to review a PR, take their GitHub logi
 
 In every project, work is tracked in the GitHub Issues of the project's own repo, with `gh`.
 
-**Label every issue you file.** Take the labels from the repo's own (`gh label list`), and create one only when none fits. A project's own rules may name its labels; they win over this list.
+**Label every issue you file, and give it a milestone.** Take the labels from the repo's own (`gh label list`), and create one only when none fits. A project's own rules may name its labels; they win over this list.
 
-- **One type**: the repo's label for a bug, an enhancement, tech debt, UX, security or performance. Never `feature`: that is ship's tracking issue.
-- **One triage role**: `needs-triage`, unless the issue is specified well enough for an agent to pick up as written (`ready-for-agent`). `ready-for-human` waits on a human decision, `needs-info` on information from outside the team, and `wontfix` closes an issue as not relevant, with the reason.
+- **One type**: `bug` for something broken, `enhancement` for something new or better, `tech-debt` for code that works but costs us. Add `ux`, `security` or `performance` beside it where one applies.
 - **Its area**: the component, toolkit or app label its PRs carry, where the repo has one.
 - **Scores only when measured**: an impact, frequency or effort score follows the repo's scale (often in the label's description); leave it off rather than guess.
-- **No priority label.** A milestone says when an issue is due, and triage ranks the rest; a priority label beside them says the same thing twice and drifts.
 - **`in-progress` goes with the assignee**, where the repo has the label: add both when an open PR or a running agent works on the issue, and take both off when the work stops.
+- **A milestone, which is its priority.** Put it in the earliest open milestone it is needed for, judged from the milestones' titles, descriptions and due dates (`gh api repos/<owner>/<repo>/milestones`). When the issue could go in more than one, or none clearly fits, ask me. Never create a milestone, and never add a priority label or priority field: the milestone already says when.
 
-Ship owns its labels, and only it sets or removes them: `feature`, `problem`, `sev:*`, `ship` and `handed-off`, and its older `deferred`, `follow-up` and `rejected`. An issue labelled `ship` is ship's bookkeeping for an open PR: leave it out of triage, milestones and ranking.
+No triage labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`): an open issue with no milestone is untriaged, one waiting on someone is assigned to them, and one we won't do is closed as not planned, with the reason.
+
+Ship owns its labels, and only it sets or removes them: `feature` (its tracking issue), `problem` (a review finding), `sev:*`, `ship`, `handed-off` and `wontfix`, and its older `deferred`, `follow-up` and `rejected`. Neither `feature` nor `problem` is a type for any other issue. An issue labelled `ship` is ship's bookkeeping for an open PR: leave it out of triage, milestones and ranking.
 
 ### Fleet of machines
 
