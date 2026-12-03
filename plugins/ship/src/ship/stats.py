@@ -296,9 +296,6 @@ def dumps(feature: Feature) -> str:
 
 
 def _stored(part: object) -> dict:
-    """Each dataclass of a `Feature` as JSON stores it, its fields as they are, which `json` stores in turn: a credit
-    as `Credit.stored` stores it, a round's measure as `Measured.stored` does, and a round with whether it was
-    `recorded`."""
     match part:
         case Credit() | Measured():
             return part.stored()

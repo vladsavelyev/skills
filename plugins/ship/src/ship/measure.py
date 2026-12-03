@@ -211,7 +211,6 @@ class _Sealed:
         return code == 0
 
     def size(self, old: str, new: str) -> Size:
-        """The size of the diff between two commits or trees. No rename limit: `-l0` finds every rename."""
         _, out = self(
             "diff-tree", "-r", "-z", "--numstat", "--find-renames", "-l0", "--ignore-submodules=none", old, new
         )
