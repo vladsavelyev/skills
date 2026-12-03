@@ -7,6 +7,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -827,12 +828,20 @@ def test_a_process_whose_name_isnt_utf8_is_read_as_any_other(repo, tmp_path):
         proc.wait()
 
 
+def _wait_for_state(pid: int, state: str) -> None:
+    """Wait for the process `pid`'s main thread to be in `state` (its letter in `/proc/<pid>/stat`), failing after 10
+    seconds with the state it last saw."""
+    deadline = time.monotonic() + 10
+    while (seen := Path(f"/proc/{pid}/stat").read_text().rpartition(") ")[2][0]) != state:
+        assert time.monotonic() < deadline, f"process {pid} stayed in state {seen}, never {state}"
+        time.sleep(0.01)
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="a process's environment is read from /proc")
 def test_an_agent_turned_zombie_has_no_folder_and_no_environment(agent_process, tmp_path):
     proc = agent_process("claude", cwd=tmp_path, pwd=tmp_path)
     proc.kill()
-    while Path(f"/proc/{proc.pid}/stat").read_text().split(") ")[1][0] != "Z":
-        pass
+    _wait_for_state(proc.pid, "Z")
     assert roots._Linux.args(proc.pid) is None and roots._Linux.cwds([proc.pid]) == {}
     assert all(root.holder.pid != proc.pid for root in roots.agent_sessions(roots.Processes.read()))
 
@@ -849,8 +858,7 @@ def test_a_process_whose_main_thread_exited_runs_on_in_its_folder(repo, running)
     checkout."""
     main, checkout = repo
     pid, _ = running(MAIN_THREAD_EXITS, checkout, prints=1)
-    while Path(f"/proc/{pid}/stat").read_text().split(") ")[1][0] != "Z":
-        pass
+    _wait_for_state(pid, "Z")
     assert roots._Linux.cwds([pid]) == {pid: str(checkout)}
     assert roots._Linux.args(pid).argv[0] == sys.executable
     assert f"process {pid} (`{PYTHON}`) (in {checkout}): `kill {pid}` stops it" in _refused()
