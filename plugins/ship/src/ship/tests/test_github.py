@@ -1,23 +1,136 @@
 """Tests for the GitHub layer helpers that have branching logic worth pinning."""
 
 import json
+import re
 import subprocess
+from urllib.parse import unquote
 
 import pytest
 
 from ship import github, problems
 
 
+REPO = "me/skills"
+
+
+def _fake_pulls_api(monkeypatch, prs: list[dict], *, origin: str = REPO) -> None:
+    """Stub github.run as gh and GitHub's pulls API for `REPO` over `prs`, with `GH_REPO` set to `origin`.
+
+    gh fills its placeholders from `origin`, which may name `REPO`'s old owner: GitHub redirects that in
+    the path, not in the `head` filter. A `head` with no `:` is ignored, which lists every PR."""
+
+    def gh_expand(path):
+        owner, name = origin.split("/")
+        return re.sub(
+            r":(owner|repo|branch)\b|\{(owner|repo|branch)\}",
+            lambda m: {"owner": owner, "repo": name}[m[1] or m[2]],
+            path,
+        )
+
+    def fake_run(cmd):
+        if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
+            assert gh_expand(cmd[2]) in (f"repos/{origin}", f"repos/{REPO}"), cmd
+            return REPO.replace("/", "\t")
+        assert cmd[:4] == ["gh", "api", "--paginate", "--slurp"], cmd
+        path, query = gh_expand(cmd[4]).split("?")
+        assert path in (f"repos/{origin}/pulls", f"repos/{REPO}/pulls"), cmd
+        params = dict(param.split("=") for param in query.split("&"))
+        label = unquote(params["head"])
+        listed = sorted(
+            (pr for pr in prs if (":" not in label or pr["head"]["label"] == label) and pr["state"] == params["state"]),
+            key=lambda pr: pr["number"],
+            reverse=True,
+        )
+        size = int(params["per_page"])
+        return json.dumps([listed[i : i + size] for i in range(0, len(listed), size)])
+
+    monkeypatch.setattr(github, "run", fake_run)
+
+
+MERGED_AT = "2026-12-01T00:00:00Z"
+# How the API reports each state a test PR can be in: a merged PR is closed with its `merged_at` set.
+STATES = {"open": ("open", None), "closed": ("closed", None), "merged": ("closed", MERGED_AT)}
+
+
+def _pr(number: int, label: str, state: str, *, repo: str | None = REPO) -> dict:
+    """A pull of `REPO` from the head `label` (`<owner>:<branch>`) in `repo` (None once it is deleted)."""
+    api_state, merged_at = STATES[state]
+    return {
+        "number": number,
+        "state": api_state,
+        "merged_at": merged_at,
+        "head": {"label": label, "repo": repo and {"full_name": repo}},
+        "base": {"repo": {"full_name": REPO}},
+    }
+
+
 def test_open_pr_for_branch_returns_number_when_present(monkeypatch):
-    monkeypatch.setattr(github, "run", lambda cmd: "1910")
+    _fake_pulls_api(monkeypatch, [_pr(1910, "me:repl-persistent-kernel", "open")])
     assert github.open_pr_for_branch("repl-persistent-kernel") == 1910
 
 
 def test_open_pr_for_branch_returns_none_when_no_pr(monkeypatch):
-    # `gh pr list ... --jq '.[0].number // empty'` prints nothing when no PR matches;
-    # that empty result is a real "no PR", not a swallowed error.
-    monkeypatch.setattr(github, "run", lambda cmd: "")
+    _fake_pulls_api(monkeypatch, [_pr(1910, "me:other-branch", "open")])
     assert github.open_pr_for_branch("some-branch") is None
+
+
+def test_open_pr_for_branch_skips_a_fork_pr_from_a_branch_of_the_same_name(monkeypatch):
+    _fake_pulls_api(
+        monkeypatch, [_pr(40, "outsider:docs", "open", repo="outsider/skills"), _pr(10, "me:docs", "closed")]
+    )
+    assert github.open_pr_for_branch("docs") is None
+
+
+def test_open_pr_for_branch_skips_a_fork_of_the_same_owner_and_a_deleted_head_repo(monkeypatch):
+    _fake_pulls_api(
+        monkeypatch,
+        [
+            _pr(40, "me:docs", "open", repo="me/skills-fork"),
+            _pr(41, "me:docs", "open", repo=None),
+            _pr(12, "me:docs", "open"),
+        ],
+    )
+    assert github.open_pr_for_branch("docs") == 12
+
+
+def test_open_pr_for_branch_quotes_the_branch(monkeypatch):
+    _fake_pulls_api(monkeypatch, [_pr(7, "me:fix/a&b", "open")])
+    assert github.open_pr_for_branch("fix/a&b") == 7
+
+
+def test_merged_pr_for_branch_skips_a_fork_pr_from_a_branch_of_the_same_name(monkeypatch):
+    _fake_pulls_api(
+        monkeypatch, [_pr(41, "outsider:parent", "merged", repo="outsider/skills"), _pr(8, "me:parent", "open")]
+    )
+    assert github.merged_pr_for_branch("parent") is None
+
+
+def test_merged_pr_for_branch_finds_this_repo_pr_behind_pages_of_newer_prs(monkeypatch):
+    forks = [_pr(1000 + n, f"outsider{n}:canary", "merged", repo=f"outsider{n}/skills") for n in range(150)]
+    unmerged = [_pr(100 + n, "me:canary", "closed") for n in range(150)]
+    _fake_pulls_api(monkeypatch, [*forks, *unmerged, _pr(5, "me:canary", "merged"), _pr(3, "me:canary", "merged")])
+    assert github.merged_pr_for_branch("canary") == 5
+
+
+def test_merged_pr_for_branch_returns_the_pr_that_merged_last_not_the_newest(monkeypatch):
+    _fake_pulls_api(
+        monkeypatch,
+        [{**_pr(20, "me:parent", "merged"), "merged_at": "2026-12-02T00:00:00Z"}, _pr(21, "me:parent", "merged")],
+    )
+    assert github.merged_pr_for_branch("parent") == 20
+
+
+@pytest.mark.parametrize("branch", ["repo-cleanup", "owner-x", "branch-fix"])
+def test_pr_for_branch_finds_no_other_branch_pr_for_a_branch_named_like_a_gh_placeholder(monkeypatch, branch):
+    _fake_pulls_api(monkeypatch, [_pr(783, "me:reused-branch", "open"), _pr(772, "me:docs", "merged")])
+    assert github.open_pr_for_branch(branch) is None
+    assert github.merged_pr_for_branch(branch) is None
+
+
+def test_pr_for_branch_finds_the_pr_when_origin_names_the_repo_old_owner(monkeypatch):
+    _fake_pulls_api(monkeypatch, [_pr(9, "me:canary", "open"), _pr(5, "me:canary", "merged")], origin="old-me/skills")
+    assert github.open_pr_for_branch("canary") == 9
+    assert github.merged_pr_for_branch("canary") == 5
 
 
 def _fake_pr_body_editor(monkeypatch, body: str) -> dict:

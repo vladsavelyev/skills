@@ -336,6 +336,7 @@ def _stub_problem_edits(monkeypatch, sub: dict) -> list[str]:
     monkeypatch.setattr(github, "init_labels", lambda: did.append("init_labels"))
     monkeypatch.setattr(github, "add_label", lambda number, label: did.append(f"add {label}"))
     monkeypatch.setattr(github, "remove_label", lambda number, label: did.append(f"remove {label}"))
+    monkeypatch.setattr(github, "swap_label", lambda number, add, remove: did.append(f"swap +{add} -{remove}"))
     monkeypatch.setattr(github, "comment", lambda number, body: did.append("comment"))
     monkeypatch.setattr(github, "reopen_issue", lambda number, body: did.append("reopen"))
     monkeypatch.setattr(
@@ -367,8 +368,9 @@ def test_hand_off_after_the_merge_records_the_reason_then_labels(monkeypatch):
     did = _stub_problem_edits(monkeypatch, problem(8, "sev:low"))
     _stub_pr(monkeypatch, "MERGED")
     cli.cmd_problem_hand_off(cli.argparse.Namespace(branch="add-oauth", number=8, reason="fix in a separate PR"))
-    # The label releases the close-out, so the reason goes on record first.
-    assert did == ["init_labels", "comment", f"add {problems.HANDED_OFF}"]
+    # The label releases the close-out, so the reason goes on record first. Handed off, the problem is
+    # an ordinary issue for a human, so it stops reading as ship's bookkeeping in the same edit.
+    assert did == ["init_labels", "comment", f"swap +{problems.HANDED_OFF} -{github.SHIP}"]
 
 
 @pytest.mark.parametrize("pr_state", ["OPEN", "CLOSED"])
@@ -1970,7 +1972,7 @@ def _stub_pr_block(monkeypatch, state: dict, subs: list[dict]) -> list[str]:
         "remove_label",
         lambda n, label: edit(n, lambda s: s | {"labels": [x for x in s["labels"] if x != label]}),
     )
-    for name in ("init_labels", "comment"):
+    for name in ("init_labels", "ensure_label", "comment"):
         monkeypatch.setattr(github, name, lambda *a, **k: None)
     monkeypatch.setattr(cli, "full_sha", lambda rev: rev * 8)
     return blocks
@@ -2252,9 +2254,27 @@ def _stub_filing(monkeypatch, subs: list[dict]) -> tuple[feature.Draft, list[tup
     monkeypatch.setattr(github, "set_issue_body", save)
     monkeypatch.setattr(github, "sub_issues", lambda parent: subs)
     monkeypatch.setattr(github, "unlink_sub_issue", lambda parent, child: calls.append(("unlink", child)))
+    monkeypatch.setattr(github, "ensure_label", lambda name: None)
     monkeypatch.setattr(github, "create_issue", lambda title, detail, labels: 200)
     monkeypatch.setattr(github, "link_sub_issue", lambda parent, child: calls.append(("link", child)))
     return _draft("add-oauth"), calls
+
+
+def test_a_problem_is_filed_labelled_as_ships_bookkeeping(monkeypatch):
+    change, calls = _stub_filing(monkeypatch, [])
+    monkeypatch.setattr(github, "ensure_label", lambda name: calls.append(("label", name)))
+    monkeypatch.setattr(github, "create_issue", lambda title, detail, labels: calls.append(("create", labels)) or 200)
+    assert cli._add_problem(change, "t", "med", "d") == 200
+    # A feature adopted on an older CLI has no `ship` label in its repo yet, and filing would fail on it.
+    assert calls == [("label", github.SHIP), ("create", ["problem", "sev:med", github.SHIP]), ("link", 200)]
+
+
+def test_a_feature_issue_is_opened_labelled_as_ships_bookkeeping(monkeypatch):
+    filed: list[list[str]] = []
+    monkeypatch.setattr(github, "create_issue", lambda title, body, labels: filed.append(labels) or 7)
+    monkeypatch.setattr(cli, "set_feature_issue", lambda name, issue: None)
+    cli._open_feature_issue("add-oauth", "main", None, None)
+    assert filed == [["feature", github.SHIP]]
 
 
 def test_add_problem_at_the_sub_issue_limit_records_then_unlinks_the_oldest_closed_one_first(monkeypatch):

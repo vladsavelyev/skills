@@ -2,7 +2,7 @@
 
 A CLI and hooks for running multiple Claude features in parallel. A feature starts as
 a branch, a worktree and a draft PR (the `start` skill); when it's shipped (the `ship` skill) it
-gets a GitHub tracking issue and a review by three reviewers (two when the user names one), and any the user adds, through T3, at high reasoning
+gets a GitHub tracking issue and a review by its default reviewers, and any the user adds, through T3, at high reasoning
 effort: real defects, plus spec gaps, design smells and the flaws its new comments
 cover, and the reviewers' grade of the PR's risk and complexity goes into the PR body. Features can be **stacked** on each
 other (via git-town). Review-found problems are tracked as GitHub sub-issues, and a **merge
@@ -38,6 +38,10 @@ gate can an open problem be handed off (`feature problem hand-off`), to a separa
 an issue, so the close-out needn't wait for the fix. Severity orders the work and feeds
 the convergence trend; it doesn't decide what blocks. Reviews are budgeted (2–4 rounds, sized from
 the diff) so a non-converging loop ends in a recorded decision rather than unbounded spend.
+
+Every issue ship files, the feature's and each problem, carries the `ship` label too: it is ship's
+own bookkeeping, so it needs no triage, milestone or priority, and a human's view of the tracker can
+leave it out (`-label:ship`). A handed-off problem loses it: from then on it's an ordinary issue.
 
 See [docs/design.md](docs/design.md) for the full design, and
 [docs/motivation.md](docs/motivation.md) for the design history — why it's shaped this way and
@@ -93,13 +97,13 @@ chmod +x ~/.local/bin/feature
   git config --add feature.sensitive-path 'migrations/*'
   ```
 
-Every round runs **three reviewers** by default (two when the user names one), and any the user adds for the run, side by side through T3 Code, in
+Every round runs **the default reviewers** (`feature reviewer` prints them), and any the user adds for the run, side by side through T3 Code, in
 the PR's own worktree, at high reasoning effort: each a T3 provider instance and a model id, pinned in
 `reviewer.py` because T3's short list of models lags what it can run. **The brief reviewers** work from
-ship's own brief (defects, spec gaps, design smells, comments, and the grade); the defaults are Sol
-and Gemini Neon (`reviewer.BRIEF`), and the user names
-another in place of both for one run, so its rounds run two reviewers: "ship it, review with
-Grok", which takes a pin in `reviewer.py` when it is one of that pin's names ("Sol", "Gemini"),
+ship's own brief (defects, spec gaps, design smells, comments, and the grade); the defaults are
+`reviewer.BRIEF`, and the user names
+another in their place for one run: "ship it, review with
+Grok", which takes a pin in `reviewer.py` when it is one of that pin's names,
 else that family's newest model T3 finds, or adds one beside them, with the same brief and a column of its own in the
 PR body:
 "also review with Grok". **The `/code-review` reviewer** is Claude running Claude Code's `/code-review high`
@@ -160,7 +164,7 @@ feature gate                                   # exit 0 = safe to merge, 20 = as
 | `feature problem add --title <t> --sev <high\|med\|low> [--repeats <number>]` | Add a problem sub-issue (it blocks the gate until closed, at any severity). `--repeats` names a fixed problem a root-cause fix of which would have prevented this one: a round that finds it recommends a redesign. |
 | `feature problem resolve <number> [--commit <sha> …]` | Close a problem sub-issue as fixed, recording its fix commits: one that fixed only low problems needs no review. Closing a round's last open problem shows its row in the PR body. |
 | `feature problem wontfix <number> --reason <why>` | Not relevant (false positive, by design, out of scope): label it `wontfix` (creating the label if the repo lacks it) and close it as not planned, with the reason. Like `resolve`, it can show a round's row in the PR body. |
-| `feature problem hand-off <number> --reason <why>` | Only once the PR has merged: hand an open problem to a separate fix PR, or keep it as an issue. Labels it `handed-off`; it stays open, outside the feature, and stops holding the close-out. |
+| `feature problem hand-off <number> --reason <why>` | Only once the PR has merged: hand an open problem to a separate fix PR, or keep it as an issue. Labels it `handed-off` in place of `ship`; it stays open, outside the feature, as an ordinary issue, and stops holding the close-out. |
 | `feature problem block <number> --reason <why>` | Reopen a closed problem (a regression, or a `wontfix` overturned) so it blocks again, taking the row of the round that found it out of the PR body until it closes again. A problem unlinked at the sub-issue limit is linked again first. |
 | `feature problem list [--open]` | List the feature's problems, the ones unlinked at GitHub's 100 sub-issue limit too, with severity and whether each is blocking, handed off, or how it closed: `fixed`, `wontfix`, or the reason GitHub gives for a close by hand (`not planned`, `duplicate`). |
 | `feature budget [--set <n> \| --auto]` | Show or override the review-round budget. |

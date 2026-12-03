@@ -6,11 +6,18 @@ The `addSubIssue` mutation is still preview-ish; its behavior is pinned here.
 
 import json
 import re
+from urllib.parse import quote
 
 from . import account, prbody
 from .shell import run
 
+# On every issue ship files, so a human browsing the tracker (or a project board) can filter out ship's
+# own bookkeeping: it needs no triage, milestone or priority. A handed-off problem loses it, since it
+# then stays open as an ordinary issue.
+SHIP = "ship"
+
 LABELS = [
+    (SHIP, "ededed", "Ship's own bookkeeping for an open PR: no triage, milestone or priority needed"),
     ("feature", "0e8a16", "Feature tracking issue"),
     ("problem", "d93f0b", "Review-found problem"),
     ("sev:high", "b60205", "High severity problem (blocks the merge gate until closed)"),
@@ -29,20 +36,14 @@ def _gh(cmd: list[str], **kwargs) -> str:
 
 def init_labels() -> None:
     """Create the workflow labels. --force makes it idempotent (updates if present)."""
-    for name, color, desc in LABELS:
-        _gh(
-            [
-                "gh",
-                "label",
-                "create",
-                name,
-                "--color",
-                color,
-                "--description",
-                desc,
-                "--force",
-            ]
-        )
+    for name, _, _ in LABELS:
+        ensure_label(name)
+
+
+def ensure_label(name: str) -> None:
+    """Create one workflow label, or update it if present."""
+    color, desc = next((color, desc) for label, color, desc in LABELS if label == name)
+    _gh(["gh", "label", "create", name, "--color", color, "--description", desc, "--force"])
 
 
 def _node_id(number: int) -> str:
@@ -88,25 +89,37 @@ def create_issue(title: str, body: str, labels: list[str]) -> int:
 
 
 def open_pr_for_branch(branch: str) -> int | None:
-    """Return the number of the open PR whose head is `branch`, or None if there is none.
-
-    Used by `adopt` so wiring a branch that already has a PR links it automatically instead
-    of leaving `pr: null` until someone remembers to run `feature pr`. `gh pr list` returns
-    an empty array (not an error) when nothing matches, so no result is a real "no PR" — not
-    a swallowed failure — and we surface that as None.
-    """
-    out = _gh(
-        ["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number", "--jq", ".[0].number // empty"]
-    )
-    return int(out) if out else None
+    """The number of the open PR whose head is this repo's `branch`, or None if there is none."""
+    return next((pr["number"] for pr in _prs_for_branch(branch, "open")), None)
 
 
 def merged_pr_for_branch(branch: str) -> int | None:
-    """The number of the merged PR whose head was `branch`, or None if there is none."""
-    out = _gh(
-        ["gh", "pr", "list", "--head", branch, "--state", "merged", "--json", "number", "--jq", ".[0].number // empty"]
+    """The number of the PR whose head was this repo's `branch` that merged last, or None if none has."""
+    merged = [pr for pr in _prs_for_branch(branch, "closed") if pr["merged_at"]]
+    return max(merged, key=lambda pr: pr["merged_at"])["number"] if merged else None
+
+
+def _prs_for_branch(branch: str, state: str) -> list[dict]:
+    """Every PR in `state` (`open` or `closed`) whose head is this repo's `branch`, newest first.
+
+    `gh pr list --head` matches the branch name in any repo and lists only the newest 30, so forks'
+    PRs from their own `main` can push this repo's out.
+    """
+    # The canonical owner: after a transfer origin still names the old one, which GitHub redirects in
+    # the path but doesn't match in `head`. The `:` is sent encoded, or `gh api` would expand a branch
+    # starting `repo`, `owner` or `branch` after it as one of its `:repo` placeholders.
+    owner, name = _owner_repo()
+    head = f"{owner}%3A{quote(branch, safe='')}"
+    pages = json.loads(
+        _gh(
+            ["gh", "api", "--paginate", "--slurp", f"repos/{owner}/{name}/pulls?head={head}&state={state}&per_page=100"]
+        )
     )
-    return int(out) if out else None
+    return [pr for page in pages for pr in page if _from_this_repo(pr)]
+
+
+def _from_this_repo(pr: dict) -> bool:
+    return pr["head"]["repo"] is not None and pr["head"]["repo"]["full_name"] == pr["base"]["repo"]["full_name"]
 
 
 def set_pr_block(pr: int, content: str, issue: int) -> bool:
@@ -340,6 +353,11 @@ def pr_changed_paths(number: int, *, expected: int) -> list[str]:
 def add_label(number: int, label: str) -> None:
     """Add a label to an issue (used to stamp `wontfix` on a problem closed as not relevant)."""
     _gh(["gh", "issue", "edit", str(number), "--add-label", label])
+
+
+def swap_label(number: int, add: str, remove: str) -> None:
+    """Add one label and remove another in one edit, so the issue never shows both or neither."""
+    _gh(["gh", "issue", "edit", str(number), "--add-label", add, "--remove-label", remove])
 
 
 def remove_label(number: int, label: str) -> None:

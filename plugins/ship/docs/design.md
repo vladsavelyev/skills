@@ -39,12 +39,12 @@ The hard requirements and the choices they force:
 ```
 GitHub Project "Features"  ──auto-adds by label──┐
                                                  ▼
-Feature issue #45  [feature]  "Add OAuth login"
+Feature issue #45  [feature][ship]  "Add OAuth login"
 ├─ body: <!--SHIP-ROUNDS:BEGIN--> <the rounds table> <!--SHIP-ROUNDS:END-->
 │        <!--FEATURE-STATE:BEGIN--> ```json {…} ``` <!--FEATURE-STATE:END-->
 ├─ linked PR #123
-├─ sub-issue #46  [problem][sev:high]  "Token refresh race"   OPEN
-└─ sub-issue #47  [problem][sev:med]   "Missing PKCE"          CLOSED (fixed abc1234)
+├─ sub-issue #46  [problem][sev:high][ship]  "Token refresh race"   OPEN
+└─ sub-issue #47  [problem][sev:med][ship]   "Missing PKCE"          CLOSED (fixed abc1234)
 
 git config (per branch, local wiring):
   git-town-branch.<branch>.parent          ← base branch (stacking)
@@ -515,7 +515,7 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature problem add --title <t> --sev <high\|med\|low> [--body <b> \| --body-file <path\|->] [--repeats <number>]` | Create a problem sub-issue linked to the feature. It blocks the gate until closed, at any severity. `--body-file -` reads the detail from stdin (multi-line failure scenarios with code snippets survive intact); mutually exclusive with `--body`. `--repeats` names a fixed problem this one is the same kind of bug as: its body says so, and a round that finds it (high/med) tells the gate to recommend a redesign. Refuses a problem that is open or closed any other way than fixed, naming how it closed. |
 | `feature problem resolve <number> [--commit <sha> …]` | Close a problem sub-issue, recording its fix commits in `fixes`. If a review round found it, rewrite the PR's ship block, which shows that round's row once all its problems are closed. |
 | `feature problem wontfix <number> --reason <why>` | Not relevant (false positive, by design, out of this PR's scope): creates the workflow labels if the repo lacks them, labels it `wontfix` and closes it as not planned with the reason. The only way besides a fix to close a problem. Rewrites the PR's ship block like `resolve`; run again on a problem it already closed, it only rewrites the block. |
-| `feature problem hand-off <number> --reason <why>` | Only once the PR has merged: posts the reason (a separate fix PR, or kept as an issue), then labels the open problem `handed-off`, which releases the close-out. It stays open, outside the feature. Refuses until then: that would be shipping debt. Old `follow-up` labels count as `handed-off`, and old `rejected` ones as `wontfix`. |
+| `feature problem hand-off <number> --reason <why>` | Only once the PR has merged: posts the reason (a separate fix PR, or kept as an issue), then labels the open problem `handed-off` in place of `ship`, which releases the close-out. It stays open, outside the feature. Refuses until then: that would be shipping debt. Old `follow-up` labels count as `handed-off`, and old `rejected` ones as `wontfix`. |
 | `feature problem block <number> --reason <why>` | Reopen a closed problem, dropping `wontfix`, so it holds the merge again: a regression of a fixed problem, or a `wontfix` reason a new repro answers. A problem unlinked at the sub-issue limit is linked again first. If a round found it, then rewrites the PR's ship block, which takes that round's row out. Run on an open problem, which already blocks, it only rewrites the block. |
 | `feature problem list [--open]` | List the feature's problems, the ones unlinked at the sub-issue limit too, with severity and whether each is blocking (open), handed off, or how it closed (`problems.closed_as`): `fixed`, `wontfix`, or the reason GitHub gives for a close by hand (`not planned`, `duplicate`). |
 | `feature budget [--set <n> \| --auto] [--branch <b>]` | Show the review-round budget and how much of it is used; `--set` pins it, `--auto` returns to diff-sizing. |
@@ -570,7 +570,7 @@ itself, since the user asked for the PR to be shipped, not for a pointer to wher
 releases its hold on the record with `feature release --handed-over`), or a run released on the
 record (`feature release --reason`: the user stopped it, or the reviewer can't run). The caller drives the loop and the forks do the heavy work, so the caller's
 thread keeps their reports, not their reading. The finders, the triager and the fixer are separate
-agents: the reviewers (three by default, two when the user names one), and any the user adds for the run, start each round, each in a new thread with the PR, a fresh fork merges,
+agents: the reviewers, and any the user adds for the run, start each round, each in a new thread with the PR, a fresh fork merges,
 dedups and files their findings with no memory of the fixes, and another fork fixes them. The fixer starts with
 none of the caller's conversation, so the caller hands it what the code and the issues don't say
 (what the user asked of the change, a constraint they set, a fix they turned down). Why the fixes
@@ -723,7 +723,7 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
       worktree is at the head with no tracked changes, then the base's tip fetched (a shallow clone
       deepened first), and prints the provider, model id and names of each default, that worktree, the head to
       record and the range `<base sha>...<head sha>` all review
-      (the brief reviewers: the ones the user named, else the defaults, Sol and Gemini Neon; the
+      (the brief reviewers: the ones the user named, else the defaults, `reviewer.BRIEF`; the
       `/code-review` reviewer: Claude)
       orchestrator_capabilities ─▶ each one's model, by its id (a named one: the pin it is a name of, else its family's newest), and that model's options
       ─▶ that model's effort option (whatever the listing names it) set to high
@@ -799,7 +799,7 @@ of rediscovering issues blind it drifts into "confirm #12 and #14 got fixed" —
 mindset that misses bugs the fixes themselves introduced. Each round delegates to a new reviewer
 thread that is handed only the PR number and worktree path, so run 1 and run 5 find with equal
 rigor. The defaults are a constant
-(`reviewer.BRIEF`); the user replaces both for one run by naming a reviewer when they ask to ship,
+(`reviewer.BRIEF`); the user replaces them for one run by naming a reviewer when they ask to ship,
 so that run's rounds run the named one and `/code-review`, and the ship skill passes that name to
 every round of the run. Each default is pinned to a T3 model
 id, not a family whose newest model the round would take: T3's short list of a provider's models
@@ -807,9 +807,8 @@ lags its catalog, and kept offering gpt-6.1-sol, alone, once gpt-6.2-sol was in 
 for "sol" returned 6.1 too. So a release is a one-line change to `reviewer.py`, and a pinned id T3
 doesn't list fails a round that runs it rather than falling back to an older model; a default the
 user's name replaced isn't looked up, so it can't fail the round. A reviewer the user names
-is a name, not an id: one of a pin's names (`Reviewer.names`, which `feature reviewer` prints:
-Gemini Neon's include a plain "Gemini") takes that pin, so "review with Sol" runs the same model as
-the default and adding Sol is that default reviewer; any other name is a family with no pin, and
+is a name, not an id: one of a pin's names (`Reviewer.names`, which `feature reviewer` prints) takes that pin, so naming a default runs the same model as
+that default and adding one is that default reviewer; any other name is a family with no pin, and
 takes its newest model, from the short list and a search for the name both. T3 lists each model's options, and models differ in
 what they call their effort (`reasoningEffort`, `effort`, `variant`) and how far it runs, so the
 round sets `high` on the option the model's own listing gives for its effort. A table of each
@@ -822,7 +821,7 @@ when more than one could be, and it passes that option alone, since a child inhe
 it isn't passed from the thread that starts it when both are of one provider.
 
 **Why several reviewers.** One reviewer finds what one model finds. So every round runs, by
-default, two models on ship's brief, Sol and Gemini Neon, and Claude Code's `/code-review`
+default, the models of `reviewer.BRIEF` on ship's brief and Claude Code's `/code-review`
 (`reviewer.CODE_REVIEW`) in its own Claude thread beside them, and the fork merges what all found
 before it verifies and files anything. They differ in more than the model. The brief reviewers work
 from ship's brief, which asks for spec gaps, design smells, comments and
@@ -832,10 +831,10 @@ it, `/code-review` reports only up to its level's limit, or up to the limit the 
 their own sessions, so a round would drop findings past it. A Claude child returns the findings as text: run
 on PR #264, it ran read-only and listed its three findings, each with file, failure scenario and fix.
 A round needs them all: if any reviewer fails, the round records no review, because a round
-recorded on some of its finders would read as the full sweep. Each round costs about three times as
-much as with one reviewer, which was the trade chosen. A reviewer the user names replaces both
-brief defaults, not one of them: which one it would replace is no rule, so a run with a named
-reviewer runs two, the named one and `/code-review`. The user can add more reviewers for a run
+recorded on some of its finders would read as the full sweep. Each round costs a review per
+reviewer, which was the trade chosen. A reviewer the user names replaces every brief default,
+never `/code-review`: which one of several it would replace is no rule, so a run with a named
+reviewer runs the named one and `/code-review`. The user can add more reviewers for a run
 ("also review with Grok"): each runs ship's brief beside the defaults, every round of the run, and
 is needed like them, so the rounds table can compare what each model finds.
 
