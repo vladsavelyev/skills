@@ -207,8 +207,6 @@ def feature_record(
 
 
 def _outcome(status: str, pr: PullRequest | None, *, reproposed: bool) -> Outcome:
-    # `merged` can be a human's word over the PR's (`feature merge --force`: it shipped some other way), so it stands;
-    # `abandoned` is only `feature reconcile`'s reading of a closed PR, which the PR's state now gives first hand.
     if (pr is not None and pr.state == "MERGED") or status == "merged":
         return Outcome.MERGE
     if pr is not None and pr.state == "CLOSED" and not reproposed:

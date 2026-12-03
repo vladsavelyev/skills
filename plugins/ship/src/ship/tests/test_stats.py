@@ -286,10 +286,10 @@ def test_export_writes_a_line_per_feature_ship_tracks_and_names_the_issues_it_le
 
 
 def test_export_reads_a_closed_pr_whose_branch_is_proposed_again_as_reconcile_does(monkeypatch, tmp_path):
-    def exported(status: str, successors: list[int], *, claimed: bool = False) -> str:
+    def exported(status: str, successors: list[int], *, successor_owned_by_another_feature: bool = False) -> str:
         state = {**new_state(branch="b", base="main", updated="t"), "pr": 12, "status": status}
         issues = [{"number": 9, "title": "T", "state": "OPEN", "body": render_block(state)}]
-        if claimed:
+        if successor_owned_by_another_feature:
             later = {**new_state(branch="b", base="main", updated="t"), "pr": 13, "status": "in-review"}
             issues.append({"number": 10, "title": "Later", "state": "OPEN", "body": render_block(later)})
         out, export = _export_issues(monkeypatch, tmp_path, issues)
@@ -304,8 +304,7 @@ def test_export_reads_a_closed_pr_whose_branch_is_proposed_again_as_reconcile_do
     assert exported("in-review", [13]) == "pending"
     assert exported("in-review", []) == "close"
     assert exported("abandoned", [13]) == "close"
-    # A later feature of the same branch name links the open PR: it isn't this one's.
-    assert exported("in-review", [13], claimed=True) == "close"
+    assert exported("in-review", [13], successor_owned_by_another_feature=True) == "close"
 
 
 def test_export_reads_each_feature_issues_state_block_once(monkeypatch, tmp_path):
