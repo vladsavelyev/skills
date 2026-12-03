@@ -8,7 +8,7 @@ from dataclasses import replace
 import pytest
 
 from ship import __main__ as cli
-from ship import github, report, stats
+from ship import github, newfile, report, stats
 from ship.assess import Credit, Door, DropReason, Drops, Level, Reviewer
 from ship.problems import HANDED_OFF
 from ship.gate import Verdict
@@ -380,8 +380,11 @@ def _export_issues(monkeypatch, tmp_path, issues: list[dict]):
 def test_export_aborts_on_a_malformed_state_block_naming_its_issue_and_writes_nothing(monkeypatch, tmp_path):
     body = render_block({**new_state(branch="b", base="main", updated="t")}).replace('"schema": 2,', '"schema": 2,,')
     out, export = _export_issues(monkeypatch, tmp_path, [{"number": 9, "title": "T", "state": "OPEN", "body": body}])
-    with pytest.raises(SystemExit, match="^Feature issue #9: FEATURE-STATE block is malformed: its JSON doesn't parse"):
+    with pytest.raises(SystemExit) as exc:
         export()
+    assert re.fullmatch(
+        r"FEATURE-STATE block is malformed: its JSON doesn't parse.*\nin feature issue #9", str(exc.value), re.S
+    )
     assert not out.exists()
 
 
@@ -513,7 +516,7 @@ def test_stats_refuse_an_out_they_cant_make_before_their_work(monkeypatch, tmp_p
 
 @pytest.mark.parametrize("command", ["export", "report"])
 def test_stats_fail_before_their_work_where_the_directory_takes_no_hard_links(monkeypatch, tmp_path, command):
-    def link(src, dst):
+    def link(*args, **kwargs):
         raise OSError(errno.EPERM, "Operation not permitted")
 
     monkeypatch.setattr(os, "link", link)
@@ -613,6 +616,27 @@ def test_a_report_whose_write_fails_leaves_no_file(tmp_path, monkeypatch):
         cli.main(["stats", "report", str(export), "--out", str(out)])
     monkeypatch.undo()
     assert [p.name for p in tmp_path.iterdir()] == [export.name]
+
+
+def test_the_stats_make_out_in_the_directory_they_checked_though_it_was_renamed_meanwhile(tmp_path):
+    (tmp_path / "live").mkdir()
+    with newfile.making(str(tmp_path / "live" / "export.jsonl")) as make:
+        (tmp_path / "live").rename(tmp_path / "moved")
+        make("snapshot")
+    assert [(p.name, p.read_text()) for p in (tmp_path / "moved").iterdir()] == [("export.jsonl", "snapshot")]
+
+
+def test_a_staging_file_removed_meanwhile_is_a_note_on_the_error_it_caused_not_another_error(tmp_path):
+    with pytest.raises(FileNotFoundError) as exc:
+        with newfile.making(str(tmp_path / "export.jsonl")) as make:
+            (staging,) = tmp_path.iterdir()
+            staging.unlink()
+            make("snapshot")
+    assert (exc.value.filename, exc.value.filename2) == (staging.name, "export.jsonl")
+    assert exc.value.__notes__ == [
+        f"The file it was writing, {staging.name} in {tmp_path}, had been removed meanwhile."
+    ]
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_the_report_is_utf8_under_a_locale_that_is_not(tmp_path):

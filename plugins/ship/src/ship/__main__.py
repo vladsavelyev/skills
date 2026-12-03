@@ -1328,9 +1328,6 @@ class _Tracked(NamedTuple):
 def _of_feature_issue(number: int) -> Iterator[None]:
     try:
         yield
-    except Refusal as refusal:
-        # The CLI prints a refusal's message alone, which a note wouldn't reach.
-        raise Refusal(f"Feature issue #{number}: {refusal}") from refusal
     except Exception as exc:
         exc.add_note(f"in feature issue #{number}")
         raise
@@ -2238,10 +2235,10 @@ def main(argv: list[str] | None = None) -> None:
         with account.picked_on_first_call():
             args.func(args)
     except placement.CantHold as refusal:
-        print(refusal, file=sys.stderr)
+        print(refusal.worded, file=sys.stderr)
         sys.exit(placement.CantHold.exit_code)
     except Refusal as refusal:
-        sys.exit(str(refusal))
+        sys.exit(refusal.worded)
 
 
 if __name__ == "__main__":
