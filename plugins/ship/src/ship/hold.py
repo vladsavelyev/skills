@@ -21,9 +21,13 @@ one file check when nothing is held.
 `bin/feature-stop-hook` reads the same directory before it starts Python.
 """
 
+import fcntl
 import json
 import os
 import shlex
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -81,45 +85,92 @@ def _encode(h: Hold) -> dict:
     return {"repo": str(h.run.repo), "branch": h.run.branch, "checkout": h.checkout}
 
 
+_KEYS = {"repo", "branch", "checkout"}
+
+
 def _decode(entry: object, path: Path) -> Hold:
-    if not (
-        isinstance(entry, dict)
-        and entry.keys() in ({"repo", "branch", "checkout"}, {"branch", "checkout"})
-        and all(isinstance(v, str) for v in entry.values())
-    ):
+    if not (isinstance(entry, dict) and entry.keys() == _KEYS and all(isinstance(v, str) for v in entry.values())):
         raise ValueError(f"{path} holds {entry!r}, not a hold: {{repo, branch, checkout}}")
-    if "repo" not in entry:
-        return Hold(Run(_repo_of_legacy_hold(entry, path), entry["branch"]), entry["checkout"])
     return Hold(Run(Repo.parse(entry["repo"]), entry["branch"]), entry["checkout"])
 
 
-def _repo_of_legacy_hold(entry: dict, path: Path) -> Repo:
-    """The repository of a hold that names none, its checkout's origin.
-
-    Deliberate legacy support, not cruft: holds written before #630 named no repository, and
-    sessions in the middle of a ship run still have them on disk; without this, every hold-reading
-    command of those sessions failed after the plugin updated. The next write of the session's holds
-    stores the repo. The checkout is the repository's main checkout, whose origin is where the
-    hold's run was made."""
-    checkout = entry["checkout"]
-    repo = checkout_repo(checkout)
-    if repo is None:
-        raise ValueError(
-            f"{path} holds {entry!r}, a hold written before #630 that names no repository, and its checkout "
-            f"{checkout} isn't a checkout of a GitHub repository to tell it by. Delete the file to drop the hold."
-        )
-    return repo
-
-
-def held(session: str) -> list[Hold]:
-    """The holds of `session`, oldest first."""
-    path = _path(session)
-    if not path.exists():
-        return []
+def _load(path: Path) -> list:
     entries = json.loads(path.read_text())
     if not isinstance(entries, list):
         raise ValueError(f"{path} holds {entries!r}, not a list of holds")
-    return [_decode(entry, path) for entry in entries]
+    return entries
+
+
+# Deliberate legacy support, not cruft: holds written before #630 were `{branch, checkout}`, naming no repository,
+# and sessions in the middle of a ship run still have them on disk; without this, every hold-reading command of those
+# sessions failed once the plugin updated. The first read of such a file migrates it (`_migrate`).
+def _is_legacy(entry: object) -> bool:
+    return (
+        isinstance(entry, dict)
+        and entry.keys() == {"branch", "checkout"}
+        and all(isinstance(v, str) for v in entry.values())
+    )
+
+
+@contextmanager
+def _locked() -> Iterator[None]:
+    """This machine's lock on the holds files, for a migration's read and write. Kept outside the holds folder, which
+    the Stop hook's wrapper expects empty when nothing is held."""
+    path = ship_state_dir() / "locks" / "holds.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _migrate(session: str) -> tuple[list[Hold], list[str]]:
+    """Rewrite `session`'s holds file in today's shape, once: each hold from before #630 takes its repository from its
+    checkout's origin (its repository's main checkout, whose origin is where the run was made), and is recorded from
+    then on, like any hold. One whose checkout can't tell it (gone, or not a GitHub checkout) can't be judged, so it
+    goes, with a message for each; two of one run, from two clones of its repository, become the run's one hold in
+    the later, as `hold` would have kept it. Returns the holds and the messages.
+
+    Read again under the lock, so a change another command made while this one waited is kept."""
+    path = _path(session)
+    with _locked():
+        if not path.exists():
+            return [], []
+        entries, dropped = [], []
+        for entry in _load(path):
+            if _is_legacy(entry):
+                branch, checkout = entry["branch"], entry["checkout"]
+                repo = checkout_repo(checkout)
+                if repo is None:
+                    why = "is gone" if not Path(checkout).is_dir() else "isn't a checkout of a GitHub repository"
+                    dropped.append(f"ship: stopped holding `{branch}`: its checkout {checkout} {why}.")
+                    continue
+                entry = {"repo": str(repo), **entry}
+            entries.append(entry)
+        holds: list[Hold] = []
+        for h in (_decode(entry, path) for entry in entries):
+            holds = [*(k for k in holds if k.run != h.run), h]
+        _write(session, holds)
+    return holds, dropped
+
+
+def read(session: str) -> tuple[list[Hold], list[str]]:
+    """The holds of `session`, oldest first, and a message for each hold from before #630 that reading them dropped
+    (`_migrate`)."""
+    path = _path(session)
+    if not path.exists():
+        return [], []
+    entries = _load(path)
+    if any(_is_legacy(entry) for entry in entries):
+        return _migrate(session)
+    return [_decode(entry, path) for entry in entries], []
+
+
+def held(session: str) -> list[Hold]:
+    """The holds of `session`, oldest first. What reading them dropped goes to stderr, for the command's caller."""
+    holds, dropped = read(session)
+    for message in dropped:
+        print(message, file=sys.stderr)
+    return holds
 
 
 def _write(session: str, holds: list[Hold]) -> None:

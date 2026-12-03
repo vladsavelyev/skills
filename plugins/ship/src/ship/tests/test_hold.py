@@ -1,3 +1,4 @@
+import contextlib
 import json
 import re
 import shlex
@@ -107,25 +108,86 @@ def test_a_file_that_isnt_holds_fails_loudly(payload):
         hold.held("s1")
 
 
-def test_a_hold_written_before_it_named_its_repo_is_of_its_checkouts_origin(tmp_path):
-    subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
+def _checkout(path, origin: str | None = "https://github.com/vladsavelyev/skills.git") -> str:
+    subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True)
+    if origin is not None:
+        subprocess.run(["git", "remote", "add", "origin", origin], cwd=path, check=True)
+    return str(path)
+
+
+def _stored() -> list[dict]:
+    return json.loads((hold.holds_dir() / "s1.json").read_text())
+
+
+def test_a_hold_written_before_it_named_its_repo_is_stored_with_its_checkouts_origin_when_read(tmp_path):
+    checkout = _checkout(tmp_path / "skills")
+    _write_hold_file([{"branch": "fix-it", "checkout": checkout}])
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "fix-it"), checkout)]
+    assert _stored() == [{"repo": "vladsavelyev/skills", "branch": "fix-it", "checkout": checkout}]
     subprocess.run(
-        ["git", "remote", "add", "origin", "https://github.com/vladsavelyev/skills.git"], cwd=tmp_path, check=True
+        ["git", "remote", "set-url", "origin", "https://github.com/other/fork.git"], cwd=checkout, check=True
     )
-    _write_hold_file([{"branch": "fix-it", "checkout": str(tmp_path)}])
-    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "fix-it"), str(tmp_path))]
-    hold.hold("s1", Run(NAVARI, "other"), checkout="/navari")
-    assert json.loads((hold.holds_dir() / "s1.json").read_text())[0] == {
-        "repo": "vladsavelyev/skills",
-        "branch": "fix-it",
-        "checkout": str(tmp_path),
-    }
+    assert hold.of_run("s1", Run(SKILLS, "fix-it")) == hold.Hold(Run(SKILLS, "fix-it"), checkout)
 
 
-def test_a_hold_that_names_no_repo_and_no_checkout_to_tell_it_by_fails_loudly(tmp_path):
-    _write_hold_file([{"branch": "fix-it", "checkout": str(tmp_path / "gone")}])
-    with pytest.raises(ValueError, match="names no repository"):
-        hold.held("s1")
+def test_holding_a_run_held_before_it_named_its_repo_stores_the_repo(tmp_path):
+    checkout = _checkout(tmp_path / "skills")
+    _write_hold_file([{"branch": "fix-it", "checkout": checkout}])
+    hold.hold("s1", Run(SKILLS, "fix-it"), checkout=checkout)
+    assert _stored() == [{"repo": "vladsavelyev/skills", "branch": "fix-it", "checkout": checkout}]
+
+
+@pytest.mark.parametrize(
+    ("make", "why"),
+    [
+        (lambda path: str(path), "is gone"),
+        (lambda path: _checkout(path, origin=None), "isn't a checkout of a GitHub repository"),
+        (lambda path: _checkout(path, origin="https://gitlab.com/o/n.git"), "isn't a checkout of a GitHub repository"),
+    ],
+    ids=["gone", "no-origin", "not-github"],
+)
+def test_a_hold_before_it_named_its_repo_that_cant_tell_it_is_dropped_out_loud_and_the_rest_kept(tmp_path, make, why):
+    stale = make(tmp_path / "stale")
+    _write_hold_file(
+        [{"branch": "old", "checkout": stale}, {"repo": "azu-oncology-rd/navari", "branch": "b", "checkout": "/navari"}]
+    )
+    assert hold.read("s1") == (
+        [hold.Hold(Run(NAVARI, "b"), "/navari")],
+        [f"ship: stopped holding `old`: its checkout {stale} {why}."],
+    )
+    assert _stored() == [{"repo": "azu-oncology-rd/navari", "branch": "b", "checkout": "/navari"}]
+
+
+def test_a_dropped_hold_from_before_it_named_its_repo_is_told_on_stderr_to_a_command_that_reads_the_holds(
+    tmp_path, capsys
+):
+    _write_hold_file([{"branch": "old", "checkout": str(tmp_path / "gone")}])
+    assert hold.held("s1") == []
+    assert f"ship: stopped holding `old`: its checkout {tmp_path / 'gone'} is gone." in capsys.readouterr().err
+    assert not (hold.holds_dir() / "s1.json").exists()
+
+
+def test_two_holds_of_one_run_from_before_they_named_their_repo_become_its_one_hold_in_the_later_checkout(tmp_path):
+    first, later = _checkout(tmp_path / "a"), _checkout(tmp_path / "b")
+    _write_hold_file([{"branch": "feat", "checkout": first}, {"branch": "feat", "checkout": later}])
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "feat"), later)]
+    assert _stored() == [{"repo": "vladsavelyev/skills", "branch": "feat", "checkout": later}]
+
+
+def test_a_migration_reads_the_holds_again_once_it_has_the_lock(tmp_path, monkeypatch):
+    """A release that finished while the migration waited for the lock stays released."""
+    _write_hold_file([{"branch": "fix-it", "checkout": _checkout(tmp_path / "skills")}])
+    real = hold._locked
+
+    @contextlib.contextmanager
+    def released_meanwhile():
+        with real():
+            (hold.holds_dir() / "s1.json").unlink()
+            yield
+
+    monkeypatch.setattr(hold, "_locked", released_meanwhile)
+    assert hold.held("s1") == []
+    assert not (hold.holds_dir() / "s1.json").exists()
 
 
 def _task(description: str, type: str = "subagent") -> dict:
