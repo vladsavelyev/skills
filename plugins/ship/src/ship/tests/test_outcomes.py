@@ -1,6 +1,3 @@
-"""What came after a round, beyond another round: an escalation, a split, a redesign, and the bugs that got past a
-merged PR's review. Recorded by `feature escalate`, `feature split` and `feature escaped`, read by the stats."""
-
 import re
 import shlex
 from dataclasses import replace
