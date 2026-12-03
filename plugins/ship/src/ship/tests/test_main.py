@@ -1377,7 +1377,6 @@ def test_worktree_refuses_a_thread_checkout_that_is_a_file_as_no_folder(project)
 
 @pytest.mark.parametrize("command", ["worktree", "handover", "round"])
 def test_an_empty_thread_checkout_is_a_usage_error_not_the_working_directory(command, project, monkeypatch, capsys):
-    """`""` read as `.`: from a checkout that could hold the PR, handover refused it as the thread's own."""
     monkeypatch.chdir(project)
     run_args = ["--repo", "vladsavelyev/skills", "--branch", "feat", "--inside", ""]
     args = {"worktree": ["worktree"], "handover": ["handover", "--projects-file", "-"], "round": ["round", "review"]}
@@ -1628,7 +1627,6 @@ def test_a_handover_with_no_project_of_the_repo_says_to_open_one(project, tmp_pa
 
 
 def test_a_handover_names_a_project_with_no_workspace_root_and_passes_over_it(project, tmp_path, monkeypatch):
-    """`""` read as `.`, the working directory: a project with no root listed as `  : not on disk`."""
     monkeypatch.chdir(project)
     navari = _navari(tmp_path)
     with pytest.raises(Refusal, match=r"\n  project p0: no workspace root\nOpen a checkout of vladsavelyev/skills"):

@@ -52,16 +52,15 @@ class Run:
 
 
 def thread_checkout(text: str) -> str:
-    """A thread's checkout, as `--inside` names it. An empty path names none, though every path call reads `""` as
-    `.`, the working directory: refuse it here, so no consumer of the checkout has to remember that."""
+    """A thread's checkout, as `--inside` names it. An empty path names none, though `Path("")` and `realpath("")`
+    are `.`: refuse it here, so no consumer of the checkout has to remember that."""
     if text == "":
         raise argparse.ArgumentTypeError("an empty path names no checkout: pass this thread's own")
     return text
 
 
 def is_folder(path: str) -> bool:
-    """Whether `path` names a folder. An empty path names none, though `Path("")` is `.`: `--inside` refuses one
-    where it is parsed, but a hold written before #630 can still name an empty checkout."""
+    """Whether `path` names a folder. An empty path names none, though `Path("")` is `.`."""
     return path != "" and Path(path).is_dir()
 
 
