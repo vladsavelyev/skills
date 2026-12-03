@@ -1,11 +1,12 @@
 """`review-notifier poll --login <login>`: one poll, a popup for each PR newly waiting on that account's review.
-`review-notifier install`: set up the launchd job that polls every minute for gh's active account (macOS)."""
+`review-notifier install`: set up the launchd job that polls every minute for gh's active account (macOS).
+`review-notifier pending`: list, in Markdown, the open PRs where someone asked for your review by name, not through CODEOWNERS."""
 
 import argparse
 import functools
 import logging
 
-from . import NotifierError, launchd, poll
+from . import NotifierError, launchd, pending, poll
 
 log = logging.getLogger("review_notifier")
 
@@ -27,6 +28,7 @@ def main() -> int:
         help="first drop what the state records for this PR (its GraphQL id), so it pops up",
     )
     commands.add_parser("install", help="Install or refresh the launchd job", description=launchd.__doc__)
+    commands.add_parser("pending", help="List the PRs waiting on your review", description=pending.__doc__)
     args = parser.parse_args()
     handler = logging.StreamHandler()
     handler.setFormatter(StampedFormatter("%(message)s"))
@@ -35,6 +37,8 @@ def main() -> int:
         if args.command == "poll":
             fetch = functools.partial(poll.snapshot, args.login)
             poll.poll(poll.STATE_DIR / f"{args.login}.json", fetch, forget=args.forget)
+        elif args.command == "pending":
+            print(pending.markdown(pending.fetch()))
         else:
             launchd.install()
     except Exception as exc:

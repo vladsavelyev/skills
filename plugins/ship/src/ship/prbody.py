@@ -25,6 +25,8 @@ never guessed at.
 
 import re
 
+from .errors import Refusal
+
 _BEGIN = "<!-- ship -->"
 _END = "<!-- /ship -->"
 # Tags count only on a line of their own: the legacy reference line below ends in the same
@@ -50,7 +52,7 @@ def _blocks(body: str) -> list[tuple[int, int]]:
     example) leaves no way to tell where ship's block is, and guessing would cut the author's text."""
     tags = list(_TAG_RE.finditer(body))
     if [t.group(1) for t in tags] != ["", "/"] * (len(tags) // 2):
-        raise ValueError(
+        raise Refusal(
             f"Refusing to rewrite a PR body whose ship tags don't pair up: every {_BEGIN} line needs a "
             f"{_END} line after it, before the next {_BEGIN}. Fix the tags in the PR body by hand."
         )

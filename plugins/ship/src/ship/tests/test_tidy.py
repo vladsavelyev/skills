@@ -20,8 +20,9 @@ from ship import __main__ as cli
 from ship import account, containers, feature, github, rooted, roots, t3, tidy
 from ship import processes as procs
 from ship.errors import Refusal
+from ship.issuebody import render_block
 from ship.shell import CommandFailed, run
-from ship.state import new_state, render_block
+from ship.state import new_state
 from ship.tests.conftest import t3_home
 
 LOAD_STATE = feature.load_state
@@ -44,6 +45,10 @@ def repo(tmp_path, monkeypatch):
     (main / ".gitignore").write_text(".claude/\n.env\n.venv/\nnode_modules/\nlogs/\nresults/\n")
     _git("add", ".gitignore", cwd=main)
     _git("commit", "-q", "-m", "init", cwd=main)
+    origin = tmp_path / "origin.git"
+    _git("init", "-q", "--bare", "-b", "main", str(origin), cwd=tmp_path)
+    _git("remote", "add", "origin", str(origin), cwd=main)
+    _git("push", "-q", "origin", "main", cwd=main)
     (main / ".env").write_text("A=1\n")
     (main / "logs").mkdir()
     checkout = main / ".claude" / "worktrees" / "feat"
@@ -62,9 +67,10 @@ def repo(tmp_path, monkeypatch):
     head = _git("rev-parse", "HEAD", cwd=checkout)
     state = new_state(branch="feat", base="main", updated="2026-11-23T00:00:00Z")
     state["pr"], state["status"] = 5, "merged"
-    monkeypatch.setattr(feature, "load_state", lambda branch: (7, state, ""))
+    monkeypatch.setattr(feature, "load_state", lambda branch: (7, state))
     monkeypatch.setattr(feature, "pr_merged", lambda state: True)
     monkeypatch.setattr(github, "pr_head_sha", lambda number: head)
+    monkeypatch.setattr(github, "pr_base_branch", lambda number: "main")
     monkeypatch.setattr(account, "use_origin", lambda: None)
     monkeypatch.chdir(main)
     return main, checkout
@@ -133,25 +139,86 @@ def test_keeps_a_checkout_whose_head_the_pr_does_not_have(repo):
     _kept(main, checkout)
 
 
-def test_git_s_own_check_keeps_an_edit_made_after_tidy_s(repo, monkeypatch):
-    main, checkout = repo
+def _then(monkeypatch, write) -> None:
+    """Have another process `write` into the checkout once tidy's check has cleared it, before the removal."""
     checked = tidy.check
 
-    def then_edited(*args):  # another session writes to the checkout between tidy's check and the removal
+    def then_written(*args):
         found = checked(*args)
-        (checkout / "app.py").write_text("edited meanwhile\n")
+        write()
         return found
 
-    monkeypatch.setattr(tidy, "check", then_edited)
-    with pytest.raises(CommandFailed, match="contains modified or untracked files"):
-        cli.main(["tidy", "--branch", "feat"])
+    monkeypatch.setattr(tidy, "check", then_written)
+
+
+def _kept_after_removal(main: Path, checkout: Path, appeared: str) -> None:
+    """Kept with what appeared, and with the tracked files tidy had deleted put back."""
+    listed = _refused().splitlines()
+    assert f"  {appeared}" in listed
+    _kept(main, checkout)
+    assert _git("status", "--porcelain", "--untracked-files=no", cwd=checkout) == ""
+
+
+def test_keeps_an_edit_made_after_the_check(repo, monkeypatch):
+    main, checkout = repo
+    _then(monkeypatch, lambda: (checkout / "app.py").write_text("edited meanwhile\n"))
+    listed = _refused().splitlines()
+    assert "  app.py" in listed
     assert (checkout / "app.py").read_text() == "edited meanwhile\n"
     _kept(main, checkout)
 
 
+def test_keeps_a_file_saved_into_a_marked_folder_after_the_check(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", "/results/app run-artifact\n")
+    _merged(checkout, monkeypatch)
+    (checkout / "results" / "app").mkdir(parents=True)
+    (checkout / "results" / "app" / "generated.json").write_text("{}\n")
+    _then(monkeypatch, lambda: (checkout / "results" / "notes.txt").write_text("the user's\n"))
+    _kept_after_removal(main, checkout, "results/notes.txt")
+    assert (checkout / "results" / "notes.txt").read_text() == "the user's\n"
+    assert not (checkout / "results" / "app").exists()
+
+
+def test_keeps_a_file_saved_into_a_folder_the_main_checkout_has_after_the_check(repo, monkeypatch):
+    main, checkout = repo
+    _then(monkeypatch, lambda: (checkout / "logs" / "containers" / "rio.log").write_text("still running\n"))
+    _kept_after_removal(main, checkout, "logs/containers/rio.log")
+    assert (checkout / "logs" / "containers" / "rio.log").is_file()
+    assert not (checkout / "logs" / "containers" / "backend.log").exists()
+
+
+def test_keeps_a_file_saved_as_the_last_of_the_checkout_goes(repo, monkeypatch):
+    main, checkout = repo
+    left = tidy._left
+
+    def written_once_emptied(root):
+        found = left(root)
+        (root / "late.log").write_text("written as the checkout goes\n")
+        return found
+
+    monkeypatch.setattr(tidy, "_left", written_once_emptied)
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["tidy", "--branch", "feat"])
+    assert "  late.log" in str(refused.value.code).splitlines()
+    _kept(main, checkout)
+    assert (checkout / "late.log").is_file()
+
+
+def test_keeps_a_locked_checkout(repo):
+    main, checkout = repo
+    _git("worktree", "lock", "--reason", "on a stick", str(checkout), cwd=main)
+    assert "on a stick" in _refused()
+    _kept(main, checkout)
+    assert (checkout / "logs" / "containers" / "backend.log").is_file()
+    _git("worktree", "unlock", str(checkout), cwd=main)
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
 def test_keeps_a_checkout_whose_head_moved_while_tidy_read_who_is_rooted_there(repo, monkeypatch):
     """A shell detaches the checkout and commits there while tidy reads who is rooted where, after its slow scan:
-    git's own guard sees nothing modified, and the commit would go with the worktree."""
+    the removal sees no file changed, and the commit would go with the worktree."""
     main, checkout = repo
     live = roots.live
 
@@ -173,6 +240,426 @@ def test_keeps_an_ignored_path_nothing_explains_until_the_user_accepts_it(repo):
     assert "results/" in _refused()
     _kept(main, checkout)
     cli.main(["tidy", "--branch", "feat", "--accept", "results"])
+    assert not checkout.exists()
+
+
+def _merged(checkout: Path, monkeypatch) -> None:
+    head = _git("rev-parse", "HEAD", cwd=checkout)
+    monkeypatch.setattr(github, "pr_head_sha", lambda number: head)
+    _git("push", "-q", "origin", "HEAD:main", cwd=checkout)
+
+
+def _commit(where: Path, name: str, text: str) -> str:
+    (where / name).write_text(text)
+    _git("add", name, cwd=where)
+    _git("commit", "-q", "-m", name, cwd=where)
+    return _git("rev-parse", "HEAD", cwd=where)
+
+
+def test_removes_ignored_paths_the_repository_marks_as_made_by_running_it(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", "/results run-artifact\n")
+    _merged(checkout, monkeypatch)
+    (checkout / "results" / "app").mkdir(parents=True)
+    (checkout / "results" / "app" / "db.json").write_text("{}\n")
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
+def test_keeps_a_folder_named_like_an_anchored_mark_elsewhere(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", "/results/** run-artifact\n")
+    _merged(checkout, monkeypatch)
+    _results(checkout)
+    (checkout / "notebooks" / "results").mkdir(parents=True)
+    (checkout / "notebooks" / "results" / "mine.json").write_text("{}\n")
+    listed = _refused().splitlines()
+    assert "  notebooks/" in listed
+    assert "  results/" not in listed
+    _kept(main, checkout)
+
+
+def test_removes_ignored_paths_the_base_marks_after_the_feature_merged(repo):
+    main, checkout = repo
+    _commit(main, ".gitattributes", "/results/** run-artifact\n")
+    _git("push", "-q", "origin", "main", cwd=main)
+    (checkout / "results" / "app").mkdir(parents=True)
+    (checkout / "results" / "app" / "db.json").write_text("{}\n")
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
+def test_keeps_an_ignored_path_beside_one_the_repository_marks(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", "/results/app/** run-artifact\n")
+    _merged(checkout, monkeypatch)
+    (checkout / "results" / "app").mkdir(parents=True)
+    (checkout / "results" / "run1.json").write_text("{}\n")
+    assert "results/" in _refused()
+    _kept(main, checkout)
+
+
+def test_removes_a_marked_folder_inside_a_folder_git_reports_whole(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", "/results/app/** run-artifact\n")
+    _merged(checkout, monkeypatch)
+    (checkout / "results" / "app").mkdir(parents=True)
+    (checkout / "results" / "app" / "db.json").write_text("{}\n")
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
+def test_removes_a_marked_folder_git_reports_as_an_unmarked_parent(repo, monkeypatch):
+    main, checkout = repo
+    _merge_ignoring_and_marking(checkout, monkeypatch, "/local/generated/", "/local/generated/** run-artifact\n")
+    (checkout / "local" / "generated").mkdir(parents=True)
+    (checkout / "local" / "generated" / "db.json").write_text("{}\n")
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
+def test_removes_a_marked_folder_git_reports_as_its_files(repo, monkeypatch):
+    main, checkout = repo
+    (checkout / "mcp" / "rio" / "data").mkdir(parents=True)
+    _commit(checkout, "mcp/rio/data/.gitkeep", "")
+    _merge_ignoring_and_marking(
+        checkout, monkeypatch, "mcp/rio/data/*\n!mcp/rio/data/.gitkeep", "/mcp/rio/data run-artifact\n"
+    )
+    (checkout / "mcp" / "rio" / "data" / "db.sqlite").write_text("")
+    (checkout / "mcp" / "rio" / "data" / "sub").mkdir()
+    (checkout / "mcp" / "rio" / "data" / "sub" / "x").write_text("")
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
+@pytest.mark.parametrize("mark", ["/results run-artifact", "/results/ run-artifact", "/results/** run-artifact"])
+def test_removes_a_folder_marked_on_its_own_path_or_by_what_it_holds(repo, monkeypatch, mark):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", f"{mark}\n")
+    _merged(checkout, monkeypatch)
+    (checkout / "results" / "app").mkdir(parents=True)
+    (checkout / "results" / "app" / "db.json").write_text("{}\n")
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        "/results run-artifact\n/results/keep -run-artifact\n",
+        "/results run-artifact\n/results/keep !run-artifact\n",
+        "/results run-artifact\n/results/keep/ !run-artifact\n",
+        "/results run-artifact\n/results/keep run-artifact=no\n",
+        "/results/** run-artifact\n/results/keep/** -run-artifact\n",
+    ],
+)
+def test_keeps_a_folder_a_marked_folder_holds_but_a_rule_says_otherwise_of(repo, monkeypatch, attributes):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", attributes)
+    _merged(checkout, monkeypatch)
+    (checkout / "results" / "keep").mkdir(parents=True)
+    (checkout / "results" / "keep" / "run1.json").write_text("{}\n")
+    assert "results/" in _refused()
+    _kept(main, checkout)
+
+
+def _results(checkout: Path) -> None:
+    (checkout / "results").mkdir()
+    (checkout / "results" / "run1.json").write_text("{}\n")
+
+
+def test_keeps_an_ignored_path_only_the_main_checkout_s_working_tree_marks(repo):
+    main, checkout = repo
+    (main / ".gitattributes").write_text("/results/** run-artifact\n")
+    _results(checkout)
+    assert "results/" in _refused()
+    _kept(main, checkout)
+
+
+def test_keeps_an_ignored_path_only_a_commit_the_base_lacks_marks(repo):
+    main, checkout = repo
+    _git("switch", "-q", "-c", "other", cwd=main)
+    _commit(main, ".gitattributes", "/results/** run-artifact\n")
+    _results(checkout)
+    assert "results/" in _refused()
+    _kept(main, checkout)
+
+
+@pytest.mark.parametrize(
+    "where", ["info/attributes", "core.attributesFile", "XDG_CONFIG_HOME", "GIT_TEMPLATE_DIR", "init.templateDir"]
+)
+def test_keeps_an_ignored_path_only_an_attributes_file_outside_the_repository_marks(repo, monkeypatch, where):
+    main, checkout = repo
+    outside = main.parent / "outside"
+    attributes = outside / ("git" if where == "XDG_CONFIG_HOME" else "info") / "attributes"
+    attributes.parent.mkdir(parents=True)
+    attributes.write_text("/results/** run-artifact\n")
+    match where:
+        case "info/attributes":
+            shutil.copytree(attributes.parent, main / ".git" / "info", dirs_exist_ok=True)
+        case "core.attributesFile":
+            _git("config", "core.attributesFile", str(attributes), cwd=main)
+        case "XDG_CONFIG_HOME" | "GIT_TEMPLATE_DIR":
+            monkeypatch.setenv(where, str(outside))
+        case "init.templateDir":
+            (main.parent / "gitconfig").write_text(f"[init]\n\ttemplateDir = {outside}\n")
+            monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(main.parent / "gitconfig"))
+    _commit(main, ".gitattributes", "# no marks\n")
+    _git("push", "-q", "origin", "main", cwd=main)
+    _results(checkout)
+    assert "results/" in _refused()
+    _kept(main, checkout)
+
+
+@pytest.mark.parametrize("replaced", ["commit", "blob"])
+def test_keeps_an_ignored_path_only_a_local_replacement_of_the_base_marks(repo, replaced):
+    main, checkout = repo
+    base = _commit(main, ".gitattributes", "# no marks\n")
+    _git("push", "-q", "origin", "main", cwd=main)
+    mark = subprocess.run(
+        ["git", "hash-object", "-w", "--stdin"],
+        cwd=main,
+        input="/results/** run-artifact\n",
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    if replaced == "commit":
+        tree = subprocess.run(
+            ["git", "mktree"],
+            cwd=main,
+            input=f"100644 blob {mark}\t.gitattributes\n",
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        _git("replace", base, _git("commit-tree", tree, "-m", "local", cwd=main), cwd=main)
+    else:
+        _git("replace", _git("rev-parse", f"{base}:.gitattributes", cwd=main), mark, cwd=main)
+    _results(checkout)
+    assert "results/" in _refused()
+    _kept(main, checkout)
+
+
+def test_removes_marked_paths_whatever_object_format_new_repositories_default_to(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", "/results/** run-artifact\n")
+    _merged(checkout, monkeypatch)
+    _results(checkout)
+    monkeypatch.setenv("GIT_DEFAULT_HASH", "sha256")
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
+def _as_blobless_clone(main: Path, blob: str) -> None:
+    (main / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    _git("config", "remote.origin.promisor", "true", cwd=main)
+    _git("config", "remote.origin.partialclonefilter", "blob:none", cwd=main)
+
+
+def test_reads_a_mark_a_partial_clone_has_not_downloaded_yet(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitignore", (checkout / ".gitignore").read_text() + "/data/*\n!/data/.gitattributes\n")
+    (checkout / "data").mkdir()
+    _commit(checkout, "data/.gitattributes", "/db.json -run-artifact\n")
+    _commit(checkout, ".gitattributes", "/data/** run-artifact\n")
+    _merged(checkout, monkeypatch)
+    _as_blobless_clone(main, _git("rev-parse", "HEAD:data/.gitattributes", cwd=checkout))
+    (checkout / "data" / "db.json").write_text("{}\n")
+    assert "data/db.json" in _refused()
+    _kept(main, checkout)
+
+
+def test_reads_the_base_s_marks_without_deepening_a_shallow_clone(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", "/results/** run-artifact\n")
+    _merged(checkout, monkeypatch)
+    (main / ".git" / "shallow").write_text(_git("rev-parse", "HEAD", cwd=main) + "\n")
+    _results(checkout)
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+    assert _git("rev-parse", "--is-shallow-repository", cwd=main) == "true"
+
+
+def test_tidies_once_origin_deleted_the_base_the_pr_merged_into(repo, monkeypatch):
+    main, checkout = repo
+    monkeypatch.setattr(github, "pr_base_branch", lambda number: "parent")
+    _results(checkout)
+    listed = _refused()
+    assert "origin no longer has the PR's base parent" in listed
+    assert "  results/" in listed.splitlines()
+    _kept(main, checkout)
+    cli.main(["tidy", "--branch", "feat", "--accept", "results"])
+    assert not checkout.exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read any folder")
+def test_says_nothing_of_a_deleted_base_when_no_file_was_to_be_judged(repo, monkeypatch):
+    main, checkout = repo
+    monkeypatch.setattr(github, "pr_base_branch", lambda number: "parent")
+    _results(checkout)
+    (checkout / "results" / "sub").mkdir()
+    (checkout / "results" / "sub").chmod(0)
+    try:
+        listed = _refused()
+    finally:
+        (checkout / "results" / "sub").chmod(0o755)
+    assert "  results/" in listed.splitlines()
+    assert "origin no longer has" not in listed
+    _kept(main, checkout)
+
+
+def test_keeps_a_marked_folder_until_accepted_while_git_drops_an_unmark_and_lists_all_else(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", "/results/** run-artifact\n!/results/keep/** run-artifact\n")
+    _merged(checkout, monkeypatch)
+    (checkout / "results" / "keep").mkdir(parents=True)
+    (checkout / "results" / "keep" / "mine.json").write_text("{}\n")
+    (checkout / "app.py").write_text("edited\n")
+    listed = _refused()
+    assert "Negative patterns are ignored" in listed
+    assert {"  app.py", "  results/"} <= set(listed.splitlines())
+    _kept(main, checkout)
+    _git("checkout", "app.py", cwd=checkout)
+    cli.main(["tidy", "--branch", "feat", "--accept", "results"])
+    assert not checkout.exists()
+
+
+def test_keeps_a_marked_folder_while_git_drops_a_rule_naming_a_macro_that_unmarks(repo, monkeypatch):
+    main, checkout = repo
+    attributes = "[attr]keep -run-artifact\n/results/** run-artifact\n!/results/mine/** keep\n"
+    _commit(checkout, ".gitattributes", attributes)
+    _merged(checkout, monkeypatch)
+    (checkout / "results" / "mine").mkdir(parents=True)
+    (checkout / "results" / "mine" / "notes.md").write_text("the user's\n")
+    listed = _refused()
+    assert "Negative patterns are ignored" in listed
+    assert "  results/" in listed.splitlines()
+    _kept(main, checkout)
+
+
+def test_removes_marked_paths_beside_a_rule_git_drops_that_says_nothing_of_marks(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", "!*.png binary\n/results/** run-artifact\n")
+    _merged(checkout, monkeypatch)
+    _results(checkout)
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
+def test_judges_a_file_written_into_a_marked_folder_while_the_base_is_fetched(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", "/results/generated.json run-artifact\n")
+    _merged(checkout, monkeypatch)
+    (checkout / "results").mkdir()
+    (checkout / "results" / "generated.json").write_text("{}\n")
+    fetch = tidy.fetch_tip
+
+    def written_meanwhile(*args, **kwargs):
+        (checkout / "results" / "mine.json").write_text("the user's\n")
+        return fetch(*args, **kwargs)
+
+    monkeypatch.setattr(tidy, "fetch_tip", written_meanwhile)
+    assert "  results/" in _refused().splitlines()
+    assert (checkout / "results" / "mine.json").is_file()
+    _kept(main, checkout)
+
+
+def test_judges_each_of_two_folders_named_apart_only_by_case_by_its_own_rules(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitignore", (checkout / ".gitignore").read_text() + "notes/\n")
+    for folder, mark in (("Data", "-run-artifact"), ("data", "run-artifact")):
+        (checkout / folder).mkdir()
+        _commit(checkout, f"{folder}/.gitattributes", f"/notes/** {mark}\n")
+    _merged(checkout, monkeypatch)
+    for folder in ("Data", "data"):
+        (checkout / folder / "notes").mkdir()
+        (checkout / folder / "notes" / "n.md").write_text("x\n")
+    listed = _refused().splitlines()
+    assert "  Data/notes/" in listed
+    assert "  data/notes/" not in listed
+    _kept(main, checkout)
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        "/results run-artifact\n/results/run1.json !run-artifact=banana\n",
+        "/results run-artifact\n/results/run1.json !run-artifact\n",
+        "/results run-artifact\n/results/run1.json -run-artifact\n",
+        "/results run-artifact\n*.json !run-artifact\n",
+        "/results run-artifact=true\n",
+        "/results/** run-artifact\n/results/run1.json -run-artifact\n",
+        "/results/** run-artifact\n/results/run1.json !run-artifact\n",
+        "/results/** run-artifact\n/results/run1.json !run-artifact=banana\n",
+        "/results/** run-artifact=true\n",
+    ],
+)
+def test_keeps_a_file_git_does_not_report_marked(repo, monkeypatch, attributes):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", attributes)
+    _merged(checkout, monkeypatch)
+    _results(checkout)
+    assert "  results/" in _refused().splitlines()
+    _kept(main, checkout)
+
+
+@pytest.mark.parametrize(
+    "unrelated", ['"/some !run-artifact folder" export-ignore', "\ufeff# not !run-artifact"], ids=["quoted", "bom"]
+)
+def test_removes_marked_paths_beside_a_line_naming_the_mark_in_a_pattern_or_comment(repo, monkeypatch, unrelated):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", f"{unrelated}\n/results run-artifact\n")
+    _merged(checkout, monkeypatch)
+    _results(checkout)
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
+def test_keeps_an_ignored_path_whose_mark_the_base_revoked_after_the_feature_merged(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", "/results/** run-artifact\n")
+    _merged(checkout, monkeypatch)
+    _git("pull", "-q", "--ff-only", "origin", "main", cwd=main)
+    _commit(main, ".gitattributes", "/results/** -run-artifact\n")
+    _git("push", "-q", "origin", "main", cwd=main)
+    _results(checkout)
+    assert "results/" in _refused()
+    _kept(main, checkout)
+
+
+def _merge_ignoring_and_marking(checkout: Path, monkeypatch, pattern: str, attributes: str) -> None:
+    _commit(checkout, ".gitignore", (checkout / ".gitignore").read_text() + pattern + "\n")
+    _commit(checkout, ".gitattributes", attributes)
+    _merged(checkout, monkeypatch)
+
+
+def test_classes_a_name_starting_with_a_space_as_itself(repo, monkeypatch):
+    main, checkout = repo
+    _merge_ignoring_and_marking(checkout, monkeypatch, "*.log", "*.log run-artifact\n/keep.log -run-artifact\n")
+    (checkout / " keep.log").write_text("made\n")
+    (checkout / "keep.log").write_text("the user's\n")
+    listed = _refused().splitlines()
+    assert "  keep.log" in listed
+    assert "   keep.log" not in listed
+    _kept(main, checkout)
+
+
+def test_classes_a_name_holding_a_carriage_return_as_itself(repo, monkeypatch):
+    main, checkout = repo
+    _merge_ignoring_and_marking(checkout, monkeypatch, "*.rep", '"/report\\n.rep" run-artifact\n')
+    (checkout / "report\r.rep").write_text("the user's\n")
+    assert "report\r.rep" in _refused()
+    _kept(main, checkout)
+
+
+def test_removes_more_marked_paths_than_one_command_line_holds(repo, monkeypatch):
+    main, checkout = repo
+    _merge_ignoring_and_marking(checkout, monkeypatch, "*.rep", "*.rep run-artifact\n")
+    stem = "r" * 200
+    for n in range(os.sysconf("SC_ARG_MAX") // len(stem) + 1):
+        (checkout / f"{stem}{n}.rep").write_text("")
+    cli.main(["tidy", "--branch", "feat"])
     assert not checkout.exists()
 
 
@@ -1788,7 +2275,7 @@ def features(repo, monkeypatch):
 
     def load_state(branch):
         judged.append(branch)
-        return 7, _feature_state(branch, prs[branch], "in-review" if branch == "open" else "merged"), ""
+        return 7, _feature_state(branch, prs[branch], "in-review" if branch == "open" else "merged")
 
     monkeypatch.setattr(feature, "load_state", load_state)
     monkeypatch.setattr(feature, "pr_merged", lambda state: state["pr"] != prs["open"])
@@ -1933,7 +2420,7 @@ def test_the_merged_sweep_says_what_git_lists_of_a_worktree_it_cant_remove(featu
     load_state = feature.load_state
 
     def closed_out(branch):
-        return (20, _feature_state(branch, 5, "merged"), "") if branch in ("gone", "unlinked") else load_state(branch)
+        return (20, _feature_state(branch, 5, "merged")) if branch in ("gone", "unlinked") else load_state(branch)
 
     monkeypatch.setattr(feature, "load_state", closed_out)
     cli.main(["tidy", "--merged"])
@@ -1960,7 +2447,7 @@ def test_the_merged_sweep_leaves_a_merged_feature_not_yet_closed_out_to_the_clos
     monkeypatch.setattr(
         feature,
         "load_state",
-        lambda branch: (8, _feature_state("free", 6, "in-review"), "") if branch == "free" else load_state(branch),
+        lambda branch: (8, _feature_state("free", 6, "in-review")) if branch == "free" else load_state(branch),
     )
     cli.main(["tidy", "--merged"])
     out = capsys.readouterr().out
@@ -2004,8 +2491,8 @@ def test_the_merged_sweep_takes_no_branch_or_accepted_path(repo):
 
 def test_tidy_keeps_a_merged_feature_not_yet_closed_out_for_the_close_skill(repo, monkeypatch):
     main, checkout = repo
-    _, state, _ = feature.load_state("feat")
-    monkeypatch.setattr(feature, "load_state", lambda branch: (7, state | {"status": "in-review"}, ""))
+    _, state = feature.load_state("feat")
+    monkeypatch.setattr(feature, "load_state", lambda branch: (7, state | {"status": "in-review"}))
     refusal = _refused()
     assert "its PR merged, but the feature isn't closed out yet" in refusal and "`Skill(ship:close)`" in refusal
     _kept(main, checkout)

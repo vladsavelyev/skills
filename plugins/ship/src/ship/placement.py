@@ -51,8 +51,21 @@ class Run:
         return f"'{self.branch}' of {self.repo}"
 
 
+def thread_checkout(text: str) -> str:
+    """A thread's checkout, as `--inside` names it. An empty path names none, though `Path("")` and `realpath("")`
+    are `.`: refuse it here, so no consumer of the checkout has to remember that."""
+    if text == "":
+        raise argparse.ArgumentTypeError("an empty path names no checkout: pass this thread's own")
+    return text
+
+
+def is_folder(path: str) -> bool:
+    """Whether `path` names a folder. An empty path names none, though `Path("")` is `.`."""
+    return path != "" and Path(path).is_dir()
+
+
 def _is_checkout(path: str) -> bool:
-    return Path(path).is_dir() and probe(["git", "rev-parse", "--is-inside-work-tree"], cwd=path) == "true"
+    return is_folder(path) and probe(["git", "rev-parse", "--is-inside-work-tree"], cwd=path) == "true"
 
 
 def _origin(path: str) -> Repo | None:
@@ -90,10 +103,10 @@ class Here:
 class NotACheckout:
     inside: str
     run: Run
-    on_disk: bool
+    is_folder: bool
 
     def __str__(self) -> str:
-        what = "a git checkout" if self.on_disk else "on disk"
+        what = "a git checkout" if self.is_folder else "a folder"
         return (
             f"This thread's checkout {self.inside} isn't {what}, so it can't hold a PR of {self.run.repo}. "
             f"Ship the PR from a thread on a checkout of {self.run.repo}."
@@ -173,7 +186,7 @@ def place(run: Run, inside: str) -> Placement:
     """Whether the checkout `inside`, a thread's, holds `run`, and where its worktree is: the one that has its branch
     checked out, else the one to make, where `feature start` puts them."""
     if not _is_checkout(inside):
-        return NotACheckout(inside, run, on_disk=Path(inside).is_dir())
+        return NotACheckout(inside, run, is_folder=is_folder(inside))
     if (origin := _origin(inside)) != run.repo:
         return OtherRepo(inside, run, origin)
     root = main_checkout_root(cwd=inside)
