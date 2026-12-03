@@ -254,7 +254,7 @@ def read(exports: Iterable[str]) -> list[Feature]:
     features: list[Feature] = []
     seen: dict[tuple[str, int], str] = {}
     for path in exports:
-        for line in Path(path).read_text().splitlines():
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
             feature = loads(line)
             if (where := seen.get((feature.repo, feature.issue))) is not None:
                 raise Refusal(

@@ -1,6 +1,8 @@
 import errno
 import json
-from pathlib import Path
+import os
+import subprocess
+import sys
 
 import pytest
 
@@ -368,7 +370,7 @@ def test_a_report_whose_write_fails_leaves_the_file_it_would_replace(tmp_path, m
     export, out = tmp_path / "o-r.jsonl", tmp_path / "r.html"
     export.write_text(f"{stats.dumps(_record([_round(1)]))}\n")
     out.write_text("yesterday's report")
-    opened = Path.open
+    fdopen = os.fdopen
 
     class DiskFull:
         def __init__(self, f):
@@ -380,17 +382,39 @@ def test_a_report_whose_write_fails_leaves_the_file_it_would_replace(tmp_path, m
         def __exit__(self, *exc):
             self.f.close()
 
+        def fileno(self) -> int:
+            return self.f.fileno()
+
         def write(self, text: str):
             self.f.write(text[:10])
             raise OSError(errno.ENOSPC, "No space left on device")
 
-    def open_full(path, mode="r", *args, **kwargs):
-        f = opened(path, mode, *args, **kwargs)
-        return f if "r" in mode else DiskFull(f)
-
-    monkeypatch.setattr(Path, "open", open_full)
+    monkeypatch.setattr(os, "fdopen", lambda *args, **kwargs: DiskFull(fdopen(*args, **kwargs)))
     with pytest.raises(OSError, match="No space left on device"):
         cli.main(["stats", "report", str(export), "--out", str(out)])
     monkeypatch.undo()
     assert out.read_text() == "yesterday's report"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["o-r.jsonl", "r.html"]
+
+
+def test_a_rewrite_of_out_keeps_its_mode(tmp_path):
+    export, out = tmp_path / "o-r.jsonl", tmp_path / "r.html"
+    export.write_text(f"{stats.dumps(_record([_round(1)]))}\n")
+    out.write_text("yesterday's report")
+    out.chmod(0o600)
+    umask = os.umask(0o022)
+    try:
+        cli.main(["stats", "report", str(export), "--out", str(out)])
+    finally:
+        os.umask(umask)
+    assert out.stat().st_mode & 0o777 == 0o600
+
+
+def test_the_report_is_utf8_under_a_locale_that_is_not(tmp_path):
+    export, out = tmp_path / "o-r.jsonl", tmp_path / "r.html"
+    export.write_text(f"{stats.dumps(_record([_round(1)]))}\n")
+    ascii_locale = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+    command = [sys.executable, "-m", "ship", "stats", "report", str(export), "--out", str(out)]
+    ran = subprocess.run(command, env=ascii_locale, capture_output=True, text=True)
+    assert ran.returncode == 0, ran.stderr.splitlines()[-1]
+    assert '<meta charset="utf-8">' in out.read_text(encoding="utf-8")

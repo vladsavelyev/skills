@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import secrets
+import stat
 import sys
 from collections import Counter
 from collections.abc import Iterator
@@ -1237,11 +1238,16 @@ def cmd_stats_report(args: argparse.Namespace) -> None:
 
 def _write_whole(path: str, text: str) -> None:
     """Write `text` to `path` whole or not at all: to a sibling first, moved over `path` once it is all written, so
-    a failed write leaves what `path` held, a snapshot of GitHub that may not be had again."""
+    a failed write leaves what `path` held, a snapshot of GitHub that may not be had again. The new file keeps the
+    mode of the one it replaces, which may be private."""
     target = Path(path)
     partial = target.with_name(f".{target.name}.{secrets.token_hex(4)}.partial")
+    kept = stat.S_IMODE(target.stat().st_mode) if target.exists() else None
     try:
-        with partial.open("x") as f:
+        fd = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666 if kept is None else kept)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            if kept is not None:
+                os.fchmod(f.fileno(), kept)
             f.write(text)
         partial.replace(target)
     except BaseException:
