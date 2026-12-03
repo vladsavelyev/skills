@@ -50,10 +50,10 @@ class Pending:
     """When you last submitted a review, for a PR someone asked you about again since."""
 
     def markdown(self) -> str:
-        line = f"- {escape(self.author)}: [{self.repo}#{self.number}]({self.url}) {escape(self.title)}"
+        who = f"**{escape(self.author)}**"
         if self.reviewed is not None:
-            line += f" (asked again since your review of {self.reviewed:%Y-%m-%d})"
-        return line
+            who += f" (asked again since your review of {self.reviewed:%Y-%m-%d})"
+        return f"- {who}: [{self.repo}#{self.number}]({self.url}) {escape(self.title)}"
 
 
 def markdown(prs: list[Pending]) -> str:
