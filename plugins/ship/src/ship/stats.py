@@ -1,6 +1,7 @@
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
+from enum import StrEnum
 from pathlib import Path
 
 from . import assess, problems
@@ -11,12 +12,32 @@ from .state import found, found_in, redesigns, repeats
 
 OPEN = "open"
 
-REVIEW_AGAIN = "review again"
-REDESIGN = "redesign"
-MERGE = "merge"
-CLOSE = "close"
-ESCALATE = "escalate"
-PENDING = "pending"
+
+class Decision(StrEnum):
+    """What came after a round: another round, a redesign, or the feature's outcome, one of the last four."""
+
+    REVIEW_AGAIN = "review again"
+    REDESIGN = "redesign"
+    MERGE = "merge"
+    CLOSE = "close"
+    ESCALATE = "escalate"
+    PENDING = "pending"
+
+
+@dataclass(frozen=True)
+class Grade:
+    risk: str
+    complexity: str
+    why: str
+    # Both None for a grade recorded before the door and blast radius existed (`assess.door`).
+    door: str | None
+    blast_radius: str | None
+
+    @classmethod
+    def parse(cls, stored: dict) -> "Grade":
+        door = assess.door(stored)
+        blast_radius = None if door is None else stored["blast_radius"]
+        return cls(stored["risk"], stored["complexity"], stored["why"], door, blast_radius)
 
 
 @dataclass(frozen=True)
@@ -73,11 +94,11 @@ class Round:
     # How many problems the round filed. Only its finds split them by severity: a round recorded before them
     # can't be told from the one the schema-1 migration rebuilt, which counted every problem as high/med.
     filed: int
-    grade: dict | None
+    grade: Grade | None
     attribution: Roster | Credited
     # None for a round recorded before ship kept its finds.
     finds: tuple[Find, ...] | None
-    decision: str
+    decision: Decision
 
 
 @dataclass(frozen=True)
@@ -85,7 +106,7 @@ class Unrecorded:
     """A round reviewed before the schema-2 upgrade, which kept nothing of it (`state.migrate`)."""
 
     run: int
-    decision: str
+    decision: Decision
 
 
 @dataclass(frozen=True)
@@ -118,7 +139,7 @@ class Feature:
     branch: str
     base: str
     status: str
-    outcome: str
+    outcome: Decision
     pr: PR | None
     redesigns: tuple[Redesign, ...]
     problems: tuple[Problem, ...]
@@ -174,25 +195,25 @@ def _pr(pr: dict) -> PR:
     )
 
 
-def _outcome(status: str, pr: PR | None, *, reproposed: bool) -> str:
+def _outcome(status: str, pr: PR | None, *, reproposed: bool) -> Decision:
     if (pr is not None and pr.state == "MERGED") or status == "merged":
-        return MERGE
+        return Decision.MERGE
     if (pr is not None and pr.state == "CLOSED" and not reproposed) or status == "abandoned":
-        return CLOSE
+        return Decision.CLOSE
     if status == "needs-decision":
-        return ESCALATE
-    return PENDING
+        return Decision.ESCALATE
+    return Decision.PENDING
 
 
-def _decision(index: int, runs: list[int], redesigned: set[int], outcome: str) -> str:
+def _decision(index: int, runs: list[int], redesigned: set[int], outcome: Decision) -> Decision:
     if runs[index] in redesigned:
-        return REDESIGN
+        return Decision.REDESIGN
     if index + 1 < len(runs):
-        return REVIEW_AGAIN
+        return Decision.REVIEW_AGAIN
     return outcome
 
 
-def _round(entry: dict, *, decision: str) -> Round | Unrecorded:
+def _round(entry: dict, *, decision: Decision) -> Round | Unrecorded:
     if entry.get("placeholder"):
         return Unrecorded(entry["run"], decision)
     by_severity = found(entry)
@@ -203,7 +224,7 @@ def _round(entry: dict, *, decision: str) -> Round | Unrecorded:
         run=entry["run"],
         sha=entry["sha"],
         filed=entry["new_blocking"] + entry["new_low"],
-        grade=entry.get("grade"),
+        grade=None if "grade" not in entry else Grade.parse(entry["grade"]),
         attribution=_attribution(entry, credits),
         finds=None if by_severity is None else _finds(entry, by_severity),
         decision=decision,
@@ -270,6 +291,7 @@ def loads(line: str) -> Feature:
     return Feature(
         **{
             **stored,
+            "outcome": Decision(stored["outcome"]),
             "pr": None if stored["pr"] is None else PR(**stored["pr"]),
             "redesigns": tuple(Redesign(**r) for r in stored["redesigns"]),
             "problems": tuple(Problem(**p) for p in stored["problems"]),
@@ -279,7 +301,7 @@ def loads(line: str) -> Feature:
 
 
 def _load_round(stored: dict) -> Round | Unrecorded:
-    fields = {k: v for k, v in stored.items() if k != "recorded"}
+    fields = {k: v for k, v in stored.items() if k != "recorded"} | {"decision": Decision(stored["decision"])}
     if not stored["recorded"]:
         return Unrecorded(**fields)
     finds = fields["finds"]
@@ -287,6 +309,7 @@ def _load_round(stored: dict) -> Round | Unrecorded:
         **{
             **fields,
             "attribution": _load_attribution(fields["attribution"]),
+            "grade": None if fields["grade"] is None else Grade(**fields["grade"]),
             "finds": None if finds is None else tuple(Find(**f) for f in finds),
         }
     )

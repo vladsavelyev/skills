@@ -1,8 +1,10 @@
+from dataclasses import replace
+
 from ship import report
 from ship.assess import Reviewer, SizeCeiling
 from ship.report import Mean, Median, Share
 from ship.assess import Credit
-from ship.stats import PR, Credited, Feature, Find, Problem, Redesign, Roster, Round
+from ship.stats import PR, Credited, Feature, Find, Grade, Problem, Redesign, Roster, Round
 
 SOL, OPUS, GEMINI = Reviewer("sol", False), Reviewer("opus", True), Reviewer("gemini", False)
 CLOSED_AT = "2026-11-20T00:00:00Z"
@@ -168,8 +170,8 @@ def test_a_feature_with_a_round_that_kept_no_finds_has_no_density():
 
 
 def test_by_grade_groups_features_by_their_last_rounds_grade():
-    grade = {"risk": "high", "complexity": "low", "why": "…"}
-    feature = _feature([_round(1, [], grade={**grade, "risk": "low"}), _round(2, [], grade=grade)])
+    grade = Grade("high", "low", "…", door=None, blast_radius=None)
+    feature = _feature([_round(1, [], grade=replace(grade, risk="low")), _round(2, [], grade=grade)])
     assert [row[0] for row in _table([feature], "By risk").rows] == ["high"]
     assert _table([feature], "By door").rows == []
 

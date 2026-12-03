@@ -12,7 +12,7 @@ from ship.assess import Reviewer
 from ship.problems import HANDED_OFF
 from ship.state import found_in, migrate, new_state, render_block
 from ship.assess import Credit
-from ship.stats import Credited, Find, Problem, Redesign, Roster, Unrecorded
+from ship.stats import Credited, Find, Grade, Problem, Redesign, Roster, Unrecorded
 from ship.tests.factories import problem
 
 PR = {
@@ -88,7 +88,7 @@ def test_a_find_carries_its_severity_and_every_reviewer_credited_with_it_and_its
     )
     assert (round_.attribution, round_.grade) == (
         Credited((Credit(SOL, frozenset({20, 21})), Credit(OPUS, frozenset({20})))),
-        GRADE,
+        Grade("low", "med", "…", door="two-way", blast_radius="ship's PR bodies"),
     )
     assert [round_.attribution.found_by(f.number) for f in round_.finds] == [(SOL, OPUS), (SOL,), ()]
     assert round_.attribution.reviewers == (SOL, OPUS)
@@ -146,7 +146,8 @@ def test_a_round_with_its_two_models_only_names_its_reviewers_but_credits_nobody
 def test_a_round_from_before_finds_credits_and_the_split_risk_has_none_of_them():
     grade = {"risk": "high", "complexity": "low", "why": "…"}
     (round_,) = _record([_round(1, grade=grade)]).rounds
-    assert (round_.finds, round_.attribution, round_.grade) == (None, Roster(()), grade)
+    old_grade = Grade("high", "low", "…", door=None, blast_radius=None)
+    assert (round_.finds, round_.attribution, round_.grade) == (None, Roster(()), old_grade)
 
 
 def test_a_round_that_credits_its_reviewers_without_naming_its_finds_aborts_the_export():
@@ -418,3 +419,9 @@ def test_the_report_is_utf8_under_a_locale_that_is_not(tmp_path):
     ran = subprocess.run(command, env=ascii_locale, capture_output=True, text=True)
     assert ran.returncode == 0, ran.stderr.splitlines()[-1]
     assert '<meta charset="utf-8">' in out.read_text(encoding="utf-8")
+
+
+def test_an_export_whose_decision_this_cli_does_not_know_is_refused():
+    line = stats.dumps(_record([_round(1)])).replace('"merge"', '"merged"')
+    with pytest.raises(ValueError, match="'merged' is not a valid Decision"):
+        stats.loads(line)
