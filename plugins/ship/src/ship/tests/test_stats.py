@@ -257,8 +257,7 @@ def test_export_writes_a_line_per_feature_ship_tracks_and_names_the_issues_it_le
         {"number": 3, "title": "A feature request", "state": "OPEN", "body": "Please add dark mode."},
         {"number": 5, "title": "Old", "state": "CLOSED", "body": render_block(schema1)},
     ]
-    monkeypatch.setattr(github, "current_repo", lambda: "o/r")
-    monkeypatch.setattr(github, "current_repo_id", lambda: "R_1")
+    monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_1", "o", "r"))
     monkeypatch.setattr(github, "feature_issues", lambda: issues)
     monkeypatch.setattr(github, "pr_facts", lambda numbers: {12: PR} if numbers == [12] else {})
     monkeypatch.setattr(
@@ -301,8 +300,7 @@ def test_export_reads_a_closed_pr_whose_branch_is_proposed_again_as_reconcile_do
 
 
 def _export_issues(monkeypatch, tmp_path, issues: list[dict]):
-    monkeypatch.setattr(github, "current_repo", lambda: "o/r")
-    monkeypatch.setattr(github, "current_repo_id", lambda: "R_1")
+    monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_1", "o", "r"))
     monkeypatch.setattr(github, "feature_issues", lambda: issues)
     monkeypatch.setattr(github, "pr_facts", lambda numbers: {})
     monkeypatch.setattr(github, "problems_by_number", lambda numbers: dict.fromkeys(numbers))
@@ -407,7 +405,7 @@ def test_stats_refuse_an_out_that_exists_and_leave_it_as_it_was(monkeypatch, tmp
     export = _export_file(tmp_path)
     real, out = existing(tmp_path, export)
     held = real.read_text()
-    monkeypatch.setattr(github, "current_repo", lambda: pytest.fail("swept GitHub for an export it can't write"))
+    monkeypatch.setattr(github, "current_repository", lambda: pytest.fail("swept GitHub for an export it can't write"))
     read = [str(export)] if command == "report" else []
     with pytest.raises(SystemExit, match=f"Refusing to write to {out}: it exists"):
         cli.main(["stats", command, *read, "--out", str(out)])
@@ -438,7 +436,7 @@ def _out_too_long(tmp_path):
 @pytest.mark.parametrize("command", ["export", "report"])
 def test_stats_refuse_an_out_they_cant_make_before_their_work(monkeypatch, tmp_path, command, bad):
     out, why = bad(tmp_path)
-    monkeypatch.setattr(github, "current_repo", lambda: pytest.fail("swept GitHub for an export it can't write"))
+    monkeypatch.setattr(github, "current_repository", lambda: pytest.fail("swept GitHub for an export it can't write"))
     read = [str(tmp_path / "unread.jsonl")] if command == "report" else []
     with pytest.raises(SystemExit, match=f"Refusing to write to {re.escape(out)}: {why}"):
         cli.main(["stats", command, *read, "--out", out])
@@ -451,7 +449,7 @@ def test_stats_fail_before_their_work_where_the_directory_takes_no_hard_links(mo
         raise OSError(errno.EPERM, "Operation not permitted")
 
     monkeypatch.setattr(os, "link", link)
-    monkeypatch.setattr(github, "current_repo", lambda: pytest.fail("swept GitHub for an export it can't write"))
+    monkeypatch.setattr(github, "current_repository", lambda: pytest.fail("swept GitHub for an export it can't write"))
     read = [str(tmp_path / "unread.jsonl")] if command == "report" else []
     with pytest.raises(OSError, match="Operation not permitted") as exc:
         cli.main(["stats", command, *read, "--out", str(tmp_path / "out")])

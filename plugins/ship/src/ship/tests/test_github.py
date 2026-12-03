@@ -79,13 +79,26 @@ def test_set_pr_block_drops_the_old_reference_lines(monkeypatch):
         assert captured["body"] == f"Desc.\n\n{BLOCK}\n"
 
 
+def test_the_current_repository_is_its_id_owner_and_name_of_one_read(monkeypatch):
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return "R_navari\tacme\tnavari"
+
+    monkeypatch.setattr(github, "run", fake_run)
+    repo = github.current_repository()
+    assert (repo.id, repo.full_name) == ("R_navari", "acme/navari")
+    assert calls == [["gh", "api", "repos/{owner}/{repo}", "--jq", "[.node_id, .owner.login, .name] | @tsv"]]
+
+
 def test_pr_states_batches_into_one_aliased_query(monkeypatch):
     calls: list[list[str]] = []
 
     def fake_run(cmd, **kwargs):
         calls.append(cmd)
         if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
-            return "acme\tnavari"
+            return "R_navari\tacme\tnavari"
         return '{"p2494": {"number": 2494, "state": "MERGED"}, "p2506": {"number": 2506, "state": "OPEN"}}'
 
     monkeypatch.setattr(github, "run", fake_run)
@@ -131,7 +144,7 @@ def _stub_partial_graphql_failure(
     def fake_run(cmd, **kwargs):
         calls.append(cmd)
         if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
-            return "acme\tnavari"
+            return "R_navari\tacme\tnavari"
         data = None if repository is None else {"id": REPO_ID, **repository}
         answer = json.dumps({"data": {"repository": data}, "errors": errors}) if stdout is None else stdout
         raise CommandFailed(1, cmd, answer, "gh: " + "; ".join(e["message"] for e in errors))
@@ -217,7 +230,7 @@ def test_feature_issues_flattens_paginated_pages(monkeypatch):
 
     def fake_run(cmd, **kwargs):
         if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
-            return "acme\tnavari"
+            return "R_navari\tacme\tnavari"
         assert "--paginate" in cmd
         return f"{page1}\n{page2}"
 
@@ -230,7 +243,7 @@ def test_sub_issues_say_how_each_problem_was_closed(monkeypatch):
 
     def fake_run(cmd, **kwargs):
         if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
-            return "acme\tnavari"
+            return "R_navari\tacme\tnavari"
         assert "stateReason" in next(arg for arg in cmd if arg.startswith("query="))
         return json.dumps([node])
 
@@ -244,7 +257,7 @@ def test_pr_changed_paths_pages_the_files_listing(monkeypatch):
     # `gh pr diff` 406s on any PR over 300 files; the REST listing must be paginated instead.
     def fake_run(cmd, **kwargs):
         if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
-            return "acme\tnavari"
+            return "R_navari\tacme\tnavari"
         assert cmd[:3] == ["gh", "api", "repos/acme/navari/pulls/7/files?per_page=100"]
         assert "--paginate" in cmd
         return "a.py\nb/c.py\nd.md"
@@ -258,7 +271,7 @@ def test_pr_changed_paths_refuses_a_truncated_listing(monkeypatch):
     # quietly size the budget on the paths it happened to return.
     def fake_run(cmd, **kwargs):
         if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
-            return "acme\tnavari"
+            return "R_navari\tacme\tnavari"
         return "a.py\nb.py"
 
     monkeypatch.setattr(github, "run", fake_run)
@@ -276,7 +289,7 @@ def _fake_timeline(monkeypatch, pages: list[list[dict]]) -> None:
 
     def fake_run(cmd):
         if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
-            return "o\tr"
+            return "R_r\to\tr"
         assert cmd[:4] == ["gh", "api", "graphql", "--paginate"] and "n=7" in cmd, cmd
         return "\n".join(json.dumps(page) for page in pages)
 

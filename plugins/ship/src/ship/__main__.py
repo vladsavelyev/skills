@@ -1203,7 +1203,8 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
 
 def _export() -> tuple[stats.Repo, list[stats.Feature], list[tuple[int, str]]]:
     """This repo, the stats record of each feature it tracks, and each `feature`-labelled issue it doesn't, with why."""
-    repo = stats.Repo(github.current_repo_id(), github.current_repo())
+    here = github.current_repository()
+    repo = stats.Repo(here.id, here.full_name)
     tracked: list[_Tracked] = []
     skipped: list[tuple[int, str]] = []
     for row in github.feature_issues():

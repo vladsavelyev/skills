@@ -7,6 +7,7 @@ The `addSubIssue` mutation is still preview-ish; its behavior is pinned here.
 import json
 import re
 from collections.abc import Iterable
+from dataclasses import dataclass
 
 from . import account, prbody
 from .shell import CommandFailed, run
@@ -48,7 +49,7 @@ def init_labels() -> None:
 
 def _node_id(number: int) -> str:
     """Resolve an issue number to its GraphQL node id (in the current repo)."""
-    owner, name = _owner_repo()
+    repo = current_repository()
     q = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issue(number:$n){id}}}"
     out = _gh(
         [
@@ -58,9 +59,9 @@ def _node_id(number: int) -> str:
             "-f",
             f"query={q}",
             "-f",
-            f"o={owner}",
+            f"o={repo.owner}",
             "-f",
-            f"r={name}",
+            f"r={repo.name}",
             "-F",
             f"n={number}",
             "--jq",
@@ -72,11 +73,23 @@ def _node_id(number: int) -> str:
     return out
 
 
-def _owner_repo() -> tuple[str, str]:
+@dataclass(frozen=True)
+class Repository:
+    # GitHub's node id, which a rename keeps.
+    id: str
+    owner: str
+    name: str
+
+    @property
+    def full_name(self) -> str:
+        return f"{self.owner}/{self.name}"
+
+
+def current_repository() -> Repository:
+    """The repo the current directory is a checkout of, all of one read."""
     # Not `gh repo view`, which ignores `GH_REPO` and picks a remote itself.
-    out = _gh(["gh", "api", "repos/{owner}/{repo}", "--jq", "[.owner.login, .name] | @tsv"])
-    owner, name = out.split("\t")
-    return owner, name
+    out = _gh(["gh", "api", "repos/{owner}/{repo}", "--jq", "[.node_id, .owner.login, .name] | @tsv"])
+    return Repository(*out.split("\t"))
 
 
 def create_issue(title: str, body: str, labels: list[str]) -> int:
@@ -140,7 +153,7 @@ def pr_deployments(pr: int) -> list[tuple[str, str]]:
     deployment of a PR's commit to the PR's timeline, and for each environment the latest one counts,
     if it is still active and its status gives a URL. A deleted deployment leaves its event with no
     deployment, and is passed over. Fully paginated, so a long-lived PR's last deployment is seen."""
-    owner, name = _owner_repo()
+    repo = current_repository()
     q = (
         "query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r)"
         "{pullRequest(number:$n){timelineItems(itemTypes:[DEPLOYED_EVENT],first:100,after:$endCursor){"
@@ -156,9 +169,9 @@ def pr_deployments(pr: int) -> list[tuple[str, str]]:
             "-f",
             f"query={q}",
             "-f",
-            f"o={owner}",
+            f"o={repo.owner}",
             "-f",
-            f"r={name}",
+            f"r={repo.name}",
             "-F",
             f"n={pr}",
             "--jq",
@@ -224,7 +237,7 @@ def _prs(numbers: list[int], fields: str) -> dict[int, dict]:
     unique = sorted({int(n) for n in numbers})
     if not unique:
         return {}  # nothing to ask about; don't even resolve the repo
-    owner, name = _owner_repo()
+    repo = current_repository()
     prs: dict[int, dict] = {}
     for start in range(0, len(unique), _BATCH):
         aliased = " ".join(f"p{n}: pullRequest(number:{n}){{number {fields}}}" for n in unique[start : start + _BATCH])
@@ -237,9 +250,9 @@ def _prs(numbers: list[int], fields: str) -> dict[int, dict]:
                 "-f",
                 f"query={q}",
                 "-f",
-                f"o={owner}",
+                f"o={repo.owner}",
                 "-f",
-                f"r={name}",
+                f"r={repo.name}",
                 "--jq",
                 ".data.repository",
             ]
@@ -278,12 +291,7 @@ def merge_queue_enabled(number: int, repo: str) -> bool:
 
 def current_repo() -> str:
     """`OWNER/NAME` of the repo the current directory is a checkout of."""
-    return "/".join(_owner_repo())
-
-
-def current_repo_id() -> str:
-    """GitHub's node id of the repo the current directory is a checkout of, which a rename keeps."""
-    return _gh(["gh", "api", "repos/{owner}/{repo}", "--jq", ".node_id"])
+    return current_repository().full_name
 
 
 def pr_head_sha(number: int) -> str:
@@ -339,9 +347,9 @@ def pr_changed_paths(number: int, *, expected: int) -> list[str]:
     3000 files and then stops without an error, so the count is checked against `expected` (the
     PR's `changedFiles`) — a budget sized on a partial path list would miss sensitive hits.
     """
-    owner, name = _owner_repo()
+    repo = current_repository()
     out = _gh(
-        ["gh", "api", f"repos/{owner}/{name}/pulls/{number}/files?per_page=100", "--paginate", "--jq", ".[].filename"]
+        ["gh", "api", f"repos/{repo.full_name}/pulls/{number}/files?per_page=100", "--paginate", "--jq", ".[].filename"]
     )
     paths = out.splitlines() if out else []
     if len(paths) != expected:
@@ -385,7 +393,7 @@ def feature_issues() -> list[dict]:
     uses this workflow, and a sweep that silently stops at 100 would leave the oldest ones orphaned
     forever.
     """
-    owner, name = _owner_repo()
+    repo = current_repository()
     q = (
         "query($o:String!,$r:String!,$endCursor:String){repository(owner:$o,name:$r)"
         '{issues(first:50,labels:["feature"],after:$endCursor){'
@@ -400,9 +408,9 @@ def feature_issues() -> list[dict]:
             "-f",
             f"query={q}",
             "-f",
-            f"o={owner}",
+            f"o={repo.owner}",
             "-f",
-            f"r={name}",
+            f"r={repo.name}",
             "--jq",
             ".data.repository.issues.nodes",
         ]
@@ -424,7 +432,7 @@ def problems_by_number(numbers: list[int]) -> dict[int, dict | None]:
     unique = sorted(set(numbers))
     if not unique:
         return {}
-    owner, name = _owner_repo()
+    repo = current_repository()
     fields = f"number title state stateReason closedAt {_LABELS} parent{{number repository{{id}}}}"
     problems: dict[int, dict | None] = {}
     for start in range(0, len(unique), _BATCH):
@@ -432,7 +440,7 @@ def problems_by_number(numbers: list[int]) -> dict[int, dict | None]:
         aliased = " ".join(f"{alias}: issue(number:{n}){{{fields}}}" for alias, n in aliases.items())
         q = f"query($o:String!,$r:String!){{repository(owner:$o,name:$r){{id {aliased}}}}}"
         found = _repository_where_some_are_missing(
-            ["gh", "api", "graphql", "-f", f"query={q}", "-f", f"o={owner}", "-f", f"r={name}"], aliases
+            ["gh", "api", "graphql", "-f", f"query={q}", "-f", f"o={repo.owner}", "-f", f"r={repo.name}"], aliases
         )
         for alias, n in aliases.items():
             node = found[alias]
@@ -555,7 +563,7 @@ def sub_issues(parent: int) -> list[dict]:
     exposes `pageInfo{hasNextPage,endCursor}` and an `$endCursor` variable. No arbitrary cap:
     the gate open-count and dedup set must see every sub-issue, however many review runs filed.
     """
-    owner, name = _owner_repo()
+    repo = current_repository()
     q = (
         "query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r)"
         "{issue(number:$n){subIssues(first:100,after:$endCursor){"
@@ -572,9 +580,9 @@ def sub_issues(parent: int) -> list[dict]:
             "-f",
             f"query={q}",
             "-f",
-            f"o={owner}",
+            f"o={repo.owner}",
             "-f",
-            f"r={name}",
+            f"r={repo.name}",
             "-F",
             f"n={parent}",
             "--jq",
