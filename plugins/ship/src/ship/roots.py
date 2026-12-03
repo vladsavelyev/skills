@@ -323,37 +323,32 @@ def _t3_databases(processes: Processes) -> list[Path]:
     return list(dict.fromkeys(found))
 
 
-# Each live thread's folder, and the thread that keeps it live: itself or, for a subagent's thread, the thread it is a
-# subagent of, followed up through subagents of subagents. `chain` pairs each live thread with every thread up that
-# line; its owner is the link no subagent step leaves, a thread that is no subagent or one missing from the table, which
-# can't be shown archived. A thread whose line loops back on itself, all of it subagents, owns itself: corrupt lineage
-# can't make a live thread read as none.
 _LIVE_THREADS = """
-    WITH RECURSIVE chain(thread_id, link) AS (
+    WITH RECURSIVE subagent_line(thread_id, up_line_id) AS (
         SELECT thread_id, thread_id FROM orchestration_v2_projection_threads
         WHERE archived_at IS NULL AND deleted_at IS NULL
         UNION
-        SELECT chain.thread_id, json_extract(t.payload_json, '$.lineage.parentThreadId')
-        FROM chain JOIN orchestration_v2_projection_threads t ON t.thread_id = chain.link
+        SELECT line.thread_id, json_extract(t.payload_json, '$.lineage.parentThreadId')
+        FROM subagent_line line JOIN orchestration_v2_projection_threads t ON t.thread_id = line.up_line_id
         WHERE json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
             AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NOT NULL
     ),
-    ends(thread_id, owner_id) AS (
-        SELECT chain.thread_id, chain.link FROM chain
-        LEFT JOIN orchestration_v2_projection_threads o ON o.thread_id = chain.link
-        WHERE o.thread_id IS NULL
-            OR json_extract(o.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
-            OR json_extract(o.payload_json, '$.lineage.parentThreadId') IS NULL
+    line_ends(thread_id, owner_id) AS (
+        SELECT line.thread_id, line.up_line_id FROM subagent_line line
+        LEFT JOIN orchestration_v2_projection_threads up ON up.thread_id = line.up_line_id
+        WHERE up.thread_id IS NULL
+            OR json_extract(up.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+            OR json_extract(up.payload_json, '$.lineage.parentThreadId') IS NULL
     ),
-    owned(thread_id, owner_id) AS (
-        SELECT thread_id, owner_id FROM ends
+    thread_owners(thread_id, owner_id) AS (
+        SELECT thread_id, owner_id FROM line_ends
         UNION
-        SELECT thread_id, thread_id FROM chain WHERE thread_id NOT IN (SELECT thread_id FROM ends)
+        SELECT thread_id, thread_id FROM subagent_line WHERE thread_id NOT IN (SELECT thread_id FROM line_ends)
     )
-    SELECT coalesce(json_extract(t.payload_json, '$.worktreePath'), p.workspace_root), owned.owner_id, owner.title
+    SELECT coalesce(json_extract(t.payload_json, '$.worktreePath'), p.workspace_root), owners.owner_id, owner.title
     FROM orchestration_v2_projection_threads t
-    JOIN owned ON owned.thread_id = t.thread_id
-    LEFT JOIN orchestration_v2_projection_threads owner ON owner.thread_id = owned.owner_id
+    JOIN thread_owners owners ON owners.thread_id = t.thread_id
+    LEFT JOIN orchestration_v2_projection_threads owner ON owner.thread_id = owners.owner_id
     LEFT JOIN projection_projects p ON p.project_id = t.project_id AND p.deleted_at IS NULL
     WHERE t.archived_at IS NULL AND t.deleted_at IS NULL
         AND (owner.thread_id IS NULL OR (owner.archived_at IS NULL AND owner.deleted_at IS NULL))
@@ -387,7 +382,7 @@ def live() -> list[Root]:
     try:
         processes = Processes.read()
         return [*agent_sessions(processes), *t3_threads(processes), Root(os.getcwd(), "this `feature` command")]
-    except Exception as error:  # whichever source failed, the answer is unknown, never "nobody"
+    except Exception as error:
         raise Unknown(f"Couldn't read who is rooted where, so no checkout can be taken as free: {error}") from error
 
 
