@@ -1,8 +1,8 @@
-import contextlib
 import json
 import re
 import shlex
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -175,20 +175,28 @@ def test_two_holds_of_one_run_from_before_they_named_their_repo_become_its_one_h
     assert _stored() == [{"repo": "vladsavelyev/skills", "branch": "feat", "checkout": later}]
 
 
-def test_a_migration_reads_the_holds_again_once_it_has_the_lock(tmp_path, monkeypatch):
-    """A release that finished while the migration waited for the lock stays released."""
-    _write_hold_file([{"branch": "fix-it", "checkout": _checkout(tmp_path / "skills")}])
-    real = hold._locked
+_A, _B, _C = (hold.Hold(Run(SKILLS, branch), f"/{branch}") for branch in "abc")
 
-    @contextlib.contextmanager
-    def released_meanwhile():
-        with real():
-            (hold.holds_dir() / "s1.json").unlink()
-            yield
 
-    monkeypatch.setattr(hold, "_locked", released_meanwhile)
-    assert hold.held("s1") == []
-    assert not (hold.holds_dir() / "s1.json").exists()
+@pytest.mark.parametrize(
+    ("command", "returns", "after"),
+    [
+        (lambda: hold.read("s1"), ([_A, _B], []), [_A, _B]),
+        (lambda: hold.release("s1", _A.run), True, [_B]),
+        (lambda: hold.hold("s1", _C.run, checkout=_C.checkout), _C, [_A, _B, _C]),
+    ],
+    ids=["read", "release", "hold"],
+)
+def test_a_command_waits_while_another_has_the_holds_locked_and_works_on_what_that_one_wrote(command, returns, after):
+    hold.hold("s1", _A.run, checkout=_A.checkout)
+    with ThreadPoolExecutor(1) as pool:
+        with hold._locked():
+            waiting = pool.submit(command)
+            with pytest.raises(TimeoutError):
+                waiting.result(timeout=0.5)
+            hold._write("s1", [_A, _B])
+        assert waiting.result() == returns
+    assert hold.held("s1") == after
 
 
 def _task(description: str, type: str = "subagent") -> dict:
