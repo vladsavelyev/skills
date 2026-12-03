@@ -1,14 +1,14 @@
 import html
 import statistics
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from itertools import combinations
 
 from . import assess, problems, stats
 from .assess import Door, Level, Reviewer
-from .stats import DECISIONS, Credited, Decision, Feature, Grade, Outcome, Round, Unrecorded
+from .stats import DECISIONS, Credited, Feature, Outcome, Round, Unrecorded
 
 
 class _Verdict(StrEnum):
@@ -64,31 +64,34 @@ class _Find:
 
 
 @dataclass(frozen=True)
-class _Round:
-    run: int
-    decision: Decision
-
-
-@dataclass(frozen=True)
-class _Counted(_Round):
-    filed: int
-    grade: Grade | None
-
-
-@dataclass(frozen=True)
-class _Found(_Counted):
-    finds: tuple[_Find, ...]
-
-
-@dataclass(frozen=True)
-class _Credited(_Found):
-    reviewers: tuple[Reviewer, ...]
-
-
-@dataclass(frozen=True)
-class _Feature:
+class _Judged:
     feature: Feature
-    rounds: tuple[_Round, ...]
+    problems: Mapping[int, _Problem]
+
+    @property
+    def rounds(self) -> list["_RoundOf"]:
+        return [_RoundOf(r, self.problems) for r in self.feature.rounds]
+
+
+@dataclass(frozen=True)
+class _RoundOf:
+    """A round of a feature, with the feature's judged problems, which its finds number."""
+
+    round: Round | Unrecorded
+    problems: Mapping[int, _Problem]
+
+    @property
+    def finds(self) -> list[_Find]:
+        """Its finds, each with the reviewers credited with it: none in a round that credits nobody."""
+        attribution = self.round.attribution
+        credited = isinstance(attribution, Credited)
+        return [
+            _Find(self.problems[f.number], attribution.found_by(f.number) if credited else ()) for f in self.round.finds
+        ]
+
+    @property
+    def reviewers(self) -> tuple[Reviewer, ...]:
+        return self.round.attribution.reviewers
 
 
 def _verdict(feature: Feature, problem: stats.Problem) -> _Verdict | None:
@@ -114,30 +117,18 @@ def _before_pr_closed(feature: Feature, problem: stats.Problem) -> bool:
     return problem.closed_at is not None and closed is not None and problem.closed_at < closed
 
 
-def _judged(feature: Feature) -> _Feature:
+def _judged(feature: Feature) -> _Judged:
     judged = {
         p.number: _Problem(feature.repo, feature.issue, p.number, p.serious, p.closed_as, _verdict(feature, p))
         for p in feature.problems
     }
-
-    def projected(round_: Round | Unrecorded) -> _Round:
-        if isinstance(round_, Unrecorded):
-            return _Round(round_.run, round_.decision)
-        counted = (round_.run, round_.decision, round_.filed, round_.grade)
-        if round_.finds is None:
-            return _Counted(*counted)
-        if not isinstance(credits := round_.attribution, Credited):
-            return _Found(*counted, tuple(_Find(judged[f.number], ()) for f in round_.finds))
-        finds = tuple(_Find(judged[f.number], credits.found_by(f.number)) for f in round_.finds)
-        return _Credited(*counted, finds, credits.reviewers)
-
-    return _Feature(feature, tuple(projected(r) for r in feature.rounds))
+    return _Judged(feature, judged)
 
 
 def tables(features: list[Feature]) -> list[Table]:
     judged = [_judged(f) for f in features]
     rounds = [r for f in judged for r in f.rounds]
-    credited = [r for r in rounds if isinstance(r, _Credited)]
+    credited = _credited(rounds)
     return [
         _overview(judged, rounds, credited),
         _reviewers(credited),
@@ -149,19 +140,23 @@ def tables(features: list[Feature]) -> list[Table]:
     ]
 
 
-def _recorded(rounds: Iterable[_Round]) -> list[_Counted]:
-    return [r for r in rounds if isinstance(r, _Counted)]
+def _recorded(rounds: Iterable[_RoundOf]) -> list[Round]:
+    return [r.round for r in rounds if isinstance(r.round, Round)]
 
 
-def _with_finds(rounds: Iterable[_Round]) -> list[_Found]:
-    return [r for r in rounds if isinstance(r, _Found)]
+def _with_finds(rounds: Iterable[_RoundOf]) -> list[_RoundOf]:
+    return [r for r in rounds if isinstance(r.round, Round) and r.round.finds is not None]
 
 
-def _problems(rounds: Iterable[_Round]) -> set[_Problem]:
+def _credited(rounds: Iterable[_RoundOf]) -> list[_RoundOf]:
+    return [r for r in _with_finds(rounds) if isinstance(r.round.attribution, Credited)]
+
+
+def _problems(rounds: Iterable[_RoundOf]) -> set[_Problem]:
     return {f.problem for r in _with_finds(rounds) for f in r.finds}
 
 
-def _serious(round_: _Found) -> int:
+def _serious(round_: _RoundOf) -> int:
     return sum(f.problem.serious for f in round_.finds)
 
 
@@ -173,7 +168,7 @@ def _confirmed(found: Iterable[_Problem]) -> Share:
 _CLOSE_LABELS = {stats.OPEN: "Problems still open", problems.UNKNOWN_CLOSE: "Problems whose issue is gone"}
 
 
-def _overview(features: list[_Feature], rounds: list[_Round], credited: list[_Credited]) -> Table:
+def _overview(features: list[_Judged], rounds: list[_RoundOf], credited: list[_RoundOf]) -> Table:
     found = _problems(rounds)
     closes = Counter(p.closed_as for p in found)
     rows = [
@@ -194,7 +189,7 @@ def _overview(features: list[_Feature], rounds: list[_Round], credited: list[_Cr
     return Table("Overview", note, ("", "Count"), rows)
 
 
-def _reviewers(credited: list[_Credited]) -> Table:
+def _reviewers(credited: list[_RoundOf]) -> Table:
     ran: Counter[Reviewer] = Counter()
     found: dict[Reviewer, set[_Problem]] = defaultdict(set)
     alone: dict[Reviewer, set[_Problem]] = defaultdict(set)
@@ -244,7 +239,7 @@ def _reviewers(credited: list[_Credited]) -> Table:
     )
 
 
-def _agreement(credited: list[_Credited]) -> Table:
+def _agreement(credited: list[_RoundOf]) -> Table:
     by_count: dict[tuple[int, int], list[_Problem]] = defaultdict(list)
     for round_ in credited:
         for f in round_.finds:
@@ -267,8 +262,8 @@ def _names(reviewers: Iterable[Reviewer]) -> str:
     return " + ".join(r.heading for r in reviewers)
 
 
-def _reviewer_sets(credited: list[_Credited]) -> Iterator[Table]:
-    by_set: dict[tuple[Reviewer, ...], list[_Credited]] = defaultdict(list)
+def _reviewer_sets(credited: list[_RoundOf]) -> Iterator[Table]:
+    by_set: dict[tuple[Reviewer, ...], list[_RoundOf]] = defaultdict(list)
     for round_ in credited:
         by_set[tuple(sorted(round_.reviewers, key=lambda r: r.heading))].append(round_)
     for reviewers, rounds in sorted(by_set.items(), key=lambda kv: -len(kv[1])):
@@ -306,15 +301,15 @@ def _kept(kept: set[_Problem], every: set[_Problem], *, serious: bool) -> tuple[
     return confirmed(kept), confirmed(every)
 
 
-def _by_round(rounds: list[_Round]) -> Table:
-    by_run: dict[int, list[_Round]] = defaultdict(list)
+def _by_round(rounds: list[_RoundOf]) -> Table:
+    by_run: dict[int, list[_RoundOf]] = defaultdict(list)
     for r in rounds:
-        by_run[r.run].append(r)
+        by_run[r.round.run].append(r)
     rows = []
     for run in sorted(by_run):
         all_ = by_run[run]
         recorded, with_finds = _recorded(all_), _with_finds(all_)
-        decided = Counter(r.decision for r in all_)
+        decided = Counter(r.round.decision for r in all_)
         rows.append(
             (
                 run,
@@ -352,7 +347,7 @@ def _size(pr: stats.PR) -> str:
     return assess.size_bucket(pr.changed_files, pr.lines)
 
 
-def _outcome_row(label: str, features: list[_Feature]) -> tuple:
+def _outcome_row(label: str, features: list[_Judged]) -> tuple:
     with_finds = _with_finds(r for f in features for r in f.rounds)
     return (
         label,
@@ -367,7 +362,7 @@ def _outcome_row(label: str, features: list[_Feature]) -> tuple:
     )
 
 
-def _serious_per_1000_lines(feature: _Feature) -> float | None:
+def _serious_per_1000_lines(feature: _Judged) -> float | None:
     pr, rounds = feature.feature.pr, feature.rounds
     if pr is None or not pr.lines or not rounds or len(_with_finds(rounds)) != len(rounds):
         return None
@@ -393,7 +388,7 @@ def _buckets() -> str:
     return f"{ceilings}, {assess.LARGEST_SIZE} beyond"
 
 
-def _by_size(features: list[_Feature]) -> Table:
+def _by_size(features: list[_Judged]) -> Table:
     groups = defaultdict(list)
     for f in features:
         if f.feature.pr is not None and f.rounds:
@@ -410,7 +405,7 @@ def _by_size(features: list[_Feature]) -> Table:
 _GRADED: dict[str, type[Level] | type[Door]] = {"risk": Level, "complexity": Level, "door": Door}
 
 
-def _by_grade(features: list[_Feature], field: str, values: type[Level] | type[Door]) -> Table:
+def _by_grade(features: list[_Judged], field: str, values: type[Level] | type[Door]) -> Table:
     groups = defaultdict(list)
     for f in features:
         graded = [r.grade for r in _recorded(f.rounds) if r.grade is not None]
