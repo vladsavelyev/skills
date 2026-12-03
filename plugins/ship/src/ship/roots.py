@@ -10,10 +10,10 @@ checkout goes.
   records them in its state database. It is rooted there until it, or the thread it is a subagent of (followed up
   through subagents of subagents), is archived or deleted: archiving a thread leaves its subagents' threads
   unarchived. A fork is a thread of its own, live until it is archived itself.
-- T3 keeps that database in its home: `$T3CODE_HOME` when set (the variable T3 reads too), else the home of each
-  running `t3 serve`, taken as it takes it: its `--base-dir`, else its own `T3CODE_HOME`, else `~/.t3`, a relative
-  one from its cwd. Without any of them, and outside a T3 thread, the machine has no threads. A home without the
-  database fails, naming where it looked, rather than reading as no threads.
+- T3 keeps that database in its home: the home of each running `t3 serve`, taken as it takes it (its `--base-dir`,
+  else its own `T3CODE_HOME`, else `~/.t3`, a relative one from its cwd), and `$T3CODE_HOME` here, which T3 reads too,
+  an empty one being unset. Else it is `~/.t3`; without one, and outside a T3 thread, the machine has no threads. A
+  home without the database fails, naming where it looked, rather than reading as no threads.
 - This command is rooted in its own cwd: removing it would leave the command, and the shell that ran it, nowhere.
 
 This user's processes are listed once per read, from `/proc` on Linux and on macOS with `ps`, and each one's folder
@@ -30,7 +30,7 @@ import sqlite3
 import subprocess
 import sys
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -274,12 +274,17 @@ def _serving(argv: list[str]) -> bool:
     return len(argv) > 1 and os.path.basename(argv[0]) == "t3" and argv[1] == "serve"
 
 
+def _t3_home(environ: Mapping[str, str]) -> str | None:
+    """The home `T3CODE_HOME` names in `environ`, None when it is unset or empty."""
+    return environ.get("T3CODE_HOME") or None
+
+
 def _t3_server_homes(processes: Processes) -> list[Path]:
     system, homes = processes.system, []
     for proc in processes.mine:
         if "t3" not in proc.names or (args := system.args(proc.pid)) is None or not _serving(args.argv):
             continue
-        home = _option(args.argv, "--base-dir") or args.environ.get("T3CODE_HOME")
+        home = _option(args.argv, "--base-dir") or _t3_home(args.environ)
         if home is None:
             home = os.path.join(args.environ.get("HOME") or pwd.getpwuid(os.getuid()).pw_dir, ".t3")
         elif not os.path.isabs(home):
@@ -292,10 +297,11 @@ def _t3_server_homes(processes: Processes) -> list[Path]:
 
 def t3_homes(processes: Processes) -> list[Path]:
     """The homes T3 keeps its state in on this machine, none without T3 (see the module docstring)."""
-    if home := os.environ.get("T3CODE_HOME"):
-        return [Path(os.path.abspath(home))]
-    if servers := _t3_server_homes(processes):
-        return sorted(set(servers))
+    homes = _t3_server_homes(processes)
+    if (home := _t3_home(os.environ)) is not None:
+        homes.append(Path(os.path.abspath(home)))
+    if homes:
+        return sorted(set(homes))
     default = Path.home() / ".t3"
     return [default] if default.exists() or "T3CODE_THREAD_ID" in os.environ else []
 
@@ -305,6 +311,7 @@ def t3_database(home: Path) -> Path:
 
 
 def _t3_databases(processes: Processes) -> list[Path]:
+    """The state database of each home, resolved, so one reached through two homes is read once."""
     found = []
     for home in t3_homes(processes):
         if not (db := t3_database(home)).exists():
@@ -313,8 +320,8 @@ def _t3_databases(processes: Processes) -> list[Path]:
                 "keeps its state in (its `--base-dir`), so a checkout one of its threads is rooted in isn't taken as "
                 "free."
             )
-        found.append(db)
-    return found
+        found.append(db.resolve())
+    return list(dict.fromkeys(found))
 
 
 # Each live thread's folder, and the thread that keeps it live: itself or, for a subagent's thread, the thread it is a
@@ -360,7 +367,7 @@ def t3_threads(processes: Processes) -> list[Root]:
     in its folder, and archiving the thread that started them is what ends them all."""
     rows: list[tuple[str, str, str | None]] = []
     for db in _t3_databases(processes):
-        with closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+        with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
             rows += conn.execute(_LIVE_THREADS).fetchall()
     roots = []
     for (folder, thread, title), n in Counter(rows).items():

@@ -478,10 +478,12 @@ so corrupt lineage can't read as no thread). A fork is a thread of its own: arch
 leaves it working, so only its own archiving frees its folder. The command itself is rooted in its
 cwd, which a shell, or a session's Bash, has as its folder too.
 
-T3's state database is `userdata/statev2.sqlite` in T3's home: `$T3CODE_HOME` when set (T3 reads
-it too), else the home of each running `t3 serve` (T3 doesn't pass its home to its agents), as the
-server takes it: its `--base-dir`, else the `T3CODE_HOME` of its own environment, else `~/.t3`, a
-relative one from the server's cwd; else `~/.t3`. A machine with no T3 server, no `~/.t3` and no T3 thread running the command has no
+T3's state database is `userdata/statev2.sqlite` in T3's home: the home of each running `t3 serve`
+(T3 doesn't pass its home to its agents), as the server takes it: its `--base-dir`, else the
+`T3CODE_HOME` of its own environment, else `~/.t3`, a relative one from the server's cwd. A
+`$T3CODE_HOME` set for the command (T3 reads it too) adds its home to theirs rather than replacing
+them, which would read the other servers' threads as none; an empty one is unset, for the command as
+for a server. With neither, it is `~/.t3`. A machine with no T3 server, no `~/.t3` and no T3 thread running the command has no
 threads; any other home without the database fails naming where it looked, since reading it as no
 threads would remove the worktrees of a T3 that keeps its state elsewhere. A schema T3 changes under
 us fails the query, loudly, the same way.

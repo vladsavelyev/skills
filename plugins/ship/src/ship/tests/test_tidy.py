@@ -16,8 +16,10 @@ from ship import account, feature, github, roots, tidy
 from ship.errors import Refusal
 from ship.shell import CommandFailed, run
 from ship.state import new_state, render_block
+from ship.tests.conftest import t3_home
 
 LOAD_STATE = feature.load_state
+T3_SERVER_HOMES = roots._t3_server_homes
 
 
 def _git(*args: str, cwd: Path) -> str:
@@ -367,8 +369,8 @@ def test_a_submodule_goes_once_the_user_accepts_it(repo, tmp_path, monkeypatch):
     assert not checkout.exists()
 
 
-def _t3_db() -> Path:
-    return roots.t3_database(*roots.t3_homes(roots.Processes.read()))
+def _t3_db(home: Path | None = None) -> Path:
+    return roots.t3_database(home or Path(os.environ["T3CODE_HOME"]))
 
 
 def _t3_project(project: str, root: Path | str, *, deleted: bool = False) -> None:
@@ -387,6 +389,7 @@ def _t3_thread(
     relationship: str | None = None,
     project: str = "elsewhere",
     archived: bool = False,
+    home: Path | None = None,
 ) -> None:
     """A thread as T3 records it in its state database: the columns and payload fields `roots.py` reads. A thread
     with no `folder` works in its project's."""
@@ -395,7 +398,7 @@ def _t3_thread(
         "worktreePath": str(folder) if folder else None,
         "lineage": {"parentThreadId": parent, "relationshipToParent": relationship, "rootThreadId": parent or thread},
     }
-    with closing(sqlite3.connect(_t3_db())) as conn, conn:
+    with closing(sqlite3.connect(_t3_db(home))) as conn, conn:
         conn.execute(
             "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, NULL, ?)",
             (thread, project, f"Ship {thread}", "2026-12-03T00:00:00Z" if archived else None, json.dumps(payload)),
@@ -493,7 +496,6 @@ def test_a_machine_without_t3_has_no_threads(repo, monkeypatch, tmp_path):
     monkeypatch.delenv("T3CODE_HOME")
     monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setattr(roots, "_t3_server_homes", lambda processes: [])
     cli.main(["tidy", "--branch", "feat"])
     assert not checkout.exists()
 
@@ -503,16 +505,16 @@ def test_inside_a_t3_thread_a_missing_database_fails(repo, monkeypatch, tmp_path
     monkeypatch.delenv("T3CODE_HOME")
     monkeypatch.setenv("T3CODE_THREAD_ID", "mcp:this-one")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setattr(roots, "_t3_server_homes", lambda processes: [])
     with pytest.raises(roots.Unknown, match="set T3CODE_HOME"):
         cli.main(["tidy", "--branch", "feat"])
     _kept(main, checkout)
 
 
 @pytest.fixture
-def t3_server(tmp_path):
+def t3_server(tmp_path, monkeypatch):
     """Start a process whose command line is `<…>/t3 serve [--base-dir <home>]`, as T3's server's is, and named for
-    its main thread, as Node names T3's."""
+    its main thread, as Node names T3's. Running T3 servers are read again, this machine's own among them."""
+    monkeypatch.setattr(roots, "_t3_server_homes", T3_SERVER_HOMES)
     shell = tmp_path / "server" / "node-MainThread"
     shell.parent.mkdir()
     shutil.copy("/bin/sh", shell)
@@ -563,6 +565,25 @@ def test_a_t3_server_without_a_base_dir_keeps_its_state_in_its_own_t3code_home(r
     t3_server(cwd=main, env={"T3CODE_HOME": str(home), "HOME": str(main)})
     t3_server(cwd=main, env={"HOME": str(home.parent)})
     assert {home, home.parent / ".t3"} <= set(roots.t3_homes(roots.Processes.read()))
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="a process's command line is read from /proc")
+def test_a_t3code_home_set_here_adds_to_the_homes_of_the_running_t3_servers(repo, t3_server, tmp_path):
+    main, checkout = repo
+    served = t3_home(tmp_path / "served")
+    _t3_thread("mcp:ship-feat", checkout, home=served)
+    t3_server(str(served), cwd=tmp_path)
+    assert "mcp:ship-feat" in _refused()
+    _kept(main, checkout)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="a process's environment is read from /proc")
+def test_an_empty_t3code_home_is_unset_here_and_for_a_t3_server(repo, monkeypatch, t3_server, tmp_path):
+    main, _ = repo
+    monkeypatch.setenv("T3CODE_HOME", "")
+    t3_server(cwd=main, env={"T3CODE_HOME": "", "HOME": str(tmp_path)})
+    homes = roots.t3_homes(roots.Processes.read())
+    assert tmp_path / ".t3" in homes and main not in homes and Path.cwd() not in homes
 
 
 def test_the_command_line_and_environment_macos_gives_keep_each_argument_whole():

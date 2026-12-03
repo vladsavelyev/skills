@@ -26,11 +26,17 @@ T3_SCHEMA = """
 
 @pytest.fixture(autouse=True)
 def _no_real_t3_threads(monkeypatch, tmp_path_factory):
-    """Read T3's threads from a scratch home, which has none until a test writes them: the machine's own would keep
-    whatever checkout a test's thread pretends to be rooted in, or not."""
-    home = tmp_path_factory.mktemp("t3")
-    monkeypatch.setenv("T3CODE_HOME", str(home))
+    """Read T3's threads from a scratch home, which has none until a test writes them, and from no running T3 server
+    unless a test starts one: the machine's own would keep whatever checkout a test's thread pretends to be rooted in,
+    or not."""
+    monkeypatch.setenv("T3CODE_HOME", str(t3_home(tmp_path_factory.mktemp("t3"))))
+    monkeypatch.setattr(roots, "_t3_server_homes", lambda processes: [])
+
+
+def t3_home(home):
+    """`home` as T3 makes it, with a state database of no threads."""
     db = roots.t3_database(home)
-    db.parent.mkdir()
+    db.parent.mkdir(parents=True)
     with closing(sqlite3.connect(db)) as conn:
         conn.executescript(T3_SCHEMA)
+    return home
