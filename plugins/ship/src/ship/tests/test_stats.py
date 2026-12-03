@@ -85,9 +85,9 @@ def test_a_find_carries_its_severity_and_every_reviewer_credited_with_it_and_its
     (round_,) = record.rounds
     assert round_.finds == (Find(20, "high", None), Find(21, "low", None), Find(22, "low", None))
     assert record.problems == (
-        Problem(20, "high", "fixed", closed_at=None, handed_off=False),
-        Problem(21, "low", "wontfix", closed_at=None, handed_off=False),
-        Problem(22, "low", "open", closed_at=None, handed_off=False),
+        Problem(20, "high", "fixed", closed_at=None, handed_off=False, unlinked=False),
+        Problem(21, "low", "wontfix", closed_at=None, handed_off=False, unlinked=False),
+        Problem(22, "low", "open", closed_at=None, handed_off=False, unlinked=False),
     )
     assert (round_.attribution, round_.grade) == (
         Credited((Credit(SOL, frozenset({20, 21}), None), Credit(OPUS, frozenset({20}), None))),
@@ -137,7 +137,11 @@ def test_a_find_unlinked_at_the_sub_issue_limit_closes_as_the_feature_recorded_i
     reopened = {**problem(41, "sev:med"), "parent": None}
     relinked = problem(42, "sev:med", closed="fixed")
     found = _record(history, subs=[reopened, relinked], unlinked=unlinked).problems
-    assert [(p.number, p.closed_as) for p in found] == [(40, "fixed"), (41, "fixed"), (42, "fixed")]
+    assert [(p.number, p.closed_as, p.unlinked) for p in found] == [
+        (40, "fixed", True),
+        (41, "fixed", True),
+        (42, "fixed", False),
+    ]
 
 
 def test_a_round_with_its_two_models_only_names_its_reviewers_but_credits_nobody():
@@ -263,7 +267,7 @@ def test_a_round_that_dropped_a_finding_for_no_known_reason_or_kept_no_matched_p
 def test_a_problem_a_dropped_finding_repeated_that_no_round_filed_is_judged_at_its_issues_severity():
     reviewers = [{"model": "sol", "code_review": True, "found": [], "dropped": {**_NONE_DROPPED, "matched": [40]}}]
     record = _record([_round(1, found={}, reviewers=reviewers)], subs=[problem(40, "sev:med", closed="wontfix")])
-    assert record.problems == (Problem(40, "med", "wontfix", closed_at=None, handed_off=False),)
+    assert record.problems == (Problem(40, "med", "wontfix", closed_at=None, handed_off=False, unlinked=False),)
 
 
 def test_a_round_from_before_ship_counted_drops_and_sized_rounds_has_none_of_them():
