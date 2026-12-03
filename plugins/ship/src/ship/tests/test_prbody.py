@@ -3,6 +3,7 @@
 import pytest
 
 from ship import prbody
+from ship.errors import Refusal
 
 SIG = "🤖 Claude Opus 5.5 in Claude Code (T3 Code)"
 CONTENT = "> Feature tracking issue: closes #7"
@@ -70,9 +71,9 @@ def test_tags_that_dont_pair_up_are_refused():
     # text in between, so the body is refused instead. In either direction, through either writer.
     stray = f"Why.\n\n<!-- ship -->\nhalf an example\n\nMore.\n\n{_block('> old')}\n\n{SIG}"
     for text in (stray, "Why.\n\n<!-- ship -->\nhalf an example", f"Why.\n\n<!-- /ship -->\n\n{_block()}"):
-        with pytest.raises(ValueError, match="don't pair up"):
+        with pytest.raises(Refusal, match="don't pair up"):
             prbody.with_description(text, CONTENT)
-        with pytest.raises(ValueError, match="don't pair up"):
+        with pytest.raises(Refusal, match="don't pair up"):
             prbody.with_block(text, CONTENT, 7)
 
 

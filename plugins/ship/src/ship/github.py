@@ -8,6 +8,7 @@ import json
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from urllib.parse import quote
 
 from . import account, prbody
 from .shell import CommandFailed, run
@@ -102,25 +103,48 @@ def create_issue(title: str, body: str, labels: list[str]) -> int:
 
 
 def open_pr_for_branch(branch: str) -> int | None:
-    """Return the number of the open PR whose head is `branch`, or None if there is none.
+    """The number of the newest open PR whose head is this repo's `branch`, or None if there is none."""
+    return next(iter(open_prs_for_branch(branch)), None)
 
-    Used by `adopt` so wiring a branch that already has a PR links it automatically instead
-    of leaving `pr: null` until someone remembers to run `feature pr`. `gh pr list` returns
-    an empty array (not an error) when nothing matches, so no result is a real "no PR" — not
-    a swallowed failure — and we surface that as None.
-    """
-    out = _gh(
-        ["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number", "--jq", ".[0].number // empty"]
-    )
-    return int(out) if out else None
+
+def open_prs_for_branch(branch: str) -> list[int]:
+    """The numbers of every open PR whose head is this repo's `branch`, newest first: one per base it's proposed to."""
+    return [pr["number"] for pr in _prs_for_branch(branch, "open")]
 
 
 def merged_pr_for_branch(branch: str) -> int | None:
-    """The number of the merged PR whose head was `branch`, or None if there is none."""
-    out = _gh(
-        ["gh", "pr", "list", "--head", branch, "--state", "merged", "--json", "number", "--jq", ".[0].number // empty"]
+    """The number of the PR whose head was this repo's `branch` that merged last, or None if none has."""
+    merged = [pr for pr in _prs_for_branch(branch, "closed") if pr["merged_at"]]
+    return max(merged, key=lambda pr: pr["merged_at"])["number"] if merged else None
+
+
+def _prs_for_branch(branch: str, state: str) -> list[dict]:
+    """Every PR in `state` (`open` or `closed`) whose head is this repo's `branch`, newest first.
+
+    `gh pr list --head` matches the branch name in any repo and lists only the newest 30, so forks'
+    PRs from their own `main` can push this repo's out.
+    """
+    # The canonical owner: after a transfer origin still names the old one, which GitHub redirects in
+    # the path but doesn't match in `head`. The `:` is sent encoded, or `gh api` would expand a branch
+    # starting `repo`, `owner` or `branch` after it as one of its `:repo` placeholders.
+    repo = current_repository()
+    head = f"{repo.owner}%3A{quote(branch, safe='')}"
+    pages = json.loads(
+        _gh(
+            [
+                "gh",
+                "api",
+                "--paginate",
+                "--slurp",
+                f"repos/{repo.full_name}/pulls?head={head}&state={state}&per_page=100",
+            ]
+        )
     )
-    return int(out) if out else None
+    return [pr for page in pages for pr in page if _from_this_repo(pr)]
+
+
+def _from_this_repo(pr: dict) -> bool:
+    return pr["head"]["repo"] is not None and pr["head"]["repo"]["full_name"] == pr["base"]["repo"]["full_name"]
 
 
 def set_pr_block(pr: int, content: str, issue: int) -> bool:
@@ -374,8 +398,14 @@ def remove_label(number: int, label: str) -> None:
     _gh(["gh", "issue", "edit", str(number), "--remove-label", label])
 
 
+def _issue(fields: dict) -> dict:
+    """`fields` of an issue, its body with `\\n` line ends, read once here for every reader of a body (`issuebody`,
+    `problems.repeated`): GitHub's web editor saves `\\r\\n`."""
+    return fields | {"body": fields["body"].replace("\r\n", "\n").replace("\r", "\n")}
+
+
 def get_issue_body(number: int) -> str:
-    return _gh(["gh", "issue", "view", str(number), "--json", "body", "--jq", ".body"])
+    return _issue(json.loads(_gh(["gh", "issue", "view", str(number), "--json", "body"])))["body"]
 
 
 def issue_labels(number: int) -> list[str]:
@@ -385,7 +415,7 @@ def issue_labels(number: int) -> list[str]:
 def get_issue(number: int) -> dict:
     """{number, title, state, body} for one issue — the same shape `feature_issues` yields, so a
     single-feature reconcile runs through the same code as the repo-wide sweep."""
-    return json.loads(_gh(["gh", "issue", "view", str(number), "--json", "number,title,state,body"]))
+    return _issue(json.loads(_gh(["gh", "issue", "view", str(number), "--json", "number,title,state,body"])))
 
 
 def feature_issues() -> list[dict]:
@@ -423,7 +453,7 @@ def feature_issues() -> list[dict]:
     for page in out.splitlines():
         page = page.strip()
         if page:
-            issues.extend(json.loads(page))
+            issues.extend(_issue(fields) for fields in json.loads(page))
     return issues
 
 
