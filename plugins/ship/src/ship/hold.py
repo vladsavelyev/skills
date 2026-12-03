@@ -136,8 +136,7 @@ def held(session: str) -> list[Hold]:
 @contextmanager
 def _locked() -> Iterator[None]:
     """This machine's lock on the holds files, held by each read-modify-write of one: the Stop hook and the commands
-    of one session can change its holds at once. Kept outside the holds folder, which the Stop hook expects empty
-    when nothing is held."""
+    of one session can change its holds at once."""
     path = ship_state_dir() / "locks" / "holds.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as lock:
@@ -151,9 +150,12 @@ def _write(session: str, holds: list[Hold]) -> None:
         path.unlink(missing_ok=True)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=f".{session}.", suffix=".tmp", delete=False) as tmp:
+    with tempfile.NamedTemporaryFile(
+        "w", dir=path.parent, prefix=f".{session}.", suffix=".tmp", delete_on_close=False
+    ) as tmp:
         tmp.write(json.dumps([_encode(h) for h in holds], indent=2) + "\n")
-    os.replace(tmp.name, path)
+        tmp.close()
+        os.replace(tmp.name, path)
 
 
 def hold(session: str, run: Run, checkout: str) -> Hold:

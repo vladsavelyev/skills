@@ -60,10 +60,20 @@ def test_the_same_branch_name_in_two_repos_is_two_holds():
     assert hold.held("s1") == [hold.Hold(Run(SKILLS, "fix-tests"), "/lib")]
 
 
-def test_releasing_the_last_hold_leaves_no_file_for_the_stop_hook_to_find():
+def test_releasing_the_last_hold_leaves_the_holds_folder_empty():
     hold.hold("s1", Run(SKILLS, "b"), checkout="/app")
     hold.release("s1", Run(SKILLS, "b"))
-    assert not hold.holds_dir().joinpath("s1.json").exists()
+    assert list(hold.holds_dir().iterdir()) == []
+
+
+def test_a_failed_write_of_the_holds_leaves_nothing_in_the_holds_folder(monkeypatch):
+    def full_disk(src, dst):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(hold.os, "replace", full_disk)
+    with pytest.raises(OSError, match="No space left"):
+        hold.hold("s1", Run(SKILLS, "b"), checkout="/app")
+    assert list(hold.holds_dir().iterdir()) == []
 
 
 def test_the_held_text_names_the_ways_out_and_leaves_what_to_do_to_the_gate():

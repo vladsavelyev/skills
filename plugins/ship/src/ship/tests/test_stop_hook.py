@@ -2,6 +2,8 @@
 
 import io
 import json
+import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -12,6 +14,7 @@ from ship.placement import Repo, Run
 
 SKILLS = Repo("vladsavelyev", "skills")
 NAVARI = Repo("azu-oncology-rd", "navari")
+HOOK = Path(__file__).parents[3] / "bin" / "feature-stop-hook"
 
 
 def _payload(session: str, *, stop_hook_active: bool = False, rounds: tuple[str, ...] = ()) -> io.StringIO:
@@ -204,3 +207,23 @@ def test_an_input_without_the_sessions_tasks_holds_the_stop_once_and_keeps_the_h
     assert ("decision" in out) is not stop_hook_active
     assert "`feat`" in said and "`fix-it`" in said and "no `background_tasks`" in said
     assert [h.run.branch for h in hold.held("s1")] == ["feat", "fix-it"]
+
+
+@pytest.mark.parametrize("left", [[], [".s1.mtjox4j3.tmp"]], ids=["empty", "a temporary file"])
+def test_the_hook_script_starts_python_only_for_a_holds_file(tmp_path, left):
+    holds = tmp_path / "state" / "ship" / "holds"
+    holds.mkdir(parents=True)
+    for name in left:
+        (holds / name).write_text("[]")
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "uv").write_text('#!/bin/sh\necho "started python"\n')
+    (fake / "uv").chmod(0o755)
+    env = {"PATH": f"{fake}:/usr/bin:/bin", "XDG_STATE_HOME": str(tmp_path / "state"), "HOME": str(tmp_path)}
+
+    def hook() -> str:
+        return subprocess.run([HOOK], env=env, capture_output=True, text=True, check=True).stdout
+
+    assert hook() == ""
+    (holds / "s1.json").write_text("[]")
+    assert hook() == "started python\n"
