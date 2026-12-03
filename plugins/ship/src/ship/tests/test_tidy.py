@@ -546,7 +546,11 @@ def t3_server(tmp_path, monkeypatch):
     started: list[subprocess.Popen] = []
 
     def start(*base_dir: str, cwd: Path, env: dict[str, str] | None = None) -> None:
-        (cwd / "serve").write_text("read _\n")  # what `sh` runs: it waits on its stdin
+        # What `sh` runs: it waits on its stdin. Written once per folder: rewriting it empties it for a moment, and a
+        # server started there just before that may read it empty and end.
+        script = cwd / "serve"
+        if not script.exists():
+            script.write_text("read _\n")
         argv = [str(shell.parent / "t3"), "serve", *(["--base-dir", *base_dir] if base_dir else [])]
         started.append(subprocess.Popen(argv, executable=shell, cwd=cwd, env=env, stdin=subprocess.PIPE))
 
