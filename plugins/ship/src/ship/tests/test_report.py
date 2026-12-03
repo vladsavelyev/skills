@@ -276,3 +276,10 @@ def test_a_problem_a_reviewer_found_alone_in_one_round_is_unique_to_it_though_an
     rounds = [_round(1, [_find(20, by=(SOL,))], decision="review again"), _round(2, [_find(20, by=(SOL, OPUS))])]
     row = _table([_feature(rounds)], "Reviewers").rows[0]
     assert (row[0], row[6], row[7]) == ("sol", 1, Share(1, 1))
+
+
+def test_the_finds_of_a_round_with_one_reviewer_are_none_of_them_unique():
+    alone = _round(1, [_find(20, by=(OPUS,))], reviewers=(OPUS,), decision="review again")
+    beside = _round(2, [_find(21, by=(OPUS,))])
+    row = _table([_feature([alone, beside])], "Reviewers").rows[0]
+    assert (row[0], row[1], row[6], row[7]) == ("opus /code-review", 2, 1, Share(1, 1))

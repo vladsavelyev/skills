@@ -7,7 +7,7 @@ gate's question of whether a commit needs a review at all.
 """
 
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence, Sized
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from fnmatch import fnmatch
@@ -189,6 +189,11 @@ def _cell(text: str) -> str:
     return text.replace("|", "\\|")
 
 
+def comparable(reviewers: Sized) -> bool:
+    """Whether a round's reviewers can be compared: what the one reviewer of a round found, no other could miss."""
+    return len(reviewers) >= 2
+
+
 @dataclass(frozen=True)
 class _Finds:
     found: frozenset[int]
@@ -204,7 +209,7 @@ class _RoundFinds:
     @classmethod
     def of(cls, credits: list[Credit]) -> "_RoundFinds":
         reviewers_per_problem = Counter(n for c in credits for n in c.found)
-        compared = len(credits) >= 2
+        compared = comparable(credits)
         by_reviewer = {
             c.reviewer: _Finds(
                 c.found,

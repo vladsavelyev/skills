@@ -196,7 +196,8 @@ def _overview(features: list[_Feature], rounds: list[_Round], credited: list[_Ro
 
 def _reviewers(credited: list[_Round]) -> Table:
     ran: Counter[Reviewer] = Counter()
-    found: dict[Reviewer, list[_Find]] = defaultdict(list)
+    found: dict[Reviewer, set[_Problem]] = defaultdict(set)
+    alone: dict[Reviewer, set[_Problem]] = defaultdict(set)
     serious_confirmed_found: Counter[Reviewer] = Counter()
     serious_confirmed_in_its_rounds: Counter[Reviewer] = Counter()
     for round_ in credited:
@@ -205,11 +206,12 @@ def _reviewers(credited: list[_Round]) -> Table:
             ran[reviewer] += 1
             serious_confirmed_in_its_rounds[reviewer] += len(serious_confirmed)
             serious_confirmed_found[reviewer] += sum(reviewer in f.found_by for f in serious_confirmed)
-            found[reviewer].extend(f for f in round_.finds if reviewer in f.found_by)
+            found[reviewer] |= {f.problem for f in round_.finds if reviewer in f.found_by}
+            if assess.comparable(round_.credited):
+                alone[reviewer] |= {f.problem for f in round_.finds if f.found_by == (reviewer,)}
     rows = []
     for reviewer in sorted(ran, key=lambda r: -ran[r]):
-        mine = {f.problem for f in found[reviewer]}
-        alone = {f.problem for f in found[reviewer] if f.found_by == (reviewer,)}
+        mine = found[reviewer]
         rows.append(
             (
                 reviewer.heading,
@@ -218,15 +220,16 @@ def _reviewers(credited: list[_Round]) -> Table:
                 sum(not p.serious for p in mine),
                 _confirmed(mine),
                 Share(serious_confirmed_found[reviewer], serious_confirmed_in_its_rounds[reviewer]),
-                sum(p.serious and p.verdict == CONFIRMED for p in alone),
-                _confirmed(alone),
+                sum(p.serious and p.verdict == CONFIRMED for p in alone[reviewer]),
+                _confirmed(alone[reviewer]),
             )
         )
     return Table(
         "Reviewers",
         "Rounds that credit each find to its reviewers. Its finds count each problem once, however many rounds it "
         "found it in. Confirmed: fixed, of its finds judged. Confirmed high/med caught: of the confirmed high/med "
-        "finds of each round it ran in, the share it found. Unique: found by no other reviewer of the round.",
+        "finds of each round it ran in, the share it found. Unique: found by no other reviewer of the round, of the "
+        "rounds it ran in beside another.",
         (
             "Reviewer",
             "Rounds",
@@ -269,7 +272,7 @@ def _reviewer_sets(credited: list[_Round]) -> Iterator[Table]:
     for round_ in credited:
         by_set[tuple(sorted(round_.credited, key=lambda r: r.heading))].append(round_)
     for reviewers, rounds in sorted(by_set.items(), key=lambda kv: -len(kv[1])):
-        if len(reviewers) < 2:
+        if not assess.comparable(reviewers):
             continue
         finds = [f for round_ in rounds for f in round_.finds]
         every = {f.problem for f in finds}
