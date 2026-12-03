@@ -636,15 +636,48 @@ def test_the_command_line_and_environment_macos_gives_keep_each_argument_whole()
 
 def test_on_macos_a_claude_session_of_the_native_installer_is_found_by_its_executable(monkeypatch):
     versions = Path.home() / ".local" / "share" / "claude" / "versions"
-    ps = f"  101 1 {versions}/2.1.332\n  102 1 /opt/homebrew/bin/codex\n"
-    ps += "  103 1 /Applications/T3 Code.app/Contents/Resources/t3\n  104 103 /bin/zsh\n"
-    monkeypatch.setattr(roots, "run", lambda cmd: ps)
+    me = os.getuid()
+    _fake_macos_ps(
+        monkeypatch,
+        [
+            (101, me, me, 1, f"{versions}/2.1.332"),
+            (102, me, me, 1, "/opt/homebrew/bin/codex"),
+            (103, me, me, 1, "/Applications/T3 Code.app/Contents/Resources/t3"),
+            (104, me, me, 103, "/bin/zsh"),
+        ],
+    )
     assert roots._MacOS.mine() == [
         roots.Process(101, frozenset({"claude"}), 1, "claude"),
         roots.Process(102, frozenset({"codex"}), 1, "codex"),
         roots.Process(103, frozenset({"t3"}), 1, "t3"),
         roots.Process(104, frozenset({"zsh"}), 103, "zsh"),
     ]
+
+
+def _fake_macos_ps(monkeypatch, table: list[tuple[int, int, int, int, str]]) -> None:
+    """`ps` as macOS runs it over `table`'s processes, each (pid, real uid, effective uid, parent pid, executable)."""
+    columns = {"pid": 0, "ruid": 1, "uid": 2, "ppid": 3, "comm": 4}
+
+    def ps(cmd: list[str]) -> str:
+        fields = [cmd[i + 1].removesuffix("=") for i, arg in enumerate(cmd) if arg == "-o"]
+        if "-U" in cmd:
+            rows = [row for row in table if row[1] == int(cmd[cmd.index("-U") + 1])]
+        else:
+            assert "-A" in cmd
+            rows = table
+        return "\n".join(" ".join(str(row[columns[field]]) for field in fields) for row in rows)
+
+    monkeypatch.setattr(roots, "run", ps)
+
+
+def test_on_macos_a_setuid_process_the_user_started_isnt_theirs(monkeypatch):
+    """Terminal's `login -pf <user>`, the parent of each tab's shell, and a waiting `sudo` run as the user's real uid
+    and root's effective one: `lsof` can't read their folders, and they can't hold one of the user's checkouts."""
+    me = os.getuid()
+    _fake_macos_ps(
+        monkeypatch, [(201, me, me, 202, "/bin/zsh"), (202, me, 0, 1, "/usr/bin/login"), (1, 0, 0, 0, "/sbin/launchd")]
+    )
+    assert roots._MacOS.mine() == [roots.Process(201, frozenset({"zsh"}), 202, "zsh")]
 
 
 @pytest.fixture

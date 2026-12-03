@@ -250,11 +250,15 @@ class _MacOS:
 
     @classmethod
     def mine(cls) -> list[Process]:
-        ps = ["ps", "-ww", "-x", "-U", str(os.getuid()), "-o", "pid=", "-o", "ppid=", "-o", "comm="]
-        listed = (line.split(None, 2) for line in run(ps).splitlines())
+        # The user's by effective uid (`uid`): `ps -U` selects by real uid, which a setuid process the user started
+        # (Terminal's `login`, `sudo`) keeps as theirs while it runs as root, whose folder lsof then can't read.
+        ps = ["ps", "-A", "-ww", "-o", "pid=", "-o", "uid=", "-o", "ppid=", "-o", "comm="]
+        listed = (line.split(None, 3) for line in run(ps).splitlines())
+        me = str(os.getuid())
         return [
             Process(int(pid), frozenset({name := cls.name(executable)}), int(ppid), name)
-            for pid, ppid, executable in listed
+            for pid, uid, ppid, executable in listed
+            if uid == me
         ]
 
     @classmethod
