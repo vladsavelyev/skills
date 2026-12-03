@@ -337,8 +337,8 @@ _INVALIDATED = {"event": "base-advanced-before-upgrade"}
 def migrate(state: dict) -> dict:
     """Upgrade a state dict to the current schema. One-way, and only 1 → 2 exists.
 
-    Delete this once no schema-1 feature issues remain in flight; it exists so the severity-aware
-    gate could land without bricking features mid-review, not as a permanent compatibility layer.
+    Kept ON PURPOSE: `stats export` reads every feature issue through it, and the schema-1 blocks
+    already written into closed feature issues stay there for good.
     """
     version = state.get("schema")
     if version == SCHEMA:
