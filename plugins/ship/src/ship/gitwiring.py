@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import account
-from .shell import CommandFailed, run, try_run
+from .shell import CommandFailed, run, run_bytes, try_run
 
 WORKTREE_ROOT = ".claude/worktrees"
 
@@ -155,19 +155,21 @@ class Size:
 
 
 def diff_size(old: str, new: str, cwd: str | None = None) -> Size:
-    """The size of `git diff <old> <new>`, between two commits or trees."""
-    records = iter(run(["git", "diff", "--numstat", "-z", "--find-renames", old, new], cwd=cwd).split("\0"))
+    """The size of the diff between two commits or trees, and of nothing else: plumbing, which no `diff.*` config of
+    the clone changes, read as bytes, of which only the counts are parsed."""
+    cmd = ["git", "diff-tree", "-r", "-z", "--numstat", "--find-renames", "--ignore-submodules=none", old, new]
+    records = iter(run_bytes(cmd, cwd=cwd).split(b"\0"))
     files = additions = deletions = 0
     for record in records:
         if not record:
             break
-        added, deleted, path = record.split("\t", 2)
+        added, deleted, path = record.split(b"\t", 2)
         if not path:
             # A rename's old and new paths follow, each a record of its own.
             next(records), next(records)
         files += 1
-        additions += 0 if added == "-" else int(added)
-        deletions += 0 if deleted == "-" else int(deleted)
+        additions += 0 if added == b"-" else int(added)
+        deletions += 0 if deleted == b"-" else int(deleted)
     return Size(files, additions, deletions)
 
 

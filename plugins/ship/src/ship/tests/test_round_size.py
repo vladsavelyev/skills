@@ -1,3 +1,4 @@
+import os
 import subprocess
 from pathlib import Path
 
@@ -41,9 +42,18 @@ def test_a_renamed_file_counts_once_with_only_its_edits_as_github_counts_it(fork
     assert diff_size(fork, head) == Size(files=1, additions=1, deletions=0)
 
 
-@pytest.mark.parametrize("name", [" ", "a b.txt"])
+@pytest.mark.parametrize("name", [" ", "a b.txt", os.fsdecode(b"asset-\xff.txt")])
 def test_a_path_of_any_characters_is_one_file(fork, name):
     assert diff_size(fork, commit(name, "x\n", "an odd name")) == Size(files=1, additions=1, deletions=0)
+
+
+@pytest.mark.parametrize(("key", "value"), [("diff.ignoreSubmodules", "all"), ("diff.relative", "true")])
+def test_the_diff_size_is_the_two_commits_whatever_the_clones_diff_config(fork, monkeypatch, key, value):
+    git("update-index", "--add", "--cacheinfo", f"160000,{fork},sub")
+    commit("d/a.txt", "1\n2\n", "a submodule, and a file in d")
+    git("config", key, value)
+    monkeypatch.chdir("d")
+    assert diff_size(fork, "HEAD") == Size(files=2, additions=3, deletions=0)
 
 
 def test_what_was_written_since_leaves_out_what_a_merge_of_the_base_brought(fork):
