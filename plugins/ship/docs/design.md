@@ -461,20 +461,26 @@ goes on: the feature is closed out before tidy runs, and the report says what st
 
 Who is rooted where (`roots.py`) is read, not tracked. A `claude` or `codex` process of the user's
 is a live agent session, rooted in the folder it started in (`PWD` in its environment, when it is an
-absolute path; Claude Code's `CLAUDE_PROJECT_DIR`) and in its cwd; macOS has no `/proc`, so there only
-the cwd is read (`lsof`). A T3 thread is bound to its folder whether or not its agent ever `cd`'d
+absolute path; Claude Code's `CLAUDE_PROJECT_DIR`) and in its cwd. Linux names it in `/proc`; macOS
+names a process for the file the kernel ran, and Claude Code's native installer runs
+`~/.local/share/claude/versions/<version>`, so there a session is found by its executable (`ps`), its
+cwd by `lsof` and its environment by `KERN_PROCARGS2`. A process that ended while it was read has no
+folder; one still running whose folder can't be read fails the read, rather than reading as free.
+A T3 thread is bound to its folder whether or not its agent ever `cd`'d
 there: its own worktree (`worktreePath` in its row of `orchestration_v2_projection_threads`), else
 its project's folder (`workspace_root` in `projection_projects`), as T3 runs it. A thread is live
 until it, or the thread it is a subagent of (followed up through subagents of subagents), is
 archived or deleted: archiving a thread leaves its subagents' threads unarchived, and a shipping
 thread has one in its worktree for each reviewer and round, so a refusal names the owning thread
-once, the one to archive. A fork is a thread of its own: archiving the thread it was forked from
+once, the one to archive (a line of subagents that loops back on itself owns each of its threads,
+so corrupt lineage can't read as no thread). A fork is a thread of its own: archiving the thread it was forked from
 leaves it working, so only its own archiving frees its folder. The command itself is rooted in its
 cwd, which a shell, or a session's Bash, has as its folder too.
 
 T3's state database is `userdata/statev2.sqlite` in T3's home: `$T3CODE_HOME` when set (T3 reads
-it too), else the `--base-dir` of each running `t3 serve` (T3 doesn't pass its home to its agents),
-else `~/.t3`. A machine with no T3 server, no `~/.t3` and no T3 thread running the command has no
+it too), else the home of each running `t3 serve` (T3 doesn't pass its home to its agents), as the
+server takes it: its `--base-dir`, else the `T3CODE_HOME` of its own environment, else `~/.t3`, a
+relative one from the server's cwd; else `~/.t3`. A machine with no T3 server, no `~/.t3` and no T3 thread running the command has no
 threads; any other home without the database fails naming where it looked, since reading it as no
 threads would remove the worktrees of a T3 that keeps its state elsewhere. A schema T3 changes under
 us fails the query, loudly, the same way.

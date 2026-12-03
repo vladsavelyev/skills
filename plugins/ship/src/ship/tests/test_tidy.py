@@ -445,6 +445,15 @@ def test_a_subagent_whose_thread_is_gone_from_the_table_keeps_its_checkout(repo)
     _kept(main, checkout)
 
 
+def test_a_thread_whose_subagent_lineage_loops_keeps_its_checkout(repo):
+    main, checkout = repo
+    _t3_thread("A", checkout, parent="B", relationship="subagent")
+    _t3_thread("B", checkout, parent="A", relationship="subagent")
+    refused = _refused()
+    assert 'the T3 thread "Ship A" (A)' in refused and 'the T3 thread "Ship B" (B)' in refused
+    _kept(main, checkout)
+
+
 def test_a_thread_working_in_its_projects_own_folder_keeps_that_checkout(repo):
     main, checkout = repo
     _t3_project("feat-project", checkout)
@@ -482,7 +491,7 @@ def test_a_machine_without_t3_has_no_threads(repo, monkeypatch, tmp_path):
     monkeypatch.delenv("T3CODE_HOME")
     monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setattr(roots, "_t3_servers", lambda: [])
+    monkeypatch.setattr(roots, "_t3_server_homes", lambda: [])
     cli.main(["tidy", "--branch", "feat"])
     assert not checkout.exists()
 
@@ -492,7 +501,7 @@ def test_inside_a_t3_thread_a_missing_database_fails(repo, monkeypatch, tmp_path
     monkeypatch.delenv("T3CODE_HOME")
     monkeypatch.setenv("T3CODE_THREAD_ID", "mcp:this-one")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setattr(roots, "_t3_servers", lambda: [])
+    monkeypatch.setattr(roots, "_t3_server_homes", lambda: [])
     with pytest.raises(FileNotFoundError, match="set T3CODE_HOME"):
         cli.main(["tidy", "--branch", "feat"])
     _kept(main, checkout)
@@ -500,16 +509,17 @@ def test_inside_a_t3_thread_a_missing_database_fails(repo, monkeypatch, tmp_path
 
 @pytest.fixture
 def t3_server(tmp_path):
-    """Start a process whose command line is `<…>/t3 serve --base-dir <home>`, as T3's server's is."""
-    shell = tmp_path / "server" / "t3"
+    """Start a process whose command line is `<…>/t3 serve [--base-dir <home>]`, as T3's server's is, and named for
+    its main thread, as Node names T3's."""
+    shell = tmp_path / "server" / "node-MainThread"
     shell.parent.mkdir()
     shutil.copy("/bin/sh", shell)
-    (shell.parent / "serve").write_text("read _\n")  # what `sh` runs: it waits on its stdin
     started: list[subprocess.Popen] = []
 
-    def start(home: Path) -> None:
-        argv = [str(shell), "serve", "--base-dir", str(home)]
-        started.append(subprocess.Popen(argv, cwd=shell.parent, stdin=subprocess.PIPE))
+    def start(*base_dir: str, cwd: Path, env: dict[str, str] | None = None) -> None:
+        (cwd / "serve").write_text("read _\n")  # what `sh` runs: it waits on its stdin
+        argv = [str(shell.parent / "t3"), "serve", *(["--base-dir", *base_dir] if base_dir else [])]
+        started.append(subprocess.Popen(argv, executable=shell, cwd=cwd, env=env, stdin=subprocess.PIPE))
 
     yield start
     for proc in started:
@@ -523,10 +533,62 @@ def test_the_t3_home_is_the_base_dir_of_the_running_t3_server(repo, monkeypatch,
     home = Path(os.environ["T3CODE_HOME"])
     _t3_thread("mcp:ship-feat", checkout)
     monkeypatch.delenv("T3CODE_HOME")
-    t3_server(home)
+    t3_server(str(home), cwd=home)
     assert home in roots.t3_homes()
     assert "mcp:ship-feat" in _refused()
     _kept(main, checkout)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="a process's command line is read from /proc")
+def test_a_t3_servers_relative_base_dir_is_taken_from_the_servers_own_cwd(repo, monkeypatch, t3_server):
+    main, checkout = repo
+    home = Path(os.environ["T3CODE_HOME"])
+    _t3_thread("mcp:ship-feat", checkout)
+    monkeypatch.delenv("T3CODE_HOME")
+    t3_server(home.name, cwd=home.parent)
+    assert home in roots.t3_homes() and main / home.name not in roots.t3_homes()
+    assert "mcp:ship-feat" in _refused()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="a process's environment is read from /proc")
+def test_a_t3_server_without_a_base_dir_keeps_its_state_in_its_own_t3code_home(repo, monkeypatch, t3_server):
+    main, checkout = repo
+    home = Path(os.environ["T3CODE_HOME"])
+    _t3_thread("mcp:ship-feat", checkout)
+    monkeypatch.delenv("T3CODE_HOME")
+    t3_server(cwd=main, env={"T3CODE_HOME": str(home), "HOME": str(main)})
+    t3_server(cwd=main, env={"HOME": str(home.parent)})
+    assert {home, home.parent / ".t3"} <= set(roots.t3_homes())
+
+
+def test_the_command_line_and_environment_macos_gives_keep_each_argument_whole():
+    argv = [b"/Applications/T3 Code.app/Contents/Resources/t3", b"serve", b"--base-dir", b"/Users/v/Library/T3 Code"]
+    environ = [b"HOME=/Users/v", b"T3CODE_HOME=/Users/v/t3", b"EMPTY="]
+    data = (
+        len(argv).to_bytes(4, sys.byteorder)
+        + argv[0]
+        + b"\0\0\0\0"
+        + b"".join(arg + b"\0" for arg in argv)
+        + b"".join(entry + b"\0" for entry in environ)
+        + b"\0ptr_munge=\0"
+    )
+    args = roots.parse_procargs2(data)
+    assert args.argv == [os.fsdecode(arg) for arg in argv]
+    assert args.environ == {"HOME": "/Users/v", "T3CODE_HOME": "/Users/v/t3", "EMPTY": ""}
+    assert roots._base_dir(args.argv) == "/Users/v/Library/T3 Code" and roots._serving(args.argv)
+
+
+def test_on_macos_a_claude_session_of_the_native_installer_is_found_by_its_executable(monkeypatch):
+    versions = Path.home() / ".local" / "share" / "claude" / "versions"
+    ps = f"  101 {versions}/2.1.332\n  102 /opt/homebrew/bin/codex\n  103 /Applications/T3 Code.app/Contents/Resources/t3\n"
+    ps += "  104 /bin/zsh\n"
+    monkeypatch.setattr(roots, "run", lambda cmd: ps)
+    assert roots._MacOS.mine() == [
+        roots.Process(101, frozenset({"claude"})),
+        roots.Process(102, frozenset({"codex"})),
+        roots.Process(103, frozenset({"t3"})),
+        roots.Process(104, frozenset({"zsh"})),
+    ]
 
 
 @pytest.fixture
@@ -574,12 +636,57 @@ def test_a_sessions_pwd_counts_only_as_an_absolute_path(repo, agent_process, pwd
 
 
 @pytest.mark.skipif(shutil.which("lsof") is None, reason="needs lsof")
-def test_a_session_that_ends_before_lsof_reads_it_is_left_out(repo, agent_process, monkeypatch):
-    """macOS reads sessions with `pgrep` then `lsof`, which exits 1 when one of the processes has ended since."""
+def test_on_macos_a_session_that_ends_before_lsof_reads_it_is_left_out(repo, agent_process):
+    """macOS reads sessions' folders with `lsof`, which exits 1 when one of the processes has ended since."""
     main, checkout = repo
     proc = agent_process("claude", cwd=checkout, pwd=checkout)
-    monkeypatch.setattr(roots, "try_run", lambda cmd: f"{proc.pid}\n999999999")
-    assert roots._macos_agent_sessions() == [roots.Root(str(checkout), f"the Claude session of process {proc.pid}")]
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    assert roots._MacOS.cwds([proc.pid, ended.pid]) == {proc.pid: str(checkout)}
+
+
+def _fake_lsof(monkeypatch, status: int, out: str, err: str = "") -> None:
+    real = subprocess.run
+
+    def run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, status, out, err) if cmd[0] == "lsof" else real(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+def test_on_macos_a_running_session_lsof_reads_no_folder_for_fails(monkeypatch):
+    _fake_lsof(monkeypatch, 1, "", "lsof: WARNING: can't stat() of process\n")
+    with pytest.raises(RuntimeError, match=rf"lsof read no folder for the running processes \[{os.getpid()}\]"):
+        roots._MacOS.cwds([os.getpid()])
+
+
+def test_on_macos_lsof_naming_a_process_another_way_still_gives_its_folder(monkeypatch):
+    """A version binary of Claude's native installer runs as its version, and a pid can be reused since `ps`."""
+    _fake_lsof(monkeypatch, 0, f"p{os.getpid()}\nc2.1.332\nfcwd\nn/work\n")
+    assert roots._MacOS.cwds([os.getpid()]) == {os.getpid(): "/work"}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="a process's name is read from /proc")
+def test_a_process_whose_name_isnt_utf8_is_read_as_any_other(repo, tmp_path):
+    named = "import ctypes, sys; ctypes.CDLL(None).prctl(15, b'abcdefghijklmn\\xc3\\xa9', 0, 0, 0); sys.stdin.read()"
+    proc = subprocess.Popen([sys.executable, "-c", named], stdin=subprocess.PIPE)
+    try:
+        while Path(f"/proc/{proc.pid}/comm").read_bytes() != b"abcdefghijklmn\xc3\n":
+            pass
+        roots.agent_sessions()
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="a process's environment is read from /proc")
+def test_an_agent_turned_zombie_has_no_folder_and_no_environment(agent_process, tmp_path):
+    proc = agent_process("claude", cwd=tmp_path, pwd=tmp_path)
+    proc.kill()
+    while Path(f"/proc/{proc.pid}/stat").read_text().split(") ")[1][0] != "Z":
+        pass
+    assert roots._Linux.args(proc.pid) is None and roots._Linux.cwds([proc.pid]) == {}
+    assert all(not root.who.endswith(f" {proc.pid}") for root in roots.agent_sessions())
 
 
 def test_keeps_the_checkout_this_command_runs_in(repo, monkeypatch):

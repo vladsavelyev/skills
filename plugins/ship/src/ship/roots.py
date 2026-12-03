@@ -1,32 +1,40 @@
 """Who has a checkout as their folder: live agent sessions and T3 threads, and this command, which lose it if the
 checkout goes.
 
-- An agent session is a process of this user named for its agent (`AGENTS`). Its folder is the one it started in
-  (`PWD` in its environment, what Claude Code's hooks get as `CLAUDE_PROJECT_DIR`) and its current one (its cwd). On
-  macOS, which has no `/proc`, only the current one can be read (`lsof`).
+- An agent session is a process of this user named for its agent (`AGENTS`): on Linux by its kernel name or its
+  first argument, on macOS by its executable, where Claude Code's native installer runs it as
+  `~/.local/share/claude/versions/<version>`, which the kernel names for its version. Its folder is the one it started in (`PWD` in its environment, what Claude Code's hooks get as
+  `CLAUDE_PROJECT_DIR`) and its current one (its cwd).
 - A T3 thread's folder is its own worktree (`worktreePath`), else its project's folder (`workspace_root`), as T3
   records them in its state database. It is rooted there until it, or the thread it is a subagent of (followed up
   through subagents of subagents), is archived or deleted: archiving a thread leaves its subagents' threads
   unarchived. A fork is a thread of its own, live until it is archived itself.
-- T3 keeps that database in its home: `$T3CODE_HOME` when set (the variable T3 reads too), else the `--base-dir` of
-  each running `t3 serve`, else `~/.t3`. Without any of them, and outside a T3 thread, the machine has no threads.
-  A home without the database fails, naming where it looked, rather than reading as no threads.
+- T3 keeps that database in its home: `$T3CODE_HOME` when set (the variable T3 reads too), else the home of each
+  running `t3 serve`, taken as it takes it: its `--base-dir`, else its own `T3CODE_HOME`, else `~/.t3`, a relative
+  one from its cwd. Without any of them, and outside a T3 thread, the machine has no threads. A home without the
+  database fails, naming where it looked, rather than reading as no threads.
 - This command is rooted in its own cwd: removing it would leave the command, and the shell that ran it, nowhere.
+
+A process is read from `/proc` on Linux, and on macOS with `ps`, `lsof` and the kernel's `KERN_PROCARGS2`. One that
+ended since it was listed has no folder; one still running whose folder can't be read fails.
 """
 
+import ctypes
 import json
 import os
+import pwd
 import sqlite3
+import subprocess
 import sys
 from collections import Counter
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
 from .paths import within
-from .shell import run, try_run
+from .shell import CommandFailed, run, try_run
 
-# The agents whose sessions are processes of the user's own, by process name.
 AGENTS = {"claude": "Claude", "codex": "Codex"}
 
 
@@ -41,58 +49,189 @@ class Root:
         return f"{self.who} (in {self.folder})"
 
 
-def _session(name: str, pid: str) -> str:
-    return f"the {AGENTS[name]} session of process {pid}"
+@dataclass(frozen=True)
+class Process:
+    """A process of this user's, by the names it runs as: on Linux its kernel name and its first argument's (T3's
+    server is named for its main thread), on macOS its executable's."""
+
+    pid: int
+    names: frozenset[str]
 
 
-def _linux_agent_sessions() -> list[Root]:
-    me, roots = os.getuid(), []
-    for proc in Path("/proc").iterdir():
-        if not proc.name.isdigit():
-            continue
+@dataclass(frozen=True)
+class Args:
+    argv: list[str]
+    environ: dict[str, str]
+
+
+def _environ(entries: list[bytes]) -> dict[str, str]:
+    return {key: value for key, sep, value in (os.fsdecode(e).partition("=") for e in entries) if sep}
+
+
+class _Linux:
+    @staticmethod
+    def _ended(pid: int) -> bool:
         try:
-            if proc.stat().st_uid != me or (name := (proc / "comm").read_text().strip()) not in AGENTS:
-                continue
-            cwd = os.readlink(proc / "cwd")
-            environ = (proc / "environ").read_bytes().split(b"\0")
-        except (FileNotFoundError, ProcessLookupError):  # it ended while we looked: not live
+            stat = Path(f"/proc/{pid}/stat").read_bytes()
+        except FileNotFoundError:
+            return True
+        return stat[stat.rindex(b")") + 2 :][:1] in (b"Z", b"X")
+
+    @classmethod
+    def _read[T](cls, pid: int, read: Callable[[Path], T]) -> T | None:
+        """`read` of the process's `/proc` folder, None once it has ended: a zombie's memory, and so its
+        environment, is gone (EACCES)."""
+        try:
+            return read(Path(f"/proc/{pid}"))
+        except (FileNotFoundError, ProcessLookupError):
+            return None
+        except PermissionError:
+            if cls._ended(pid):
+                return None
+            raise
+
+    @classmethod
+    def mine(cls) -> list[Process]:
+        me = os.getuid()
+
+        def names(proc: Path) -> frozenset[str] | None:
+            if proc.stat().st_uid != me:
+                return None
+            argv0 = (proc / "cmdline").read_bytes().partition(b"\0")[0]
+            comm = (proc / "comm").read_bytes().rstrip(b"\n")
+            return frozenset(os.fsdecode(name) for name in (comm, os.path.basename(argv0)) if name)
+
+        pids = [int(proc.name) for proc in Path("/proc").iterdir() if proc.name.isdigit()]
+        return [Process(pid, found) for pid in pids if (found := cls._read(pid, names)) is not None]
+
+    @classmethod
+    def cwds(cls, pids: list[int]) -> dict[int, str]:
+        return {pid: cwd for pid in pids if (cwd := cls._read(pid, lambda p: os.readlink(p / "cwd"))) is not None}
+
+    @classmethod
+    def args(cls, pid: int) -> Args | None:
+        def read(proc: Path) -> Args:
+            argv = (proc / "cmdline").read_bytes().split(b"\0")[:-1]
+            return Args([os.fsdecode(arg) for arg in argv], _environ((proc / "environ").read_bytes().split(b"\0")))
+
+        return cls._read(pid, read)
+
+
+def parse_procargs2(data: bytes) -> Args:
+    """macOS's `KERN_PROCARGS2` of a process: its argc, its executable's path, NUL padding, then its arguments and its
+    environment, each NUL-terminated, the environment ending at an empty string."""
+    argc = int.from_bytes(data[:4], sys.byteorder)
+    strings = iter(data[4:].partition(b"\0")[2].lstrip(b"\0").split(b"\0"))
+    argv = [os.fsdecode(next(strings)) for _ in range(argc)]
+    environ = []
+    for entry in strings:
+        if not entry:
+            break
+        environ.append(entry)
+    return Args(argv, _environ(environ))
+
+
+class _MacOS:
+    @staticmethod
+    def _ended(pid: int) -> bool:
+        state = try_run(["ps", "-o", "stat=", "-p", str(pid)])
+        return state is None or state.startswith("Z")
+
+    @staticmethod
+    def name(executable: str) -> str:
+        versions = Path.home() / ".local" / "share" / "claude" / "versions"
+        return "claude" if Path(executable).parent == versions else os.path.basename(executable)
+
+    @classmethod
+    def mine(cls) -> list[Process]:
+        out = run(["ps", "-ww", "-x", "-U", str(os.getuid()), "-o", "pid=,comm="])
+        return [
+            Process(int(pid), frozenset({cls.name(executable)}))
+            for pid, executable in (line.split(None, 1) for line in out.splitlines())
+        ]
+
+    @classmethod
+    def cwds(cls, pids: list[int]) -> dict[int, str]:
+        if not pids:
+            return {}
+        cmd = ["lsof", "-a", "-d", "cwd", "-p", ",".join(map(str, pids)), "-F", "pn"]
+        # lsof exits 1 on any error, a process that ended since it was listed among them: each process it read no
+        # folder for is checked below.
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode not in (0, 1):
+            raise CommandFailed(result.returncode, cmd, result.stdout, result.stderr)
+        found, pid = {}, 0
+        for line in result.stdout.splitlines():
+            if line.startswith("p"):
+                pid = int(line[1:])
+            elif line.startswith("n"):
+                found[pid] = line[1:]
+        if unread := [p for p in pids if p not in found and not cls._ended(p)]:
+            raise RuntimeError(f"lsof read no folder for the running processes {unread}: {result.stderr.strip()}")
+        return found
+
+    @classmethod
+    def args(cls, pid: int) -> Args | None:
+        argmax = ctypes.c_int(0)
+        _sysctl([_CTL_KERN, _KERN_ARGMAX], argmax, ctypes.sizeof(argmax))
+        buffer = ctypes.create_string_buffer(argmax.value)
+        try:
+            size = _sysctl([_CTL_KERN, _KERN_PROCARGS2, pid], buffer, argmax.value)
+        except OSError:
+            if cls._ended(pid):
+                return None
+            raise
+        return parse_procargs2(buffer.raw[:size])
+
+
+_CTL_KERN, _KERN_ARGMAX, _KERN_PROCARGS2 = 1, 8, 49
+
+
+def _sysctl(mib: list[int], into: ctypes.Array | ctypes.c_int, size: int) -> int:
+    """macOS's sysctl(3) of `mib` into `into`, of `size` bytes: how many it wrote."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.sysctl.argtypes = [
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.c_uint,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_size_t),
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+    ]
+    libc.sysctl.restype = ctypes.c_int
+    written = ctypes.c_size_t(size)
+    if libc.sysctl((ctypes.c_int * len(mib))(*mib), len(mib), ctypes.byref(into), ctypes.byref(written), None, 0):
+        failed = ctypes.get_errno()
+        raise OSError(failed, f"sysctl {mib}: {os.strerror(failed)}")
+    return written.value
+
+
+def _system() -> type[_Linux] | type[_MacOS]:
+    match sys.platform:
+        case "linux":
+            return _Linux
+        case "darwin":
+            return _MacOS
+    raise NotImplementedError(f"reading the processes of {sys.platform}")
+
+
+def agent_sessions() -> list[Root]:
+    system = _system()
+    agents = {proc.pid: min(agent) for proc in system.mine() if (agent := proc.names & AGENTS.keys())}
+    cwds = system.cwds(list(agents))
+    roots = []
+    for pid, agent in agents.items():
+        if (cwd := cwds.get(pid)) is None or (args := system.args(pid)) is None:
             continue
-        who = _session(name, proc.name)
+        who = f"the {AGENTS[agent]} session of process {pid}"
         roots.append(Root(cwd, who))
-        started = next((os.fsdecode(e[4:]) for e in environ if e.startswith(b"PWD=")), None)
+        started = args.environ.get("PWD")
         if started is not None and os.path.isabs(started) and started != cwd:
             roots.append(Root(started, who))
     return roots
 
 
-def _macos_agent_sessions() -> list[Root]:
-    pids = (try_run(["pgrep", "-x", "-U", str(os.getuid()), "|".join(AGENTS)]) or "").split()
-    if not pids:
-        return []
-    # `-F pcn`: a `p<pid>` line, a `c<name>` line, then an `n<path>` line for its cwd. lsof exits 1 when a process
-    # ended since pgrep listed it, and still prints the others'.
-    out = run(["lsof", "-a", "-d", "cwd", "-p", ",".join(pids), "-F", "pcn"], ok=(0, 1))
-    pid, name, roots = "", "", []
-    for line in out.splitlines():
-        if line.startswith("p"):
-            pid = line[1:]
-        elif line.startswith("c"):
-            name = line[1:]
-        elif line.startswith("n"):
-            roots.append(Root(line[1:], _session(name, pid)))
-    return roots
-
-
-def agent_sessions() -> list[Root]:
-    if sys.platform == "linux":
-        return _linux_agent_sessions()
-    if sys.platform == "darwin":
-        return _macos_agent_sessions()
-    raise NotImplementedError(f"finding live agent sessions on {sys.platform}")
-
-
 def _base_dir(argv: list[str]) -> str | None:
-    """The `--base-dir` of a `t3 serve` command line, or None when it gives none."""
     for flag, value in zip(argv, argv[1:]):
         if flag == "--base-dir":
             return value
@@ -103,44 +242,29 @@ def _serving(argv: list[str]) -> bool:
     return len(argv) > 1 and os.path.basename(argv[0]) == "t3" and argv[1] == "serve"
 
 
-def _linux_t3_servers() -> list[list[str]]:
-    me, servers = os.getuid(), []
-    for proc in Path("/proc").iterdir():
-        if not proc.name.isdigit():
+def _t3_server_homes() -> list[Path]:
+    system, homes = _system(), []
+    for proc in system.mine():
+        if "t3" not in proc.names or (args := system.args(proc.pid)) is None or not _serving(args.argv):
             continue
-        try:
-            if proc.stat().st_uid != me:
+        home = _base_dir(args.argv) or args.environ.get("T3CODE_HOME")
+        if home is None:
+            home = os.path.join(args.environ.get("HOME") or pwd.getpwuid(os.getuid()).pw_dir, ".t3")
+        elif not os.path.isabs(home):
+            if (cwd := system.cwds([proc.pid]).get(proc.pid)) is None:
                 continue
-            argv = [os.fsdecode(arg) for arg in (proc / "cmdline").read_bytes().split(b"\0")[:-1]]
-        except (FileNotFoundError, ProcessLookupError):  # it ended while we looked
-            continue
-        if _serving(argv):
-            servers.append(argv)
-    return servers
-
-
-def _macos_t3_servers() -> list[list[str]]:
-    # `ps` prints each command line with its arguments joined by spaces, so split it back the same way.
-    out = run(["ps", "-ww", "-x", "-U", str(os.getuid()), "-o", "args="])
-    return [argv for line in out.splitlines() if _serving(argv := line.split())]
-
-
-def _t3_servers() -> list[list[str]]:
-    """The command lines of this user's running `t3 serve`s."""
-    if sys.platform == "linux":
-        return _linux_t3_servers()
-    if sys.platform == "darwin":
-        return _macos_t3_servers()
-    raise NotImplementedError(f"finding running T3 servers on {sys.platform}")
+            home = os.path.join(cwd, home)
+        homes.append(Path(os.path.normpath(home)))
+    return homes
 
 
 def t3_homes() -> list[Path]:
     """The homes T3 keeps its state in on this machine, none without T3 (see the module docstring)."""
     if home := os.environ.get("T3CODE_HOME"):
         return [Path(os.path.abspath(home))]
+    if servers := _t3_server_homes():
+        return sorted(set(servers))
     default = Path.home() / ".t3"
-    if servers := _t3_servers():
-        return sorted({Path(os.path.abspath(_base_dir(argv) or default)) for argv in servers})
     return [default] if default.exists() or "T3CODE_THREAD_ID" in os.environ else []
 
 
@@ -164,7 +288,8 @@ def _t3_databases() -> list[Path]:
 # Each live thread's folder, and the thread that keeps it live: itself or, for a subagent's thread, the thread it is a
 # subagent of, followed up through subagents of subagents. `chain` pairs each live thread with every thread up that
 # line; its owner is the link no subagent step leaves, a thread that is no subagent or one missing from the table, which
-# can't be shown archived.
+# can't be shown archived. A thread whose line loops back on itself, all of it subagents, owns itself: corrupt lineage
+# can't make a live thread read as none.
 _LIVE_THREADS = """
     WITH RECURSIVE chain(thread_id, link) AS (
         SELECT thread_id, thread_id FROM orchestration_v2_projection_threads
@@ -175,12 +300,17 @@ _LIVE_THREADS = """
         WHERE json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
             AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NOT NULL
     ),
-    owned(thread_id, owner_id) AS (
+    ends(thread_id, owner_id) AS (
         SELECT chain.thread_id, chain.link FROM chain
         LEFT JOIN orchestration_v2_projection_threads o ON o.thread_id = chain.link
         WHERE o.thread_id IS NULL
             OR json_extract(o.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
             OR json_extract(o.payload_json, '$.lineage.parentThreadId') IS NULL
+    ),
+    owned(thread_id, owner_id) AS (
+        SELECT thread_id, owner_id FROM ends
+        UNION
+        SELECT thread_id, thread_id FROM chain WHERE thread_id NOT IN (SELECT thread_id FROM ends)
     )
     SELECT coalesce(json_extract(t.payload_json, '$.worktreePath'), p.workspace_root), owned.owner_id, owner.title
     FROM orchestration_v2_projection_threads t
