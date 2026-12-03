@@ -60,17 +60,16 @@ class _Problem:
 
 
 @dataclass(frozen=True)
-class _Find:
+class _Attributed:
     problem: _Problem
-    found_by: tuple[Reviewer, ...]
+    by: tuple[Reviewer, ...]
 
 
 @dataclass(frozen=True)
 class _RoundWithFinds:
     round: Round
-    finds: tuple[_Find, ...]
-    # The problems the round's dropped findings repeated, each with the reviewers whose finding it was.
-    matched: tuple[_Find, ...]
+    finds: tuple[_Attributed, ...]
+    matched: tuple[_Attributed, ...]
 
     @property
     def reviewers(self) -> tuple[Reviewer, ...]:
@@ -109,8 +108,8 @@ def _judged(feature: Feature) -> _Judged:
     with_finds = tuple(
         _RoundWithFinds(
             r,
-            tuple(_Find(judged[f.number], r.attribution.found_by(f.number)) for f in r.finds),
-            tuple(_Find(judged[n], by) for n, by in r.attribution.matched().items()),
+            tuple(_Attributed(judged[f.number], r.attribution.found_by(f.number)) for f in r.finds),
+            tuple(_Attributed(judged[n], by) for n, by in r.attribution.matched().items()),
         )
         for r in feature.rounds
         if isinstance(r, Round) and r.finds is not None
@@ -198,10 +197,10 @@ def _reviewers(credited: list[_RoundWithFinds]) -> Table:
         for reviewer in round_.reviewers:
             ran[reviewer] += 1
             serious_confirmed_in_its_rounds[reviewer] += len(serious_confirmed)
-            serious_confirmed_found[reviewer] += sum(reviewer in f.found_by for f in serious_confirmed)
-            found[reviewer] |= {f.problem for f in round_.finds if reviewer in f.found_by}
+            serious_confirmed_found[reviewer] += sum(reviewer in f.by for f in serious_confirmed)
+            found[reviewer] |= {f.problem for f in round_.finds if reviewer in f.by}
             if assess.has_several_reviewers(round_.reviewers):
-                alone[reviewer] |= {f.problem for f in round_.finds if f.found_by == (reviewer,)}
+                alone[reviewer] |= {f.problem for f in round_.finds if f.by == (reviewer,)}
     rows = []
     for reviewer in sorted(ran, key=lambda r: -ran[r]):
         mine = found[reviewer]
@@ -241,7 +240,7 @@ def _agreement(credited: list[_RoundWithFinds]) -> Table:
     by_count: dict[tuple[int, int], list[_Problem]] = defaultdict(list)
     for round_ in credited:
         for f in round_.finds:
-            by_count[len(round_.reviewers), len(f.found_by)].append(f.problem)
+            by_count[len(round_.reviewers), len(f.by)].append(f.problem)
     rows = [
         (ran, found_by, len(finds), Share(sum(p.serious for p in finds), len(finds)), _confirmed(finds))
         for (ran, found_by), finds in sorted(by_count.items())
@@ -272,7 +271,7 @@ def _reviewer_sets(credited: list[_RoundWithFinds]) -> Iterator[Table]:
         rows = []
         for size in range(len(reviewers), 0, -1):
             for subset in combinations(reviewers, size):
-                kept = {f.problem for f in finds if set(f.found_by) & set(subset)}
+                kept = {f.problem for f in finds if set(f.by) & set(subset)}
                 rows.append(
                     (
                         _names(subset),
@@ -415,11 +414,9 @@ def _drops(credited: list[_RoundWithFinds]) -> Table:
             continue
         for c in credits:
             ran[c.reviewer] += 1
-            filed[c.reviewer] += sum(c.reviewer in f.found_by for f in round_.finds)
+            filed[c.reviewer] += sum(c.reviewer in f.by for f in round_.finds)
             matched[c.reviewer] += len(c.dropped.matched)
-            judged[c.reviewer].update(
-                f.problem.verdict for f in (*round_.finds, *round_.matched) if c.reviewer in f.found_by
-            )
+            judged[c.reviewer].update(f.problem.verdict for f in (*round_.finds, *round_.matched) if c.reviewer in f.by)
             dropped[c.reviewer].update(c.dropped.counts)
     rows = []
     for reviewer in sorted(ran, key=lambda r: -ran[r]):
