@@ -124,7 +124,10 @@ class Container:
     project: Project | None
 
     def __str__(self) -> str:
-        return f"{self.name} ({self.state})"
+        return f"{self.name} (stopped: {self.state})" if self.state in _STOPPED else f"{self.name} ({self.state})"
+
+
+_STOPPED = {"created", "exited", "dead"}  # Docker's states of a container that isn't running, nor paused in it
 
 
 @dataclass(frozen=True)

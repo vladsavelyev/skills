@@ -858,6 +858,13 @@ PYTHON = os.path.basename(sys.executable)[:15]  # the kernel's name for it
 START_A_CHILD = "import subprocess, sys; print(subprocess.Popen(['sleep', '600']).pid, flush=True); sys.stdin.read()"
 
 
+def test_the_refusal_says_a_checkout_stays_until_who_holds_it_ends_or_is_removed(repo, running):
+    """A stopped container has ended already: it holds the checkout until it is removed."""
+    _, checkout = repo
+    running(WAIT, checkout)
+    assert "it stays until they end or are removed, and `feature tidy --merged` removes it then" in _refused()
+
+
 def test_keeps_a_checkout_a_process_still_runs_from_until_it_ends(repo, running):
     """`nstack rio up` in a worktree, the PR closed out without `nstack rio down`: the server would go on serving
     from a deleted folder."""
@@ -977,7 +984,7 @@ def test_keeps_a_checkout_a_docker_compose_project_runs_from_until_it_is_down(re
         f"com.docker.compose.project.working_dir={checkout / 'logs'}",
     )
     refused = _refused()
-    assert f"the Docker Compose project {project} ({name} (created)) (in {checkout / 'logs'})" in refused
+    assert f"the Docker Compose project {project} ({name} (stopped: created)) (in {checkout / 'logs'})" in refused
     assert f"`docker compose -p {project} down` removes its containers and networks" in refused
     _kept(main, checkout)
     _docker("rm", name)
@@ -990,7 +997,7 @@ def test_keeps_a_checkout_a_docker_container_bind_mounts(repo, docker_container)
     main, checkout = repo
     name = docker_container("-v", f"{checkout / 'logs'}:/d")
     assert (
-        f"the Docker container {name} (created) (in {checkout / 'logs'}): `docker rm -f {name}` removes it"
+        f"the Docker container {name} (stopped: created) (in {checkout / 'logs'}): `docker rm -f {name}` removes it"
         in _refused()
     )
     _kept(main, checkout)
@@ -1117,7 +1124,7 @@ def test_names_only_the_containers_of_a_compose_project_that_are_from_the_checko
         _compose_container("stack-web-1", "stack", "/third"),
     )
     assert [str(held) for held in roots.rooted_in("/w", roots.containers())] == [
-        "the Docker Compose project stack's containers stack-rio-1 (exited), and not its others (stack-db-1, "
+        "the Docker Compose project stack's containers stack-rio-1 (stopped: exited), and not its others (stack-db-1, "
         "stack-web-1), which aren't from here (in /w): `docker rm -f stack-rio-1` removes it"
     ]
 
@@ -1130,7 +1137,7 @@ def test_takes_down_a_compose_project_all_from_the_checkout_with_its_one_off_con
         _compose_container("p-app-run-1", "p", "/w/sub", oneoff=True),
     )
     assert [str(held) for held in roots.rooted_in("/w", roots.containers())] == [
-        "the Docker Compose project p (p-app-1 (exited), p-app-run-1 (exited)) (in /w, /w/sub): "
+        "the Docker Compose project p (p-app-1 (stopped: exited), p-app-run-1 (stopped: exited)) (in /w, /w/sub): "
         "`docker compose -p p down --remove-orphans` removes its containers and networks (`--volumes` its volumes too)"
     ]
 

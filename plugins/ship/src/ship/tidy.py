@@ -96,7 +96,7 @@ class Check:
         for title, paths in (
             (
                 "the folder of a live session, a T3 thread, a process or a Docker container, or this command, which would "
-                "lose it: it stays until they end, and `feature tidy --merged` removes it then",
+                "lose it: it stays until they end or are removed, and `feature tidy --merged` removes it then",
                 self.rooted,
             ),
             ("modified or untracked (commit and push them, or delete them)", self.changed),
