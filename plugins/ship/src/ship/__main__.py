@@ -20,7 +20,7 @@ from time import monotonic, sleep
 
 from . import account, assess, feature, gate, github, handover, hold, placement, problems, reviewer, roots, tidy
 from .errors import Refusal
-from .shell import run, try_run
+from .shell import CommandFailed, run, try_run
 from .gitwiring import (
     CommitRange,
     commits_since,
@@ -1116,21 +1116,6 @@ def cmd_tidy(args: argparse.Namespace) -> None:
     _tidy_branch(branch, state, main, tree, set(args.accept))
 
 
-def _kept_as_listed(tree: ListedWorktree) -> None:
-    """Refuse a checkout git lists as one it can't remove: its folder gone, or locked."""
-    if tree.prunable is not None:
-        raise Refusal(
-            f"Keeping the branch {tree.branch}: git still lists {tree.path} as its checkout, but the folder is gone. "
-            "`git worktree prune` drops what git lists of it; then tidy can delete the branch."
-        )
-    if tree.locked is not None:
-        reason = f" ({tree.locked})" if tree.locked else ""
-        raise Refusal(
-            f"Keeping {tree.path} and the branch {tree.branch}: the checkout is locked{reason}. "
-            f"`git worktree unlock {tree.path}` lets tidy remove it."
-        )
-
-
 def _tidy_branch(branch: str, state: dict, main: str, tree: ListedWorktree | None, accept: set[str]) -> None:
     head = github.pr_head_sha(state["pr"])
     if tree is not None and tree.path == main:
@@ -1139,8 +1124,7 @@ def _tidy_branch(branch: str, state: dict, main: str, tree: ListedWorktree | Non
             f"then run `feature tidy --branch {branch}` again to delete the branch."
         )
     if tree is not None:
-        _kept_as_listed(tree)
-        found = tidy.check(tree.path, main, head, accept)
+        found = tidy.check(tree, main, head, accept)
         if not found.clear:
             raise Refusal(f"Keeping {tree.path} and the branch {branch}:\n{found}")
         # Git's own refusal of a modified or untracked file stays the last guard, for an edit made since the check.
@@ -1161,28 +1145,48 @@ def _tidy_branch(branch: str, state: dict, main: str, tree: ListedWorktree | Non
 
 
 def _tidy_merged() -> None:
-    """Tidy every linked worktree of the repo whose feature merged, as `feature tidy --branch` would each.
+    """Tidy every linked worktree of the repo whose feature was closed out, as `feature tidy --branch` would each.
 
-    A worktree that stays whatever GitHub says is left before anything asks it whether the PR merged: one someone is
-    rooted in (most of a busy repo's), one whose folder is gone, one locked. What keeps each one is printed, and the
-    sweep goes on: run again, it removes what has since become free, and redoes nothing.
+    One someone is rooted in (most of a busy repo's) is skipped before GitHub is asked whether its PR merged, and only
+    counted. One merged but not closed out stays for `Skill(ship:close)`, which decides its problems first. What keeps
+    each other one, or fails it, is printed, and the sweep goes on: run again, it removes what has since become free,
+    and redoes nothing. It fails at the end when any failed.
     """
     main = main_checkout_root()
     everyone = roots.live()
+    in_use, failed = 0, []
     for tree in worktrees(cwd=main):
         if tree.path == main or tree.branch is None or feature_issue(tree.branch, cwd=main) is None:
             continue
+        if roots.rooted_in(tree.path, everyone):
+            in_use += 1
+            continue
+        account.before_github()  # the repository's account: a failure here is every worktree's
         try:
-            _kept_as_listed(tree)
-            if rooted := roots.rooted_in(tree.path, everyone):
-                raise Refusal(
-                    f"Keeping {tree.path} and the branch {tree.branch}:\n{tidy.Check(rooted=[str(r) for r in rooted])}"
-                )
-            _, state, _ = feature.load_state(tree.branch)
-            if feature.pr_merged(state):
-                _tidy_branch(tree.branch, state, main, tree, set())
+            _tidy_closed_out(tree, main)
         except Refusal as kept:
             print(kept)
+        except (ValueError, CommandFailed) as error:
+            print(f"Couldn't tidy {tree.path}, the checkout of {tree.branch}: {error}")
+            failed.append(tree.path)
+    if in_use:
+        print(
+            f"Skipped {in_use} checkout(s) a live session, a T3 thread or this command is rooted in, without asking "
+            "whether their PRs merged."
+        )
+    if failed:
+        raise Refusal(f"Couldn't tidy {len(failed)} checkout(s), each printed above: {', '.join(failed)}")
+
+
+def _tidy_closed_out(tree: ListedWorktree, main: str) -> None:
+    _, state, _ = feature.load_state(tree.branch)
+    if state["status"] == "merged":
+        _tidy_branch(tree.branch, state, main, tree, set())
+    elif feature.pr_merged(state):
+        raise Refusal(
+            f"Keeping {tree.path} and the branch {tree.branch}: its PR merged, but the feature isn't closed out yet. "
+            f"`Skill(ship:close)` for {tree.branch} decides its open problems, records it and tidies it."
+        )
 
 
 def _record_outcome(change: feature.Draft, note: str, *, status: str, already_closed: bool) -> None:

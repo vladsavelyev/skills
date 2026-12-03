@@ -138,8 +138,8 @@ def changed_paths(old: str, new: str, cwd: str | None = None) -> list[str]:
 @dataclass(frozen=True)
 class ListedWorktree:
     """A worktree as `git worktree list` lists it: its absolute path, the branch it has checked out (None for a
-    detached HEAD), and, when git marks it so, why it is locked or prunable (`""` when no reason is given). A
-    prunable one's folder is gone."""
+    detached HEAD), and, when git marks it so, why it is locked or prunable (`""` when no reason is given). Git
+    can't follow a prunable one's registration: its folder is gone, or the folder's `.git` link is broken."""
 
     path: str
     branch: str | None = None

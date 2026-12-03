@@ -30,8 +30,8 @@ import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import roots
-from .gitwiring import probe, status
+from . import gitwiring, roots
+from .gitwiring import ListedWorktree, probe, status
 from .shell import run, try_run
 
 # Folder names whose contents any checkout rebuilds: environments, dependency trees, bytecode, tool caches.
@@ -55,8 +55,10 @@ REBUILDABLE = frozenset(
 class Check:
     """What stops a checkout from being removed. Empty lists mean it holds nothing the PR doesn't."""
 
+    listing: str | None = None
     rooted: list[str] = field(default_factory=list)
     changed: list[str] = field(default_factory=list)
+    switched: str | None = None
     head_mismatch: str | None = None
     hidden: list[str] = field(default_factory=list)
     nested: list[str] = field(default_factory=list)
@@ -67,8 +69,10 @@ class Check:
     @property
     def clear(self) -> bool:
         return not (
-            self.rooted
+            self.listing
+            or self.rooted
             or self.changed
+            or self.switched
             or self.head_mismatch
             or self.hidden
             or self.nested
@@ -78,9 +82,7 @@ class Check:
         )
 
     def __str__(self) -> str:
-        lines = []
-        if self.head_mismatch:
-            lines.append(self.head_mismatch)
+        lines = [line for line in (self.listing, self.switched, self.head_mismatch) if line]
         for title, paths in (
             (
                 "the folder of a live session, a T3 thread or this command, which would lose it: it stays until they end, and "
@@ -217,12 +219,36 @@ def scan(checkout: str) -> tuple[list[str], list[str], list[str]]:
     return stuck, nested, worktrees
 
 
-def check(checkout: str, main: str, head: str, accepted: set[str]) -> Check:
-    """What `checkout` holds that removing it would lose, or that would stop the removal halfway."""
-    found = Check()
+def _listed(tree: ListedWorktree) -> Check:
+    """What git's own listing of `tree` says keeps it: a registration git can't follow (`prunable`), or a lock."""
+    path = tree.path
+    if tree.prunable is not None:
+        why = f"git can't follow its registration ({tree.prunable or 'prunable'})"
+        if Path(path).is_dir():
+            return Check(listing=f"{why}, though the folder is there: `git worktree repair {path}` restores it")
+        return Check(
+            listing=f"{why}: the folder is gone, and `git worktree prune` drops what git lists of it; then tidy can "
+            "delete the branch"
+        )
+    if tree.locked is not None:
+        reason = f" ({tree.locked})" if tree.locked else ""
+        return Check(listing=f"the checkout is locked{reason}: `git worktree unlock {path}` lets tidy remove it")
+    return Check()
+
+
+def check(tree: ListedWorktree, main: str, head: str, accepted: set[str]) -> Check:
+    """What the checkout of `tree` holds that removing it would lose, or that would stop the removal halfway."""
+    found = _listed(tree)
+    if not found.clear:
+        return found
+    checkout = tree.path
     # Git prints an ignored folder as `results/`; take it with or without the slash, but only that path, not what's under.
     accepted = {path.rstrip("/") for path in accepted}
     found.changed = [path for _, path in status(checkout, "--untracked-files=all")]
+    if (now := try_run(["git", "-C", checkout, "symbolic-ref", "--short", "-q", "HEAD"])) != tree.branch:
+        found.switched = (
+            f"it has {f'the branch {now}' if now else 'a detached HEAD'} checked out now, not {tree.branch}"
+        )
     local = run(["git", "-C", checkout, "rev-parse", "HEAD"])
     if local != head:
         found.head_mismatch = (
@@ -237,9 +263,9 @@ def check(checkout: str, main: str, head: str, accepted: set[str]) -> Check:
     found.undeletable, nested, worktrees = scan(checkout)
     # The feature's repository names its worktrees under this one even where the scan can't read them.
     registered = [
-        os.path.relpath(line.removeprefix("worktree "), checkout)
-        for line in run(["git", "-C", main, "worktree", "list", "--porcelain"]).splitlines()
-        if line.startswith("worktree ") and Path(checkout) in Path(line.removeprefix("worktree ")).parents
+        os.path.relpath(inside.path, checkout)
+        for inside in gitwiring.worktrees(cwd=main)
+        if Path(checkout) in Path(inside.path).parents
     ]
     found.worktrees = registered + [path for path in worktrees if path not in registered]
     found.nested = [path for path in nested if path not in found.worktrees and path not in accepted]

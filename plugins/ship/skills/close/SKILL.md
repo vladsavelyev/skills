@@ -64,9 +64,10 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
      base branch there, pull it, then run `feature tidy --branch <branch>` again, which deletes the
      branch.
    - `feature tidy --merged` then sweeps the worktrees earlier close-outs had to leave: it removes
-     each one whose feature merged and that no live session or T3 thread is rooted in any more,
-     with the same refusals, and prints what it kept and why. Don't act on what it keeps of other
-     features: name it in the report.
+     each one whose feature was closed out and that no live session or T3 thread is rooted in any
+     more, with the same refusals. It counts the ones in use, and prints each other one it kept
+     and why, or couldn't judge. Don't act on what it keeps of other features: name it in the
+     report (the ones in use by their count).
 6. **Report** in two or three lines: the feature closed, what shipped outstanding, what happened to
    each open problem (handed off to a fix PR, kept as an issue, or wontfix), any fix PR you
    started, and what you removed or left, with why (a checkout kept because a session or thread
