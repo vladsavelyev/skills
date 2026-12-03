@@ -10,6 +10,8 @@ from .conftest import AGENTS, DOCKER_ID, FakeProc
     ("argv", "comm", "kind"),
     [
         (["/home/u/.t3/runtime/versions/0.1/t3", "serve", "--port", "3773"], None, Kind.T3),
+        (["/home/u/.t3/runtime/versions/0.1/t3", "__process-launcher"], None, Kind.T3),
+        (["/home/u/.t3/tools/cloudflared/2026.10.4/linux-x64/cloudflared", "tunnel"], None, Kind.T3),
         (["/home/u/.local/bin/claude", "--resume=abc"], None, Kind.CLAUDE),
         (["/x/vendor/bin/codex", "app-server"], None, Kind.CODEX),
         (["/home/u/.local/bin/opencode", "serve"], None, Kind.OPENCODE),

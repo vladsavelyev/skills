@@ -53,6 +53,8 @@ BROWSERS = frozenset({"chrome", "chromium", "chromium-browser", "chrome_crashpad
 DOCKER_DAEMONS = frozenset({"dockerd", "containerd", "containerd-shim", "containerd-shim-runc-v2", "docker-proxy"})
 TEST_FILE = re.compile(r"\.(test|spec)\.[cm]?[jt]sx?$")
 DOCKER_SCOPE = re.compile(r"/docker-([0-9a-f]{64})\.scope(/|$)")
+# T3 serve and its helpers (process launcher, resource monitor, cloudflared tunnel) all run from its install
+T3_INSTALL = re.compile(r"/\.t3/(runtime|tools)/")
 AGENT_SCOPE = re.compile(r"/t3code-([a-z]+)-([0-9a-f]+)\.scope(/|$)")
 SYSTEM_UNIT = re.compile(r"^/system\.slice/(?:.*/)?([^/]+\.(?:service|scope|socket|mount))(/|$)")
 USER_UNIT = re.compile(r"/user@\d+\.service/(?:.*/)?([^/]+\.(?:service|scope))(/|$)")
@@ -72,10 +74,10 @@ def own_kind(proc: Proc) -> Kind:
     argv = proc.argv or (proc.comm,)
     exe = _base(argv[0])
     head = [_base(a) for a in argv[:4]]
-    if exe == "t3" and "serve" in argv:
-        return Kind.T3
     if exe in ("claude", "codex", "opencode"):
         return Kind(exe)
+    if T3_INSTALL.search(argv[0]):
+        return Kind.T3
     if "pytest" in head or "py.test" in head:
         return Kind.PYTEST
     if exe in ("node", "npm", "npx") and ("--test" in argv or any(TEST_FILE.search(a) for a in argv)):
