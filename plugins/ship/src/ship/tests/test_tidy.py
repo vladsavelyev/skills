@@ -1519,7 +1519,8 @@ def test_a_sessions_pwd_counts_only_as_an_absolute_path(repo, agent_process, pwd
 
 
 def _fake_proc_pidinfo(monkeypatch, read) -> list[tuple[int, int]]:
-    """macOS's `proc_pidinfo`, which gives `read(pid)`: a process's folder (bytes), or the errno it fails with."""
+    """macOS's `proc_pidinfo`, which gives `read(pid)`: a process's folder (bytes) and its link count, 2 unless
+    given (`(path, links)`), or the errno it fails with."""
     asked = []
 
     class Libc:
@@ -1529,8 +1530,10 @@ def _fake_proc_pidinfo(monkeypatch, read) -> list[tuple[int, int]]:
             if isinstance(got := read(pid), int):
                 ctypes.set_errno(got)
                 return 0
+            path, links = got if isinstance(got, tuple) else (got, 2)
             info = buffer._obj
-            info.pvi_cdir.vip_path, info.pvi_rdir.vip_path = got, b"/"
+            info.pvi_cdir.vip_path, info.pvi_rdir.vip_path = path, b"/"
+            info.pvi_cdir.vip_stat.vst_nlink, info.pvi_rdir.vip_stat.vst_nlink = links, 2
             return size
 
     monkeypatch.setattr(procs, "_libc", Libc)
@@ -1561,6 +1564,14 @@ def test_on_macos_a_folder_read_as_empty_fails(monkeypatch):
     _fake_proc_pidinfo(monkeypatch, lambda pid: b"")
     with pytest.raises(RuntimeError, match="proc_pidinfo gave no folder of process 7"):
         procs._MacOS.cwds([7])
+
+
+def test_on_macos_a_process_in_a_removed_folder_is_in_none(monkeypatch):
+    """A shell left in a worktree removed under it: XNU fills the folder's `vnode_info`, links 0, and leaves the
+    path empty, as it can't build one for a folder that has no parent, which is how macOS's own `getcwd` fails there.
+    It is in no checkout, as Linux's `(deleted)` folder is."""
+    _fake_proc_pidinfo(monkeypatch, lambda pid: (b"", 0) if pid == 7 else b"/work")
+    assert procs._MacOS.cwds([7, 8]) == {8: "/work"}
 
 
 def test_on_macos_the_folder_is_read_into_xnus_proc_vnodepathinfo():

@@ -3,9 +3,10 @@ listed, and its folder and environment when asked for.
 
 They are listed from `/proc` on Linux and on macOS with `ps` and the kernel's `KERN_PROCARGS2`, and each one's folder
 and environment read from `/proc` again, or with `proc_pidinfo` and `KERN_PROCARGS2`. One that ended since it was
-listed has no folder; one still running whose folder can't be read fails, an undumpable one (Linux gives its `/proc`
-entries to root) among them, but for a privileged program and those that run from `/` by design (`sshd`'s for each
-connection, systemd's `(sd-pam)`, a daemonized `ssh-agent`), which have no folder either.
+listed has no folder, nor, on macOS, one whose folder was removed (Linux gives it as `<path> (deleted)`, which is no
+checkout); one still running whose folder can't be read fails, an undumpable one (Linux gives its `/proc` entries to
+root) among them, but for a privileged program and those that run from `/` by design (`sshd`'s for each connection,
+systemd's `(sd-pam)`, a daemonized `ssh-agent`), which have no folder either.
 """
 
 import ctypes
@@ -315,13 +316,16 @@ class _MacOS:
     @staticmethod
     def cwd(pid: int) -> str | None:
         """The folder the process runs in, as the kernel holds it (`proc_pidinfo`'s `PROC_PIDVNODEPATHINFO`), None
-        once it has ended (ESRCH)."""
+        once it has ended (ESRCH) or its folder was removed: XNU then gives the folder's `vnode_info`, with no links,
+        and no path, which it can't build for a folder that has no parent."""
         info = _VnodePathInfo()
         written = _libc().proc_pidinfo(pid, _PROC_PIDVNODEPATHINFO, 0, ctypes.byref(info), ctypes.sizeof(info))
         if written <= 0:
             if (failed := ctypes.get_errno()) == errno.ESRCH:
                 return None
             raise OSError(failed, f"proc_pidinfo of the folder of process {pid}: {os.strerror(failed)}")
+        if written == ctypes.sizeof(info) and not info.pvi_cdir.vip_path and not info.pvi_cdir.vip_stat.vst_nlink:
+            return None
         if written != ctypes.sizeof(info) or not info.pvi_cdir.vip_path:
             raise RuntimeError(
                 f"proc_pidinfo gave no folder of process {pid} ({written} of {ctypes.sizeof(info)} bytes)"
