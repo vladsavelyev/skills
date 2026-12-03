@@ -50,8 +50,13 @@ class Run:
         return f"'{self.branch}' of {self.repo}"
 
 
+def _on_disk(path: str) -> bool:
+    """Whether `path` is a folder on disk. An empty path names no folder, though `Path("")` is `.`."""
+    return path != "" and Path(path).is_dir()
+
+
 def _is_checkout(path: str) -> bool:
-    return Path(path).is_dir() and probe(["git", "rev-parse", "--is-inside-work-tree"], cwd=path) == "true"
+    return _on_disk(path) and probe(["git", "rev-parse", "--is-inside-work-tree"], cwd=path) == "true"
 
 
 def _origin(path: str) -> Repo | None:
@@ -176,7 +181,7 @@ def place(run: Run, inside: str) -> Placement:
     """Whether the checkout `inside`, a thread's, holds `run`, and where its worktree is: the one that has its branch
     checked out, else the one to make, where `feature start` puts them."""
     if not _is_checkout(inside):
-        return NotACheckout(inside, run, on_disk=Path(inside).is_dir())
+        return NotACheckout(inside, run, on_disk=_on_disk(inside))
     if (origin := _origin(inside)) != run.repo:
         return OtherRepo(inside, run, origin)
     root = main_checkout_root(cwd=inside)

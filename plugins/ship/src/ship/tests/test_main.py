@@ -1137,6 +1137,17 @@ def test_worktree_refuses_a_thread_checkout_that_isnt_on_disk(project, tmp_path)
         _worktree("feat", tmp_path / "gone")
 
 
+def test_worktree_refuses_an_empty_thread_checkout_as_not_on_disk(project, monkeypatch):
+    monkeypatch.chdir(project)
+    with pytest.raises(placement.CantHold, match=r"checkout  isn't on disk, so it can't hold"):
+        _worktree("feat", "")
+
+
+def test_an_empty_path_is_of_no_repository(project, monkeypatch):
+    monkeypatch.chdir(project)
+    assert placement.checkout_repo("") is None
+
+
 def test_worktree_refuses_the_branch_while_its_worktree_is_registered_but_gone(project, tmp_path):
     _git(project, "worktree", "add", "--quiet", str(project / ".claude/worktrees/pr"), "pr")
     (project / ".claude/worktrees/pr").rename(tmp_path / "moved")
