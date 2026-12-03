@@ -135,22 +135,28 @@ def changed_paths(old: str, new: str, cwd: str | None = None) -> list[str]:
     return out.splitlines() if out else []
 
 
+def worktrees(cwd: str | None = None) -> list[tuple[str, str | None]]:
+    """Every worktree of the repository, the main checkout first, as (absolute path, the branch it has checked out or
+    None for a detached HEAD). `git worktree list --porcelain` emits `worktree <path>`, then `branch refs/heads/<name>`
+    or `detached`, per entry."""
+    out = run(["git", "worktree", "list", "--porcelain"], cwd=cwd)
+    found: list[tuple[str, str | None]] = []
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            found.append((line[len("worktree ") :], None))
+        elif line.startswith("branch refs/heads/"):
+            found[-1] = (found[-1][0], line[len("branch refs/heads/") :])
+    return found
+
+
 def worktree_for_branch(branch: str, cwd: str | None = None) -> str | None:
     """Absolute path of the worktree that has `branch` checked out, or None if none does.
 
     A reviewer must read the branch's code from ITS worktree — the feature worktree lives under
     the main checkout (`.claude/worktrees/<name>`), so the main checkout's path is a prefix of it
     and holds the SAME files on a DIFFERENT branch. Reading from the wrong one reviews the wrong
-    code. `git worktree list --porcelain` emits `worktree <path>` then `branch refs/heads/<name>`
-    per entry."""
-    out = run(["git", "worktree", "list", "--porcelain"], cwd=cwd)
-    path: str | None = None
-    for line in out.splitlines():
-        if line.startswith("worktree "):
-            path = line[len("worktree ") :]
-        elif line == f"branch refs/heads/{branch}":
-            return path
-    return None
+    code."""
+    return next((path for path, checked_out in worktrees(cwd=cwd) if checked_out == branch), None)
 
 
 def status(checkout: str, *flags: str) -> list[tuple[str, str]]:

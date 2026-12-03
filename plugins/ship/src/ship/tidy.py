@@ -15,6 +15,10 @@ the cache is rebuilt. Outside a cache, the same `.git` may be all that's left of
 blocks. A worktree some repository registered, the feature's or any other, can't be accepted at all: deleting it
 would leave that repository a registration to prune and a branch marked checked out, so git removes it.
 
+A checkout that is a live session's or a T3 thread's folder stays too, however clean: removing it takes the folder
+from under them, and T3 can't open such a thread's next turn (`roots.py`). `feature tidy --merged` removes it once
+they have ended.
+
 Every folder must also be one we can empty: a container that ran as root leaves root-owned files on a Linux host,
 and `git worktree remove` unregisters the checkout before it fails on them, leaving the rest on disk. Those are
 found first, and nothing is removed while any remain.
@@ -26,6 +30,7 @@ import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import roots
 from .gitwiring import probe, status
 from .shell import run, try_run
 
@@ -50,6 +55,7 @@ REBUILDABLE = frozenset(
 class Check:
     """What stops a checkout from being removed. Empty lists mean it holds nothing the PR doesn't."""
 
+    rooted: list[str] = field(default_factory=list)
     changed: list[str] = field(default_factory=list)
     head_mismatch: str | None = None
     hidden: list[str] = field(default_factory=list)
@@ -61,7 +67,8 @@ class Check:
     @property
     def clear(self) -> bool:
         return not (
-            self.changed
+            self.rooted
+            or self.changed
             or self.head_mismatch
             or self.hidden
             or self.nested
@@ -75,6 +82,11 @@ class Check:
         if self.head_mismatch:
             lines.append(self.head_mismatch)
         for title, paths in (
+            (
+                "the folder of a live session or T3 thread, which would lose it: it stays until they end, and "
+                "`feature tidy --merged` removes it then",
+                self.rooted,
+            ),
             ("modified or untracked (commit and push them, or delete them)", self.changed),
             ("hidden from `git status` by assume-unchanged or skip-worktree", self.hidden),
             ("worktrees registered inside it: `git worktree remove` it first, once it holds nothing", self.worktrees),
@@ -208,6 +220,7 @@ def scan(checkout: str) -> tuple[list[str], list[str], list[str]]:
 def check(checkout: str, main: str, head: str, accepted: set[str]) -> Check:
     """What `checkout` holds that removing it would lose, or that would stop the removal halfway."""
     found = Check()
+    found.rooted = [f"{root.who} (in {root.folder})" for root in roots.rooted_in(checkout)]
     # Git prints an ignored folder as `results/`; take it with or without the slash, but only that path, not what's under.
     accepted = {path.rstrip("/") for path in accepted}
     found.changed = [path for _, path in status(checkout, "--untracked-files=all")]

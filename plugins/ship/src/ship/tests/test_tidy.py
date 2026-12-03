@@ -1,7 +1,9 @@
 """`feature tidy` against real git repos: what it removes, and what makes it keep a checkout untouched."""
 
+import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -362,3 +364,138 @@ def test_a_submodule_goes_once_the_user_accepts_it(repo, tmp_path, monkeypatch):
     _kept(main, checkout)
     cli.main(["tidy", "--branch", "feat", "--accept", "sub"])
     assert not checkout.exists()
+
+
+def _t3_db() -> Path:
+    """Where T3 keeps its state: `userdata/statev2.sqlite` in its home, `$T3CODE_HOME` (`t3 serve --base-dir`)."""
+    return Path(os.environ["T3CODE_HOME"]) / "userdata" / "statev2.sqlite"
+
+
+def _t3_thread(thread: str, folder: Path | None, *, root: str | None = None, archived: bool = False) -> None:
+    """A thread as T3 records it in its state database: the columns and payload fields `roots.py` reads."""
+    db = _t3_db()
+    db.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "id": thread,
+        "worktreePath": str(folder) if folder else None,
+        "lineage": {"rootThreadId": root or thread, "relationshipToParent": "subagent" if root else None},
+    }
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT "
+            "NOT NULL, archived_at TEXT, deleted_at TEXT, payload_json TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, NULL, ?)",
+            (thread, f"Ship {thread}", "2026-12-03T00:00:00Z" if archived else None, json.dumps(payload)),
+        )
+
+
+def test_keeps_the_checkout_and_branch_a_t3_thread_is_rooted_in(repo):
+    """A T3 thread shipped a PR from its own worktree and closed it out: tidy removed the worktree, and T3 couldn't
+    open the thread's next turn, its workspace folder gone."""
+    main, checkout = repo
+    _t3_thread("mcp:ship-feat", checkout)
+    refused = _refused()
+    assert 'the T3 thread "Ship mcp:ship-feat" (mcp:ship-feat)' in refused and str(checkout) in refused
+    _kept(main, checkout)
+
+
+def test_a_reviewers_thread_keeps_the_checkout_until_the_thread_it_was_started_under_is_archived(repo, capsys):
+    main, checkout = repo
+    _t3_thread("mcp:ship-feat", main)
+    _t3_thread("thread:subagent:review", checkout, root="mcp:ship-feat")
+    assert 'the T3 thread "Ship mcp:ship-feat" (mcp:ship-feat)' in _refused()
+    _kept(main, checkout)
+    with sqlite3.connect(_t3_db()) as conn:
+        conn.execute(
+            "UPDATE orchestration_v2_projection_threads SET archived_at = 'now' WHERE thread_id = 'mcp:ship-feat'"
+        )
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists() and "feat" not in _branches(main)
+
+
+@pytest.fixture
+def claude_process(tmp_path):
+    """Start a process named `claude`, as Claude Code's is, in `cwd` with `PWD` set to `started`."""
+    binary = tmp_path / "bin" / "claude"
+    binary.parent.mkdir()
+    shutil.copy(shutil.which("sleep"), binary)
+    started: list[subprocess.Popen] = []
+
+    def start(*, cwd: Path, pwd: Path) -> subprocess.Popen:
+        proc = subprocess.Popen([str(binary), "60"], cwd=cwd, env=os.environ | {"PWD": str(pwd)})
+        started.append(proc)
+        return proc
+
+    yield start
+    for proc in started:
+        proc.kill()
+        proc.wait()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="a session's start folder is read from /proc")
+def test_keeps_a_checkout_a_live_claude_session_started_in_after_it_left(repo, claude_process, capsys):
+    """The close skill says to leave the checkout first, but a session whose root it is can't leave its root."""
+    main, checkout = repo
+    proc = claude_process(cwd=main, pwd=checkout)
+    assert f"the Claude session of process {proc.pid} (in {checkout})" in _refused()
+    _kept(main, checkout)
+    proc.kill()
+    proc.wait()
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
+@pytest.fixture
+def features(repo, monkeypatch):
+    """`feat` (the repo fixture's) and `free` merged, `open` not; each tracked, in its own worktree, PR at its head."""
+    main, feat = repo
+    checkouts = {"feat": feat}
+    for branch in ("free", "open"):
+        checkouts[branch] = main / ".claude" / "worktrees" / branch
+        _git("worktree", "add", "-q", "-b", branch, str(checkouts[branch]), cwd=main)
+    for number, branch in enumerate(checkouts, start=7):
+        _git("config", f"branch.{branch}.feature-issue", str(number), cwd=main)
+    heads = {branch: _git("rev-parse", "HEAD", cwd=path) for branch, path in checkouts.items()}
+    prs = {"feat": 5, "free": 6, "open": 7}
+    judged: list[str] = []
+
+    def gate_for(branch):
+        judged.append(branch)
+        state = new_state(branch=branch, base="main", updated="2026-11-23T00:00:00Z") | {"pr": prs[branch]}
+        verdict = cli.gate.Verdict.OPEN if branch == "open" else cli.gate.Verdict.MERGED
+        return 7, state, [], cli.gate.GateDecision(verdict=verdict, reasons=[], next_step="", rounds_used=1, budget=2)
+
+    monkeypatch.setattr(feature, "gate_for", gate_for)
+    monkeypatch.setattr(github, "pr_head_sha", lambda number: heads[{v: k for k, v in prs.items()}[number]])
+    return main, checkouts, judged
+
+
+def test_the_merged_sweep_removes_what_no_one_is_rooted_in_and_keeps_the_rest(features, capsys):
+    main, checkouts, judged = features
+    _t3_thread("mcp:ship-feat", checkouts["feat"])
+    (checkouts["free"] / "notes.md").write_text("todo\n")
+    cli.main(["tidy", "--merged"])
+    out = capsys.readouterr().out
+    assert "notes.md" in out and checkouts["free"].exists()  # kept for its work, and the sweep went on
+    assert checkouts["feat"].exists() and "feat" in _branches(main)
+    assert checkouts["open"].exists()
+    assert sorted(judged) == ["free", "open"]  # the one in use was never asked about
+    assert "Left 1 worktree(s)" in out
+
+    (checkouts["free"] / "notes.md").unlink()
+    with sqlite3.connect(_t3_db()) as conn:
+        conn.execute("UPDATE orchestration_v2_projection_threads SET archived_at = 'now'")
+    cli.main(["tidy", "--merged"])
+    assert not checkouts["feat"].exists() and not checkouts["free"].exists() and checkouts["open"].exists()
+    assert _branches(main) == ["main", "open"]
+
+    cli.main(["tidy", "--merged"])  # nothing left to do: it does nothing
+    assert capsys.readouterr().out.count("Removed") == 2
+    assert _branches(main) == ["main", "open"]
+
+
+def test_the_merged_sweep_takes_no_branch_or_accepted_path(repo):
+    with pytest.raises(SystemExit, match="takes no --branch or --accept"):
+        cli.main(["tidy", "--merged", "--branch", "feat"])
