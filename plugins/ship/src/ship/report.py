@@ -94,8 +94,7 @@ def _verdict(feature: Feature, problem: stats.Problem) -> _Verdict | None:
 
 
 def _before_pr_closed(feature: Feature, problem: stats.Problem) -> bool:
-    closed = None if feature.pr is None else feature.pr.closed_at
-    return problem.closed_at is not None and closed is not None and problem.closed_at < closed
+    return problem.closed_at is not None and problem.closed_at < feature.pr.closed_at
 
 
 def _judged(feature: Feature) -> _Judged:
