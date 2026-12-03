@@ -164,7 +164,7 @@ def _commit(where: Path, name: str, text: str) -> str:
 
 def test_removes_ignored_paths_the_repository_marks_as_made_by_running_it(repo, monkeypatch):
     main, checkout = repo
-    _commit(checkout, ".gitattributes", "/results/** run-artifact\n")
+    _commit(checkout, ".gitattributes", "/results run-artifact\n")
     _merged(checkout, monkeypatch)
     (checkout / "results" / "app").mkdir(parents=True)
     (checkout / "results" / "app" / "db.json").write_text("{}\n")
@@ -229,7 +229,7 @@ def test_removes_a_marked_folder_git_reports_as_its_files(repo, monkeypatch):
     (checkout / "mcp" / "rio" / "data").mkdir(parents=True)
     _commit(checkout, "mcp/rio/data/.gitkeep", "")
     _merge_ignoring_and_marking(
-        checkout, monkeypatch, "mcp/rio/data/*\n!mcp/rio/data/.gitkeep", "/mcp/rio/data/** run-artifact\n"
+        checkout, monkeypatch, "mcp/rio/data/*\n!mcp/rio/data/.gitkeep", "/mcp/rio/data run-artifact\n"
     )
     (checkout / "mcp" / "rio" / "data" / "db.sqlite").write_text("")
     (checkout / "mcp" / "rio" / "data" / "sub").mkdir()
@@ -238,21 +238,30 @@ def test_removes_a_marked_folder_git_reports_as_its_files(repo, monkeypatch):
     assert not checkout.exists()
 
 
-@pytest.mark.parametrize("mark", ["/results run-artifact", "/results/ run-artifact"])
-def test_keeps_a_folder_whose_mark_matches_no_file_it_holds(repo, monkeypatch, mark):
+@pytest.mark.parametrize("mark", ["/results run-artifact", "/results/ run-artifact", "/results/** run-artifact"])
+def test_removes_a_folder_marked_on_its_own_path_or_by_what_it_holds(repo, monkeypatch, mark):
     main, checkout = repo
     _commit(checkout, ".gitattributes", f"{mark}\n")
     _merged(checkout, monkeypatch)
-    _results(checkout)
-    listed = _refused()
-    assert "  results/" in listed.splitlines()
-    assert "(`/results/** run-artifact`)" in listed
-    _kept(main, checkout)
+    (checkout / "results" / "app").mkdir(parents=True)
+    (checkout / "results" / "app" / "db.json").write_text("{}\n")
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
 
 
-def test_keeps_a_folder_a_marked_folder_holds_but_unmarks(repo, monkeypatch):
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        "/results run-artifact\n/results/keep -run-artifact\n",
+        "/results run-artifact\n/results/keep !run-artifact\n",
+        "/results run-artifact\n/results/keep/ !run-artifact\n",
+        "/results run-artifact\n/results/keep run-artifact=no\n",
+        "/results/** run-artifact\n/results/keep/** -run-artifact\n",
+    ],
+)
+def test_keeps_a_folder_a_marked_folder_holds_but_a_rule_says_otherwise_of(repo, monkeypatch, attributes):
     main, checkout = repo
-    _commit(checkout, ".gitattributes", "/results/** run-artifact\n/results/keep/** -run-artifact\n")
+    _commit(checkout, ".gitattributes", attributes)
     _merged(checkout, monkeypatch)
     (checkout / "results" / "keep").mkdir(parents=True)
     (checkout / "results" / "keep" / "run1.json").write_text("{}\n")
@@ -482,6 +491,10 @@ def test_judges_each_of_two_folders_named_apart_only_by_case_by_its_own_rules(re
     "attributes",
     [
         "/results run-artifact\n/results/run1.json !run-artifact=banana\n",
+        "/results run-artifact\n/results/run1.json !run-artifact\n",
+        "/results run-artifact\n/results/run1.json -run-artifact\n",
+        "/results run-artifact\n*.json !run-artifact\n",
+        "/results run-artifact=true\n",
         "/results/** run-artifact\n/results/run1.json -run-artifact\n",
         "/results/** run-artifact\n/results/run1.json !run-artifact\n",
         "/results/** run-artifact\n/results/run1.json !run-artifact=banana\n",
@@ -502,7 +515,7 @@ def test_keeps_a_file_git_does_not_report_marked(repo, monkeypatch, attributes):
 )
 def test_removes_marked_paths_beside_a_line_naming_the_mark_in_a_pattern_or_comment(repo, monkeypatch, unrelated):
     main, checkout = repo
-    _commit(checkout, ".gitattributes", f"{unrelated}\n/results/** run-artifact\n")
+    _commit(checkout, ".gitattributes", f"{unrelated}\n/results run-artifact\n")
     _merged(checkout, monkeypatch)
     _results(checkout)
     cli.main(["tidy", "--branch", "feat"])

@@ -4,14 +4,14 @@ What a checkout holds beyond its commits is either work, which removing it would
 running the project made there. Work blocks the removal: a modified or untracked file, a commit the PR doesn't have,
 a file hidden from `status` by assume-unchanged or skip-worktree, a repository inside it. An ignored path is what the project made when the main checkout has it too (`.env`, a local config, logs: every
 checkout that runs the project carries them), when it is a cache any checkout rebuilds (`.venv`, `node_modules`,
-`__pycache__`), or when the repository says running it makes that path: git reports the `run-artifact` attribute
-set on every file of it by the `.gitattributes` committed on the branch the PR merged into, as origin has it now
-(`/mcp/rio/data/** run-artifact`), for what only some checkouts make, such as an app one runs in the feature's
-worktree alone, so the main checkout never has it. That tree holds the feature's own marks, merged, and any the
-repository took or revoked since. Git's rules decide, and tidy adds none: a pattern matches files, so a folder is
-marked by what it holds (`<folder>/**`), and a later line saying anything else of a file (`-run-artifact`,
-`!run-artifact`, a value) keeps it. While git drops a rule there that speaks of `run-artifact` (a `!` pattern), or
-origin no longer has the branch, no mark counts. A mark that tree doesn't hold (in a working tree, on an unmerged branch, in
+`__pycache__`), or when the repository says running it makes that path: the `.gitattributes` committed on the branch
+the PR merged into, as origin has it now, sets the `run-artifact` attribute on the path, or on the nearest of the
+folders above it that a rule speaks of (`/mcp/rio/data run-artifact`), for what only some checkouts make, such as an
+app one runs in the feature's worktree alone, so the main checkout never has it. That tree holds the feature's own
+marks, merged, and any the repository took or revoked since. Git reads every rule, and tidy only passes a folder's
+mark down to what it holds, which git doesn't: any rule that says anything else of a path (`-run-artifact`,
+`!run-artifact`, a value) keeps it and what it holds. While git drops a rule there that speaks of `run-artifact` (a
+`!` pattern), or origin no longer has the branch, no mark counts. A mark that tree doesn't hold (in a working tree, on an unmerged branch, in
 `info/attributes` or the user's own attributes file) deletes nothing: no one reviewed it as the repository's word.
 Any other ignored path, eval results say, may be the user's, so it blocks until they accept it.
 
@@ -31,6 +31,7 @@ found first, and nothing is removed while any remain.
 
 import os
 import pwd
+import secrets
 import stat
 import tempfile
 from dataclasses import dataclass, field
@@ -98,8 +99,7 @@ class Check:
             (
                 "ignored, but neither in the main checkout, a rebuildable cache nor marked `run-artifact` by the"
                 " .gitattributes on the PR's base: pass --accept <path> for each the user OKs deleting, and mark what"
-                " running the project makes in a PR to that base, anchored, a folder by what it holds"
-                " (`/results/** run-artifact`)",
+                " running the project makes in a PR to that base, anchored (`/results run-artifact`)",
                 self.unexpected,
             ),
             (
@@ -169,19 +169,40 @@ class BaseMarks:
         return cls(branch, declared)
 
     def judge(self, files: list[str]) -> Verdict:
-        """A file is marked when git reports `run-artifact` set on it. A rule git drops (a `!` pattern, a bad attribute
-        name, a macro outside the top folder) may have said a file isn't, so while git drops one that speaks of
-        `run-artifact`, no mark counts; dropping one that doesn't changes nothing."""
+        """A file is marked when the nearest of it and the folders above it that a rule speaks of has `run-artifact`
+        set. A rule git drops (a `!` pattern, a bad attribute name, a macro outside the top folder) may have said a
+        file isn't, so while git drops one that speaks of `run-artifact`, no mark counts; dropping one that doesn't
+        changes nothing."""
         if self.declared is None:
             return Verdict(void=f"origin no longer has the PR's base {self.branch}, so no `{RUN_ARTIFACT}` mark counts")
-        values, warned = _check_attr(self.declared, files)
-        if warned and (dropped := _check_attr(_of_marks(self.declared), files)[1]):
+        asked = sorted({name for path in files for names in _spellings(path) for name in names})
+        values, warned = _check_attr(self.declared, asked)
+        if warned and (dropped := _check_attr(_of_marks(self.declared), asked)[1]):
             return Verdict(
                 void=f"git drops rules of the .gitattributes on the PR's base {self.branch} that speak of"
                 f" `{RUN_ARTIFACT}`, so no mark counts:\n{dropped}\nA pattern takes no `!`: fix them in a PR to"
                 f" {self.branch}."
             )
-        return Verdict(marked=frozenset(path for path in files if values[path] == "set"))
+        return Verdict(marked=frozenset(path for path in files if _marked(path, values)))
+
+
+def _spellings(path: str) -> list[tuple[str, ...]]:
+    """A file, then each folder above it, nearest first, in both the spellings a pattern may match a folder by:
+    `results`, and `results/` for a pattern written with a trailing slash."""
+    folders = [str(folder) for folder in Path(path).parents if folder != Path(".")]
+    return [(path,), *((folder, folder + "/") for folder in folders)]
+
+
+def _marked(path: str, values: dict[str, str | None]) -> bool:
+    """Whether the nearest of a file and the folders above it that a rule speaks of has `run-artifact` set. Git
+    doesn't pass an attribute from a folder to what it holds, so tidy does: `/results run-artifact` marks
+    `results/app/db.json` (as `/results/** run-artifact` does), unless a rule says anything else of `results/app` or
+    of the file. Where a folder's two spellings disagree, it keeps."""
+    for names in _spellings(path):
+        said = {values[name] for name in names} - {None}
+        if said:
+            return said == {"set"}
+    return False
 
 
 def _of_marks(declared: dict[str, bytes]) -> dict[str, bytes]:
@@ -196,26 +217,35 @@ def _of_marks(declared: dict[str, bytes]) -> dict[str, bytes]:
     }
 
 
-def _check_attr(declared: dict[str, bytes], files: list[str]) -> tuple[dict[str, str], str]:
+def _check_attr(declared: dict[str, bytes], paths: list[str]) -> tuple[dict[str, str | None], str]:
     """The `run-artifact` value (`set`, `unset`, `unspecified`, or a value given) the `.gitattributes` in `declared`
-    give each of `files`, and what git warned of them.
+    give each of `paths`, or None where no rule speaks of it, and what git warned of them.
 
     Git adds attributes from beyond a tree: the repository's `info/attributes`, which a new repository copies from its
     template, and the user's and the system's attributes files. No one reviewed those as the repository's word, so git
     is asked in a scratch repository with nothing of the user's: no `GIT_*` variable, no global or system config, no
-    template and no attributes file. The `.gitattributes` go into its index, never onto disk, where a case-insensitive
-    volume would merge `Data/` and `data/`, and patterns tell case apart, as git does where the volume does.
+    template and no attributes file but tidy's own. The `.gitattributes` go into its index, never onto disk, where a
+    case-insensitive volume would merge `Data/` and `data/`, and patterns tell case apart, as git does where the volume
+    does.
+
+    Git reports a path no rule speaks of as `unspecified`, as it does one a rule resets (`!run-artifact`), which keeps
+    what it holds. So tidy's own attributes file, the one git ranks below every `.gitattributes`, gives every path a
+    value no rule can spell, and a path that still has it is one no rule speaks of.
     """
+    unsaid = f"unsaid-{secrets.token_hex(16)}"
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")} | {
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_ATTR_NOSYSTEM": "1",
         "LC_ALL": "C",
     }
-    git = ["git", "-c", f"core.attributesFile={os.devnull}", "-c", "core.ignorecase=false"]
     with tempfile.TemporaryDirectory(prefix="ship-marks.") as scratch:
-        run_raw([*git, "init", "--quiet", "--template=", scratch], env=env)
-        git += ["-C", scratch]
+        default = Path(scratch) / "attributes"
+        default.write_text(f"* {RUN_ARTIFACT}={unsaid}\n")
+        repo = str(Path(scratch) / "repo")
+        git = ["git", "-c", f"core.attributesFile={default}", "-c", "core.ignorecase=false"]
+        run_raw([*git, "init", "--quiet", "--template=", repo], env=env)
+        git += ["-C", repo]
         index = b"".join(
             b"100644 "
             + run_raw([*git, "hash-object", "-w", "--stdin"], input_bytes=text, env=env).strip()
@@ -225,12 +255,13 @@ def _check_attr(declared: dict[str, bytes], files: list[str]) -> tuple[dict[str,
             for path, text in declared.items()
         )
         run_raw([*git, "update-index", "-z", "--add", "--index-info"], input_bytes=index, env=env)
-        asked = b"".join(os.fsencode(path) + b"\0" for path in files)
+        asked = b"".join(os.fsencode(path) + b"\0" for path in paths)
         out, warned = run_raw_with_stderr(
             [*git, "check-attr", "--cached", "--stdin", "-z", RUN_ARTIFACT], input_bytes=asked, env=env
         )
     fields = nul_fields(out)
-    return dict(zip(fields[0::3], fields[2::3], strict=True)), warned.strip()
+    values = dict(zip(fields[0::3], fields[2::3], strict=True))
+    return {path: None if value == unsaid else value for path, value in values.items()}, warned.strip()
 
 
 def unexpected_ignored(checkout: str, main: str, branch: str, accepted: set[str]) -> tuple[list[str], str | None]:
