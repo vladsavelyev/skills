@@ -28,7 +28,6 @@ def _round(
     credited=True,
     new: int = 0,
 ) -> tuple[Round, list[Problem]]:
-    """A round, and the problems it found as its feature judges them."""
     credits = tuple(Credit(r, frozenset(p.number for p, by in finds or () if r in by)) for r in reviewers)
     round_ = Round(
         run=run,

@@ -48,8 +48,6 @@ def render(features: list[Feature]) -> str:
 
 @dataclass(frozen=True)
 class _Problem:
-    """A problem of a feature, judged once: every round that found it, in every table, reads this one."""
-
     repo: str
     feature: int
     number: int

@@ -521,14 +521,12 @@ def unlink_sub_issue(parent: int, child: int) -> None:
     )
 
 
-# A problem's labels, as `_problem` reads them: one page, past which it refuses the problem.
 _LABELS = "labels(first:100){totalCount nodes{name}}"
 
 
 def _problem(node: dict) -> dict:
     """A problem issue as ship reads it: {number, title, state, state_reason, labels:[...]}, where
-    `state_reason` is how GitHub says it was closed (`COMPLETED`, `NOT_PLANNED`, `DUPLICATE`) or reopened. Its
-    labels say its severity and how it closed, so it refuses one with more than `_LABELS` reads."""
+    `state_reason` is how GitHub says it was closed (`COMPLETED`, `NOT_PLANNED`, `DUPLICATE`) or reopened."""
     labels = node["labels"]
     if labels["totalCount"] > len(labels["nodes"]):
         raise ValueError(

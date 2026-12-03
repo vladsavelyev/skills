@@ -1211,8 +1211,6 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
 
 
 class _Tracked(NamedTuple):
-    """A feature issue the export reads: its row, its state (`migrate`d), and what the export asks GitHub about."""
-
     row: dict
     state: dict
     pr: int | None
@@ -1369,10 +1367,6 @@ def _decide(row: dict, state: dict, pr_state: str) -> _Decision:
         # Whether the body actually needs an edit is only knowable by reading it, which is what
         # the real run does — so a dry run doesn't claim a count it can't know.
         return _Decision(Outcome.REPAIRED, f"{subject}: PR #{pr} open → block repaired if stale{_stale(state)}")
-    # Closed unmerged: the work never landed, so this ends as `abandoned`, never `merged`. First rule out
-    # the one case where the feature is alive anyway — the branch was re-proposed under a new PR the state
-    # block doesn't know about. Closing that feature would bury work in flight, so hand it back with the
-    # number to link instead.
     if (successor := feature.reproposed(state, pr_state)) is not None:
         return _Decision(
             Outcome.HUMAN,
