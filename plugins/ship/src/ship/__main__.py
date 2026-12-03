@@ -178,7 +178,7 @@ def _adopt(args: argparse.Namespace, name: str) -> None:
     # the tracking issue sits at pr:null until someone remembers `feature pr`, and the PR has
     # no visible connection back to the feature. Mirror cmd_pr's state transition here.
     pr = github.open_pr_for_branch(name)
-    if pr is not None and not (owners := _Claims(github.feature_issues).on(pr)).nobodys:
+    if pr is not None and not (owners := _Claims(_every_claim).on(pr)).nobodys:
         if (owner := owners.only(name)) is None:
             sys.exit(_already_linked(owners, name))
         # The branch already has its record, which this checkout's git config just doesn't name (a fresh clone,
@@ -1263,7 +1263,7 @@ def _export() -> tuple[stats.Repo, list[stats.Feature], list[tuple[int, str]]]:
             tracked.append(_Tracked(row, state, state["pr"], found_in(state["review_history"])))
     prs = github.pr_facts([t.pr for t in tracked if t.pr is not None])
     issues = github.problems_by_number([n for t in tracked for n in t.found])
-    claims = _Claims(lambda: rows)
+    claims = _Claims(lambda: ([_Claim.of(t.row, t.state) for t in tracked if t.pr is not None], []))
     records: list[stats.Feature] = []
     for t in sorted(tracked, key=lambda t: t.row["number"]):
         with _of_feature_issue(t.row["number"]):
@@ -1338,7 +1338,7 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
             pending.append((row, state))
 
     states = github.pr_states([state["pr"] for _, state in pending])
-    claims = _Claims(github.feature_issues if args.branch else lambda: rows)
+    claims = _Claims(_every_claim if args.branch else lambda: _claims_in(rows))
     tally: Counter[Outcome] = Counter()
     for row, swept in pending:
         pr_state = states[swept["pr"]]
@@ -1419,6 +1419,11 @@ class _Claim:
     open: bool
     branch: str
 
+    @classmethod
+    def of(cls, row: dict, state: dict) -> "_Claim":
+        """Feature issue `row`'s claim, its state block read as `state`, which links a PR."""
+        return cls(row["number"], state["pr"], state["status"], row["state"] == "OPEN", state["branch"])
+
     @property
     def live(self) -> bool:
         return self.open and self.status not in TERMINAL_STATUS
@@ -1431,7 +1436,24 @@ def _claim(row: dict, unreadable: list[tuple[int, str]]) -> _Claim | None:
     """The PR feature issue `row`'s state block links, or None: it links none, or `unreadable` says why it can't be read."""
     if (state := _swept_state(row, unreadable)) is None or state["pr"] is None:
         return None
-    return _Claim(row["number"], state["pr"], state["status"], row["state"] == "OPEN", state["branch"])
+    return _Claim.of(row, state)
+
+
+type _Sweep = tuple[list[_Claim], list[tuple[int, str]]]
+
+
+def _claims_in(rows: list[dict]) -> _Sweep:
+    """The PRs feature issues `rows` link, and the ones whose state block can't be read, any of which might link one.
+    An issue with no state block at all is no feature's record, only an issue that shares the `feature` label (a
+    repo's own feature requests), so it is passed over, not counted as a block that can't be read."""
+    unreadable: list[tuple[int, str]] = []
+    claims = [c for row in rows if issuebody.has_block(row["body"]) and (c := _claim(row, unreadable)) is not None]
+    return claims, unreadable
+
+
+def _every_claim() -> _Sweep:
+    """`_claims_in` every feature issue of the repo."""
+    return _claims_in(github.feature_issues())
 
 
 @dataclass(frozen=True)
@@ -1472,25 +1494,23 @@ class _Owners:
 
 
 class _Claims:
-    """Which feature issues' state blocks link each PR, read from every feature issue once, when first asked.
+    """Which feature issues' state blocks link each PR, as `sweep` reads them once, when first asked: from every
+    feature issue (`_every_claim`), or from blocks the caller has read already.
 
     The state block's `pr` is the one record of which feature a PR belongs to: a branch name says
     nothing, since one is reused by a later feature, and the PR body's `closes #<issue>` only shows
-    on GitHub for a PR into the default branch. An issue with no state block at all is no feature's
-    record, only an issue that shares the `feature` label (a repo's own feature requests), so it is
-    passed over, not counted as a block that can't be read.
+    on GitHub for a PR into the default branch.
     """
 
-    def __init__(self, read: Callable[[], list[dict]]):
-        self._read = read
+    def __init__(self, sweep: Callable[[], _Sweep]):
+        self._sweep = sweep
 
     @cached_property
     def _index(self) -> tuple[dict[int, list[_Claim]], list[tuple[int, str]]]:
+        claims, unreadable = self._sweep()
         by_pr: dict[int, list[_Claim]] = {}
-        unreadable: list[tuple[int, str]] = []
-        for row in filter(lambda row: issuebody.has_block(row["body"]), self._read()):
-            if (claim := _claim(row, unreadable)) is not None:
-                by_pr.setdefault(claim.pr, []).append(claim)
+        for claim in claims:
+            by_pr.setdefault(claim.pr, []).append(claim)
         return by_pr, unreadable
 
     def on(self, pr: int, other_than: int | None = None) -> _Owners:
@@ -1543,7 +1563,7 @@ def _adopt_as(args: argparse.Namespace, name: str) -> None:
             f"Branch '{name}' has no open PR, so no feature issue's link to it needs settling: run `feature adopt` "
             f"without `--as`."
         )
-    owners = _Claims(github.feature_issues).on(pr)
+    owners = _Claims(_every_claim).on(pr)
     if owners.unreadable:
         sys.exit(
             f"{owners.unknown()}. `--as` can't unlink the PR from a block it can't read: run it again once those blocks "
