@@ -153,7 +153,7 @@ def _stub_adopt(monkeypatch, *, parent: str | None, pr: int | None, pr_base: str
 
 
 def _adopt_args(base: str | None = None, title: str | None = None):
-    return cli.argparse.Namespace(branch="child", base=base, title=title)
+    return cli.argparse.Namespace(branch="child", base=base, title=title, as_issue=None)
 
 
 def test_adopt_names_the_issue_after_the_open_pr(monkeypatch):
@@ -200,7 +200,7 @@ def test_adopt_wires_the_branch_to_the_one_live_feature_of_it_that_links_its_pr(
 def test_adopt_wires_a_branch_whose_name_a_shell_would_run_with_no_shell(monkeypatch, capsys):
     did = _stub_adopt(monkeypatch, parent="main", pr=25, pr_base="main")
     did["other_features"].append(_linking(9, 25, branch="a;touch$IFS/x"))
-    cli.cmd_adopt(cli.argparse.Namespace(branch="a;touch$IFS/x", base=None, title=None))
+    cli.cmd_adopt(cli.argparse.Namespace(branch="a;touch$IFS/x", base=None, title=None, as_issue=None))
     assert did["wired"] == [("a;touch$IFS/x", 9)] and "git config" not in capsys.readouterr().out
 
 
@@ -272,6 +272,153 @@ def test_adopt_without_a_pr_or_parent_bases_on_main(monkeypatch):
     did = _stub_adopt(monkeypatch, parent=None, pr=None, pr_base=None)
     cli.cmd_adopt(_adopt_args())
     assert did["parent"] == ["main"]
+
+
+def test_adopts_refusal_over_whose_the_pr_is_names_the_command_that_settles_it(monkeypatch):
+    did = _stub_adopt(monkeypatch, parent="main", pr=25, pr_base="main")
+    did["other_features"] += [_linking(9, 25, status="abandoned", issue_state="CLOSED"), _linking(10, 25)]
+    refusal = _refused(did)
+    assert refusal.endswith(
+        "Pick the issue that tracks it and run `feature adopt --as <issue>` with it (#9 or #10): it wires this branch "
+        "to that issue, reopened at in-review if it's finished, and unlinks the PR from the others."
+    )
+    assert "by hand" not in refusal
+
+
+def test_adopts_refusal_asks_for_the_unreadable_blocks_to_read_again_before_the_command(monkeypatch):
+    did = _stub_adopt(monkeypatch, parent="main", pr=25, pr_base="main")
+    did["other_features"] += [_linking(9, 25), {"number": 10, "title": "Child", "state": "OPEN", "body": _MANGLED}]
+    assert _refused(did).endswith(
+        "Once those blocks read again, pick the issue that tracks it and run `feature adopt --as <issue>` with it "
+        "(#9, or one of those): it wires this branch to that issue, reopened at in-review if it's finished, and "
+        "unlinks the PR from the others."
+    )
+
+
+def _stub_adopt_as(monkeypatch, *features: dict) -> dict:
+    """`_stub_adopt` with feature issues `features` that adopt --as reads and writes; return what it did."""
+    did = _stub_adopt(monkeypatch, parent="main", pr=25, pr_base="main")
+    did |= {"other_features": list(features), "notes": [], "reopened": [], "blocks": []}
+
+    def row(number):
+        return next(row for row in did["other_features"] if row["number"] == number)
+
+    def reopen(number, note):
+        did["reopened"].append(number)
+        did["notes"].append((number, note))
+        row(number)["state"] = "OPEN"
+
+    monkeypatch.setattr(github, "get_issue", lambda number: dict(row(number)))
+    monkeypatch.setattr(github, "get_issue_body", lambda number: row(number)["body"])
+    monkeypatch.setattr(github, "set_issue_body", lambda number, body: row(number).update(body=body))
+    monkeypatch.setattr(github, "reopen_issue", reopen)
+    monkeypatch.setattr(github, "comment", lambda number, note: did["notes"].append((number, note)))
+    monkeypatch.setattr(github, "set_pr_block", lambda pr, content, issue: did["blocks"].append((pr, issue)) or True)
+    did["state"] = lambda number: parse_block(row(number)["body"])
+    return did
+
+
+def test_adopt_as_wires_the_branch_to_the_chosen_issue_and_unlinks_the_pr_from_the_others(monkeypatch, capsys):
+    did = _stub_adopt_as(
+        monkeypatch,
+        _linking(9, 25, status="abandoned", issue_state="CLOSED"),
+        _linking(10, 25),
+        _linking(11, 25, status="merged", issue_state="CLOSED", branch="old"),
+    )
+    cli.main(["adopt", "--branch", "child", "--as", "9"])
+    assert did["wired"] == [("child", 9)] and did["issue"] is None
+    assert (did["state"](9)["pr"], did["state"](9)["status"], did["reopened"]) == (25, "in-review", [9])
+    assert (did["state"](10)["pr"], did["state"](10)["status"]) == (None, "in-progress")
+    assert (did["state"](11)["pr"], did["state"](11)["status"]) == (None, "merged")
+    assert did["blocks"] == [(25, 9)]
+    assert did["notes"] == [
+        (10, "🔗 Unlinked PR #25: `feature adopt --as 9` made #9 its feature issue."),
+        (11, "🔗 Unlinked PR #25: `feature adopt --as 9` made #9 its feature issue."),
+        (9, "🔗 Reopened at in-review: `feature adopt --as 9` made this PR #25's feature issue, on branch 'child'."),
+    ]
+    assert capsys.readouterr().out == (
+        "Branch 'child' is feature #9's, PR #25's one feature issue now: unlinked the PR from #10, #11, and reopened "
+        "#9 at in-review.\n"
+    )
+
+
+def test_adopt_as_moves_the_chosen_issue_onto_the_branch_its_pr_is_proposed_from(monkeypatch):
+    did = _stub_adopt_as(monkeypatch, _linking(9, 25, branch="bar"))
+    cli.main(["adopt", "--branch", "child", "--as", "9"])
+    assert (did["wired"], did["state"](9)["branch"], did["state"](9)["status"], did["reopened"]) == (
+        [("child", 9)],
+        "child",
+        "in-review",
+        [],
+    )
+
+
+def test_adopt_as_upgrades_an_old_schema_block_it_writes(monkeypatch):
+    old = new_state(branch="child", base="main", updated="t") | {"pr": 25, "status": "in-review", "schema": 1}
+    old |= {"last_review": None, "review_runs": 0}
+    did = _stub_adopt_as(
+        monkeypatch, _linking(9, 25), {"number": 10, "title": "Old", "state": "OPEN", "body": render_block(old)}
+    )
+    cli.main(["adopt", "--branch", "child", "--as", "9"])
+    assert (did["state"](10)["schema"], did["state"](10)["pr"]) == (SCHEMA, None)
+
+
+@pytest.mark.parametrize(
+    ("argv", "features", "refusal"),
+    [
+        (
+            ["--as", "12"],
+            [_linking(9, 25), _linking(10, 25)],
+            r"^#12 doesn't link PR #25, so it can't be its feature issue: pick one of the feature issues that do, "
+            r"#9 \(in-review, branch 'child'\), #10 \(in-review, branch 'child'\)\.$",
+        ),
+        (
+            ["--as", "9"],
+            [],
+            r"^No feature issue links PR #25: run `feature adopt` without `--as`, which opens one\.$",
+        ),
+        (
+            ["--as", "9"],
+            [_linking(9, 25), {"number": 10, "title": "Child", "state": "OPEN", "body": _MANGLED}],
+            r"^Can't tell whether PR #25 is another feature's, .*#10: FEATURE-STATE block present but .* `--as` can't "
+            r"unlink the PR from a block it can't read: run it again once those blocks read again\.$",
+        ),
+        (
+            ["--as", "9", "--base", "main"],
+            [_linking(9, 25), _linking(10, 25)],
+            r"^`--as` wires the branch to a feature issue that exists, which keeps its own base and title: drop "
+            r"`--base` and `--title`\.$",
+        ),
+    ],
+)
+def test_adopt_as_refuses_what_it_cant_settle_and_changes_nothing(monkeypatch, argv, features, refusal):
+    did = _stub_adopt_as(monkeypatch, *features)
+    bodies = [row["body"] for row in did["other_features"]]
+    with pytest.raises(SystemExit, match=refusal):
+        cli.main(["adopt", "--branch", "child", *argv])
+    assert ([row["body"] for row in did["other_features"]], did["wired"], did["notes"]) == (bodies, [], [])
+
+
+def test_adopt_as_refuses_a_branch_with_no_open_pr(monkeypatch):
+    did = _stub_adopt_as(monkeypatch, _linking(9, 25))
+    monkeypatch.setattr(github, "open_pr_for_branch", lambda name: None)
+    with pytest.raises(SystemExit, match=r"^Branch 'child' has no open PR, so no feature issue's link to it"):
+        cli.main(["adopt", "--branch", "child", "--as", "9"])
+    assert did["wired"] == []
+
+
+def test_adopt_as_refuses_once_the_chosen_issue_stopped_linking_the_pr_meanwhile(monkeypatch):
+    did = _stub_adopt_as(monkeypatch, _linking(9, 25), _linking(10, 25))
+
+    def read_then_relink():
+        rows = [dict(row) for row in did["other_features"]]
+        did["other_features"][0] = _linking(9, 26)
+        return rows
+
+    monkeypatch.setattr(github, "feature_issues", read_then_relink)
+    with pytest.raises(SystemExit, match=r"^#9 no longer links PR #25, changed by another command meanwhile"):
+        cli.main(["adopt", "--branch", "child", "--as", "9"])
+    assert (did["state"](10)["pr"], did["wired"], did["notes"]) == (25, [], [])
 
 
 def test_merge_refuses_while_any_problem_is_open(monkeypatch):
@@ -2767,6 +2914,13 @@ def test_adopt_holds_the_feature_from_its_tracking_check_to_its_last_write(monke
     monkeypatch.setattr(cli, "_open_feature_issue", lambda *a: written.append("issue") or open_issue(*a))
     _waits_for_the_lock(lock_waited, "child", lambda: cli.cmd_adopt(_adopt_args()), written)
     assert did["issue"] == "main"
+
+
+def test_adopt_as_holds_every_claimants_feature_while_it_unlinks_the_pr(monkeypatch, lock_waited):
+    did = _stub_adopt_as(monkeypatch, _linking(9, 25), _linking(10, 25, branch="bar"))
+    written = did["notes"]
+    _waits_for_the_lock(lock_waited, "bar", lambda: cli.main(["adopt", "--branch", "child", "--as", "9"]), written)
+    assert did["state"](10)["pr"] is None
 
 
 def test_problem_add_holds_the_feature_while_it_files(monkeypatch, lock_waited):

@@ -67,7 +67,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      the branch's git-town parent differs. When another feature issue links the PR already and is the branch's one
      live record, it wires the branch to that issue instead: go on. When it refuses over whose the PR is (several
      issues link it, the one that does is finished or tracks another branch, or a state block can't be read),
-     don't review, and report `Blocked:` feature ownership, with its message.
+     don't review, and report `Blocked:` feature ownership, with its message. It names `feature adopt --as
+     <issue>` and the issues to pick from: the pick is the user's, so don't run it unless your arguments name it.
    - Tracked branch with no PR linked: `feature pr <PR#>`.
    - The PR's base isn't the tracked parent: don't review. Report the mismatch.
    - Unpushed commits in the worktree: push them first. The review reads the PR, not the disk.

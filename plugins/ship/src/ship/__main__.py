@@ -148,6 +148,9 @@ def cmd_start(args: argparse.Namespace) -> None:
 def cmd_adopt(args: argparse.Namespace) -> None:
     """Wire an already-existing branch into tracking (no new branch/worktree)."""
     name = args.branch or current_branch()
+    if args.as_issue is not None:
+        _adopt_as(args, name)
+        return
     with feature.locked(name):
         _adopt(args, name)
 
@@ -1396,12 +1399,102 @@ def _already_linked(owners: _Owners, branch: str) -> str:
         if owners.unreadable
         else ","
     )
+    numbers = [f"#{claim.issue}" for claim in owners.claims]
+    pick = (
+        f"Once those blocks read again, pick the issue that tracks it and run `feature adopt --as <issue>` with it "
+        f"({', '.join(numbers)}, or one of those)"
+        if owners.unreadable
+        else f"Pick the issue that tracks it and run `feature adopt --as <issue>` with it "
+        f"({', '.join(numbers[:-1]) + ' or ' + numbers[-1] if len(numbers) > 1 else numbers[0]})"
+    )
     return (
         f"PR #{owners.pr} is already linked to {issues} {', '.join(map(str, owners.claims))}{unknown} so no one live "
-        f"record of branch '{branch}' is known to be its. Settle by hand which issue tracks it (reopened, at a live status, on "
-        f"this branch), unlink the PR from the others' state blocks, then run `feature adopt` again, which wires "
-        f"this branch to it."
+        f"record of branch '{branch}' is known to be its. {pick}: it wires this branch to that issue, reopened at "
+        f"in-review if it's finished, and unlinks the PR from the others."
     )
+
+
+def _adopt_as(args: argparse.Namespace, name: str) -> None:
+    """Make feature issue `args.as_issue`, one of those that link the branch's open PR, the PR's one record, as a human
+    picked it once `adopt` refused to: unlink the PR from the others, put the chosen one on this branch, reopened at
+    in-review if it's finished, and wire the branch to it. Each claimant's feature is locked, in one order, before any
+    is read again for writing."""
+    if args.base or args.title:
+        sys.exit(
+            "`--as` wires the branch to a feature issue that exists, which keeps its own base and title: drop `--base` "
+            "and `--title`."
+        )
+    if (pr := github.open_pr_for_branch(name)) is None:
+        sys.exit(
+            f"Branch '{name}' has no open PR, so no feature issue's link to it needs settling: run `feature adopt` "
+            f"without `--as`."
+        )
+    owners = _Claims(github.feature_issues).on(pr)
+    if owners.unreadable:
+        sys.exit(
+            f"{owners.unknown()}. `--as` can't unlink the PR from a block it can't read: run it again once those blocks "
+            f"read again."
+        )
+    if not owners.claims:
+        sys.exit(f"No feature issue links PR #{pr}: run `feature adopt` without `--as`, which opens one.")
+    if all(claim.issue != args.as_issue for claim in owners.claims):
+        sys.exit(
+            f"#{args.as_issue} doesn't link PR #{pr}, so it can't be its feature issue: pick one of the feature issues "
+            f"that do, {', '.join(map(str, owners.claims))}."
+        )
+    with contextlib.ExitStack() as held:
+        for branch in sorted({name, *(claim.branch for claim in owners.claims)}):
+            held.enter_context(feature.locked(branch))
+        _settle(name, pr, args.as_issue, owners.claims)
+
+
+def _settle(name: str, pr: int, chosen: int, claims: list[_Claim]) -> None:
+    if feature_issue(name) is not None:
+        sys.exit(f"Branch '{name}' is already tracked (issue #{feature_issue(name)}).")
+    rows = {claim.issue: github.get_issue(claim.issue) for claim in claims}
+    drafts = {number: _claimant(row, pr) for number, row in rows.items()}
+    if (change := drafts.pop(chosen)) is None:
+        sys.exit(
+            f"#{chosen} no longer links PR #{pr}, changed by another command meanwhile, so nothing was changed: run "
+            f"`feature adopt` again."
+        )
+    others = [other for other in drafts.values() if other is not None]
+    for other in others:
+        note = f"🔗 Unlinked PR #{pr}: `feature adopt --as {chosen}` made #{chosen} its feature issue."
+        github.comment(other.issue, note)
+        other.state["pr"] = None
+        if other.state["status"] not in TERMINAL_STATUS:
+            set_status(other.state, "in-progress")
+        _save(other, published="the comment saying so")
+    finished = change.state["status"] in TERMINAL_STATUS
+    if finished:
+        set_status(change.state, "in-review")
+    record = f"`feature adopt --as {chosen}` made this PR #{pr}'s feature issue, on branch '{name}'."
+    if rows[chosen]["state"] != "OPEN":
+        github.reopen_issue(chosen, f"🔗 Reopened at {change.state['status']}: {record}")
+    else:
+        github.comment(chosen, f"🔗 {record}")
+    change.state["branch"] = name
+    _save(change, published="the comment saying so")
+    _publish_block(change, done=f"feature issue #{chosen}'s link to PR #{pr}")
+    set_feature_issue(name, chosen)
+    unlinked = f"unlinked the PR from {', '.join(f'#{other.issue}' for other in others)}" if others else ""
+    reopened = f"reopened #{chosen} at in-review" if finished else ""
+    did = ", and ".join(filter(None, [unlinked, reopened]))
+    print(f"Branch '{name}' is feature #{chosen}'s, PR #{pr}'s one feature issue now{': ' + did if did else ''}.")
+
+
+def _claimant(row: dict, pr: int) -> feature.Draft | None:
+    """Feature issue `row` read again for `_settle` to write, upgraded to this CLI's schema, or None once it no longer
+    links PR `pr`."""
+    unreadable: list[tuple[int, str]] = []
+    if (state := _swept_state(row, unreadable)) is None:
+        sys.exit(f"#{row['number']}'s state block can't be read now, so nothing was changed: {unreadable[0][1]}")
+    if state["pr"] != pr:
+        return None
+    change = feature.Draft(row["number"], state, row["body"])
+    change.state = migrate(change.state)
+    return change
 
 
 class Outcome(Enum):
@@ -1627,6 +1720,14 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--branch", help="Branch to adopt (default: current)")
     c.add_argument("--base", help="Base branch (default: git-town parent, else the open PR's base, else main)")
     c.add_argument("--title", help="Issue title (default: the open PR's title, else derived from branch name)")
+    c.add_argument(
+        "--as",
+        dest="as_issue",
+        type=int,
+        metavar="ISSUE",
+        help="Of the feature issues that link the open PR, the one that tracks it: wire the branch to it, reopened at "
+        "in-review if it's finished, and unlink the PR from the others",
+    )
     c.set_defaults(func=cmd_adopt)
 
     c = sub.add_parser("prompt", help="Record the latest prompt")
