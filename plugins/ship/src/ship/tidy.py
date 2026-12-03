@@ -4,12 +4,13 @@ What a checkout holds beyond its commits is either work, which removing it would
 running the project made there. Work blocks the removal: a modified or untracked file, a commit the PR doesn't have,
 a file hidden from `status` by assume-unchanged or skip-worktree, a repository inside it. An ignored path is what the project made when the main checkout has it too (`.env`, a local config, logs: every
 checkout that runs the project carries them), when it is a cache any checkout rebuilds (`.venv`, `node_modules`,
-`__pycache__`), or when the repository says running it makes that path: the `.gitattributes` committed on the branch
-the PR merged into, as origin has it now, gives the path, or the nearest folder above it that says either way, the
-`run-artifact` attribute (`/mcp/rio/data run-artifact`), for what only some checkouts make, such as an app one runs
-in the feature's worktree alone, so the main checkout never has it. That tree holds the feature's own marks, merged,
-and any the repository took or revoked since. Only `-run-artifact` says no: git reports `!run-artifact` as saying
-nothing, so tidy refuses it. A mark it doesn't hold (in a working tree, on an unmerged branch, in
+`__pycache__`), or when the repository says running it makes that path: git reports the `run-artifact` attribute
+set on every file of it by the `.gitattributes` committed on the branch the PR merged into, as origin has it now
+(`/mcp/rio/data/** run-artifact`), for what only some checkouts make, such as an app one runs in the feature's
+worktree alone, so the main checkout never has it. That tree holds the feature's own marks, merged, and any the
+repository took or revoked since. Git's rules decide, and tidy adds none: a pattern matches files, so a folder is
+marked by what it holds (`<folder>/**`), and a later line saying anything else of a file (`-run-artifact`,
+`!run-artifact`, a value) keeps it. A mark that tree doesn't hold (in a working tree, on an unmerged branch, in
 `info/attributes` or the user's own attributes file) deletes nothing: no one reviewed it as the repository's word.
 Any other ignored path, eval results say, may be the user's, so it blocks until they accept it.
 
@@ -98,7 +99,8 @@ class Check:
             (
                 "ignored, but neither in the main checkout, a rebuildable cache nor marked `run-artifact` by the"
                 " .gitattributes on the PR's base: pass --accept <path> for each the user OKs deleting, and mark what"
-                " running the project makes in a PR to that base, anchored (`/results run-artifact`)",
+                " running the project makes in a PR to that base, anchored, a folder by what it holds"
+                " (`/results/** run-artifact`)",
                 self.unexpected,
             ),
             (
@@ -133,30 +135,6 @@ def _files(checkout: str, entry: str) -> list[str] | None:
     return None if unreadable else files
 
 
-def _spellings(path: str) -> list[tuple[str, ...]]:
-    """A folder in both the spellings a pattern may match it by: `results`, and `results/` for a pattern written with
-    a trailing slash."""
-    folders = [str(folder) for folder in Path(path).parents if folder != Path(".")]
-    return [(path,), *((folder, folder + "/") for folder in folders)]
-
-
-def _marked(path: str, values: dict[str, str]) -> bool:
-    """Whether the nearest mark on a file or a folder above it says running the project made it. Git doesn't pass an
-    attribute from a folder to what it holds, so tidy does: `/results run-artifact` marks `results/app/db.json`, unless
-    `/results/app -run-artifact` unmarks it."""
-    for names in _spellings(path):
-        said = {values[name] for name in names} - {"unspecified"}
-        if said:
-            return said == {"set"}
-    return False
-
-
-def _unsets(text: bytes) -> bool:
-    """Whether a `.gitattributes` says `!run-artifact` anywhere, a token git reports as no mark at all."""
-    unset = f"!{RUN_ARTIFACT}".encode()
-    return any(unset in line.split() for line in text.splitlines() if not line.lstrip().startswith(b"#"))
-
-
 @dataclass
 class BaseMarks:
     """The `run-artifact` marks of the branch the PR merged into, `branch`, as origin has it now: what the
@@ -183,13 +161,6 @@ class BaseMarks:
             mode, _, blob = meta.split(" ")
             if Path(path).name == ".gitattributes" and mode in ("100644", "100755"):
                 declared[path] = run_raw([*git, "cat-file", "blob", blob])
-        for path, text in declared.items():
-            if _unsets(text):
-                raise Refusal(
-                    f"{path} on the PR's base {self.branch} says `!{RUN_ARTIFACT}`, which git reports as no mark at"
-                    f" all, so a mark on a folder above would still delete what it means to keep: only"
-                    f" `-{RUN_ARTIFACT}` unmarks. Change it in a PR to {self.branch}, then tidy again."
-                )
         return declared
 
     def _values(self, names: list[str]) -> dict[str, str]:
@@ -221,26 +192,23 @@ class BaseMarks:
         if warned:  # a rule git dropped, such as a negative pattern, which can't back a deletion
             raise Refusal(
                 f"git drops rules of the .gitattributes on the PR's base {self.branch}, which can't back a deletion:"
-                f"\n{warned}\nA pattern takes no `!`, and only `-{RUN_ARTIFACT}` unmarks. Fix them in a PR to"
-                f" {self.branch}, then tidy again."
+                f"\n{warned}\nA pattern takes no `!`. Fix them in a PR to {self.branch}, then tidy again."
             )
         fields = nul_fields(out)
         return dict(zip(fields[0::3], fields[2::3], strict=True))
 
     def marked(self, checkout: str, entries: list[str]) -> set[str]:
-        """Those of the ignored `entries` the base marks as made by running the project: an entry is, when every
-        file it stands for is."""
+        """Those of the ignored `entries` the base marks as made by running the project: an entry is, when git
+        reports `run-artifact` set on every file it stands for."""
         files = {entry: _files(checkout, entry) for entry in entries}
-        names = sorted(
-            {name for listed in files.values() for path in listed or [] for spelt in _spellings(path) for name in spelt}
-        )
+        names = sorted({path for listed in files.values() for path in listed or []})
         if not names or self.tip is None:
             return set()
         values = self._values(names)
         return {
             entry
             for entry, listed in files.items()
-            if listed is not None and all(_marked(path, values) for path in listed)
+            if listed is not None and all(values[path] == "set" for path in listed)
         }
 
 

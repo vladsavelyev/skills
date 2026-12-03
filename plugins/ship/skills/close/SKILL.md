@@ -49,16 +49,17 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
 
      Ignored files that running the project makes (`.env`, a local config, logs: the main
      checkout has them too), caches (`.venv`, `node_modules`) and what the `.gitattributes`
-     committed on the PR's base branch marks `run-artifact`, on itself or a folder above it, go
+     committed on the PR's base branch marks `run-artifact`, file by file as git reads it, go
      without asking. When tidy lists a path that running the project makes in some checkouts
-     only, mark it in a PR to the base branch of the PRs whose checkouts make it, anchored
-     (`/results run-artifact`, or a path with a slash inside, `mcp/rio/data run-artifact`), since
-     a bare name marks every folder of that name at any depth; once that PR merges, tidy stops
-     asking about it for PRs into that branch, for as long as the branch keeps the mark. Only
-     `-run-artifact` unmarks a path inside a marked folder: tidy refuses `!run-artifact` and a
-     `!` pattern, which git drops. A mark anywhere else (a working tree, an unmerged branch,
-     another branch, `.git/info/attributes`) deletes nothing. A branch another is stacked on
-     stays; tidy says so.
+     only, mark it in a PR to the base branch of the PRs whose checkouts make it, anchored, and a
+     folder by what it holds (`/results/** run-artifact`, `/mcp/rio/data/** run-artifact`): a
+     bare name marks that name at any depth, and a pattern names files, so `/results` alone
+     marks nothing inside it. Once that PR merges, tidy stops asking about it for PRs into that
+     branch, for as long as the branch keeps the mark. A later line that says anything else of a
+     file (`/results/keep/** -run-artifact`) keeps it. Tidy refuses rules git drops that speak of
+     `run-artifact`, such as a `!` pattern. A mark anywhere else (a working tree, an unmerged
+     branch, another branch, `.git/info/attributes`) deletes nothing. A branch another is
+     stacked on stays; tidy says so.
 
      When it refuses, act on what it lists: commit and push work, or ask the user about an
      ignored path or a repository, with your recommendation, and pass each one they OK deleting
