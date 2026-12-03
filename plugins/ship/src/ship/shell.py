@@ -1,6 +1,12 @@
 """Thin subprocess helpers. Abort-fast: a failing command raises, never returns empty."""
 
+import os
 import subprocess
+from collections.abc import Mapping
+
+# gh colours `--json` and `--jq` output too when CLICOLOR_FORCE is set, and ship parses that output. gh
+# 2.102 lets CLICOLOR_FORCE=1 win over NO_COLOR, so it takes CLICOLOR_FORCE=0 to turn the colour off.
+_GH_NO_COLOR = {"CLICOLOR_FORCE": "0", "NO_COLOR": "1"}
 
 
 class CommandFailed(subprocess.CalledProcessError):
@@ -24,6 +30,7 @@ def run(
     input_text: str | None = None,
     timeout: float | None = None,
     ok: tuple[int, ...] = (0,),
+    env: Mapping[str, str] | None = None,
 ) -> str:
     """Run a command, return stdout stripped. Raises CommandFailed on an exit code outside `ok`
     (`git merge-tree`, say, exits 1 on a conflict and still prints the tree it wrote).
@@ -40,10 +47,17 @@ def run(
         capture_output=True,
         text=True,
         timeout=timeout,
+        env=env,
     )
     if result.returncode not in ok:
         raise CommandFailed(result.returncode, cmd, result.stdout, result.stderr)
     return result.stdout.strip()
+
+
+def run_gh(cmd: list[str], **kwargs) -> str:
+    """`run` for a `gh` command, in this process's environment (with the `GH_TOKEN` and `GH_REPO` `account` set) and
+    with colour off, so its output parses whatever the user's terminal settings."""
+    return run(cmd, env=os.environ | _GH_NO_COLOR, **kwargs)
 
 
 def try_run(cmd: list[str], *, cwd: str | None = None) -> str | None:
