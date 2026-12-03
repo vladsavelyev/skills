@@ -345,7 +345,7 @@ class _MacOS:
             if cls._ended(pid):
                 return None
             raise
-        return parse_procargs2(buffer.raw[:size])
+        return parse_procargs2(ctypes.string_at(buffer, size))
 
     @classmethod
     def environ(cls, pid: int) -> dict[str, str] | None:

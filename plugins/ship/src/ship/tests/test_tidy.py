@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import tracemalloc
 from collections import Counter
 from contextlib import closing
 from pathlib import Path
@@ -1353,6 +1354,26 @@ def test_on_macos_each_process_s_arguments_are_read_once_into_one_buffer(monkeyp
     )
     procs._MacOS.mine()
     assert read == ["buffer", 501, 502]
+
+
+def test_on_macos_only_what_the_kernel_wrote_of_a_process_s_arguments_is_copied(monkeypatch):
+    """The buffer holds `kern.argmax` bytes, 1 MiB: copying all of it for each process, to slice a few KiB of
+    arguments from, copied a GiB a tidy on a busy Mac."""
+    written = (1).to_bytes(4, sys.byteorder) + b"/bin/zsh\0\0\0-zsh\0HOME=/Users/v\0\0"
+
+    def sysctl(mib: list[int], into: ctypes.Array, size: int) -> int:
+        ctypes.memmove(into, written, len(written))
+        return len(written)
+
+    monkeypatch.setattr(procs, "_sysctl", sysctl)
+    buffer = ctypes.create_string_buffer(1 << 20)
+    tracemalloc.start()
+    try:
+        args = procs._MacOS.procargs(7, buffer)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert (args.executable, args.argv) == ("/bin/zsh", ("-zsh",)) and peak < 64 << 10
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="KERN_PROCARGS2 is macOS's")
