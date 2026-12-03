@@ -80,10 +80,6 @@ class _Judged:
 
 
 def _verdict(feature: Feature, problem: stats.Problem) -> _Verdict | None:
-    """`CONFIRMED` for a fixed problem, `DISMISSED` for one closed without a fix (`wontfix`, not planned, a
-    duplicate), and None for one nobody judged: one still open, one whose issue is gone, and a `wontfix` one of a
-    feature closed unmerged that didn't close before its PR did, as the close-out wontfixes every problem left open
-    because it never landed."""
     if problem.closed_as in (stats.OPEN, problems.UNKNOWN_CLOSE):
         return None
     if problem.closed_as == problems.FIXED:

@@ -51,7 +51,6 @@ def blocking(subs: list[dict]) -> list[dict]:
 
 FIXED = "fixed"
 NOT_PLANNED = "not planned"
-# How a problem closed when no issue of the repo is left to say: deleted, or transferred out.
 UNKNOWN_CLOSE = "unknown"
 CLOSE_ORDER = (FIXED, WONTFIX, NOT_PLANNED)
 

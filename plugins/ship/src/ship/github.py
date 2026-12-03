@@ -418,9 +418,9 @@ def feature_issues() -> list[dict]:
 def problems_by_number(numbers: list[int]) -> dict[int, dict | None]:
     """Map issue number → that issue as a problem (`_problem`) with `closed_at` (None while open) and `parent`, the
     number of the issue of this repo it is a sub-issue of (None for none, and for one of another repo, as GitHub
-    allows), or None where the repo has
-    no issue of that number (deleted, or transferred out). Looked up by number, so a problem whose label someone
-    removed still reads as how it closed. Batched into aliased GraphQL queries, as `_prs` is."""
+    allows), or None where the repo has no issue of that number (deleted, or transferred out). Looked up by number,
+    so a problem whose label someone removed still reads as how it closed. Batched into aliased GraphQL queries, as
+    `_prs` is."""
     unique = sorted(set(numbers))
     if not unique:
         return {}

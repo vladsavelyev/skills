@@ -1190,12 +1190,6 @@ def _abandoned_note(pr: int, blocking: list[dict]) -> str:
 
 
 def cmd_stats_export(args: argparse.Namespace) -> None:
-    """Write a stats record (`stats.feature_record`) per feature of this repo, one JSON line each. A
-    `feature`-labelled issue with no state block isn't one ship tracks (the label also marks feature
-    requests): it is named on stderr, not exported. A schema-1 block is read as `migrate` upgrades it, in memory
-    only, so its rounds are the placeholders and the one count it rebuilds. Any other block it can't read
-    (malformed, or a schema this CLI doesn't speak) aborts the export and leaves no file: a report on what's
-    left would read as the whole repo."""
     newfile.refuse_existing(args.out)
     repo = stats.Repo(github.current_repo_id(), github.current_repo())
     tracked: list[_Tracked] = []
