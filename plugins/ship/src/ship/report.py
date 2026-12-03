@@ -95,7 +95,7 @@ def _verdict(feature: Feature, problem: stats.Problem) -> _Verdict | None:
 
 
 def _before_pr_closed(feature: Feature, problem: stats.Problem) -> bool:
-    return problem.closed_at is not None and problem.closed_at < feature.pr.closed_at
+    return problem.unlinked or (problem.closed_at is not None and problem.closed_at < feature.pr.closed_at)
 
 
 def _judged(feature: Feature) -> _Judged:
@@ -485,7 +485,8 @@ _INTRO = (
     "one the last round that found it filed it at. Confirmed: fixed, of the finds judged (a find "
     "closed without a fix, as wontfix, not planned or a duplicate, is dismissed). A find still open, one whose issue "
     "is gone, and a wontfix one of a feature closed unmerged that closed only once its PR had, as its close-out "
-    "wontfixes every problem it leaves open, are not judged either way. What a round dropped before filing isn't recorded, and neither is a bug "
+    "wontfixes every problem it leaves open, are not judged either way (one unlinked at the sub-issue limit closed "
+    "while its PR was under review, so before). What a round dropped before filing isn't recorded, and neither is a bug "
     "every reviewer missed, so a reviewer's share is of what the reviewers found between them, not of the bugs in "
     "the PR."
 )

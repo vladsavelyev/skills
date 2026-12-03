@@ -17,8 +17,9 @@ def _find(
     closed: str = "fixed",
     by: tuple[Reviewer, ...] = (SOL,),
     closed_at: str | None = None,
+    unlinked: bool = False,
 ) -> tuple[Problem, tuple[Reviewer, ...]]:
-    return Problem(number, sev, closed, closed_at=closed_at, handed_off=False), by
+    return Problem(number, sev, closed, closed_at=closed_at, handed_off=False, unlinked=unlinked), by
 
 
 def _round(
@@ -218,7 +219,8 @@ def test_the_overview_and_the_outcome_tables_count_the_features_outcome():
 
 
 def test_a_feature_closed_unmerged_keeps_its_fixed_finds_confirmed_and_its_wontfix_ones_unjudged():
-    finds = [_find(30, closed="wontfix", by=(SOL,)), _find(31, by=(SOL, OPUS)), _find(32, closed="duplicate")]
+    closed_out = _find(30, closed="wontfix", by=(SOL,), closed_at=CLOSED_AT)
+    finds = [closed_out, _find(31, by=(SOL, OPUS)), _find(32, closed="duplicate")]
     features = [_feature([_round(1, finds)], outcome="close")]
     assert _table(features, "Reviewers").rows[0][:5] == ("sol", 1, 3, 0, Share(1, 2))
     assert ("Problems confirmed (fixed, of those judged)", Share(1, 2)) in _table(features, "Overview").rows
@@ -230,11 +232,11 @@ def test_a_wontfix_of_a_feature_closed_unmerged_is_a_dismissal_only_if_it_closed
         _find(30, closed="wontfix", closed_at="2026-11-10T00:00:00Z"),
         _find(31, closed="wontfix", closed_at=CLOSED_AT),
         _find(32, closed="wontfix", closed_at="2026-11-21T00:00:00Z"),
-        _find(33, closed="wontfix"),
+        _find(33, closed="wontfix", unlinked=True),
     ]
     features = [_feature([_round(1, finds)], outcome="close")]
-    assert _table(features, "Reviewers").rows[0][4] == Share(0, 1)
-    assert [row[3] for row in _table(features, "Reviewer subsets").rows] == [1, 0, 1]
+    assert _table(features, "Reviewers").rows[0][4] == Share(0, 2)
+    assert [row[3] for row in _table(features, "Reviewer subsets").rows] == [2, 0, 2]
 
 
 def test_a_problem_found_again_in_a_later_round_counts_once_where_a_total_stands_for_problems():

@@ -9,7 +9,7 @@ from .assess import Credit, Door, Level, Reviewer
 from .errors import Refusal
 from .feature import problems_among
 from .github import PullRequest
-from .state import found, found_in, redesigns, repeats
+from .state import found, found_in, redesigns, repeats, unlinked
 
 OPEN = "open"
 
@@ -68,10 +68,13 @@ class Problem:
     number: int
     severity: str
     closed_as: str
-    # When its issue closed, None while it is open, and for one whose issue is gone or that the feature unlinked at
-    # the sub-issue limit, whose record keeps no time.
+    # When its issue closed, None while it is open, and for one whose issue is gone or that is `unlinked`.
     closed_at: str | None
     handed_off: bool
+    # Read from the feature's record of it, unlinked at the sub-issue limit (`state.unlinked`), which keeps no time
+    # it closed, but `_make_room` unlinks only a closed problem, as a review round files another: it closed while
+    # the PR was under review.
+    unlinked: bool
 
     @property
     def serious(self) -> bool:
@@ -179,6 +182,7 @@ def feature_record(
     whether an open PR proposes its branch again after its PR closed unmerged (`__main__._proposed_again`)."""
     history = state["review_history"]
     subs = problems_among(issue, state, {n: issues[n] for n in found_in(history)})
+    records = unlinked(state)
     filed_at = {n: sev for entry in history for sev, numbers in (found(entry) or {}).items() for n in numbers}
     entries = [e for e in history if "event" not in e]
     runs = [e["run"] for e in entries]
@@ -194,7 +198,7 @@ def feature_record(
         outcome=outcome,
         pr=pr,
         redesigns=tuple(Redesign(r["run"], r["reason"]) for r in redesigns(state)),
-        problems=tuple(_problem(n, filed_at[n], subs[n]) for n in sorted(filed_at)),
+        problems=tuple(_problem(n, filed_at[n], subs[n], records) for n in sorted(filed_at)),
         rounds=tuple(_round(e, after=_after(k, runs, redesigned, outcome)) for k, e in enumerate(entries)),
     )
 
@@ -249,15 +253,16 @@ def _finds(entry: dict, by_severity: dict[str, list[int]]) -> tuple[Find, ...]:
     return tuple(sorted(finds, key=lambda f: f.number))
 
 
-def _problem(number: int, severity: str, sub: dict | None) -> Problem:
+def _problem(number: int, severity: str, sub: dict | None, records: list[dict]) -> Problem:
     if sub is None:
-        return Problem(number, severity, problems.UNKNOWN_CLOSE, closed_at=None, handed_off=False)
+        return Problem(number, severity, problems.UNKNOWN_CLOSE, closed_at=None, handed_off=False, unlinked=False)
     return Problem(
         number,
         severity,
         problems.closed_as(sub) or OPEN,
         closed_at=sub["closed_at"],
         handed_off=problems.is_handed_off(sub),
+        unlinked=sub in records,
     )
 
 
