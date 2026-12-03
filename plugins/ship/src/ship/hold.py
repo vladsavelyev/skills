@@ -129,16 +129,24 @@ def _with(holds: list[Hold], new: Hold) -> list[Hold]:
 def _migrated(entries: list, path: Path) -> tuple[list[Hold], list[str]]:
     holds: list[Hold] = []
     dropped: list[str] = []
+    legacy: dict[Run, Hold] = {}
     for entry in entries:
-        if _is_legacy(entry):
-            branch, checkout = entry["branch"], entry["checkout"]
-            repo = checkout_repo(checkout)
-            if repo is None:
-                why = "is gone" if not Path(checkout).is_dir() else "isn't a checkout of a GitHub repository"
-                dropped.append(f"ship: stopped holding `{branch}`: its checkout {checkout} {why}.")
-                continue
-            entry = {"repo": str(repo), **entry}
-        holds = _with(holds, _decode(entry, path))
+        if not _is_legacy(entry):
+            holds = _with(holds, _decode(entry, path))
+            continue
+        branch, checkout = entry["branch"], entry["checkout"]
+        repo = checkout_repo(checkout)
+        if repo is None:
+            why = "is gone" if not Path(checkout).is_dir() else "isn't a checkout of a GitHub repository"
+            dropped.append(f"ship: stopped holding `{branch}`: its checkout {checkout} {why}.")
+            continue
+        new = Hold(Run(repo, branch), checkout)
+        # Two clones of a repository holding one run: the later is kept, as `hold` would have, unless only the
+        # earlier tracks the branch, without which the Stop hook drops the run unjudged.
+        earlier = legacy.get(new.run)
+        if earlier is None or earlier.untracked() or not new.untracked():
+            legacy[new.run] = new
+            holds = _with(holds, new)
     return holds, dropped
 
 

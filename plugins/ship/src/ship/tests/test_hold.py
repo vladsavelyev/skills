@@ -173,11 +173,28 @@ def test_a_dropped_hold_from_before_it_named_its_repo_is_told_on_stderr_to_a_com
     assert _nothing_for_the_stop_hook_wrapper()
 
 
-def test_two_holds_of_one_run_from_before_they_named_their_repo_become_its_one_hold_in_the_later_checkout(tmp_path):
+def _track(checkout: str, branch: str) -> None:
+    subprocess.run(["git", "config", f"branch.{branch}.feature-issue", "7"], cwd=checkout, check=True)
+
+
+@pytest.mark.parametrize("tracked", [(), ("a", "b")], ids=["neither-tracks", "both-track"])
+def test_two_holds_of_one_run_from_before_they_named_their_repo_become_its_one_hold_in_the_later_checkout(
+    tmp_path, tracked
+):
     first, later = _checkout(tmp_path / "a"), _checkout(tmp_path / "b")
+    for name in tracked:
+        _track(str(tmp_path / name), "feat")
     _write_hold_file([{"branch": "feat", "checkout": first}, {"branch": "feat", "checkout": later}])
     assert hold.held("s1") == [hold.Hold(Run(SKILLS, "feat"), later)]
     assert _stored() == [{"repo": "vladsavelyev/skills", "branch": "feat", "checkout": later}]
+
+
+def test_two_holds_of_one_run_from_before_they_named_their_repo_keep_the_one_whose_checkout_tracks_it(tmp_path):
+    first, later = _checkout(tmp_path / "a"), _checkout(tmp_path / "b")
+    _track(first, "feat")
+    _write_hold_file([{"branch": "feat", "checkout": first}, {"branch": "feat", "checkout": later}])
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "feat"), first)]
+    assert _stored() == [{"repo": "vladsavelyev/skills", "branch": "feat", "checkout": first}]
 
 
 _A, _B, _C = (hold.Hold(Run(SKILLS, branch), f"/{branch}") for branch in "abc")
