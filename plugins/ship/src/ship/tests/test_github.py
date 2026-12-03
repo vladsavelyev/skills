@@ -1,6 +1,7 @@
 """Tests for the GitHub layer helpers that have branching logic worth pinning."""
 
 import json
+import re
 from urllib.parse import unquote
 
 import pytest
@@ -11,19 +12,31 @@ from ship import github
 REPO = "me/skills"
 
 
-def _fake_pulls_api(monkeypatch, prs: list[dict]) -> None:
-    """Stub github.run as `gh api --paginate --slurp repos/{owner}/{repo}/pulls?head=<owner>:<branch>&state=<state>&per_page=<n>`
-    in `REPO`, over `prs`: GitHub filters on the head's `<owner>:<branch>` label, orders newest first
-    and splits the result into pages."""
+def _fake_pulls_api(monkeypatch, prs: list[dict], *, origin: str = REPO) -> None:
+    """Stub github.run as gh and GitHub's pulls API for `REPO` over `prs`, with `GH_REPO` set to `origin`.
+
+    gh fills its placeholders from `origin`, which may name `REPO`'s old owner: GitHub redirects that in
+    the path, not in the `head` filter. A `head` with no `:` is ignored, which lists every PR."""
+
+    def gh_expand(path):
+        owner, name = origin.split("/")
+        return re.sub(
+            r":(owner|repo|branch)\b|\{(owner|repo|branch)\}",
+            lambda m: {"owner": owner, "repo": name}[m[1] or m[2]],
+            path,
+        )
 
     def fake_run(cmd):
+        if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
+            assert gh_expand(cmd[2]) in (f"repos/{origin}", f"repos/{REPO}"), cmd
+            return REPO.replace("/", "\t")
         assert cmd[:4] == ["gh", "api", "--paginate", "--slurp"], cmd
-        path, query = cmd[4].split("?")
-        assert path == "repos/{owner}/{repo}/pulls", cmd
+        path, query = gh_expand(cmd[4]).split("?")
+        assert path in (f"repos/{origin}/pulls", f"repos/{REPO}/pulls"), cmd
         params = dict(param.split("=") for param in query.split("&"))
-        label = unquote(params["head"].replace("{owner}", REPO.split("/")[0]))
+        label = unquote(params["head"])
         listed = sorted(
-            (pr for pr in prs if pr["head"]["label"] == label and pr["state"] == params["state"]),
+            (pr for pr in prs if (":" not in label or pr["head"]["label"] == label) and pr["state"] == params["state"]),
             key=lambda pr: pr["number"],
             reverse=True,
         )
@@ -95,6 +108,19 @@ def test_merged_pr_for_branch_finds_this_repo_pr_behind_pages_of_newer_prs(monke
     forks = [_pr(1000 + n, f"outsider{n}:canary", "merged", repo=f"outsider{n}/skills") for n in range(150)]
     unmerged = [_pr(100 + n, "me:canary", "closed") for n in range(150)]
     _fake_pulls_api(monkeypatch, [*forks, *unmerged, _pr(5, "me:canary", "merged"), _pr(3, "me:canary", "merged")])
+    assert github.merged_pr_for_branch("canary") == 5
+
+
+@pytest.mark.parametrize("branch", ["repo-cleanup", "owner-x", "branch-fix"])
+def test_pr_for_branch_finds_no_other_branch_pr_for_a_branch_named_like_a_gh_placeholder(monkeypatch, branch):
+    _fake_pulls_api(monkeypatch, [_pr(783, "me:reused-branch", "open"), _pr(772, "me:docs", "merged")])
+    assert github.open_pr_for_branch(branch) is None
+    assert github.merged_pr_for_branch(branch) is None
+
+
+def test_pr_for_branch_finds_the_pr_when_origin_names_the_repo_old_owner(monkeypatch):
+    _fake_pulls_api(monkeypatch, [_pr(9, "me:canary", "open"), _pr(5, "me:canary", "merged")], origin="old-me/skills")
+    assert github.open_pr_for_branch("canary") == 9
     assert github.merged_pr_for_branch("canary") == 5
 
 

@@ -102,26 +102,23 @@ def _prs_for_branch(branch: str, state: str) -> list[dict]:
     """Every PR in `state` (`open` or `closed`) whose head is this repo's `branch`, newest first.
 
     `gh pr list --head` matches the branch name in any repo and lists only the newest 30, so forks'
-    PRs from their own `main` can push this repo's out. The pulls API's `head=<owner>:<branch>`
-    filters by owner on the server, and every page is read; a fork under the same owner is dropped here.
+    PRs from their own `main` can push this repo's out.
     """
+    # The canonical owner: after a transfer origin still names the old one, which GitHub redirects in
+    # the path but doesn't match in `head`. The `:` is sent encoded, or `gh api` would expand a branch
+    # starting `repo`, `owner` or `branch` after it as one of its `:repo` placeholders.
+    owner, name = _owner_repo()
+    head = f"{owner}%3A{quote(branch, safe='')}"
     pages = json.loads(
         _gh(
-            [
-                "gh",
-                "api",
-                "--paginate",
-                "--slurp",
-                f"repos/{{owner}}/{{repo}}/pulls?head={{owner}}:{quote(branch, safe='')}&state={state}&per_page=100",
-            ]
+            ["gh", "api", "--paginate", "--slurp", f"repos/{owner}/{name}/pulls?head={head}&state={state}&per_page=100"]
         )
     )
-    return [
-        pr
-        for page in pages
-        for pr in page
-        if pr["head"]["repo"] and pr["head"]["repo"]["full_name"] == pr["base"]["repo"]["full_name"]
-    ]
+    return [pr for page in pages for pr in page if _from_this_repo(pr)]
+
+
+def _from_this_repo(pr: dict) -> bool:
+    return pr["head"]["repo"] is not None and pr["head"]["repo"]["full_name"] == pr["base"]["repo"]["full_name"]
 
 
 def set_pr_block(pr: int, content: str, issue: int) -> bool:
