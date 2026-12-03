@@ -381,6 +381,23 @@ def test_a_shallow_clone_cut_above_where_the_round_left_its_base_is_refused_as_s
         _round_size(head, [])
 
 
+def test_a_shallow_clone_cut_above_the_round_before_is_refused_as_shallow_not_stored_as_force_pushed(
+    fork, monkeypatch, tmp_path
+):
+    previous = commit("a.txt", "1\n", "add a")
+    commit("b.txt", "b\n", "add b")
+    git("checkout", "-q", "main")
+    commit("main.txt", "m\n", "on main")
+    git("checkout", "-q", "feat")
+    head = merge("main")
+    history = [_reviewed(previous, fork)]
+    assert _round_size(head, history).since_last == Size(1, 1, 0)
+    _shallow_clone(tmp_path, monkeypatch, depth=2)
+    assert subprocess.run(["git", "cat-file", "-e", previous], capture_output=True).returncode != 0
+    with pytest.raises(Refusal, match=rf"shallow clone lacks the round before's head {previous}.*git fetch --unshallow"):
+        _round_size(head, history)
+
+
 def test_measuring_a_round_writes_nothing_into_the_clone(fork):
     previous = commit("a.txt", "1\n", "add a")
     git("checkout", "-q", "main")

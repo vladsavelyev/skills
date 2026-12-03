@@ -701,9 +701,9 @@ and no `GIT_*` variable, reaches it; the clone is only asked where its objects a
 the ones the sealed repository names, by git as the user runs it, so it is trusted as the user's
 config says (`safe.directory`); git's output is read as bytes, and only counts and object ids are
 decoded, never a path; and nothing it writes lands in the clone. A shallow clone's history is cut
-for the sealed repository where it is for the clone (its `shallow` file), and a fork beyond the cut
-is refused as such. A partial clone fetches, through its own promisor remote, only the objects the
-measure reads that it lacks: the measured commits' trees, then the blobs of the paths each diff
+for the sealed repository where it is for the clone (its `shallow` file), and a fork or a round before
+beyond the cut is refused as such, never stored as force-pushed away. A partial clone fetches,
+through its own promisor remote, only the objects the measure reads that it lacks: the measured commits' trees, then the blobs of the paths each diff
 changes, and for the replay those of the paths both sides changed, its rename candidates and the
 attributes files; the sealed repository, which has no remote, works them out from the history it
 sees, so no replace ref of the clone picks them. That needs git 2.43, for

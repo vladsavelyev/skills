@@ -146,17 +146,23 @@ def round_size(
     with _sealed(clone) as git:
         fork = git.merge_base(base, head)
         if fork is None and git.shallow:
-            raise Refusal(
-                f"{head} shares no commit with its base {base} in the history this shallow clone holds, so the round "
-                f"can't be measured. Fetch the rest (`git fetch --unshallow`), then record the round again."
-            )
+            raise _cut(f"{head} shares no commit with its base {base} in the history this shallow clone holds")
         if fork is None:
             return None
         if isinstance(before, Reviewed) and not (git.has_commit(before.head) and git.has_commit(before.fork)):
+            if git.shallow:
+                raise _cut(f"This shallow clone lacks the round before's head {before.head} or its fork {before.fork}")
             before = Unmeasured.GONE
         git.fetch_trees(fork, head, *((before.fork, before.head) if isinstance(before, Reviewed) else ()))
         since = git.written_since(before, head, fork) if isinstance(before, Reviewed) else before
         return RoundSize(fork, git.size(fork, head), since)
+
+
+def _cut(lacks: str) -> Refusal:
+    return Refusal(
+        f"{lacks}, so the round can't be measured. Fetch the rest (`git fetch --unshallow`), then record the round "
+        f"again."
+    )
 
 
 @contextmanager
