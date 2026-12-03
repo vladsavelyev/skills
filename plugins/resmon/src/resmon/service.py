@@ -4,6 +4,7 @@ A failed sample stops the whole service (systemd restarts it) instead of serving
 """
 
 import json
+import signal
 import threading
 import time
 from collections import deque
@@ -227,6 +228,9 @@ def serve(config: Config) -> int:
         finally:
             server.shutdown()
 
+    # systemd stops the service with SIGTERM: end the sampler, whose exit shuts the server down, so a stop or a
+    # restart exits 0 rather than being logged as a failure.
+    signal.signal(signal.SIGTERM, lambda _signum, _frame: stop.set())
     thread = threading.Thread(target=sample_forever, name="sampler", daemon=True)
     thread.start()
     print(

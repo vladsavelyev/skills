@@ -1,6 +1,8 @@
 """The service end to end: sampling a fake /proc on its thread, answered over real HTTP."""
 
 import json
+import os
+import signal
 import threading
 import urllib.error
 import urllib.request
@@ -11,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from resmon import headroom
-from resmon.service import Config, Monitor, make_handler
+from resmon.service import Config, Monitor, make_handler, serve
 
 from .conftest import AGENTS, FakeProc
 
@@ -86,3 +88,13 @@ def test_headroom_turns_busy_with_reasons(served: str, fake_proc: FakeProc) -> N
     assert room["ok"] is False
     assert len(room["reasons"]) == 3  # RAM, swap, pressure; CPU is idle
     assert headroom.MAX_MEMORY_PRESSURE < room["memory_pressure"]
+
+
+def test_sigterm_stops_the_service_cleanly(fake_proc: FakeProc, tmp_path: Path) -> None:
+    config = Config("127.0.0.1", 0, tmp_path / "h.sqlite", 0.05, 7, None, fake_proc.root, tmp_path)
+    previous = signal.getsignal(signal.SIGTERM)
+    threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGTERM)).start()
+    try:
+        assert serve(config) == 0
+    finally:
+        signal.signal(signal.SIGTERM, previous)
