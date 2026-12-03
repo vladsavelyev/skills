@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .gitwiring import feature_issue
-from .placement import Repo, Run
+from .placement import Repo, Run, checkout_repo
 from .statedir import ship_state_dir
 
 # The id Claude Code gives every Bash command of a session, subagents and forked skills included;
@@ -81,14 +81,35 @@ def _encode(h: Hold) -> dict:
     return {"repo": str(h.run.repo), "branch": h.run.branch, "checkout": h.checkout}
 
 
+_KEYS = {"repo", "branch", "checkout"}
+
+# Deliberate legacy support, not cruft: ship before #630 wrote each hold as `{branch, checkout}`, without its
+# repository. A holds file outlives the plugin version that wrote it: a session mid-run when the plugin updates
+# reads its holds with the new version (navari#8341 stopped dead on one). The repository is the hold's checkout's
+# origin, as `placement.checkout_repo` resolves a run's anyway, and `held` writes it back, so each file migrates
+# once. Remove once no session from before #630 can still be running.
+_LEGACY_KEYS = {"branch", "checkout"}
+
+
+def _migrate(entry: dict, path: Path) -> dict:
+    repo = checkout_repo(entry["checkout"])
+    if repo is None:
+        raise ValueError(
+            f"{path} holds {entry!r}, a hold an earlier ship wrote without its repository, and its checkout "
+            f"{entry['checkout']} isn't a checkout of a GitHub repository to tell it from: add "
+            '"repo": "OWNER/NAME" (the PR\'s repository) to the hold, or delete the file to drop the session\'s holds.'
+        )
+    return {"repo": str(repo), **entry}
+
+
 def _decode(entry: object, path: Path) -> Hold:
-    if not (
-        isinstance(entry, dict)
-        and entry.keys() == {"repo", "branch", "checkout"}
-        and all(isinstance(v, str) for v in entry.values())
-    ):
+    if not (isinstance(entry, dict) and entry.keys() == _KEYS and all(isinstance(v, str) for v in entry.values())):
         raise ValueError(f"{path} holds {entry!r}, not a hold: {{repo, branch, checkout}}")
     return Hold(Run(Repo.parse(entry["repo"]), entry["branch"]), entry["checkout"])
+
+
+def _is_legacy(entry: object) -> bool:
+    return isinstance(entry, dict) and entry.keys() == _LEGACY_KEYS and all(isinstance(v, str) for v in entry.values())
 
 
 def held(session: str) -> list[Hold]:
@@ -99,7 +120,11 @@ def held(session: str) -> list[Hold]:
     entries = json.loads(path.read_text())
     if not isinstance(entries, list):
         raise ValueError(f"{path} holds {entries!r}, not a list of holds")
-    return [_decode(entry, path) for entry in entries]
+    migrated = [_migrate(e, path) if _is_legacy(e) else e for e in entries]
+    holds = [_decode(entry, path) for entry in migrated]
+    if migrated != entries:
+        _write(session, holds)
+    return holds
 
 
 def _write(session: str, holds: list[Hold]) -> None:

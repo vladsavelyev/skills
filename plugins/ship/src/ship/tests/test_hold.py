@@ -90,7 +90,7 @@ def test_the_held_texts_ways_out_quote_the_branch_so_they_run_as_written():
     [
         {"branch": "b"},
         [{"branch": "b"}],
-        [{"branch": "b", "checkout": "/app"}],
+        [{"branch": 1, "checkout": "/app"}],
         [{"repo": "vladsavelyev/skills", "branch": "b", "checkout": "/app", "x": 1}],
         [{"repo": 1, "branch": "b", "checkout": "/app"}],
     ],
@@ -101,6 +101,51 @@ def test_a_file_that_isnt_holds_fails_loudly(entries):
     path.write_text(json.dumps(entries))
     with pytest.raises(ValueError, match="not a"):
         hold.held("s1")
+
+
+def _checkout(path, origin: str | None) -> str:
+    subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True)
+    if origin is not None:
+        subprocess.run(["git", "remote", "add", "origin", origin], cwd=path, check=True)
+    return str(path)
+
+
+def _old_holds(*entries: dict):
+    """A holds file as ship wrote it before a run named its repository: `{branch, checkout}`."""
+    path = hold.holds_dir() / "s1.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(list(entries)))
+    return path
+
+
+def test_a_hold_an_earlier_ship_wrote_without_its_repo_is_held_as_its_checkouts_origin(tmp_path):
+    """A ship run on navari crashed once the plugin updated under it: the new ship read the holds file the old one
+    wrote, `{branch, checkout}`, and refused it for having no repo."""
+    navari = _checkout(tmp_path / "navari", "git@github.com:azu-oncology-rd/navari.git")
+    path = _old_holds({"branch": "rio-told-left", "checkout": navari})
+    assert hold.held("s1") == [hold.Hold(Run(NAVARI, "rio-told-left"), navari)]
+    assert json.loads(path.read_text()) == [{"repo": str(NAVARI), "branch": "rio-told-left", "checkout": navari}]
+
+
+def test_a_migrated_hold_keeps_its_repo_once_its_checkouts_origin_moves(tmp_path):
+    navari = _checkout(tmp_path / "navari", "https://github.com/azu-oncology-rd/navari")
+    _old_holds({"branch": "b", "checkout": navari})
+    hold.held("s1")
+    subprocess.run(["git", "remote", "set-url", "origin", "https://github.com/vladsavelyev/skills"], cwd=navari)
+    assert hold.held("s1") == [hold.Hold(Run(NAVARI, "b"), navari)]
+
+
+@pytest.mark.parametrize("origin", [None, "https://gitlab.com/someone/thing.git", "gone"])
+def test_a_hold_without_its_repo_whose_checkout_cant_tell_it_fails_naming_the_file_and_the_way_out(tmp_path, origin):
+    checkout = str(tmp_path / "gone") if origin == "gone" else _checkout(tmp_path / "app", origin)
+    path = _old_holds({"branch": "b", "checkout": checkout})
+    before = path.read_text()
+    with pytest.raises(ValueError) as failed:
+        hold.held("s1")
+    message = str(failed.value)
+    assert str(path) in message and checkout in message
+    assert "isn't a checkout of a GitHub repository" in message and '"repo": "OWNER/NAME"' in message
+    assert path.read_text() == before
 
 
 def _task(description: str, type: str = "subagent") -> dict:
