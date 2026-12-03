@@ -24,6 +24,9 @@ the cache is rebuilt. Outside a cache, the same `.git` may be all that's left of
 blocks. A worktree some repository registered, the feature's or any other, can't be accepted at all: deleting it
 would leave that repository a registration to prune and a branch marked checked out, so git removes it.
 
+A checkout that is a live session's or a T3 thread's folder stays too, however clean: removing it takes the folder
+from under them, and T3 can't open such a thread's next turn (`roots.py`).
+
 Every folder must also be one we can empty: a container that ran as root leaves root-owned files on a Linux host,
 and the removal would fail on them halfway. Those are found first, and nothing is removed while any remain, nor
 while `git worktree lock` keeps the checkout.
@@ -35,6 +38,11 @@ is empty, which the kernel tests as it removes it. So what a process writes afte
 saving into its data folder) stays, and so does the checkout: tidy puts back the tracked files it deleted and lists
 what stayed. Git's `worktree remove` is given the checkout only once it is gone, to unregister it: given one that
 exists, git deletes every ignored file in it, seen or not.
+
+Each feature is one decision (`judge`), whether `feature tidy --branch` asks for it or the sweep (`sweep`) for each
+worktree no one is rooted in: is it closed out, what keeps its checkout, then remove what nothing keeps. It returns an
+outcome, never raises one; what it raises is what it couldn't judge by, which the sweep turns into that worktree's
+`Failed` and goes on, unless it is who is rooted where (`roots.Unknown`), which no worktree can be judged without.
 """
 
 import errno
@@ -43,10 +51,13 @@ import pwd
 import secrets
 import stat
 import tempfile
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .gitwiring import fetch_tip, probe, status
+from . import account, feature, github, gitwiring, roots
+from .errors import Refusal
+from .gitwiring import ListedWorktree, feature_issue, fetch_tip, probe, status
 from .shell import nul_fields, run, run_raw, run_raw_with_stderr, try_run
 
 # Folder names whose contents any checkout rebuilds: environments, dependency trees, bytecode, tool caches.
@@ -70,14 +81,16 @@ REBUILDABLE = frozenset(
 class Check:
     """What stops a checkout from being removed. Empty lists mean it holds nothing the PR doesn't."""
 
+    listing: str | None = None
+    rooted: list[str] = field(default_factory=list)
     changed: list[str] = field(default_factory=list)
+    switched: str | None = None
     head_mismatch: str | None = None
     hidden: list[str] = field(default_factory=list)
     nested: list[str] = field(default_factory=list)
     worktrees: list[str] = field(default_factory=list)
     unexpected: list[str] = field(default_factory=list)
     undeletable: list[str] = field(default_factory=list)
-    locked: str | None = None
     no_marks: str | None = None
     # What the checkout held when checked, all `remove` may delete: each path under it, by `_identity`, a folder
     # before what it holds.
@@ -86,9 +99,11 @@ class Check:
     @property
     def clear(self) -> bool:
         return not (
-            self.changed
+            self.listing
+            or self.rooted
+            or self.changed
+            or self.switched
             or self.head_mismatch
-            or self.locked
             or self.hidden
             or self.nested
             or self.worktrees
@@ -97,14 +112,13 @@ class Check:
         )
 
     def __str__(self) -> str:
-        lines = []
-        if self.head_mismatch:
-            lines.append(self.head_mismatch)
-        if self.locked:
-            lines.append(self.locked)
-        if self.no_marks:
-            lines.append(self.no_marks)
+        lines = [line for line in (self.listing, self.switched, self.head_mismatch, self.no_marks) if line]
         for title, paths in (
+            (
+                "the folder of a live session, a T3 thread or this command, which would lose it: it stays until they end, and "
+                "`feature tidy --merged` removes it then",
+                self.rooted,
+            ),
             ("modified or untracked (commit and push them, or delete them)", self.changed),
             ("hidden from `git status` by assume-unchanged or skip-worktree", self.hidden),
             ("worktrees registered inside it: `git worktree remove` it first, once it holds nothing", self.worktrees),
@@ -414,46 +428,61 @@ def scan(checkout: str) -> Walk:
     return walk
 
 
-def _registered(main: str) -> list[dict[str, str]]:
-    """The worktrees the repository of `main` registers, each by the fields `git worktree list --porcelain` gives it
-    (`worktree`, `HEAD`, `branch`, `locked`, …; one given without a value maps to "")."""
-    blocks = run(["git", "-C", main, "worktree", "list", "--porcelain"]).split("\n\n")
-    return [dict(line.partition(" ")[::2] for line in block.splitlines()) for block in blocks if block.strip()]
+def _kept_by_listing(tree: ListedWorktree) -> Check:
+    path = tree.path
+    if tree.prunable is not None:
+        why = f"git can't follow its registration ({tree.prunable or 'prunable'})"
+        if Path(path).is_dir():
+            return Check(listing=f"{why}, though the folder is there: `git worktree repair {path}` restores it")
+        return Check(
+            listing=f"{why}: the folder is gone, and `git worktree prune` drops what git lists of it; then tidy can "
+            "delete the branch"
+        )
+    if tree.locked is not None:
+        reason = f" ({tree.locked})" if tree.locked else ""
+        return Check(listing=f"the checkout is locked{reason}: `git worktree unlock {path}` lets tidy remove it")
+    return Check()
 
 
-def check(checkout: str, main: str, head: str, base: str, accepted: set[str]) -> Check:
-    """What `checkout` holds that removing it would lose, or that would stop the removal halfway, for a PR into `base`."""
-    found = Check()
+def check(tree: ListedWorktree, main: str, head: str, base: str, accepted: set[str]) -> Check:
+    """What the checkout of `tree` holds that removing it would lose, or that would stop the removal halfway, for a
+    PR into `base`.
+
+    Who is rooted there, then the branch and commit it has checked out, are read last, after the slow scan, so the
+    removal follows them as closely as it can: a commit made or a branch switched meanwhile may leave every file as
+    the scan saw it, which the removal then deletes."""
+    found = _kept_by_listing(tree)
+    if not found.clear:
+        return found
+    checkout = tree.path
     # Walked first, so git is asked of everything the removal may delete: what is written from here on stays.
     walk = scan(checkout)
     found.held, found.undeletable = walk.held, walk.stuck
     # Git prints an ignored folder as `results/`; take it with or without the slash, but only that path, not what's under.
     accepted = {path.rstrip("/") for path in accepted}
     found.changed = [path for _, path in status(checkout, "--untracked-files=all")]
-    local = run(["git", "-C", checkout, "rev-parse", "HEAD"])
-    if local != head:
-        found.head_mismatch = (
-            f"HEAD is {local[:9]}, not the PR's head {head[:9]}: commits the PR doesn't have would be lost"
-        )
     found.hidden = [
         line[2:]
         for line in run(["git", "-C", checkout, "ls-files", "-v"]).splitlines()
         if line[:1].islower() or line[:1] == "S"
     ]
     found.unexpected, found.no_marks = unexpected_ignored(checkout, main, base, accepted)
-    registered = _registered(main)
-    own = next(worktree for worktree in registered if Path(worktree["worktree"]) == Path(checkout))
-    if "locked" in own:
-        why = f" ({own['locked']})" if own["locked"] else ""
-        found.locked = f"`git worktree lock` keeps it{why}: `git worktree unlock` it once what locked it is done"
     # The feature's repository names its worktrees under this one even where the scan can't read them.
-    inside = [
-        os.path.relpath(worktree["worktree"], checkout)
-        for worktree in registered
-        if Path(checkout) in Path(worktree["worktree"]).parents
+    registered = [
+        os.path.relpath(inside.path, checkout)
+        for inside in gitwiring.worktrees(cwd=main)
+        if Path(checkout) in Path(inside.path).parents
     ]
-    found.worktrees = inside + [path for path in walk.worktrees if path not in inside]
+    found.worktrees = registered + [path for path in walk.worktrees if path not in registered]
     found.nested = [path for path in walk.nested if path not in found.worktrees and path not in accepted]
+    found.rooted = [str(root) for root in roots.rooted_in(checkout, roots.live())]
+    if (now := try_run(["git", "-C", checkout, "symbolic-ref", "-q", "HEAD"])) != f"refs/heads/{tree.branch}":
+        on = f"the branch {now.removeprefix('refs/heads/')}" if now else "a detached HEAD"
+        found.switched = f"it has {on} checked out now, not {tree.branch}"
+    if (local := run(["git", "-C", checkout, "rev-parse", "HEAD"])) != head:
+        found.head_mismatch = (
+            f"HEAD is {local[:9]}, not the PR's head {head[:9]}: commits the PR doesn't have would be lost"
+        )
     return found
 
 
@@ -535,3 +564,138 @@ def delete_branch(branch: str, cwd: str) -> None:
     run(["git", "branch", "-D", branch], cwd=cwd)
     if try_run(["git", "config", "--get", f"git-town-branch.{branch}.parent"], cwd=cwd) is not None:
         run(["git", "config", "--unset", f"git-town-branch.{branch}.parent"], cwd=cwd)
+
+
+def _tip(branch: str, main: str) -> str | None:
+    if try_run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=main) is None:
+        return None
+    return run(["git", "rev-parse", f"refs/heads/{branch}"], cwd=main)
+
+
+@dataclass(frozen=True)
+class Target:
+    """A feature's branch, and the worktree git lists it checked out in, None when there is none."""
+
+    branch: str
+    tree: ListedWorktree | None
+
+    @classmethod
+    def of(cls, branch: str, main: str) -> "Target":
+        return cls(branch, next((tree for tree in gitwiring.worktrees(cwd=main) if tree.branch == branch), None))
+
+
+@dataclass(frozen=True)
+class Tidied:
+    """The feature's checkout is gone (removed, as `did` was told, or it had none), and so is its branch, unless
+    `branch_kept` says why it stays: branches are stacked on it."""
+
+    branch_kept: str | None = None
+
+
+@dataclass(frozen=True)
+class Kept:
+    """`why` the feature's checkout and branch stay. Nothing was removed, unless what was written into the checkout
+    since the check kept it, once tidy had deleted what it checked: `why` lists what stayed."""
+
+    why: str
+
+
+@dataclass(frozen=True)
+class Open:
+    """The feature's PR hasn't merged: its checkout is still the work."""
+
+
+@dataclass(frozen=True)
+class InUse:
+    """Someone the sweep read as rooted in the checkout before it asked GitHub about the feature."""
+
+
+@dataclass(frozen=True)
+class Failed:
+    """The sweep couldn't judge or remove the worktree: `error` is what stopped it."""
+
+    error: Exception
+
+    def __str__(self) -> str:
+        error = self.error
+        return str(error) if isinstance(error, Refusal) else f"{type(error).__name__}: {error}"
+
+
+def judge(
+    target: Target, main: str, did: Callable[[str], None], *, accept: frozenset[str] = frozenset()
+) -> Tidied | Kept | Open:
+    """The one decision on the feature of `target`: what keeps its checkout and branch, else remove them, telling
+    `did` each removal as it is made, so one made before a failure is still told.
+
+    Only a closed-out feature is tidied: its PR merged and its state says `merged`. Deleting the branch deletes its
+    `feature-issue` wiring, so one merged but not closed out would lose its undecided problems and unwritten record.
+    """
+    branch, tree = target.branch, target.tree
+    _, state, _ = feature.load_state(branch)
+    if not feature.pr_merged(state):
+        return Open()
+    where = f"{tree.path} and the branch {branch}" if tree is not None else f"the branch {branch}"
+    if state["status"] != "merged":
+        return Kept(
+            f"Keeping {where}: its PR merged, but the feature isn't closed out yet. `Skill(ship:close)` for {branch} "
+            "decides its open problems, records it and tidies it."
+        )
+    head = github.pr_head_sha(state["pr"])
+    if tree is None:
+        if (tip := _tip(branch, main)) not in (None, head):
+            return Kept(f"Keeping the branch {branch}: it is at {tip[:9]}, not the PR's head {head[:9]}.")
+    elif tree.path == main:
+        return Kept(
+            f"{branch} is checked out in the main checkout, which stays: check out {state['base']} there and pull it, "
+            f"then run `feature tidy --branch {branch}` again to delete the branch."
+        )
+    else:
+        found = check(tree, main, head, github.pr_base_branch(state["pr"]), set(accept))
+        if not found.clear:
+            return Kept(f"Keeping {where}:\n{found}")
+        if left := remove(tree.path, main, found.held):
+            listed = "\n".join(f"  {path}" for path in left)
+            return Kept(
+                f"Keeping {where}: the checkout holds what was written or changed in it since the check, which tidy"
+                f" left with the tracked files it put back, having deleted the rest it checked:\n{listed}"
+            )
+        did(f"Removed the checkout {tree.path}")
+    if _tip(branch, main) is None:
+        return Tidied()
+    if stacked := stacked_on(branch, main):
+        return Tidied(f"Keeping the branch {branch}: {', '.join(stacked)} is stacked on it.")
+    delete_branch(branch, main)
+    did(f"Deleted the branch {branch}")
+    return Tidied()
+
+
+type Outcome = Tidied | Kept | Open | InUse | Failed
+
+
+def _swept(tree: ListedWorktree, main: str, did: Callable[[str], None], everyone: list[roots.Root]) -> Outcome | None:
+    """The sweep's outcome for `tree`, None for one of no tracked feature. One in use is passed over before GitHub is
+    asked about it."""
+    if tree.path == main or tree.branch is None or feature_issue(tree.branch, cwd=main) is None:
+        return None
+    if roots.rooted_in(tree.path, everyone):
+        return InUse()
+    return judge(Target(tree.branch, tree), main, did)
+
+
+def sweep(main: str, did: Callable[[str], None]) -> Iterator[tuple[ListedWorktree, Outcome]]:
+    """Judge every linked worktree of a tracked feature, each as it comes, whatever became of the ones before.
+
+    Who is rooted where is read once up front and the GitHub account picked once, before any worktree: either
+    failing is every worktree's, so it stops the sweep, as `roots.Unknown` does when `check` reads it again.
+    """
+    everyone = roots.live()
+    account.before_github()
+    for tree in gitwiring.worktrees(cwd=main):
+        try:
+            outcome = _swept(tree, main, did, everyone)
+        except roots.Unknown:
+            raise
+        except Exception as error:
+            outcome = Failed(error)
+        if outcome is not None:
+            yield tree, outcome
