@@ -463,14 +463,13 @@ def test_stats_make_an_out_whose_name_is_as_long_as_its_directory_takes(tmp_path
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted([export.name, out.name])
 
 
-def _while_working(monkeypatch, tmp_path, command: str, work):
-    """Run `command` with `work(out)` called in the middle of its work, before it has its output."""
+def _stats_run(monkeypatch, tmp_path, command: str, *, before_output):
     export, out = _export_file(tmp_path), tmp_path / "out"
     if command == "export":
         _export_issues(monkeypatch, tmp_path, [])
 
         def pr_facts(numbers):
-            work(out)
+            before_output(out)
             return {}
 
         monkeypatch.setattr(github, "pr_facts", pr_facts)
@@ -479,7 +478,7 @@ def _while_working(monkeypatch, tmp_path, command: str, work):
         render = report.render
 
         def rendered(features):
-            work(out)
+            before_output(out)
             return render(features)
 
         monkeypatch.setattr(report, "render", rendered)
@@ -490,7 +489,7 @@ def _while_working(monkeypatch, tmp_path, command: str, work):
 @pytest.mark.parametrize("command", ["export", "report"])
 def test_stats_make_nothing_at_out_until_its_content_is_whole(monkeypatch, tmp_path, command):
     seen = []
-    out, run = _while_working(monkeypatch, tmp_path, command, lambda out: seen.append(os.path.lexists(out)))
+    out, run = _stats_run(monkeypatch, tmp_path, command, before_output=lambda out: seen.append(os.path.lexists(out)))
     run()
     assert (seen, out.exists()) == ([False], True)
 
@@ -499,7 +498,7 @@ def test_stats_make_nothing_at_out_until_its_content_is_whole(monkeypatch, tmp_p
 def test_stats_refuse_an_out_another_writer_made_while_they_worked_and_leave_it_as_it_was(
     monkeypatch, tmp_path, command
 ):
-    out, run = _while_working(monkeypatch, tmp_path, command, lambda out: out.write_text("theirs"))
+    out, run = _stats_run(monkeypatch, tmp_path, command, before_output=lambda out: out.write_text("theirs"))
     with pytest.raises(SystemExit, match=f"Refusing to write to {out}: it exists"):
         run()
     assert out.read_text() == "theirs"
