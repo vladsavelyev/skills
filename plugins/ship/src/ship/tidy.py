@@ -631,7 +631,7 @@ def judge(
     `feature-issue` wiring, so one merged but not closed out would lose its undecided problems and unwritten record.
     """
     branch, tree = target.branch, target.tree
-    _, state, _ = feature.load_state(branch)
+    _, state = feature.load_state(branch)
     if not feature.pr_merged(state):
         return Open()
     where = f"{tree.path} and the branch {branch}" if tree is not None else f"the branch {branch}"

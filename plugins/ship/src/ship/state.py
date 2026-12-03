@@ -1,16 +1,7 @@
-"""The feature-state JSON block embedded in a feature issue body.
-
-The block is delimited by HTML-comment markers so it can be located and replaced
-idempotently regardless of what humans write around it. We never blind-string-replace.
-"""
-
-import json
-import re
+"""The feature state: the dict a feature issue's state block holds (`issuebody`), and what changes it."""
 
 from . import problems
 
-BEGIN = "<!--FEATURE-STATE:BEGIN-->"
-END = "<!--FEATURE-STATE:END-->"
 SCHEMA = 2
 
 # `abandoned` is the other terminal status: the PR was closed without ever merging, so the work
@@ -29,50 +20,10 @@ class StaleSchema(ValueError):
     that wouldn't fix it."""
 
 
-# Non-greedy match of everything between the markers, across newlines.
-_BLOCK_RE = re.compile(re.escape(BEGIN) + r"(.*?)" + re.escape(END), re.DOTALL)
-_JSON_RE = re.compile(r"```json\s*(\{.*?\})\s*```", re.DOTALL)
-
-
-def render_block(state: dict) -> str:
-    """Render the full marker-delimited block for a state dict: one top-level key per line, each value compact. The
-    block counts toward GitHub's limit on the issue body (`feature.save`), and indenting the records of every round
-    and problem nearly doubled it; a line per key still lets a human find the status or the PR at a glance."""
-    lines = ",\n".join(
-        f"{json.dumps(key)}: {json.dumps(value, ensure_ascii=False, separators=(',', ':'))}"
-        for key, value in state.items()
-    )
-    return f"{BEGIN}\n```json\n{{\n{lines}\n}}\n```\n{END}"
-
-
-def has_block(issue_body: str) -> bool:
-    """Whether `issue_body` holds a state block at all, readable or not: an issue without one is no feature's
-    record, however it is labelled."""
-    return BEGIN in issue_body or END in issue_body
-
-
-def parse_block_raw(state_body: str) -> dict:
-    """Extract and parse the state dict *without* checking its schema version.
-
-    Only the migration path should use this — everything else wants `parse_block`, which refuses
-    to operate on a state block it doesn't understand.
-    """
-    block_match = _BLOCK_RE.search(state_body)
-    if not block_match:
-        raise ValueError("No FEATURE-STATE block found in issue body")
-    json_match = _JSON_RE.search(block_match.group(1))
-    if not json_match:
-        raise ValueError("FEATURE-STATE block present but contains no ```json fence")
-    return json.loads(json_match.group(1))
-
-
-def parse_block(issue_body: str) -> dict:
-    """Extract and parse the state dict from an issue body. Aborts if absent/malformed/stale.
-
-    A version mismatch aborts with the fix rather than limping along on missing keys: reading a
-    schema-1 block as schema 2 would mean guessing at review counts the old block never recorded.
-    """
-    state = parse_block_raw(issue_body)
+def require_schema(state: dict) -> dict:
+    """`state`, refused unless it is of the schema this CLI speaks. A version mismatch aborts with the fix rather
+    than limping along on missing keys: reading a schema-1 block as schema 2 would mean guessing at review counts the
+    old block never recorded."""
     version = state.get("schema")
     if version != SCHEMA:
         raise StaleSchema(
@@ -80,18 +31,6 @@ def parse_block(issue_body: str) -> dict:
             f"Run `feature migrate` to upgrade this feature issue's state block."
         )
     return state
-
-
-def replace_block(issue_body: str, state: dict) -> str:
-    """Return `issue_body` with its state block replaced by the rendered `state`.
-
-    If no block exists yet, append one. Idempotent w.r.t. surrounding human-written text.
-    """
-    new_block = render_block(state)
-    if _BLOCK_RE.search(issue_body):
-        return _BLOCK_RE.sub(lambda _m: new_block, issue_body, count=1)
-    sep = "" if issue_body.endswith("\n") else "\n"
-    return f"{issue_body}{sep}\n{new_block}\n"
 
 
 def set_status(state: dict, status: str) -> None:

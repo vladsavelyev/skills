@@ -1,23 +1,19 @@
-"""Tests for the feature-state block parser/replacer — the deterministic core."""
-
 import pytest
 
 from ship.gate import rounds_since_invalidation
+from ship.issuebody import parse, render_block
 from ship.problems import closed_as, severity
 from ship.state import (
-    BEGIN,
-    END,
     SCHEMA,
+    StaleSchema,
     fixes,
     found_in,
     migrate,
     new_state,
-    parse_block,
     record_fix,
     record_review,
     record_unlinked,
-    render_block,
-    replace_block,
+    require_schema,
     set_status,
     unlinked,
 )
@@ -25,59 +21,10 @@ from ship.state import (
 from .factories import problem
 
 
-def test_round_trip():
-    state = new_state(branch="feat-x", base="main", updated="2026-07-13T00:00:00Z")
-    body = f"## Title\n\nblurb\n\n{render_block(state)}\n"
-    assert parse_block(body) == state
-
-
-def test_replace_is_idempotent_and_preserves_human_text():
-    state = new_state(branch="feat-x", base="main", updated="t0")
-    body = f"## Title\n\nHuman notes here.\n\n{render_block(state)}\n\nMore human text.\n"
-
-    state["status"] = "in-review"
-    state["pr"] = 123
-    updated = replace_block(body, state)
-
-    # Human text on both sides survives.
-    assert "Human notes here." in updated
-    assert "More human text." in updated
-    # Exactly one block remains.
-    assert updated.count(BEGIN) == 1
-    assert updated.count(END) == 1
-    # New values are parsed back.
-    parsed = parse_block(updated)
-    assert parsed["status"] == "in-review"
-    assert parsed["pr"] == 123
-
-    # Replacing again yields the same result (idempotent).
-    assert replace_block(updated, state) == updated
-
-
-def test_replace_appends_when_no_block_present():
-    state = new_state(branch="feat-x", base="main", updated="t0")
-    body = "## Just a human issue\n\nNo machine block yet.\n"
-    updated = replace_block(body, state)
-    assert "No machine block yet." in updated
-    assert parse_block(updated)["branch"] == "feat-x"
-
-
-def test_parse_missing_block_aborts():
-    with pytest.raises(ValueError, match="No FEATURE-STATE block"):
-        parse_block("## Title\n\njust prose, no block\n")
-
-
-def test_parse_block_without_json_fence_aborts():
-    body = f"{BEGIN}\nno json here\n{END}"
-    with pytest.raises(ValueError, match="no ```json fence"):
-        parse_block(body)
-
-
-def test_parse_rejects_a_stale_schema_with_the_fix():
-    stale = {"schema": 1, "branch": "feat-x"}
-    body = render_block(stale)
-    with pytest.raises(ValueError, match="feature migrate"):
-        parse_block(body)
+def test_a_stale_schema_is_refused_with_the_fix():
+    assert require_schema(new_state(branch="feat-x", base="main", updated="t0"))["schema"] == SCHEMA
+    with pytest.raises(StaleSchema, match="feature migrate"):
+        require_schema({"schema": 1, "branch": "feat-x"})
 
 
 def test_set_status_rejects_an_unknown_status():
@@ -112,7 +59,7 @@ def test_migrate_treats_old_findings_as_blocking():
     # Untouched fields survive.
     assert migrated["pr"] == 123
     assert migrated["last_prompt"] == "do the thing"
-    assert parse_block(render_block(migrated)) == migrated
+    assert require_schema(migrated) == migrated
 
 
 def test_migrate_preserves_rounds_already_spent():
@@ -165,21 +112,7 @@ def test_only_the_last_review_keeps_its_summary():
         "found": {"low": [9]},
     }
     assert last == state["last_review"] == state["review_history"][-1] | {"summary": "new prose"}
-    assert parse_block(render_block(state)) == state
-
-
-def test_the_block_is_one_compact_line_per_key():
-    """Indenting every round's and problem's record nearly doubled a block that counts toward GitHub's body limit."""
-    state = new_state(branch="feat-x", base="main", updated="t0")
-    _recorded(state, "aaa", 2)
-    record_unlinked(state, problem(7, "sev:low", closed="fixed") | {"title": "Naïve “quotes”"}, linked=set())
-    block = render_block(state)
-    lines = block.splitlines()
-    assert lines[:3] == [BEGIN, "```json", "{"]
-    assert lines[-3:] == ["}", "```", END]
-    assert [line.split(":", 1)[0] for line in lines[3:-3]] == [f'"{key}"' for key in state]
-    assert '"unlinked": [[7,"sev:low","fixed","Naïve “quotes”"]],' in lines
-    assert parse_block(block) == state
+    assert parse(render_block(state)).state == state
 
 
 def test_record_review_spends_one_round_per_call():
