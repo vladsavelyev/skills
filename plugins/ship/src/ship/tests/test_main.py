@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from ship import __main__ as cli
-from ship import account, feature, github, gitwiring, handover, hold, issuebody, placement, problems, reviewer
+from ship import account, feature, github, gitwiring, handover, hold, issuebody, placement, problems, reviewer, state
 from ship.errors import Refusal
 from ship.placement import Repo, Run
 from ship.reviewer import Reviewer
@@ -2094,6 +2094,41 @@ def test_a_block_of_an_unlinked_problem_that_fails_midway_reopens_it_only_once_l
     cli.main(block)
     assert (linked, reopened) == ([30], [30])
     assert 30 not in [number for number, *_ in feature.load_state("add-oauth")[1]["unlinked"]]
+
+
+@pytest.mark.parametrize("when", ["after the command's read", "as the command reopens it"])
+def test_a_problem_another_machine_unlinks_while_it_is_blocked_is_linked_again_and_blocks_the_gate(monkeypatch, when):
+    subs, _ = _at_the_limit_unlinking_30(monkeypatch, _graded_state())
+    closed_30 = next(s for s in subs if s["number"] == 30)
+
+    def another_machine_unlinks_30():
+        body = issuebody.parse(github.get_issue_body(7))
+        state.record_unlinked(body.state, closed_30, linked={s["number"] for s in subs})
+        github.set_issue_body(7, replace(body, state=body.state).render())
+        subs.remove(next(s for s in subs if s["number"] == 30))
+
+    issue_30 = {"now": closed_30}
+
+    def reopen(n, note):
+        issue_30["now"] = closed_30 | {"state": "OPEN", "state_reason": "REOPENED"}
+        subs[:] = [issue_30["now"] if s["number"] == 30 else s for s in subs]
+        if when == "as the command reopens it":
+            another_machine_unlinks_30()
+
+    if when == "after the command's read":
+        snapshot = feature.Draft.snapshot
+
+        def read_then_unlink(self):
+            monkeypatch.setattr(feature.Draft, "snapshot", snapshot)
+            seen = snapshot(self)
+            another_machine_unlinks_30()
+            return seen
+
+        monkeypatch.setattr(feature.Draft, "snapshot", read_then_unlink)
+    monkeypatch.setattr(github, "reopen_issue", reopen)
+    monkeypatch.setattr(github, "link_sub_issue", lambda parent, child: subs.append(issue_30["now"]))
+    cli.main(["problem", "block", "30", "--reason", "back again", "--branch", "add-oauth"])
+    assert 30 in [s["number"] for s in problems.blocking(feature.snapshot("add-oauth").subs)]
 
 
 def test_resolving_a_rounds_last_open_problem_shows_its_row(monkeypatch):

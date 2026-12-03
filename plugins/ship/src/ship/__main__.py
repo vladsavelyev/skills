@@ -579,9 +579,11 @@ def _make_room(change: feature.Draft) -> None:
     print(f"Unlinked closed problem #{oldest['number']} from #{parent}: GitHub allows {SUB_ISSUE_LIMIT} sub-issues.")
 
 
-def _link_again(change: feature.Draft, number: int) -> None:
-    """Link problem `number` to the feature again if it was unlinked at the sub-issue limit, so the
-    feature reads it from GitHub once it is reopened."""
+def _link_again(change: feature.Draft, number: int, *, done: str | None) -> None:
+    """Link problem `number` to the feature again if it was unlinked at the sub-issue limit, so the feature reads it
+    from GitHub once it is reopened. Decided from the feature as it is now (`done` as in `feature.refreshed`): another
+    machine may have unlinked it since the command's read."""
+    change = feature.refreshed(change, done=done)
     if number not in {p["number"] for p in unlinked(change.state)}:
         return
     if number not in {s["number"] for s in github.sub_issues(change.issue)}:
@@ -745,8 +747,10 @@ def _block_problem(args: argparse.Namespace, change: feature.Draft) -> None:
     # looking fixed.
     reopened = sub["state"] != "OPEN"
     if reopened:
-        _link_again(change, args.number)
+        _link_again(change, args.number, done=None)
         github.reopen_issue(args.number, f"↩️ Re-opened: {args.reason}")
+        # Once it is open no machine unlinks it, but one that read it closed before the reopen still can.
+        _link_again(change, args.number, done=f"#{args.number}'s reopen")
     _reconcile_block(change, args.number, done=f"#{args.number}'s reopen" if reopened else None)
     if stale:
         github.remove_label(args.number, problems.WONTFIX)
