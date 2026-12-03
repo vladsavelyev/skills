@@ -44,15 +44,18 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
      - a repository inside it, wherever it sits and whatever its state: a clone, a worktree, a
        submodule, a bare repo, or a `.git` git can't open outside a cache;
      - an ignored path the main checkout doesn't have, that isn't a rebuildable cache and that the
-       repository's `.gitattributes` doesn't mark `run-artifact`;
+       `.gitattributes` on the PR's base branch doesn't mark `run-artifact`;
      - a folder you can't empty.
 
      Ignored files that running the project makes (`.env`, a local config, logs: the main
-     checkout has them too), caches (`.venv`, `node_modules`) and what the repository marks
-     `run-artifact` in the feature's or the main checkout's `.gitattributes` (`mcp/rio/data
-     run-artifact`: a folder by its own path, no trailing slash) go without asking. When tidy lists a path that running the project
-     makes in some checkouts only, mark it there in a PR to the repository, so no later tidy asks. A
-     branch another is stacked on stays; tidy says so.
+     checkout has them too), caches (`.venv`, `node_modules`) and what the `.gitattributes`
+     committed on the PR's base branch marks `run-artifact`, on itself or a folder above it, go
+     without asking. When tidy lists a path that running the project makes in some checkouts
+     only, mark it in a PR to the repository, anchored (`/results run-artifact`, or a path with a
+     slash inside, `mcp/rio/data run-artifact`), since a bare name marks every folder of that
+     name at any depth; once that PR merges, no later tidy asks. A mark anywhere else (a working
+     tree, an unmerged branch, `.git/info/attributes`) deletes nothing. A branch another is
+     stacked on stays; tidy says so.
 
      When it refuses, act on what it lists: commit and push work, or ask the user about an
      ignored path or a repository, with your recommendation, and pass each one they OK deleting

@@ -90,9 +90,9 @@ class Check:
                 self.nested,
             ),
             (
-                "ignored, but neither in the main checkout, a rebuildable cache nor marked `run-artifact` by the repository's"
-                " .gitattributes: pass --accept <path> for each the user OKs deleting, and mark in .gitattributes what"
-                " running the project makes",
+                "ignored, but neither in the main checkout, a rebuildable cache nor marked `run-artifact` by the"
+                " .gitattributes on the PR's base: pass --accept <path> for each the user OKs deleting, and mark what"
+                " running the project makes in a PR to the repository, anchored (`/results run-artifact`)",
                 self.unexpected,
             ),
             (
@@ -192,8 +192,6 @@ def run_artifacts(checkout: str, main: str, marks: str, entries: list[str]) -> s
 
 
 def unexpected_ignored(checkout: str, main: str, marks: str, accepted: set[str]) -> list[str]:
-    """Ignored paths that running the project doesn't explain: not in the main checkout, not a rebuildable cache, not
-    marked a run artifact, not one of the `accepted` paths (as `check` normalises them)."""
     # `normal`, not `all`: an ignored folder is one entry, so `logs/` is matched as a whole against the main checkout.
     entries = status(checkout, "--ignored", "--untracked-files=normal")
     ignored = [path for kind, path in entries if kind == "ignored"]

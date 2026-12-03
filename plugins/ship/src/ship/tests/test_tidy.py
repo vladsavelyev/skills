@@ -165,7 +165,7 @@ def _commit(where: Path, name: str, text: str) -> str:
 
 def test_removes_ignored_paths_the_repository_marks_as_made_by_running_it(repo, monkeypatch):
     main, checkout = repo
-    _commit(checkout, ".gitattributes", "results run-artifact\n")
+    _commit(checkout, ".gitattributes", "/results run-artifact\n")
     _merged(checkout, monkeypatch)
     (checkout / "results" / "app").mkdir(parents=True)
     (checkout / "results" / "app" / "db.json").write_text("{}\n")
@@ -173,9 +173,22 @@ def test_removes_ignored_paths_the_repository_marks_as_made_by_running_it(repo, 
     assert not checkout.exists()
 
 
+def test_keeps_a_folder_named_like_an_anchored_mark_elsewhere(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", "/results run-artifact\n")
+    _merged(checkout, monkeypatch)
+    _results(checkout)
+    (checkout / "notebooks" / "results").mkdir(parents=True)
+    (checkout / "notebooks" / "results" / "mine.json").write_text("{}\n")
+    listed = _refused().splitlines()
+    assert "  notebooks/" in listed
+    assert "  results/" not in listed
+    _kept(main, checkout)
+
+
 def test_removes_ignored_paths_the_base_marks_after_the_feature_merged(repo):
     main, checkout = repo
-    _commit(main, ".gitattributes", "results run-artifact\n")
+    _commit(main, ".gitattributes", "/results run-artifact\n")
     _git("push", "-q", "origin", "main", cwd=main)
     (checkout / "results" / "app").mkdir(parents=True)
     (checkout / "results" / "app" / "db.json").write_text("{}\n")
@@ -185,7 +198,7 @@ def test_removes_ignored_paths_the_base_marks_after_the_feature_merged(repo):
 
 def test_keeps_an_ignored_path_beside_one_the_repository_marks(repo, monkeypatch):
     main, checkout = repo
-    _commit(checkout, ".gitattributes", "results/app run-artifact\n")
+    _commit(checkout, ".gitattributes", "/results/app run-artifact\n")
     _merged(checkout, monkeypatch)
     (checkout / "results" / "app").mkdir(parents=True)
     (checkout / "results" / "run1.json").write_text("{}\n")
@@ -195,7 +208,7 @@ def test_keeps_an_ignored_path_beside_one_the_repository_marks(repo, monkeypatch
 
 def test_removes_a_marked_folder_inside_a_folder_git_reports_whole(repo, monkeypatch):
     main, checkout = repo
-    _commit(checkout, ".gitattributes", "results/app run-artifact\n")
+    _commit(checkout, ".gitattributes", "/results/app run-artifact\n")
     _merged(checkout, monkeypatch)
     (checkout / "results" / "app").mkdir(parents=True)
     (checkout / "results" / "app" / "db.json").write_text("{}\n")
@@ -205,7 +218,7 @@ def test_removes_a_marked_folder_inside_a_folder_git_reports_whole(repo, monkeyp
 
 def test_removes_a_marked_folder_git_reports_as_an_unmarked_parent(repo, monkeypatch):
     main, checkout = repo
-    _ignore(checkout, monkeypatch, "/local/generated/", "local/generated run-artifact\n")
+    _ignore(checkout, monkeypatch, "/local/generated/", "/local/generated run-artifact\n")
     (checkout / "local" / "generated").mkdir(parents=True)
     (checkout / "local" / "generated" / "db.json").write_text("{}\n")
     cli.main(["tidy", "--branch", "feat"])
@@ -216,7 +229,7 @@ def test_removes_a_marked_folder_git_reports_as_its_files(repo, monkeypatch):
     main, checkout = repo
     (checkout / "mcp" / "rio" / "data").mkdir(parents=True)
     _commit(checkout, "mcp/rio/data/.gitkeep", "")
-    _ignore(checkout, monkeypatch, "mcp/rio/data/*\n!mcp/rio/data/.gitkeep", "mcp/rio/data run-artifact\n")
+    _ignore(checkout, monkeypatch, "mcp/rio/data/*\n!mcp/rio/data/.gitkeep", "/mcp/rio/data run-artifact\n")
     (checkout / "mcp" / "rio" / "data" / "db.sqlite").write_text("")
     (checkout / "mcp" / "rio" / "data" / "sub").mkdir()
     (checkout / "mcp" / "rio" / "data" / "sub" / "x").write_text("")
@@ -226,7 +239,7 @@ def test_removes_a_marked_folder_git_reports_as_its_files(repo, monkeypatch):
 
 def test_removes_a_folder_marked_the_gitignore_way_with_a_trailing_slash(repo, monkeypatch):
     main, checkout = repo
-    _commit(checkout, ".gitattributes", "results/ run-artifact\n")
+    _commit(checkout, ".gitattributes", "/results/ run-artifact\n")
     _merged(checkout, monkeypatch)
     _results(checkout)
     cli.main(["tidy", "--branch", "feat"])
@@ -235,7 +248,7 @@ def test_removes_a_folder_marked_the_gitignore_way_with_a_trailing_slash(repo, m
 
 def test_keeps_a_folder_a_marked_folder_holds_but_unmarks(repo, monkeypatch):
     main, checkout = repo
-    _commit(checkout, ".gitattributes", "results run-artifact\nresults/keep -run-artifact\n")
+    _commit(checkout, ".gitattributes", "/results run-artifact\n/results/keep -run-artifact\n")
     _merged(checkout, monkeypatch)
     (checkout / "results" / "keep").mkdir(parents=True)
     (checkout / "results" / "keep" / "run1.json").write_text("{}\n")
@@ -250,7 +263,7 @@ def _results(checkout: Path) -> None:
 
 def test_keeps_an_ignored_path_only_the_main_checkout_s_working_tree_marks(repo):
     main, checkout = repo
-    (main / ".gitattributes").write_text("results run-artifact\n")
+    (main / ".gitattributes").write_text("/results run-artifact\n")
     _results(checkout)
     assert "results/" in _refused()
     _kept(main, checkout)
@@ -259,7 +272,7 @@ def test_keeps_an_ignored_path_only_the_main_checkout_s_working_tree_marks(repo)
 def test_keeps_an_ignored_path_only_a_commit_the_base_lacks_marks(repo):
     main, checkout = repo
     _git("switch", "-q", "-c", "other", cwd=main)
-    _commit(main, ".gitattributes", "results run-artifact\n")
+    _commit(main, ".gitattributes", "/results run-artifact\n")
     _results(checkout)
     assert "results/" in _refused()
     _kept(main, checkout)
@@ -270,9 +283,9 @@ def test_keeps_an_ignored_path_only_an_attributes_file_outside_the_repository_ma
     main, checkout = repo
     if where == "info/attributes":
         (main / ".git" / "info").mkdir(exist_ok=True)
-        (main / ".git" / "info" / "attributes").write_text("results run-artifact\n")
+        (main / ".git" / "info" / "attributes").write_text("/results run-artifact\n")
     else:
-        (main.parent / "attributes").write_text("results run-artifact\n")
+        (main.parent / "attributes").write_text("/results run-artifact\n")
         _git("config", "core.attributesFile", str(main.parent / "attributes"), cwd=main)
     _results(checkout)
     assert "results/" in _refused()
@@ -281,10 +294,10 @@ def test_keeps_an_ignored_path_only_an_attributes_file_outside_the_repository_ma
 
 def test_keeps_an_ignored_path_whose_mark_the_base_revoked_after_the_feature_merged(repo, monkeypatch):
     main, checkout = repo
-    _commit(checkout, ".gitattributes", "results run-artifact\n")
+    _commit(checkout, ".gitattributes", "/results run-artifact\n")
     _merged(checkout, monkeypatch)
     _git("pull", "-q", "--ff-only", "origin", "main", cwd=main)
-    _commit(main, ".gitattributes", "results -run-artifact\n")
+    _commit(main, ".gitattributes", "/results -run-artifact\n")
     _git("push", "-q", "origin", "main", cwd=main)
     _results(checkout)
     assert "results/" in _refused()
