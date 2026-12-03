@@ -144,18 +144,17 @@ def test_keeps_an_ignored_path_nothing_explains_until_the_user_accepts_it(repo):
     assert not checkout.exists()
 
 
-def _declare(checkout: Path, monkeypatch, attributes: str) -> None:
-    """Commit the feature's `.gitattributes`, as its PR would hold it."""
-    (checkout / ".gitattributes").write_text(attributes)
-    _git("add", ".gitattributes", cwd=checkout)
-    _git("commit", "-q", "-m", "attributes", cwd=checkout)
-    head = _git("rev-parse", "HEAD", cwd=checkout)
-    monkeypatch.setattr(github, "pr_head_sha", lambda number: head)
+def _commit(where: Path, name: str, text: str) -> str:
+    (where / name).write_text(text)
+    _git("add", name, cwd=where)
+    _git("commit", "-q", "-m", name, cwd=where)
+    return _git("rev-parse", "HEAD", cwd=where)
 
 
 def test_removes_ignored_paths_the_repository_marks_as_made_by_running_it(repo, monkeypatch):
     main, checkout = repo
-    _declare(checkout, monkeypatch, "results run-artifact\n")
+    head = _commit(checkout, ".gitattributes", "results run-artifact\n")
+    monkeypatch.setattr(github, "pr_head_sha", lambda number: head)
     (checkout / "results" / "app").mkdir(parents=True)
     (checkout / "results" / "app" / "db.json").write_text("{}\n")
     cli.main(["tidy", "--branch", "feat"])
@@ -164,9 +163,7 @@ def test_removes_ignored_paths_the_repository_marks_as_made_by_running_it(repo, 
 
 def test_removes_ignored_paths_the_main_checkout_marks_after_the_feature_merged(repo):
     main, checkout = repo
-    (main / ".gitattributes").write_text("results run-artifact\n")
-    _git("add", ".gitattributes", cwd=main)
-    _git("commit", "-q", "-m", "attributes", cwd=main)
+    _commit(main, ".gitattributes", "results run-artifact\n")
     (checkout / "results" / "app").mkdir(parents=True)
     (checkout / "results" / "app" / "db.json").write_text("{}\n")
     cli.main(["tidy", "--branch", "feat"])
@@ -175,7 +172,8 @@ def test_removes_ignored_paths_the_main_checkout_marks_after_the_feature_merged(
 
 def test_keeps_an_ignored_path_beside_one_the_repository_marks(repo, monkeypatch):
     main, checkout = repo
-    _declare(checkout, monkeypatch, "results/app run-artifact\n")
+    head = _commit(checkout, ".gitattributes", "results/app run-artifact\n")
+    monkeypatch.setattr(github, "pr_head_sha", lambda number: head)
     (checkout / "results" / "app").mkdir(parents=True)
     (checkout / "results" / "run1.json").write_text("{}\n")
     assert "results/" in _refused()
