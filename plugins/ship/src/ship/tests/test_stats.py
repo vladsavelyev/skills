@@ -336,6 +336,27 @@ def test_export_aborts_on_a_schema_it_doesnt_speak_and_writes_nothing(monkeypatc
     assert not out.exists()
 
 
+@pytest.mark.parametrize(
+    "field, value, why",
+    [
+        ("pr", True, "state block's pr is True, not a PR number"),
+        ("pr", "12", "state block's pr is '12', not a PR number"),
+        ("status", "in-reveiw", "state block's status is 'in-reveiw', not one of"),
+        ("branch", 5, "state block's branch is 5, not a branch name"),
+    ],
+)
+def test_export_aborts_on_a_state_field_reconcile_cant_read_naming_its_issue(monkeypatch, tmp_path, field, value, why):
+    state = {**new_state(branch="b", base="main", updated="t"), "pr": 12, field: value}
+    out, export = _export_issues(
+        monkeypatch, tmp_path, [{"number": 9, "title": "T", "state": "OPEN", "body": render_block(state)}]
+    )
+    monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: replace(PR, number=n) for n in numbers})
+    with pytest.raises(SystemExit) as exc:
+        export()
+    assert str(exc.value).startswith(why) and str(exc.value).endswith("\nin feature issue #9")
+    assert not out.exists()
+
+
 @pytest.mark.parametrize("missing", ["pr", "review_history"])
 def test_export_aborts_on_a_state_block_missing_what_it_reads_naming_its_issue(monkeypatch, tmp_path, missing):
     state = new_state(branch="b", base="main", updated="t")
