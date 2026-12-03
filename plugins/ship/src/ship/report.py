@@ -366,7 +366,7 @@ def _size(pr: PullRequest) -> str:
 
 def _outcome_row(label: str, features: list[_Judged]) -> tuple:
     with_finds = [r for f in features for r in f.with_finds]
-    merged = [f.feature for f in features if f.feature.outcome == Outcome.MERGE]
+    merged = [f.feature for f in features if f.feature.pr is not None and f.feature.pr.state == "MERGED"]
     return (
         label,
         len(features),

@@ -8,7 +8,7 @@ from ship.report import Mean, Median, Share
 from ship.gate import Verdict
 from ship.github import PullRequest
 from ship.measure import Measured, RoundSize, Size, Unmeasured
-from ship.stats import Credited, Feature, Find, Grade, Problem, Redesign, Repo, Roster, Round
+from ship.stats import Credited, Escape, Feature, Find, Grade, Problem, Redesign, Repo, Roster, Round
 
 SOL, OPUS, GEMINI = Reviewer("sol", False), Reviewer("opus", True), Reviewer("gemini", False)
 CLOSED_AT = "2026-11-20T00:00:00Z"
@@ -70,9 +70,10 @@ def _feature(
     redesigns=(),
     splits=(),
     escapes=(),
+    pr_state="MERGED",
 ) -> Feature:
     pr = PullRequest(
-        1, "MERGED", lines, 0, files, created_at="2026-11-01T00:00:00Z", merged_at=CLOSED_AT, closed_at=CLOSED_AT
+        1, pr_state, lines, 0, files, created_at="2026-11-01T00:00:00Z", merged_at=CLOSED_AT, closed_at=CLOSED_AT
     )
     judged = {p.number: p for _, found in rounds for p in found}
     return Feature(
@@ -198,6 +199,13 @@ def test_by_size_buckets_features_as_the_pr_bodys_size_label_does():
     )
     assert rows[1][:6] == ("L", 1, Median((1000,), digits=0), Mean(2, 1), Mean(2, 2), Median((2.0,)))
     assert rows[1][6] == Share(1, 1)
+
+
+def test_bugs_escaped_per_merged_pr_divide_by_the_features_whose_pr_merged():
+    escaped = _feature([_round_and_problems(1, [])], escapes=[Escape(40, "high", "open"), Escape(41, "low", "open")])
+    forced = _feature([_round_and_problems(1, [])], pr_state="CLOSED")
+    (row,) = _table([escaped, forced], "By PR size").rows
+    assert row[-1] == Mean(1, 1)
 
 
 def test_a_feature_with_a_round_that_kept_no_finds_has_no_density():
