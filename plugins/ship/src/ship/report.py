@@ -1,7 +1,7 @@
 import html
 import statistics
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from enum import StrEnum
 from itertools import combinations
@@ -133,7 +133,7 @@ def tables(features: list[Feature]) -> list[Table]:
         _by_size(judged),
         _by_round_size(with_finds),
         _by_change_since(with_finds),
-        *(_by_grade(judged, field, values) for field, values in _GRADED.items()),
+        *(_by_grade(judged, graded) for graded in _GRADED),
     ]
 
 
@@ -527,20 +527,33 @@ def _sized_row(label: str, rounds: list[_Sized]) -> tuple:
     )
 
 
-_GRADED: dict[str, type[Level] | type[Door]] = {"risk": Level, "complexity": Level, "door": Door}
+@dataclass(frozen=True)
+class _Graded[T: (Level, Door)]:
+    """What a round's grade grades: its name, how a grade reads it, and its values in order."""
+
+    name: str
+    of: Callable[[stats.Grade], T | None]
+    values: type[T]
 
 
-def _by_grade(features: list[_Judged], field: str, values: type[Level] | type[Door]) -> Table:
-    groups = defaultdict(list)
+_GRADED = (
+    _Graded("risk", lambda grade: grade.risk, Level),
+    _Graded("complexity", lambda grade: grade.complexity, Level),
+    _Graded("door", lambda grade: grade.door, Door),
+)
+
+
+def _by_grade[T: (Level, Door)](features: list[_Judged], graded: _Graded[T]) -> Table:
+    groups: dict[T, list[_Judged]] = defaultdict(list)
     for f in features:
-        graded = [r.grade for r in _recorded(f.feature.rounds) if r.grade is not None]
-        if graded and (value := getattr(graded[-1], field)) is not None:
+        grades = [r.grade for r in _recorded(f.feature.rounds) if r.grade is not None]
+        if grades and (value := graded.of(grades[-1])) is not None:
             groups[value].append(f)
     return Table(
-        f"By {field}",
-        f"Graded features by the {field} their last round graded.",
-        (field.capitalize(), *_OUTCOME_COLUMNS),
-        [_outcome_row(value, groups[value]) for value in values if groups[value]],
+        f"By {graded.name}",
+        f"Graded features by the {graded.name} their last round graded.",
+        (graded.name.capitalize(), *_OUTCOME_COLUMNS),
+        [_outcome_row(value, groups[value]) for value in graded.values if groups[value]],
     )
 
 

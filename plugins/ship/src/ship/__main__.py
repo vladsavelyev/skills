@@ -1272,18 +1272,23 @@ def _abandoned_note(pr: int, blocking: list[dict]) -> str:
 
 def cmd_stats_export(args: argparse.Namespace) -> None:
     with newfile.making(args.out) as make:
-        repo, records, skipped = _export()
-        make("".join(f"{stats.dumps(r)}\n" for r in records))
-    rounds = sum(len(r.rounds) for r in records)
-    print(f"Wrote {len(records)} feature(s) of {repo.name}, {rounds} review round(s), to {args.out}")
-    if skipped:
-        print(f"Not exported, {len(skipped)} feature issue(s):", file=sys.stderr)
-        for number, why in skipped:
+        export = _export()
+        make("".join(f"{stats.dumps(f)}\n" for f in export.features))
+    rounds = sum(len(f.rounds) for f in export.features)
+    print(f"Wrote {len(export.features)} feature(s) of {export.repo.name}, {rounds} review round(s), to {args.out}")
+    if export.untracked:
+        print(f"Not exported, {len(export.untracked)} feature issue(s):", file=sys.stderr)
+        for number, why in export.untracked:
             print(f"  #{number}: {why}", file=sys.stderr)
 
 
-def _export() -> tuple[stats.Repo, list[stats.Feature], list[tuple[int, str]]]:
-    """This repo, the stats record of each feature it tracks, and each `feature`-labelled issue it doesn't, with why."""
+class _Export(NamedTuple):
+    repo: stats.Repo
+    features: list[stats.Feature]
+    untracked: list[tuple[int, str]]
+
+
+def _export() -> _Export:
     here = github.current_repository()
     repo = stats.Repo(here.id, here.full_name)
     rows = github.feature_issues()
@@ -1320,7 +1325,7 @@ def _export() -> tuple[stats.Repo, list[stats.Feature], list[tuple[int, str]]]:
                 reproposed=_proposed_again(t.row["number"], t.state, None if pr is None else pr.state, claims),
             )
         records.append(record)
-    return repo, records, skipped
+    return _Export(repo, records, skipped)
 
 
 class _Tracked(NamedTuple):
@@ -1699,7 +1704,7 @@ def _decide(row: dict, state: dict, pr_state: str, claims: _Claims) -> _Decision
         # First rule out the one case where the feature is alive anyway — the branch was
         # re-proposed under a new PR the state block doesn't know about. Closing that feature
         # would bury work in flight, so hand it back with the number to link instead.
-        if owners := _open_prs_of_branch(row["number"], state, claims):
+        if owners := _owners_of_open_prs_of_branch(row["number"], state, claims):
             branch, open_prs = f"branch '{state['branch']}'", [each.pr for each in owners]
             if unclaimed := [each.pr for each in owners if each.nobodys]:
                 pick = "`feature pr <number>` with the one that carries this feature on"
@@ -1739,9 +1744,7 @@ def _decide(row: dict, state: dict, pr_state: str, claims: _Claims) -> _Decision
     )
 
 
-def _open_prs_of_branch(issue: int, state: dict, claims: _Claims) -> list[_Owners]:
-    """What every feature issue but `issue` says of whose each open PR of its branch is: the PRs that may propose
-    its branch again, once its own PR closed unmerged."""
+def _owners_of_open_prs_of_branch(issue: int, state: dict, claims: _Claims) -> list[_Owners]:
     return [claims.on(n, other_than=issue) for n in github.open_prs_for_branch(state["branch"])]
 
 
@@ -1751,7 +1754,7 @@ def _proposed_again(issue: int, state: dict, pr_state: str | None, claims: _Clai
     one that can't be read might."""
     if pr_state != "CLOSED" or state["status"] in TERMINAL_STATUS:
         return False
-    return any(not each.claims for each in _open_prs_of_branch(issue, state, claims))
+    return any(not each.claims for each in _owners_of_open_prs_of_branch(issue, state, claims))
 
 
 def _prs(numbers: list[int]) -> str:

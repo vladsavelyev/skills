@@ -1,6 +1,6 @@
 import json
 from collections.abc import Iterable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from enum import StrEnum
 from pathlib import Path
 
@@ -289,18 +289,25 @@ def _problem(number: int, severity: str, sub: dict | None) -> Problem:
 
 def dumps(feature: Feature) -> str:
     """`feature` as one line of an export, which `loads` reads back."""
-    stored = asdict(feature)
-    stored["rounds"] = [_dump_round(r) for r in feature.rounds]
-    return json.dumps(stored)
+    return json.dumps(feature, default=_stored)
 
 
-def _dump_round(round_: Round | Unrecorded) -> dict:
-    stored = {"recorded": isinstance(round_, Round), **asdict(round_)}
-    if isinstance(round_, Round) and isinstance(round_.attribution, Credited):
-        stored["attribution"] = {"credits": [c.stored() for c in round_.attribution.credits]}
-    if isinstance(round_, Round) and round_.measured is not None:
-        stored["measured"] = round_.measured.stored()
-    return stored
+def _stored(part: object) -> dict:
+    """Each dataclass of a `Feature` as JSON stores it, its fields as they are, which `json` stores in turn: a credit
+    as `Credit.stored` stores it, a round's measure as `Measured.stored` does, and a round with whether it was
+    `recorded`."""
+    match part:
+        case Credit() | Measured():
+            return part.stored()
+        case Round() | Unrecorded():
+            return {"recorded": isinstance(part, Round), **_fields(part)}
+        case _ if is_dataclass(part):
+            return _fields(part)
+    raise TypeError(f"{part!r} is no part of a feature's stats record")
+
+
+def _fields(part: object) -> dict:
+    return {f.name: getattr(part, f.name) for f in fields(part)}
 
 
 def read(exports: Iterable[str]) -> list[Feature]:
