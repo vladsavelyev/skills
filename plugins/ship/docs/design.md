@@ -436,10 +436,13 @@ because `merged` would put a claim in the permanent record that is simply false,
 tracked PR closed unmerged) and says how to correct the record if the work resumed elsewhere; the
 feature's still-open problem sub-issues are *named, not closed*, since whether a finding was moot or
 pre-existing is a reviewer's call. One case is exempted: if the branch has since been re-proposed
-under a new open PR, the feature is alive, so the sweep hands back the number to `feature pr`
-instead of burying work in flight. An open PR on the branch counts as that only when no other
-feature issue's state block links it: a branch name gets reused, and a later feature's PR on it is
-that feature's, not the old one come back. (Comparing the PR's `createdAt` with the old PR's
+under a new open PR, the feature is alive, so the sweep hands it back instead of burying work in
+flight. It checks each open PR on the branch (one per base it's proposed to), and one counts as a
+re-proposal only when no other feature issue's state block links it: a branch name gets reused, and
+a later feature's PR on it is that feature's, not the old one come back. The feature closes only
+when every open PR on the branch is another feature's, those claimants read again under the
+feature's lock; otherwise the sweep lists every unclaimed PR, asking for `feature pr <number>` with
+the one that carries the feature on. (Comparing the PR's `createdAt` with the old PR's
 `closedAt` would not do: a reused name's PR is opened after the old one closed, just as a
 re-proposal is.) A PR nobody links still goes to a human, and so does one whose owner can't be told
 because some feature issue's block is unreadable. `adopt` checks the same link. When another feature
@@ -513,7 +516,7 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature gate [--branch <b>]` | Print the verdict and the next step. Exit 0 = `OPEN`, 10 = `REVIEW_AGAIN`, 20 = `NEEDS_DECISION`, 30 = `MERGED` (1 and 2 stay "the command itself failed"). |
 | `feature merge [--branch <b>] [--force]` | Final transition: verify **that the PR actually merged**, record what the gate still had outstanding, set status `merged`, close the feature issue (or just comment, if the PR's `Closes` reference already closed it). Does not merge the PR itself; `--force` records a feature that shipped without its PR merging. |
 | `feature tidy [--branch <b>] [--accept <path> …]` | Once the PR has merged, remove the feature's checkout and local branch, if they hold nothing the PR doesn't: no modified or untracked file, no commit the PR lacks, no repository inside it and no ignored path that neither the main checkout has nor a cache explains (unless `--accept`ed), and no folder you can't empty (checked before anything is removed). Keeps a branch another is stacked on. |
-| `feature reconcile [--branch <b>] [--dry-run]` | Repo-wide sweep for features the close-out never reached: closes out every feature whose PR merged, closes as `abandoned` those whose PR was closed unmerged (unless the branch has an open PR no other feature issue's state block links, which it reports instead), and repairs ship's block on still-open PRs (a stale reference, or duplicate blocks merged into one). GitHub-only (no git), so it reaches features whose branch is long deleted. |
+| `feature reconcile [--branch <b>] [--dry-run]` | Repo-wide sweep for features the close-out never reached: closes out every feature whose PR merged, closes as `abandoned` those whose PR was closed unmerged (unless the branch has open PRs no other feature issue's state block links, which it lists instead, for `feature pr` with the one that carries the feature on), and repairs ship's block on still-open PRs (a stale reference, or duplicate blocks merged into one). GitHub-only (no git), so it reaches features whose branch is long deleted. |
 | `feature sync [--branch <b>] [--stack]` | Sync the branch with its base via `git town sync` (recursive over ancestors; `--stack` for the whole stack). If a merge of the base since the last review resolved code by hand (rerun it after resolving a conflict it stopped at), invalidates that review so the gate reopens and a fresh review + `review record` is required. Delegates to git-town; does not auto-resolve conflicts. |
 
 ## The ship run
