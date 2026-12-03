@@ -473,12 +473,18 @@ def containers() -> list[Root]:
             f"Docker reads its containers from {endpoint}, not this machine's daemon, so which checkouts here they hold "
             "can't be read: point it at this machine's (unset DOCKER_HOST, or `docker context use` a local context)."
         )
+    unread = "which checkouts its containers hold can't be read without it"
     try:
         ids = run(["docker", "ps", "--all", "--quiet", "--no-trunc"], timeout=_DOCKER_TIMEOUT).split()
-    except (CommandFailed, subprocess.TimeoutExpired) as error:
+    except subprocess.TimeoutExpired as error:
         raise RuntimeError(
-            f"Docker is installed, but its daemon at {endpoint} didn't answer, and which checkouts its containers hold "
-            f"can't be read without it: start it (Docker Desktop, Colima) and tidy again. {error}"
+            f"Docker is installed, but its daemon at {endpoint} didn't answer within {_DOCKER_TIMEOUT} seconds, and "
+            f"{unread}: start it (Docker Desktop, Colima), or let it come back, and tidy again."
+        ) from error
+    except CommandFailed as error:
+        raise RuntimeError(
+            f"Docker is installed, but `docker ps` failed, and {unread}: tidy needs a `docker` that lists this "
+            f"machine's containers, from its daemon at {endpoint}. {error}"
         ) from error
     if not ids:
         return []

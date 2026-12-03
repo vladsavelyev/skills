@@ -1098,15 +1098,22 @@ def test_without_docker_installed_there_are_no_containers(monkeypatch, tmp_path)
     assert roots.containers() == []
 
 
-def test_a_docker_that_fails_stops_tidy_rather_than_reading_as_no_containers(repo, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?",
+        "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock",
+    ],
+    ids=["daemon down", "user outside the docker group"],
+)
+def test_a_docker_that_fails_stops_tidy_rather_than_reading_as_no_containers(repo, tmp_path, monkeypatch, said):
+    """Why `docker ps` failed is Docker's to say: a daemon that is up but this user may not reach isn't to start."""
     main, checkout = repo
-    _fake_docker(tmp_path, monkeypatch, "echo 'Cannot connect to the Docker daemon' >&2; exit 1")
-    with pytest.raises(
-        roots.Unknown,
-        match="(?s)its daemon at unix:///var/run/docker.sock didn't answer.*start it.*"
-        "Cannot connect to the Docker daemon",
-    ):
+    _fake_docker(tmp_path, monkeypatch, f"echo '{said}' >&2; exit 1")
+    with pytest.raises(roots.Unknown) as failed:
         cli.main(["tidy", "--branch", "feat"])
+    assert "`docker ps` failed" in str(failed.value) and said in str(failed.value)
+    assert "didn't answer" not in str(failed.value) and "start it" not in str(failed.value)
     _kept(main, checkout)
 
 
@@ -1114,7 +1121,7 @@ def test_a_docker_daemon_that_doesnt_answer_stops_tidy_rather_than_hanging_it(re
     main, checkout = repo
     _fake_docker(tmp_path, monkeypatch, "exec sleep 600")
     monkeypatch.setattr(roots, "_DOCKER_TIMEOUT", 0.5)
-    with pytest.raises(roots.Unknown, match="didn't answer.*timed out after 0.5 seconds"):
+    with pytest.raises(roots.Unknown, match=r"daemon at unix:///var/run/docker.sock didn't answer within 0.5 seconds"):
         cli.main(["tidy", "--branch", "feat"])
     _kept(main, checkout)
 
