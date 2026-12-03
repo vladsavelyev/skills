@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 
 import pytest
@@ -12,11 +13,14 @@ from ship.issuebody import (
     Body,
     MalformedBody,
     NoStateBlock,
+    has_block,
     new_body,
     parse,
     render_block,
 )
-from ship.state import new_state
+from ship.state import new_state, record_review, record_unlinked
+
+from .factories import problem
 
 
 def _round(run: int, found: dict[str, list[int]], reviewers: list[dict]) -> dict:
@@ -65,6 +69,28 @@ def test_a_body_reads_back_as_it_was_written():
         assert parse(body).render() == body
     written = Body(_INTRO, _WRITTEN, _WRITTEN_STATE, "\n\nbelow\n")
     assert parse(written.render()) == written
+
+
+def test_the_block_is_one_compact_line_per_key():
+    """Indenting every round's and problem's record nearly doubled a block that counts toward GitHub's body limit."""
+    state = new_state(branch="feat-x", base="main", updated="t0")
+    record_review(state, sha="aaa", new_blocking=2, new_low=0, regressions=0, summary="at aaa")
+    record_unlinked(state, problem(7, "sev:low", closed="fixed") | {"title": "Naïve “quotes”"}, linked=set())
+    block = render_block(state)
+    lines = block.splitlines()
+    assert lines[:3] == [STATE_BEGIN, "```json", "{"]
+    assert lines[-3:] == ["}", "```", STATE_END]
+    assert [line.split(":", 1)[0] for line in lines[3:-3]] == [f'"{key}"' for key in state]
+    assert '"unlinked": [[7,"sev:low","fixed","Naïve “quotes”"]],' in lines
+    assert parse(block).state == state
+
+
+def test_a_block_ship_wrote_indented_before_reads_and_is_written_back_compact():
+    """Every block not written since the compact form still has the indented one, so it is read on purpose."""
+    indented = "\n".join([STATE_BEGIN, "```json", json.dumps(_STATE, indent=2), "```", STATE_END])
+    body = _with_rounds(f"{_INTRO}{indented}\n\nA note below.\n", _TABLE)
+    assert (parse(body).state, parse(body).rounds) == (_STATE, _TABLE)
+    assert parse(body).render() == body.replace(indented, _REAL)
 
 
 def test_the_rounds_go_above_the_state_block_with_a_blank_line_around_the_table():
@@ -250,3 +276,26 @@ def test_a_section_out_of_shape_is_malformed(body):
 def test_blank_lines_between_the_section_and_the_block_are_ship_s_and_rewritten_as_one():
     body = _with_rounds(_BODY, _TABLE).replace(f"{ROUNDS_END}\n\n", f"{ROUNDS_END}\n\n  \n\n")
     assert parse(body).render() == _with_rounds(_BODY, _TABLE)
+
+
+_EVERY_BODY = {
+    "prose": "## Title\n\njust prose, no block\n",
+    "a body ship wrote": _with_rounds(_BODY, _TABLE),
+    **{f"quoted: {name}": body for name, body in _QUOTES.items()},
+    **{f"damaged: {name}": body for name, body in _DAMAGED_BLOCKS.items()},
+    **{f"damaged: {name}": body for name, body in _DAMAGED_SECTIONS.items()},
+}
+
+
+@pytest.mark.parametrize("body", _EVERY_BODY.values(), ids=_EVERY_BODY.keys())
+def test_has_block_is_false_exactly_where_parse_finds_no_block(body):
+    """An issue `has_block` passes over as no feature's record is one `parse` finds no block in, and one it counts
+    as a feature's, however damaged, is one `parse` reads or refuses as malformed."""
+    try:
+        parse(body)
+    except NoStateBlock:
+        assert not has_block(body)
+    except MalformedBody:
+        assert has_block(body)
+    else:
+        assert has_block(body)

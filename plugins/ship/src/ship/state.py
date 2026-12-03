@@ -158,8 +158,8 @@ def found_in(history: list[dict]) -> set[int]:
     return {n for entry in history for nums in entry.get("found", {}).values() for n in nums}
 
 
-def review_entry(*, run: int, sha: str, new_blocking: int, new_low: int, regressions: int, summary: str) -> dict:
-    """One review run's record, as stored in `review_history` and `last_review`.
+def review_entry(*, run: int, sha: str, new_blocking: int, new_low: int, regressions: int) -> dict:
+    """One review run's record, as stored in `review_history` (`last_review` adds the round's summary).
 
     `new_blocking` is the round's high/med (and unlabelled) finds, `new_low` its low ones. Every
     problem blocks the gate now; the key keeps its name ON PURPOSE, because it is already written
@@ -171,12 +171,26 @@ def review_entry(*, run: int, sha: str, new_blocking: int, new_low: int, regress
         "new_blocking": new_blocking,
         "new_low": new_low,
         "regressions": regressions,
-        "summary": summary,
     }
 
 
-def record_review(state: dict, *, sha: str, new_blocking: int, new_low: int, regressions: int, summary: str) -> dict:
-    """Record a review run into `state` as a new round. Always appends; never rewrites history.
+def record_review(
+    state: dict,
+    *,
+    sha: str,
+    new_blocking: int,
+    new_low: int,
+    regressions: int,
+    summary: str,
+    details: dict | None = None,
+) -> dict:
+    """Record a review run into `state` as a new round, with `details` (its reviewers, finds, grade…) beside its
+    counts. Always appends; never rewrites history. Returns the round's `last_review`.
+
+    The round's summary is kept in `last_review` only: each round's comment on the feature issue carries it
+    (`feature review record`), and kept in every round it was the largest part of the block, which GitHub caps with
+    the rest of the body (`feature.save`). So recording a round also drops the summary of every round before it,
+    which blocks written before this kept.
 
     Retry-safety is the *caller's* job, achieved by ordering: the state write must be the last
     fallible operation, so a failure anywhere leaves nothing recorded and a retry records exactly
@@ -191,28 +205,22 @@ def record_review(state: dict, *, sha: str, new_blocking: int, new_low: int, reg
         new_blocking=new_blocking,
         new_low=new_low,
         regressions=regressions,
-        summary=summary,
-    )
+    ) | (details or {})
+    for earlier in state["review_history"]:
+        earlier.pop("summary", None)
     state["review_runs"] = entry["run"]
     state["review_history"].append(entry)
-    state["last_review"] = entry
+    state["last_review"] = entry | {"summary": summary}
     # Work resumed, so a feature parked for a human decision is back in review.
     if state["status"] == "needs-decision":
         set_status(state, "in-review")
-    return entry
+    return state["last_review"]
 
 
 # A round that happened before the schema-2 upgrade: it spends budget (schema 1 counted it) but
 # carries no counts, so `gate.rising_reason` skips any trend that runs through one.
 def _placeholder_rounds(count: int) -> list[dict]:
-    return [
-        {
-            "run": run,
-            "placeholder": True,
-            "summary": "(reviewed before the schema-2 upgrade; per-round detail was not recorded)",
-        }
-        for run in range(1, count + 1)
-    ]
+    return [{"run": run, "placeholder": True} for run in range(1, count + 1)]
 
 
 # Schema 1 signalled "a base change invalidated the reviews before this" by nulling `last_review`.
@@ -249,14 +257,7 @@ def migrate(state: dict) -> dict:
         state["last_review"] = None
         return state
 
-    entry = review_entry(
-        run=old["run"],
-        sha=old["sha"],
-        new_blocking=old["new_problems"],
-        new_low=0,
-        regressions=0,
-        summary=old["summary"],
-    )
+    entry = review_entry(run=old["run"], sha=old["sha"], new_blocking=old["new_problems"], new_low=0, regressions=0)
     # Rounds already spent must survive the upgrade. The gate counts rounds by walking
     # `review_history`, so a history rebuilt from `last_review` alone would silently refund every
     # earlier round — handing an already-exhausted feature a fresh budget, the opposite of this
@@ -268,5 +269,5 @@ def migrate(state: dict) -> dict:
     # Over-counting is the safe side — it asks a human (recoverable with `feature budget --set`),
     # where under-counting would silently hand out free review rounds.
     state["review_history"] = [*_placeholder_rounds(state["review_runs"] - 1), entry]
-    state["last_review"] = entry
+    state["last_review"] = entry | {"summary": old["summary"]}
     return state

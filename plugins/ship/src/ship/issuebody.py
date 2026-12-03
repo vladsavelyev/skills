@@ -104,7 +104,17 @@ def _unframed(frame: _Frame, lines: list[str], first: int, last: int) -> list[st
 
 
 def _block_lines(state: dict) -> list[str]:
-    return _framed(_BLOCK, json.dumps(state, indent=2).split("\n"))
+    """The state block's lines: one top-level key per line, each value compact. The block counts toward GitHub's
+    limit on the issue body (`feature.save`), and indenting the records of every round and problem nearly doubled it;
+    a line per key still lets a human find the status or the PR at a glance.
+
+    `parse` reads whatever JSON the frame holds, and so ON PURPOSE also the `indent=2` form ship wrote before this,
+    which every block not written since still has: the next save writes it compact."""
+    keys = [
+        f"{json.dumps(key)}: {json.dumps(value, ensure_ascii=False, separators=(',', ':'))}"
+        for key, value in state.items()
+    ]
+    return _framed(_BLOCK, ["{", *(f"{line}," for line in keys[:-1]), *keys[-1:], "}"])
 
 
 def _is_ship_s(table: Sequence[str], state: dict) -> bool:
@@ -122,9 +132,21 @@ def new_body(above: str, state: dict) -> str:
     return Body(above, (), state, "").render()
 
 
+def _marked(lines: list[str]) -> list[int]:
+    """The indexes of `lines` that hold just a marker: ship's parts, or what is left of them."""
+    return [i for i, line in enumerate(lines) if line.rstrip() in _MARKERS]
+
+
+def has_block(text: str) -> bool:
+    """Whether `text` holds a state block at all, readable or not: a line holding just a marker, which is what tells
+    `parse`'s `MalformedBody` from its `NoStateBlock`. An issue without one is no feature's record, however it is
+    labelled."""
+    return bool(_marked(text.split("\n")))
+
+
 def parse(text: str) -> Body:
     lines = text.split("\n")
-    marked = [i for i, line in enumerate(lines) if line.rstrip() in _MARKERS]
+    marked = _marked(lines)
     if not marked:
         raise NoStateBlock("No FEATURE-STATE block found in issue body")
     shape = tuple(lines[i] for i in marked)
