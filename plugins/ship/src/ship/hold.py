@@ -149,7 +149,7 @@ def _migrated(entries: list, path: Path) -> tuple[list[Hold], list[str]]:
             if checkout == "":
                 why = "path is empty"
             elif not is_folder(checkout):
-                why = f"{checkout} is gone"
+                why = f"{checkout} isn't a folder"
             else:
                 why = f"{checkout} isn't a checkout of a GitHub repository"
             dropped.append(f"ship: stopped holding `{branch}`: its checkout {why}.")
