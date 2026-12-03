@@ -29,3 +29,21 @@ def test_text_around_the_section_is_kept():
 def test_a_body_without_its_state_block_is_refused():
     with pytest.raises(ValueError):
         with_rounds("## Add OAuth", _TABLE)
+
+
+def test_a_quoted_rounds_marker_above_the_section_is_text_it_keeps():
+    body = _BODY.replace("Feature tracking issue.", f"Feature tracking issue. Mentions `{BEGIN}` and\n\n    {END}\n")
+    once = with_rounds(body, _TABLE)
+    assert with_rounds(once, [*_TABLE, "| 2 | none |"]) == with_rounds(body, [*_TABLE, "| 2 | none |"])
+    assert with_rounds(once, []) == body
+
+
+def test_a_section_saved_by_githubs_editor_is_replaced_in_place():
+    body = with_rounds(_BODY, _TABLE).replace("\n", "\r\n")
+    assert with_rounds(body, []) == _BODY.replace("\n", "\r\n")
+
+
+def test_text_between_the_section_and_the_state_block_is_refused_not_left_behind():
+    body = with_rounds(_BODY, _TABLE).replace(f"{END}\n\n", f"{END}\n\nA note.\n\n")
+    with pytest.raises(ValueError, match="SHIP-ROUNDS section is malformed"):
+        with_rounds(body, _TABLE)

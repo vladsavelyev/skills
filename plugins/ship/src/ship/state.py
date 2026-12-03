@@ -1,11 +1,11 @@
 """The feature-state JSON block embedded in a feature issue body.
 
 The block is delimited by HTML-comment markers so it can be located and replaced
-idempotently regardless of what humans write around it. We never blind-string-replace.
+idempotently regardless of what humans write above it. We never blind-string-replace.
 """
 
 import json
-import re
+from typing import NamedTuple
 
 from . import problems
 
@@ -29,9 +29,12 @@ class StaleSchema(ValueError):
     that wouldn't fix it."""
 
 
-# Non-greedy match of everything between the markers, across newlines.
-_BLOCK_RE = re.compile(re.escape(BEGIN) + r"(.*?)" + re.escape(END), re.DOTALL)
-_JSON_RE = re.compile(r"```json\s*(\{.*?\})\s*```", re.DOTALL)
+class NoStateBlock(ValueError):
+    """The issue body has no state block: it isn't a feature ship tracks."""
+
+
+_JSON_FENCE = "```json"
+_FENCE = "```"
 
 
 def render_block(state: dict) -> str:
@@ -40,19 +43,77 @@ def render_block(state: dict) -> str:
     return f"{BEGIN}\n```json\n{body}\n```\n{END}"
 
 
+class _Block(NamedTuple):
+    start: int
+    end: int
+    inner: str
+
+
+class Line(NamedTuple):
+    start: int
+    # Where its text ends, before any trailing whitespace (a `\r` of a body GitHub's editor saved included).
+    end: int
+    text: str
+
+
+def lines(body: str) -> list[Line]:
+    """The lines of `body` but the blank ones it ends with."""
+    found, at = [], 0
+    for raw in body.split("\n"):
+        text = raw.rstrip()
+        found.append(Line(at, at + len(text), text))
+        at += len(raw) + 1
+    while found and not found[-1].text:
+        found.pop()
+    return found
+
+
+_MALFORMED = (
+    f"FEATURE-STATE block is malformed: ship keeps it last in the issue body, as it writes it: {BEGIN}, a "
+    f"```json fence and {END}, each on a line of its own. Move any text below it above it, and indent a quote of "
+    "it in a feature request."
+)
+
+
+def _block(body: str) -> _Block | None:
+    """The state block of `body`, None when it has none. Ship keeps the block last, its lines as `render_block`
+    writes them, so it starts at the last BEGIN line, and a marker anywhere else is text that quotes it. A last BEGIN
+    line that opens a ```json fence without the whole block ending the body, or a marker line ending it without one,
+    is a block edited out of shape."""
+    tail = lines(body)
+    begins = [i for i, line in enumerate(tail) if line.text == BEGIN]
+    shape = [line.text for line in tail[begins[-1] :]] if begins else []
+    if len(shape) >= 5 and shape[1] == _JSON_FENCE and shape[-2:] == [_FENCE, END]:
+        first = begins[-1]
+        return _Block(tail[first].start, tail[-1].end, body[tail[first + 2].start : tail[-3].end])
+    if shape[1:2] == [_JSON_FENCE] or (tail and tail[-1].text in (BEGIN, END)):
+        raise ValueError(_MALFORMED)
+    return None
+
+
+def block_start(body: str) -> int:
+    """Where the state block of `body` starts."""
+    if (block := _block(body)) is None:
+        raise NoStateBlock("No FEATURE-STATE block found in issue body")
+    return block.start
+
+
 def parse_block_raw(state_body: str) -> dict:
     """Extract and parse the state dict *without* checking its schema version.
 
     Only the migration path should use this — everything else wants `parse_block`, which refuses
     to operate on a state block it doesn't understand.
     """
-    block_match = _BLOCK_RE.search(state_body)
-    if not block_match:
-        raise ValueError("No FEATURE-STATE block found in issue body")
-    json_match = _JSON_RE.search(block_match.group(1))
-    if not json_match:
-        raise ValueError("FEATURE-STATE block present but contains no ```json fence")
-    return json.loads(json_match.group(1))
+    block = _block(state_body)
+    if block is None:
+        raise NoStateBlock("No FEATURE-STATE block found in issue body")
+    try:
+        state = json.loads(block.inner)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"FEATURE-STATE block is malformed: its JSON doesn't parse ({exc})") from exc
+    if not isinstance(state, dict):
+        raise ValueError("FEATURE-STATE block is malformed: its JSON is not an object")
+    return state
 
 
 def parse_block(issue_body: str) -> dict:
@@ -77,8 +138,8 @@ def replace_block(issue_body: str, state: dict) -> str:
     If no block exists yet, append one. Idempotent w.r.t. surrounding human-written text.
     """
     new_block = render_block(state)
-    if _BLOCK_RE.search(issue_body):
-        return _BLOCK_RE.sub(lambda _m: new_block, issue_body, count=1)
+    if (block := _block(issue_body)) is not None:
+        return f"{issue_body[: block.start]}{new_block}{issue_body[block.end :]}"
     sep = "" if issue_body.endswith("\n") else "\n"
     return f"{issue_body}{sep}\n{new_block}\n"
 
