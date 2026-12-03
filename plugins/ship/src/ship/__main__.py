@@ -12,9 +12,11 @@ import json
 import os
 import sys
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum, auto
+from functools import cached_property
 from pathlib import Path
 from time import monotonic, sleep
 
@@ -156,7 +158,8 @@ def _adopt(args: argparse.Namespace, name: str) -> None:
     # the tracking issue sits at pr:null until someone remembers `feature pr`, and the PR has
     # no visible connection back to the feature. Mirror cmd_pr's state transition here.
     pr = github.open_pr_for_branch(name)
-    if pr is not None and (owner := _claimant(pr)) is not None:
+    if pr is not None and (claims := _Claims(github.feature_issues).on(pr)):
+        owner = claims[0].issue
         sys.exit(
             f"PR #{pr} is already linked to feature issue #{owner}. Wire this branch to it "
             f"(`git config branch.{name}.feature-issue {owner}`) instead of adopting it again."
@@ -1209,11 +1212,12 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
             pending.append((row, state))
 
     states = github.pr_states([state["pr"] for _, state in pending])
+    claims = _Claims(github.feature_issues if args.branch else lambda: rows)
     tally: Counter[Outcome] = Counter()
     for row, swept in pending:
         pr_state = states[swept["pr"]]
         if args.dry_run:
-            decision = _decide(row, swept, pr_state)
+            decision = _decide(row, swept, pr_state, claims)
             print(decision.line)
             tally[decision.outcome] += 1
             continue
@@ -1227,7 +1231,7 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
                     f"#{now['pr']} and '{now['status']}', so left as it is"
                 )
                 continue
-            decision = _decide(row, now, pr_state)
+            decision = _decide(row, now, pr_state, claims)
             if _carry_out(decision, row, feature.Draft(row["number"], now, row["body"]), unreadable):
                 tally[decision.outcome] += 1
 
@@ -1268,25 +1272,47 @@ def _swept_state(row: dict, unreadable: list[tuple[int, str]]) -> dict | None:
     return state
 
 
-def _claimant(pr: int, other_than: int | None = None) -> int | None:
-    """The feature issue, other than `other_than`, whose state block links PR `pr`, or None if none does.
+@dataclass(frozen=True)
+class _Claim:
+    issue: int
+    status: str
+    open: bool
+
+
+class _Claims:
+    """Which feature issues' state blocks link each PR, read from every feature issue once, when first asked.
 
     The state block's `pr` is the one record of which feature a PR belongs to: a branch name says
     nothing, since one is reused by a later feature, and the PR body's `closes #<issue>` only shows
-    on GitHub for a PR into the default branch. Refuses, naming them, when no readable block links
-    `pr` but some block can't be read (`_swept_state`), since that one might.
+    on GitHub for a PR into the default branch.
     """
-    unreadable: list[tuple[int, str]] = []
-    for row in github.feature_issues():
-        if row["number"] != other_than and (state := _swept_state(row, unreadable)) is not None:
-            if state.get("pr") == pr:
-                return row["number"]
-    if unreadable:
-        raise Refusal(
-            f"Can't tell whether PR #{pr} is another feature's, as these feature issues' state blocks can't be "
-            f"read: " + "; ".join(f"#{number}: {why}" for number, why in unreadable)
-        )
-    return None
+
+    def __init__(self, read: Callable[[], list[dict]]):
+        self._read = read
+
+    @cached_property
+    def _index(self) -> tuple[dict[int, list[_Claim]], list[tuple[int, str]]]:
+        by_pr: dict[int, list[_Claim]] = {}
+        unreadable: list[tuple[int, str]] = []
+        for row in self._read():
+            if (state := _swept_state(row, unreadable)) is not None and state.get("pr") is not None:
+                by_pr.setdefault(state["pr"], []).append(_Claim(row["number"], state["status"], row["state"] == "OPEN"))
+        return by_pr, unreadable
+
+    def on(self, pr: int, other_than: int | None = None) -> list[_Claim]:
+        """The claims on PR `pr` of every feature issue but `other_than`.
+
+        Refuses, naming them, when no readable block links `pr` but some block can't be read
+        (`_swept_state`), since that one might.
+        """
+        by_pr, unreadable = self._index
+        claims = [claim for claim in by_pr.get(pr, []) if claim.issue != other_than]
+        if not claims and (unknown := [(number, why) for number, why in unreadable if number != other_than]):
+            raise Refusal(
+                f"Can't tell whether PR #{pr} is another feature's, as these feature issues' state blocks can't be "
+                f"read: " + "; ".join(f"#{number}: {why}" for number, why in unknown)
+            )
+        return claims
 
 
 class Outcome(Enum):
@@ -1303,7 +1329,7 @@ class _Decision:
     blocking: list[dict] = field(default_factory=list)
 
 
-def _decide(row: dict, state: dict, pr_state: str) -> _Decision:
+def _decide(row: dict, state: dict, pr_state: str, claims: _Claims) -> _Decision:
     subject, pr = f"#{row['number']} ({row['title']})", state["pr"]
     if pr_state == "OPEN":
         # Still in flight. Repair its PR body's block if it is stale (a reference from before the
@@ -1321,14 +1347,14 @@ def _decide(row: dict, state: dict, pr_state: str) -> _Decision:
         successor = github.open_pr_for_branch(state["branch"])
         if successor is not None:
             try:
-                owner = _claimant(successor, other_than=row["number"])
+                owners = claims.on(successor, other_than=row["number"])
             except Refusal as unknown:
                 return _Decision(
                     Outcome.HUMAN,
                     f"{subject}: PR #{pr} was closed unmerged, and branch '{state['branch']}' has open PR "
                     f"#{successor}. {unknown}",
                 )
-            if owner is None:
+            if not owners:
                 return _Decision(
                     Outcome.HUMAN,
                     f"{subject}: PR #{pr} was closed unmerged, but branch '{state['branch']}' has open PR "

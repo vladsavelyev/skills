@@ -194,7 +194,9 @@ def test_adopt_refuses_a_pr_another_feature_issue_already_links(monkeypatch):
 
 def test_adopt_refuses_while_another_feature_issues_block_cannot_say_whose_the_pr_is(monkeypatch):
     did = _stub_adopt(monkeypatch, parent="main", pr=25, pr_base="main")
-    did["other_features"].append({"number": 9, "title": "Child", "state": "OPEN", "body": "The block was deleted by hand."})
+    did["other_features"].append(
+        {"number": 9, "title": "Child", "state": "OPEN", "body": "The block was deleted by hand."}
+    )
     with pytest.raises(SystemExit, match=r"^Can't tell whether PR #25 is another feature's, .*#9: No FEATURE-STATE"):
         cli.main(["adopt", "--branch", "child"])
     assert did["issue"] is None
@@ -2415,6 +2417,27 @@ def test_reconcile_hands_back_a_feature_when_another_features_block_cannot_say_w
         "PR #130 is another feature's, as these feature issues' state blocks can't be read: "
         "#9: No FEATURE-STATE block found in issue body\n"
     ) in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("dry_run", [[], ["--dry-run"]])
+def test_reconcile_reads_the_feature_issues_once_however_many_new_prs_it_checks(monkeypatch, capsys, dry_run):
+    repo = _Repo(monkeypatch, _merged_state(), {123: "CLOSED", 124: "CLOSED"})
+    repo.successor = 130
+    repo.other_features = [_another_feature(8, render_block(_merged_state() | {"pr": 124, "branch": "add-sso"}))]
+    reads: list[int] = []
+    every = github.feature_issues
+    monkeypatch.setattr(github, "feature_issues", lambda: reads.append(1) or every())
+    cli.main(["reconcile", *dry_run])
+    assert capsys.readouterr().out.count("has open PR #130 — run `feature pr 130`") == 2
+    assert len(reads) == 1
+
+
+def test_reconcile_of_one_branch_reads_the_other_feature_issues_only_to_check_a_new_pr(monkeypatch):
+    repo = _Repo(monkeypatch, _merged_state(), {123: "MERGED"})
+    monkeypatch.setattr(feature, "feature_issue", lambda branch: 7)
+    monkeypatch.setattr(github, "feature_issues", lambda: pytest.fail("read every feature issue"))
+    cli.main(["reconcile", "--branch", "add-oauth"])
+    assert repo.state["status"] == "merged"
 
 
 def test_reconcile_leaves_a_merged_feature_with_an_undecided_problem_for_a_human(monkeypatch, capsys):
