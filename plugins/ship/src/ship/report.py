@@ -471,8 +471,8 @@ def _by_change_since(with_finds: list[_RoundWithFinds]) -> Table:
     return Table(
         "By what was written since the round before",
         "Rounds after the first by the lines the branch changed since the round before, leaving out what its base "
-        "brought in, by a merge or a rebase (a change of binary files only is up to 20 lines): whether a round after "
-        "a small fix still finds anything. A round is left out when its round before can't be compared with it: "
+        "brought in, by a merge or a rebase (a change of no lines, of binary files, renames or modes, is up to 20 "
+        "lines): whether a round after a small fix still finds anything. A round is left out when its round before can't be compared with it: "
         "force-pushed out of the clone that recorded it, or recorded before ship measured its rounds.",
         ("Written since", *_SIZED_COLUMNS),
         [_sized_row(label, groups[label]) for label in labels if groups[label]],
