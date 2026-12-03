@@ -1197,7 +1197,7 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
     (malformed, or a schema this CLI doesn't speak) aborts the export and leaves no file: a report on what's
     left would read as the whole repo."""
     newfile.refuse_existing(args.out)
-    repo = github.current_repo()
+    repo = stats.Repo(github.current_repo_id(), github.current_repo())
     tracked: list[_Tracked] = []
     skipped: list[tuple[int, str]] = []
     for row in github.feature_issues():
@@ -1226,7 +1226,7 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
         records.append(record)
     newfile.publish(args.out, "".join(f"{stats.dumps(r)}\n" for r in records))
     rounds = sum(len(r.rounds) for r in records)
-    print(f"Wrote {len(records)} feature(s) of {repo}, {rounds} review round(s), to {args.out}")
+    print(f"Wrote {len(records)} feature(s) of {repo.name}, {rounds} review round(s), to {args.out}")
     if skipped:
         print(f"Not exported, {len(skipped)} feature issue(s):", file=sys.stderr)
         for number, why in skipped:

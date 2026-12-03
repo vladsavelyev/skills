@@ -154,8 +154,15 @@ class Redesign:
 
 
 @dataclass(frozen=True)
+class Repo:
+    # GitHub's node id, which a rename keeps, beside the `OWNER/NAME` it had when exported.
+    id: str
+    name: str
+
+
+@dataclass(frozen=True)
 class Feature:
-    repo: str
+    repo: Repo
     issue: int
     title: str
     branch: str
@@ -170,7 +177,7 @@ class Feature:
 
 def feature_record(
     *,
-    repo: str,
+    repo: Repo,
     issue: int,
     title: str,
     state: dict,
@@ -303,11 +310,12 @@ def read(exports: Iterable[str]) -> list[Feature]:
             except Exception as exc:
                 exc.add_note(f"in {path}, line {number}")
                 raise
-            if (where := seen.get((feature.repo, feature.issue))) is not None:
+            if (where := seen.get((feature.repo.id, feature.issue))) is not None:
                 raise Refusal(
-                    f"Feature {feature.repo}#{feature.issue} is in {where} and in {path}: pass each repo's export once."
+                    f"Feature {feature.repo.name}#{feature.issue} is in {where} and in {path}: pass each repo's "
+                    "export once."
                 )
-            seen[feature.repo, feature.issue] = path
+            seen[feature.repo.id, feature.issue] = path
             features.append(feature)
     return features
 
@@ -317,6 +325,7 @@ def loads(line: str) -> Feature:
     return Feature(
         **{
             **stored,
+            "repo": Repo(**stored["repo"]),
             "outcome": Outcome(stored["outcome"]),
             "pr": None if stored["pr"] is None else PR(**stored["pr"]),
             "redesigns": tuple(Redesign(**r) for r in stored["redesigns"]),

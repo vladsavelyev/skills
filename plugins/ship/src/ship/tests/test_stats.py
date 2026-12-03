@@ -54,7 +54,7 @@ def _record(
         **({"unlinked": unlinked} if unlinked is not None else {}),
     }
     return stats.feature_record(
-        repo="o/r",
+        repo=stats.Repo("R_1", "o/r"),
         issue=7,
         title="T",
         state=state,
@@ -256,6 +256,7 @@ def test_export_writes_a_line_per_feature_ship_tracks_and_names_the_issues_it_le
         {"number": 5, "title": "Old", "state": "CLOSED", "body": render_block(schema1)},
     ]
     monkeypatch.setattr(github, "current_repo", lambda: "o/r")
+    monkeypatch.setattr(github, "current_repo_id", lambda: "R_1")
     monkeypatch.setattr(github, "feature_issues", lambda: issues)
     monkeypatch.setattr(github, "pr_facts", lambda numbers: {12: PR} if numbers == [12] else {})
     monkeypatch.setattr(
@@ -299,6 +300,7 @@ def test_export_reads_a_closed_pr_whose_branch_is_proposed_again_as_reconcile_do
 
 def _export_issues(monkeypatch, tmp_path, issues: list[dict]):
     monkeypatch.setattr(github, "current_repo", lambda: "o/r")
+    monkeypatch.setattr(github, "current_repo_id", lambda: "R_1")
     monkeypatch.setattr(github, "feature_issues", lambda: issues)
     monkeypatch.setattr(github, "pr_facts", lambda numbers: {})
     monkeypatch.setattr(github, "problems_by_number", lambda numbers: dict.fromkeys(numbers))
@@ -358,6 +360,15 @@ def test_report_refuses_exports_that_repeat_a_feature_naming_the_files(tmp_path)
     with pytest.raises(SystemExit, match=f"o/r#7 is in {first} and in {again}"):
         cli.main(["stats", "report", str(first), str(again), "--out", str(out)])
     assert not out.exists()
+
+
+def test_report_refuses_two_exports_of_one_repo_under_the_names_it_had_before_and_after_a_rename(tmp_path):
+    line = stats.dumps(_record([_round(1)]))
+    old, new = tmp_path / "old.jsonl", tmp_path / "new.jsonl"
+    old.write_text(f"{line}\n")
+    new.write_text(f"{line.replace('o/r', 'o/renamed')}\n")
+    with pytest.raises(SystemExit, match=f"o/renamed#7 is in {old} and in {new}"):
+        cli.main(["stats", "report", str(old), str(new), "--out", str(tmp_path / "r.html")])
 
 
 def _export_file(tmp_path):

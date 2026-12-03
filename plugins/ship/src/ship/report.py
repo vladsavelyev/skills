@@ -43,13 +43,13 @@ class Table:
 
 
 def render(features: list[Feature]) -> str:
-    repos = sorted({f.repo for f in features})
+    repos = sorted({f.repo.name for f in features})
     return _page(f"Review stats: {', '.join(repos)}", tables(features))
 
 
 @dataclass(frozen=True)
 class _Problem:
-    repo: str
+    repo: stats.Repo
     feature: int
     number: int
     serious: bool

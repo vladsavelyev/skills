@@ -281,6 +281,11 @@ def current_repo() -> str:
     return "/".join(_owner_repo())
 
 
+def current_repo_id() -> str:
+    """GitHub's node id of the repo the current directory is a checkout of, which a rename keeps."""
+    return _gh(["gh", "api", "repos/{owner}/{repo}", "--jq", ".node_id"])
+
+
 def pr_head_sha(number: int) -> str:
     """The commit a PR's head points at (`headRefOid`): for a merged PR, the code that went in."""
     out = _gh(["gh", "pr", "view", str(number), "--json", "headRefOid", "--jq", ".headRefOid"])
