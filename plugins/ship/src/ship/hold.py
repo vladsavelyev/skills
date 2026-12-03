@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .gitwiring import feature_issue, probe
-from .placement import Repo, Run, checkout_repo
+from .placement import Repo, Run, checkout_repo, is_folder
 from .statedir import ship_state_dir
 
 # The id Claude Code gives every Bash command of a session, subagents and forked skills included;
@@ -146,8 +146,13 @@ def _migrated(entries: list, path: Path) -> tuple[list[Hold], list[str]]:
         branch, checkout = entry["branch"], entry["checkout"]
         repo = _legacy_checkout_repo(checkout)
         if repo is None:
-            why = "is gone" if not Path(checkout).is_dir() else "isn't a checkout of a GitHub repository"
-            dropped.append(f"ship: stopped holding `{branch}`: its checkout {checkout} {why}.")
+            if checkout == "":
+                why = "path is empty"
+            elif not is_folder(checkout):
+                why = f"{checkout} is gone"
+            else:
+                why = f"{checkout} isn't a checkout of a GitHub repository"
+            dropped.append(f"ship: stopped holding `{branch}`: its checkout {why}.")
             continue
         new = Hold(Run(repo, branch), checkout)
         # Two clones of a repository holding one run: the later is kept, as `hold` would have, unless only the

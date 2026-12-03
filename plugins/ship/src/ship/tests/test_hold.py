@@ -172,6 +172,14 @@ def test_a_hold_before_it_named_its_repo_that_cant_tell_it_is_dropped_out_loud_a
     assert _stored() == [{"repo": "azu-oncology-rd/navari", "branch": "b", "checkout": "/navari"}]
 
 
+def test_a_hold_before_it_named_its_repo_whose_checkout_is_empty_is_dropped_not_read_as_the_working_directory(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(_checkout(tmp_path / "skills"))
+    _write_hold_file([{"branch": "old", "checkout": ""}])
+    assert hold.held_and_dropped("s1") == ([], ["ship: stopped holding `old`: its checkout path is empty."])
+
+
 def test_a_dropped_hold_from_before_it_named_its_repo_is_told_on_stderr_to_a_command_that_reads_the_holds(
     tmp_path, capsys
 ):
