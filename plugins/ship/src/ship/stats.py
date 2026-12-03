@@ -70,9 +70,9 @@ class Credited:
 class Round:
     run: int
     sha: str
-    # How many new problems the round counted. Only its finds split them by severity: a round recorded before
-    # them can't be told from the one the schema-1 migration rebuilt, which counted every problem as high/med.
-    new: int
+    # How many problems the round filed. Only its finds split them by severity: a round recorded before them
+    # can't be told from the one the schema-1 migration rebuilt, which counted every problem as high/med.
+    filed: int
     grade: dict | None
     attribution: Roster | Credited
     # None for a round recorded before ship kept its finds.
@@ -141,8 +141,8 @@ def feature_record(
     history = state["review_history"]
     subs = problems_among(issue, state, {n: issues[n] for n in found_in(history)})
     filed_at = {n: sev for entry in history for sev, numbers in (found(entry) or {}).items() for n in numbers}
-    at = [i for i, e in enumerate(history) if "event" not in e]
-    runs = [history[i]["run"] for i in at]
+    entries = [e for e in history if "event" not in e]
+    runs = [e["run"] for e in entries]
     redesigned = {r["run"] for r in redesigns(state)}
     linked = None if pr is None else _pr(pr)
     outcome = _outcome(state["status"], linked, reproposed=reproposed)
@@ -157,7 +157,7 @@ def feature_record(
         pr=linked,
         redesigns=tuple(Redesign(r["run"], r["reason"]) for r in redesigns(state)),
         problems=tuple(_problem(n, filed_at[n], subs[n]) for n in sorted(filed_at)),
-        rounds=tuple(_round(history[i], decision=_decision(k, runs, redesigned, outcome)) for k, i in enumerate(at)),
+        rounds=tuple(_round(e, decision=_decision(k, runs, redesigned, outcome)) for k, e in enumerate(entries)),
     )
 
 
@@ -202,7 +202,7 @@ def _round(entry: dict, *, decision: str) -> Round | Unrecorded:
     return Round(
         run=entry["run"],
         sha=entry["sha"],
-        new=entry["new_blocking"] + entry["new_low"],
+        filed=entry["new_blocking"] + entry["new_low"],
         grade=entry.get("grade"),
         attribution=_attribution(entry, credits),
         finds=None if by_severity is None else _finds(entry, by_severity),

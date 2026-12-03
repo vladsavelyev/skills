@@ -158,7 +158,7 @@ def test_a_round_that_credits_its_reviewers_without_naming_its_finds_aborts_the_
 def test_a_round_from_before_finds_keeps_its_count_of_new_problems_whatever_it_counted_them_as():
     def counted(**entry) -> tuple[int, None]:
         (round_,) = _record([_round(1, **entry)]).rounds
-        return round_.new, round_.finds
+        return round_.filed, round_.finds
 
     assert counted(new_blocking=3) == (3, None)
     assert counted(new_blocking=3, new_low=1) == (4, None)
@@ -171,7 +171,7 @@ def test_the_round_a_schema_1_migration_rebuilt_counts_its_problems_without_find
         {**new_state(branch="b", base="main", updated="t"), "schema": 1, "review_runs": 1, "last_review": old}
     )
     (round_,) = _record(state["review_history"]).rounds
-    assert (round_.new, round_.finds) == (4, None)
+    assert (round_.filed, round_.finds) == (4, None)
 
 
 def test_a_placeholder_round_is_unrecorded_and_base_advance_markers_are_not_rounds():
@@ -267,7 +267,7 @@ def test_export_writes_a_line_per_feature_ship_tracks_and_names_the_issues_it_le
     assert (record.issue, record.pr.number, record.problems[0].closed_as) == (9, 12, "fixed")
     assert record.problems[0].closed_at == "2026-11-02T09:00:00Z"
     assert (old.issue, old.outcome, old.pr) == (5, "merge", None)
-    assert [(type(r).__name__, r.run, getattr(r, "new", None), getattr(r, "finds", None)) for r in old.rounds] == [
+    assert [(type(r).__name__, r.run, getattr(r, "filed", None), getattr(r, "finds", None)) for r in old.rounds] == [
         ("Unrecorded", 1, None, None),
         ("Round", 2, 3, None),
     ]

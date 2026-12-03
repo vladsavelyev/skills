@@ -67,7 +67,7 @@ class _Round:
     run: int
     decision: str
     # None for a round the schema-2 upgrade kept nothing of (`stats.Unrecorded`).
-    new: int | None
+    filed: int | None
     grade: dict | None
     # None for a round recorded before ship kept its finds.
     finds: tuple[_Find, ...] | None
@@ -112,7 +112,7 @@ def _judged(feature: Feature) -> _Feature:
 
     def projected(round_: Round | Unrecorded) -> _Round:
         if isinstance(round_, Unrecorded):
-            return _Round(round_.run, round_.decision, new=None, grade=None, finds=None, credited=None)
+            return _Round(round_.run, round_.decision, filed=None, grade=None, finds=None, credited=None)
         attribution = round_.attribution
         credited = attribution if isinstance(attribution, Credited) and round_.finds is not None else None
         finds = None
@@ -123,7 +123,7 @@ def _judged(feature: Feature) -> _Feature:
         return _Round(
             round_.run,
             round_.decision,
-            new=round_.new,
+            filed=round_.filed,
             grade=round_.grade,
             finds=finds,
             credited=None if credited is None else credited.reviewers,
@@ -148,7 +148,7 @@ def tables(features: list[Feature]) -> list[Table]:
 
 
 def _recorded(rounds: Iterable[_Round]) -> list[_Round]:
-    return [r for r in rounds if r.new is not None]
+    return [r for r in rounds if r.filed is not None]
 
 
 def _with_finds(rounds: Iterable[_Round]) -> list[_Round]:
@@ -248,8 +248,8 @@ def _agreement(credited: list[_Round]) -> Table:
         for f in round_.finds:
             by_count[len(round_.credited), len(f.found_by)].append(f.problem)
     rows = [
-        (ran, found, len(found_), Share(sum(p.serious for p in found_), len(found_)), _confirmed(found_))
-        for (ran, found), found_ in sorted(by_count.items())
+        (ran, found_by, len(finds), Share(sum(p.serious for p in finds), len(finds)), _confirmed(finds))
+        for (ran, found_by), finds in sorted(by_count.items())
     ]
     return Table(
         "Agreement",
@@ -311,16 +311,16 @@ def _by_round(rounds: list[_Round]) -> Table:
     rows = []
     for run in sorted(by_run):
         all_ = by_run[run]
-        recorded, split = _recorded(all_), _with_finds(all_)
+        recorded, with_finds = _recorded(all_), _with_finds(all_)
         decided = Counter(r.decision for r in all_)
         rows.append(
             (
                 run,
                 len(all_),
-                Mean(sum(r.new for r in recorded), len(recorded)),
-                Mean(sum(_serious(r) for r in split), len(split)),
-                Mean(sum(len(r.finds) - _serious(r) for r in split), len(split)),
-                Share(sum(not _serious(r) for r in split), len(split)),
+                Mean(sum(r.filed for r in recorded), len(recorded)),
+                Mean(sum(_serious(r) for r in with_finds), len(with_finds)),
+                Mean(sum(len(r.finds) - _serious(r) for r in with_finds), len(with_finds)),
+                Share(sum(not _serious(r) for r in with_finds), len(with_finds)),
                 _confirmed(_problems(all_)),
                 *(decided[d] for d in DECISIONS),
             )
@@ -328,14 +328,14 @@ def _by_round(rounds: list[_Round]) -> Table:
     return Table(
         "By round",
         "Each feature's round n beside every other feature's round n: what a further round still finds, and what "
-        "came after it. New per round: the new problems each recorded round counted. High/med, Low and Clean (no "
-        "high/med problem) are of the rounds that kept their finds: a round recorded before ship kept them has only "
-        "its counts, whose split by severity can't be told from the schema-1 migration's guess, which counted "
+        "came after it. Filed per round: the problems each recorded round filed, new ones and ones found again. "
+        "High/med, Low and Clean (no high/med problem) are of the rounds that kept their finds: a round recorded "
+        "before ship kept them has only its counts, whose split by severity can't be told from the schema-1 migration's guess, which counted "
         "every problem as high/med.",
         (
             "Round",
             "Rounds",
-            "New per round",
+            "Filed per round",
             "High/med per round",
             "Low per round",
             "Clean",
@@ -351,13 +351,13 @@ def _size(pr: stats.PR) -> str:
 
 
 def _outcome_row(label: str, features: list[_Feature]) -> tuple:
-    split = _with_finds(r for f in features for r in f.rounds)
+    with_finds = _with_finds(r for f in features for r in f.rounds)
     return (
         label,
         len(features),
         Median(tuple(f.feature.pr.lines for f in features if f.feature.pr is not None), digits=0),
         Mean(sum(len(f.rounds) for f in features), len(features)),
-        Mean(sum(_serious(r) for r in split), len(split)),
+        Mean(sum(_serious(r) for r in with_finds), len(with_finds)),
         Median(tuple(d for f in features if (d := _serious_per_1000_lines(f)) is not None)),
         Share(sum(bool(f.feature.redesigns) for f in features), len(features)),
         Share(sum(f.feature.outcome == stats.ESCALATE for f in features), len(features)),

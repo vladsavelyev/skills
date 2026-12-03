@@ -26,13 +26,13 @@ def _round(
     decision="merge",
     grade=None,
     credited=True,
-    new: int = 0,
+    filed: int = 0,
 ) -> tuple[Round, list[Problem]]:
     credits = tuple(Credit(r, frozenset(p.number for p, by in finds or () if r in by)) for r in reviewers)
     round_ = Round(
         run=run,
         sha="s",
-        new=new if finds is None else len(finds),
+        filed=filed if finds is None else len(finds),
         grade=grade,
         attribution=Credited(credits) if credited and finds is not None else Roster(reviewers),
         finds=None if finds is None else tuple(Find(p.number, p.severity, None) for p, _ in finds),
@@ -162,7 +162,7 @@ def test_by_size_buckets_features_as_the_pr_bodys_size_label_does():
 
 
 def test_a_feature_with_a_round_that_kept_no_finds_has_no_density():
-    feature = _feature([_round(1, None, new=1), _round(2, [_find(1)])])
+    feature = _feature([_round(1, None, filed=1), _round(2, [_find(1)])])
     (row,) = _table([feature], "By PR size").rows
     assert row[5] == Median(())
 
@@ -235,7 +235,7 @@ def test_a_problem_found_again_in_a_later_round_counts_once_where_a_total_stands
 
 
 def test_a_round_that_kept_only_its_counts_counts_in_new_per_round_and_in_no_severity_metric_whatever_they_are():
-    counted = [_feature([_round(1, None, new=new)]) for new in (0, 0, 3, 3, 2)]
+    counted = [_feature([_round(1, None, filed=filed)]) for filed in (0, 0, 3, 3, 2)]
     kept = [_feature([_round(1, [])]), _feature([_round(1, [_find(1), _find(2, sev="low")])])]
     (row,) = _table([*counted, *kept], "By round").rows
     assert row[:6] == (1, 7, Mean(10, 7), Mean(1, 2), Mean(1, 2), Share(1, 2))
