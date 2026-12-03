@@ -25,7 +25,7 @@ run from it, and this command, which lose it if the checkout goes.
   (`docker compose run`'s) with it. Without `docker` installed there are none; a `docker` that fails, its daemon
   down or not answering, or one set to read another machine's daemon, fails the read.
 - This command is rooted in its own cwd, and each of its parents (the shell that ran it) in its own: removing it
-  would leave them nowhere.
+  would leave them nowhere. The processes of its process group in its cwd (its pipeline's other commands) are it.
 
 This user's processes are listed last in each read, after Docker and T3 (whose servers an earlier listing finds), so a
 process that starts in a checkout while those are read is seen. They are listed from `/proc` on Linux and on macOS
