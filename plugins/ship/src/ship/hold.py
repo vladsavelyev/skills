@@ -121,6 +121,11 @@ def _locked() -> Iterator[None]:
         yield
 
 
+def _with(holds: list[Hold], new: Hold) -> list[Hold]:
+    """`holds` with `new` last, in place of its run's hold before: a run has one hold."""
+    return [*(h for h in holds if h.run != new.run), new]
+
+
 def _migrated(entries: list, path: Path) -> tuple[list[Hold], list[str]]:
     holds: list[Hold] = []
     dropped: list[str] = []
@@ -133,8 +138,7 @@ def _migrated(entries: list, path: Path) -> tuple[list[Hold], list[str]]:
                 dropped.append(f"ship: stopped holding `{branch}`: its checkout {checkout} {why}.")
                 continue
             entry = {"repo": str(repo), **entry}
-        h = _decode(entry, path)
-        holds = [*(k for k in holds if k.run != h.run), h]
+        holds = _with(holds, _decode(entry, path))
     return holds, dropped
 
 
@@ -188,7 +192,7 @@ def hold(session: str, run: Run, checkout: str) -> Hold:
     with _locked():
         before, dropped = _read(session)
         if new not in before:
-            _write(session, [*(h for h in before if h.run != run), new])
+            _write(session, _with(before, new))
     _tell(dropped)
     return new
 
