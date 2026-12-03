@@ -487,26 +487,27 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
             f"a high/med problem in --found, and a regression is one of those."
         )
     earlier = found_in(state["review_history"])
-    entry = record_review(
+    run_num = record_review(
         state,
         sha=args.sha,
         new_blocking=new_serious,
         new_low=new_low,
         regressions=len(regressed),
         summary=args.summary,
-    )
-    run_num = entry["run"]
-    entry["reviewers"] = [c.stored() for c in reviewers]
-    entry["found"] = found
-    entry["regressed"] = regressed
-    entry["repeats"] = problems.repeat_links(found, earlier=earlier, body=github.get_issue_body)
-    entry["grade"] = {
-        "risk": args.risk,
-        "door": args.door,
-        "blast_radius": args.blast_radius,
-        "complexity": args.complexity,
-        "why": args.why,
-    }
+        details={
+            "reviewers": [c.stored() for c in reviewers],
+            "found": found,
+            "regressed": regressed,
+            "repeats": problems.repeat_links(found, earlier=earlier, body=github.get_issue_body),
+            "grade": {
+                "risk": args.risk,
+                "door": args.door,
+                "blast_radius": args.blast_radius,
+                "complexity": args.complexity,
+                "why": args.why,
+            },
+        },
+    )["run"]
 
     # ORDER IS THE RETRY STRATEGY: every fallible call happens BEFORE the single state write, so a
     # failure anywhere leaves the round unrecorded and re-running the command records it exactly
