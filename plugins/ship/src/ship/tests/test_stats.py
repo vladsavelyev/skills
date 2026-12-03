@@ -15,6 +15,7 @@ from ship.problems import HANDED_OFF
 from ship.assess import Credit
 from ship.gate import Verdict
 from ship.gitwiring import Size
+from ship.measure import Measured, RoundSize
 from ship.state import found_in, migrate, new_state, render_block
 from ship.stats import Credited, Find, Grade, Problem, Redesign, Roster, Unrecorded
 from ship.tests.factories import problem
@@ -231,30 +232,28 @@ _DROPPING = [
     {"model": "sol", "code_review": False, "found": [], "dropped": {**_NONE_DROPPED, "unconfirmed": 2}},
     {"model": "opus", "code_review": True, "found": [], "dropped": {**_NONE_DROPPED, "pre-existing": 1}},
 ]
-_SIZED = {
-    "size": {"files": 4, "additions": 120, "deletions": 30},
-    "since_last": {"commits": 2, "files": 1, "additions": 5, "deletions": 1},
-    "verdict": "OPEN",
+_MEASURED = {
+    "measured": {
+        "pr": {"files": 4, "additions": 120, "deletions": 30},
+        "since_last": {"files": 1, "additions": 5, "deletions": 1},
+        "verdict": "OPEN",
+    }
 }
 
 
 def test_a_round_keeps_each_reviewers_drops_its_size_and_the_gates_verdict():
-    (round_,) = _record([_round(1, found={}, reviewers=_DROPPING, **_SIZED)]).rounds
+    (round_,) = _record([_round(1, found={}, reviewers=_DROPPING, **_MEASURED)]).rounds
     assert [
         (c.reviewer.heading, c.dropped["unconfirmed"], c.dropped["pre-existing"]) for c in round_.attribution.credits
     ] == [("sol", 2, 0), ("opus /code-review", 0, 1)]
-    assert (round_.size, round_.since_last, round_.verdict) == (
-        Size(4, 120, 30),
-        Size(1, 5, 1, commits=2),
-        Verdict.OPEN,
-    )
+    assert round_.measured == Measured(RoundSize(Size(4, 120, 30), Size(1, 5, 1)), Verdict.OPEN)
 
 
 def test_a_round_from_before_ship_counted_drops_and_sized_rounds_has_none_of_them():
     reviewers = [{"model": "sol", "code_review": False, "found": []}, {"model": "o", "code_review": True, "found": []}]
     (round_,) = _record([_round(1, found={}, reviewers=reviewers)]).rounds
     assert [c.dropped for c in round_.attribution.credits] == [None, None]
-    assert (round_.size, round_.since_last, round_.verdict) == (None, None, None)
+    assert round_.measured is None
 
 
 def test_a_record_reads_back_as_it_was_written():
@@ -271,7 +270,11 @@ def test_a_record_reads_back_as_it_was_written():
             ],
             grade=GRADE,
         ),
-        _round(5, found={}, reviewers=_DROPPING, **_SIZED),
+        _round(5, found={}, reviewers=_DROPPING, **_MEASURED),
+        _round(
+            6, found={}, measured={"pr": _MEASURED["measured"]["pr"], "since_last": {"sha": "f00"}, "verdict": "OPEN"}
+        ),
+        _round(7, found={}, measured={"pr": _MEASURED["measured"]["pr"], "since_last": None, "verdict": "OPEN"}),
     ]
     record = _record(
         history, redesigns=[{"run": 2, "chains": [5], "reason": "why"}], subs=[problem(60, closed="fixed")]

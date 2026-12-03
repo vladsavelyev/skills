@@ -16,6 +16,7 @@ from ship import __main__ as cli
 from ship import account, feature, github, gitwiring, handover, hold, issuebody, placement, problems, reviewer
 from ship.errors import Refusal
 from ship.gitwiring import Size
+from ship.measure import PreviousGone, RoundSize
 from ship.placement import Repo, Run
 from ship.reviewer import Reviewer
 from ship.shell import CommandFailed, run
@@ -637,7 +638,7 @@ def test_resolve_without_a_commit_records_no_fix(monkeypatch):
 
 def _recording(found: tuple[str, ...], *reviewers: tuple[str, ...]) -> list[str]:
     return [
-        *("review record --sha abc --found".split()),
+        *("review record --sha abc --base f00 --found".split()),
         *found,
         *("--summary s --risk low --door two-way --blast-radius b --complexity low --why w --branch add-oauth").split(),
         *(arg for reviewer in reviewers for arg in reviewer),
@@ -664,7 +665,7 @@ def _stub_review_record(monkeypatch, state: dict | None = None, subs: list[dict]
     monkeypatch.setattr(feature, "pr_merged", lambda state: False)
     monkeypatch.setattr(cli, "worktree_for_branch", lambda branch: None)
     monkeypatch.setattr(github, "comment", lambda issue, text: did.append("comment"))
-    monkeypatch.setattr(cli, "_round_size", lambda issue, base, sha, history: (Size(3, 30, 10), None))
+    monkeypatch.setattr(cli, "_round_size", lambda issue, base, sha, history: RoundSize(Size(3, 30, 10), None))
     return stored, did
 
 
@@ -736,16 +737,29 @@ def test_review_record_refuses_a_drop_that_is_no_reason_and_count(monkeypatch, c
     assert did == [] and parse_block(stored["body"])["review_runs"] == 0
 
 
-def test_review_record_stores_the_rounds_size_and_the_gates_verdict(monkeypatch):
-    stored, _ = _stub_review_record(monkeypatch)
+@pytest.mark.parametrize(
+    ("since_last", "stored"),
+    [
+        (Size(1, 4, 2), {"files": 1, "additions": 4, "deletions": 2}),
+        (PreviousGone("0123abc"), {"sha": "0123abc"}),
+        (None, None),
+    ],
+)
+def test_review_record_stores_what_it_measured_of_the_round_and_the_gates_verdict(monkeypatch, since_last, stored):
+    issue, _ = _stub_review_record(monkeypatch)
+    sized = []
     monkeypatch.setattr(
-        cli, "_round_size", lambda issue, base, sha, history: (Size(3, 30, 10), Size(1, 4, 2, commits=2))
+        cli,
+        "_round_size",
+        lambda issue, base, sha, history: sized.append((base, sha)) or RoundSize(Size(3, 30, 10), since_last),
     )
     cli.main(_RECORD)
-    entry = parse_block(stored["body"])["review_history"][-1]
-    assert entry["size"] == {"files": 3, "additions": 30, "deletions": 10}
-    assert entry["since_last"] == {"commits": 2, "files": 1, "additions": 4, "deletions": 2}
-    assert entry["verdict"] == "REVIEW_AGAIN"
+    assert sized == [("f00", "abc")]
+    assert parse_block(issue["body"])["review_history"][-1]["measured"] == {
+        "pr": {"files": 3, "additions": 30, "deletions": 10},
+        "since_last": stored,
+        "verdict": "REVIEW_AGAIN",
+    }
 
 
 @pytest.mark.parametrize("flag", ["--reviewer", "--code-review"])
@@ -1531,7 +1545,7 @@ def test_reviewer_pins_the_prs_head_and_base_for_every_reviewer_in_its_worktree(
         f"runs `/code-review high {base}...{head} --max-findings all`\n"
         f"All read code only in PR #9's worktree {pr_repo.clone}\n"
         f"PR #9's head: {head}, the round's to record\n"
-        f"PR #9's base: main at {base}\n"
+        f"PR #9's base: main at {base}, the round's to record\n"
         f"PR #9's diff: `git diff {base}...{head}`\n"
     )
 

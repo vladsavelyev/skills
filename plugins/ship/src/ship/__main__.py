@@ -29,6 +29,7 @@ from . import (
     github,
     handover,
     hold,
+    measure,
     newfile,
     placement,
     problems,
@@ -41,12 +42,10 @@ from .errors import Refusal
 from .shell import run, try_run
 from .gitwiring import (
     CommitRange,
-    Size,
+    commit_sha,
     commits_since,
-    commits_size,
     create_branch_and_worktree,
     current_branch,
-    diff_size,
     feature_issue,
     full_sha,
     git_town_sync,
@@ -330,7 +329,7 @@ def cmd_reviewer(args: argparse.Namespace) -> None:
     )
     print(f"All read code only in PR #{pinned.pr}'s worktree {pinned.worktree}")
     print(f"PR #{pinned.pr}'s head: {pinned.diff_range.head}, the round's to record")
-    print(f"PR #{pinned.pr}'s base: {pinned.base_branch} at {pinned.diff_range.base}")
+    print(f"PR #{pinned.pr}'s base: {pinned.base_branch} at {pinned.diff_range.base}, the round's to record")
     print(f"PR #{pinned.pr}'s diff: `git diff {pinned.diff_range}`")
 
 
@@ -508,7 +507,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
             f"Refusing to record a review for #{issue}: --regressions {', '.join(f'#{n}' for n in stray)} is not "
             f"a high/med problem in --found, and a regression is one of those."
         )
-    size, since_last = _round_size(issue, pr_base, args.sha, state["review_history"])
+    size = _round_size(issue, args.base, args.sha, state["review_history"])
     earlier = found_in(state["review_history"])
     entry = record_review(
         state,
@@ -523,8 +522,6 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     entry["found"] = found
     entry["regressed"] = regressed
     entry["repeats"] = problems.repeat_links(found, earlier=earlier, body=github.get_issue_body)
-    entry["size"] = size.stored()
-    entry["since_last"] = None if since_last is None else since_last.stored()
     entry["grade"] = {
         "risk": args.risk,
         "door": args.door,
@@ -541,7 +538,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     blocking = problems.blocking(subs)
     _publish_block(change)
     decision = feature.decide(branch, state, subs, feature.pr_merged(state))
-    entry["verdict"] = decision.verdict.value
+    entry["measured"] = measure.Measured(size, decision.verdict).stored()
     github.comment(
         issue,
         f"🔍 Review run {run_num} ({args.sha}): {new_serious} new high/med, {new_low} new low, "
@@ -555,15 +552,15 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     print(f"  → {decision.next_step}")
 
 
-def _round_size(issue: int, base: str, sha: str, history: list[dict]) -> tuple[Size, Size | None]:
-    """The size of the PR's diff at `sha` against `base`, the branch it targets, and of what was written since the
-    round before, if any."""
-    base_ref = remote_ref(base)
-    fork = None if base_ref is None else merge_base(base_ref, sha)
+def _round_size(issue: int, base: str, sha: str, history: list[dict]) -> measure.RoundSize:
+    for flag, rev in (("--sha", sha), ("--base", base)):
+        if commit_sha(rev) is None:
+            sys.exit(f"Refusing to record a review for #{issue}: {flag} {rev} is no commit of this clone.")
+    fork = merge_base(base, sha)
     if fork is None:
-        sys.exit(f"Refusing to record a review for #{issue}: {sha} has no commit in common with origin's '{base}'.")
+        sys.exit(f"Refusing to record a review for #{issue}: {sha} has no commit in common with its base {base}.")
     previous = next((e["sha"] for e in reversed(history) if e.get("sha") and "event" not in e), None)
-    return diff_size(fork, sha), None if previous is None else commits_size(previous, sha, base=base_ref)
+    return measure.round_size(fork, sha, previous)
 
 
 # GitHub refuses a 101st sub-issue on one parent.
@@ -1643,7 +1640,10 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser("review", help="Review subcommands")
     rsub = c.add_subparsers(dest="review_command", required=True)
     r = rsub.add_parser("record", help="Record an in-session review run (moves the gate)")
-    r.add_argument("--sha", required=True)
+    r.add_argument("--sha", required=True, help="The head `feature reviewer` printed, which the round reviewed")
+    r.add_argument(
+        "--base", required=True, help="The base sha `feature reviewer` printed, which the round's diff is from"
+    )
     r.add_argument(
         "--found",
         type=int,

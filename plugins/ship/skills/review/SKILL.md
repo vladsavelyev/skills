@@ -37,7 +37,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 | Rewrite the PR description | `feature describe [--title "<t>"] [--attach <file>]… --body-file - <<'EOF' … EOF` |
 | Find the PR's worktree, refusing one outside this thread's checkout or a checkout of another repo | `feature worktree --repo <OWNER/NAME> --branch <branch> --inside <checkout>` |
 | Pin the round: the default reviewers, the worktree they read, the head to record, the range they review | `feature reviewer --branch <branch>` |
-| Record a review | `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer "<model>" [<problem#> ...] [<reason>=<count> ...] [--reviewer …] --code-review "<model>" [<problem#> ...] [<reason>=<count> ...]` |
+| Record a review | `feature review record --sha <sha> --base <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer "<model>" [<problem#> ...] [<reason>=<count> ...] [--reviewer …] --code-review "<model>" [<problem#> ...] [<reason>=<count> ...]` |
 | Problems | `feature problem list [--open]`, `add [--repeats <fixed #>]`, `block <#> --reason "…"` |
 | Merge check | `feature gate`: exit 0 OPEN, 10 REVIEW_AGAIN, 20 NEEDS_DECISION, 30 MERGED, 40 REDESIGN; 1/2 mean the command failed |
 | Old repo/issue after a CLI upgrade | `feature migrate` |
@@ -312,9 +312,10 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    intent; for a design finding, the rule or smell and the code; for a comment, the comment, which kind
    it is and why no keep clause covers it), `file:line` and the suggested
    root-cause fix.
-7. **Record**: `feature review record --sha <the head feature reviewer printed> --found <#> … …`,
-   never the worktree's `git rev-parse HEAD`: a commit that lands there mid-round was reviewed by
-   no reviewer, and recording the printed head leaves it to the next round. Pass
+7. **Record**: `feature review record --sha <the head feature reviewer printed> --base <the base
+   sha it printed> --found <#> … …`, never the worktree's `git rev-parse HEAD`: a commit that lands
+   there mid-round was reviewed by no reviewer, and recording the printed head leaves it to the next
+   round. The base sizes the round as the diff the reviewers read, though the base moved since. Pass
    `--found` listing every problem steps 5–6 filed or blocked this round (bare `--found` if none);
    the CLI counts them by severity and lists them in the round's row of the rounds table, in the PR body (low ones
    counted, not numbered) and in the tracking issue (all numbered), which shows once they're all closed. Write

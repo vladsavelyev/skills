@@ -1,7 +1,7 @@
 import html
 import statistics
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 from itertools import combinations
@@ -9,6 +9,7 @@ from itertools import combinations
 from . import assess, problems, stats
 from .assess import Door, Level, Reviewer
 from .gate import Verdict
+from .gitwiring import Size
 from .stats import AFTER_ROUND, Credited, Feature, Outcome, Round, Unrecorded
 
 
@@ -434,47 +435,67 @@ def _drops(credited: list[_RoundWithFinds]) -> Table:
 
 
 def _by_round_size(with_finds: list[_RoundWithFinds]) -> Table:
-    groups: dict[str, list[_RoundWithFinds]] = defaultdict(list)
+    groups: dict[str, list[_Sized]] = defaultdict(list)
     for r in with_finds:
-        if r.round.size is not None:
-            groups[assess.size_bucket(r.round.size.files, r.round.size.lines)].append(r)
+        if (measured := r.round.measured) is None:
+            continue
+        pr = measured.size.pr
+        groups[assess.size_bucket(pr.files, pr.lines)].append(_Sized(r, pr, measured.verdict))
     return Table(
         "By PR size at the round",
         f"Rounds by the size of the PR's diff when they reviewed it, bucketed as the PR body's size label is: "
         f"{_buckets()}. Gate open: the share after which the gate let the PR merge.",
-        ("Size", "Rounds", "Median changed lines", "High/med per round", "Clean", "Gate open"),
-        [_round_row(size, groups[size], lines=lambda r: r.size.lines) for size in assess.SIZES if groups[size]],
+        ("Size", *_SIZED_COLUMNS),
+        [_sized_row(size, groups[size]) for size in assess.SIZES if groups[size]],
     )
 
 
-# The ceilings, in lines written since the round before, the rounds after a fix are grouped by.
-_CHANGE_CEILINGS = ((0, "nothing written"), (20, "up to 20 lines"), (100, "up to 100"), (500, "up to 500"))
+_NOTHING_WRITTEN = "nothing written"
+_WRITTEN_CEILINGS = ((20, "up to 20 lines"), (100, "up to 100"), (500, "up to 500"))
+_MORE_WRITTEN = "more"
+
+
+def _written(since: Size) -> str:
+    if not since.files:
+        return _NOTHING_WRITTEN
+    return next((label for ceiling, label in _WRITTEN_CEILINGS if since.lines <= ceiling), _MORE_WRITTEN)
 
 
 def _by_change_since(with_finds: list[_RoundWithFinds]) -> Table:
-    groups: dict[str, list[_RoundWithFinds]] = defaultdict(list)
+    groups: dict[str, list[_Sized]] = defaultdict(list)
     for r in with_finds:
-        if (since := r.round.since_last) is not None:
-            groups[next((label for ceiling, label in _CHANGE_CEILINGS if since.lines <= ceiling), "more")].append(r)
-    labels = [label for _, label in _CHANGE_CEILINGS] + ["more"]
+        if (measured := r.round.measured) is not None and isinstance(since := measured.size.since_last, Size):
+            groups[_written(since)].append(_Sized(r, since, measured.verdict))
+    labels = [_NOTHING_WRITTEN, *(label for _, label in _WRITTEN_CEILINGS), _MORE_WRITTEN]
     return Table(
         "By what was written since the round before",
-        "Rounds after the first by the lines the branch's own commits changed since the round before (what a "
-        "merge of its base brought left out): whether a round after a small fix still finds anything.",
-        ("Written since", "Rounds", "Median changed lines", "High/med per round", "Clean", "Gate open"),
-        [_round_row(label, groups[label], lines=lambda r: r.since_last.lines) for label in labels if groups[label]],
+        "Rounds after the first by the lines the branch changed since the round before, leaving out what a merge of "
+        "its base brought in (a change of binary files only is up to 20 lines): whether a round after a small fix "
+        "still finds anything. A round whose round before was force-pushed out of the clone that recorded it is "
+        "left out.",
+        ("Written since", *_SIZED_COLUMNS),
+        [_sized_row(label, groups[label]) for label in labels if groups[label]],
     )
 
 
-def _round_row(label: str, rounds: list[_RoundWithFinds], *, lines: Callable[[Round], int]) -> tuple:
-    verdicts = [r.round.verdict for r in rounds if r.round.verdict is not None]
+@dataclass(frozen=True)
+class _Sized:
+    round: _RoundWithFinds
+    size: Size
+    verdict: Verdict
+
+
+_SIZED_COLUMNS = ("Rounds", "Median changed lines", "High/med per round", "Clean", "Gate open")
+
+
+def _sized_row(label: str, rounds: list[_Sized]) -> tuple:
     return (
         label,
         len(rounds),
-        Median(tuple(lines(r.round) for r in rounds), digits=0),
-        Mean(sum(_serious(r) for r in rounds), len(rounds)),
-        Share(sum(not _serious(r) for r in rounds), len(rounds)),
-        Share(sum(v == Verdict.OPEN for v in verdicts), len(verdicts)),
+        Median(tuple(r.size.lines for r in rounds), digits=0),
+        Mean(sum(_serious(r.round) for r in rounds), len(rounds)),
+        Share(sum(not _serious(r.round) for r in rounds), len(rounds)),
+        Share(sum(r.verdict == Verdict.OPEN for r in rounds), len(rounds)),
     )
 
 

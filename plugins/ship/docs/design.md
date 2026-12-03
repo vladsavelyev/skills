@@ -485,7 +485,7 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature pr <number>` | Link an existing PR number to the current branch: record it in the state block and move status to `in-review`. (Open the PR yourself with `gh`/`git town propose`; `adopt` auto-links an already-open PR.) |
 | `feature status [--branch <b>] [--json]` | Print reconstructed state for a branch (used by the SessionStart hook). |
 | `feature prompt <text>` | Record the latest prompt into the state block. |
-| `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary <text> --risk <r> --door <one-way\|two-way> --blast-radius <text> --complexity <c> --why <text> --reviewer <model> [<problem#> ...] [<reason>=<count> ...] [--reviewer …] --code-review <model> [<problem#> ...] [<reason>=<count> ...]` | Record a review run with the brief reviewers' combined grade (written into the PR body) and each reviewer: its model as T3 lists it, the problems of `--found` credited to it (shown in the round's row in the PR body; see "The PR body") and how many of its findings the round dropped, by reason (`unconfirmed`, `tracked`, `wontfix`, `pre-existing`): append to `review_history` with the PR's size at `--sha` (its diff from where it left its base) and what the branch wrote since the round before (its non-merge commits the base hasn't), set `last_review`, post a timeline comment, and print the resulting gate verdict + next step, which the round keeps as `verdict`. Refuses if no PR is linked, or if the PR's base branch ≠ the feature's tracked parent (either means a wrongly-scoped review). See "The in-session review". |
+| `feature review record --sha <sha> --base <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary <text> --risk <r> --door <one-way\|two-way> --blast-radius <text> --complexity <c> --why <text> --reviewer <model> [<problem#> ...] [<reason>=<count> ...] [--reviewer …] --code-review <model> [<problem#> ...] [<reason>=<count> ...]` | Record a review run with the brief reviewers' combined grade (written into the PR body) and each reviewer: its model as T3 lists it, the problems of `--found` credited to it (shown in the round's row in the PR body; see "The PR body") and how many of its findings the round dropped, by reason (`unconfirmed`, `tracked`, `wontfix`, `pre-existing`): append to `review_history` with what it measured of the round (`measured`): the PR's size at `--sha`, its diff from where it left `--base` (the head and base `feature reviewer` pinned, so the diff the reviewers read), what was written since the round before, and the resulting gate verdict; set `last_review`, post a timeline comment, and print that verdict + next step. Refuses if no PR is linked, if `--sha` or `--base` is no commit of this clone, or if the PR's base branch ≠ the feature's tracked parent (either means a wrongly-scoped review). See "The in-session review". |
 | `feature problem add --title <t> --sev <high\|med\|low> [--body <b> \| --body-file <path\|->] [--repeats <number>]` | Create a problem sub-issue linked to the feature. It blocks the gate until closed, at any severity. `--body-file -` reads the detail from stdin (multi-line failure scenarios with code snippets survive intact); mutually exclusive with `--body`. `--repeats` names a fixed problem this one is the same kind of bug as: its body says so, and a round that finds it (high/med) tells the gate to recommend a redesign. Refuses a problem that is open or closed any other way than fixed, naming how it closed. |
 | `feature problem resolve <number> [--commit <sha> …]` | Close a problem sub-issue, recording its fix commits in `fixes`. If a review round found it, rewrite the PR's ship block, which shows that round's row once all its problems are closed. |
 | `feature problem wontfix <number> --reason <why>` | Not relevant (false positive, by design, out of this PR's scope): creates the workflow labels if the repo lacks them, labels it `wontfix` and closes it as not planned with the reason. The only way besides a fix to close a problem. Rewrites the PR's ship block like `resolve`; run again on a problem it already closed, it only rewrites the block. |
@@ -534,10 +534,14 @@ recorded before ship kept its finds has only its count of new problems: its spli
 can't be told from the one the schema-1 migration guessed for the round it rebuilt (`state.migrate`
 counted every problem as high/med, and the round it writes has the keys of any round of its time), so
 only the rounds that kept their finds split by severity, and the others count where the total is
-enough. Each round keeps the PR's size when it reviewed it (`size`, its diff from where it left its
-base), what the branch wrote since the round before (`since_last`, its own non-merge commits, so a
-merge of its base doesn't count as the fix round's work) and the gate's verdict after it (`verdict`);
-a round from before then has none of them, and the per-feature tables size it by the PR's size now.
+enough. Each round keeps what ship measured of it (`measure.Measured`): the PR's size when it
+reviewed it, the diff from where the PR left the base its reviewers read, renames counted once as
+GitHub counts them; what was written since the round before, the diff to the round's head from
+git's own merge of the round before's head with the base as the head has it, so a merge of the base
+doesn't count as the fix round's work but its conflict resolution does, and a rebase counts only
+what it changed (when the round before's head is gone from the clone, force-pushed away, it says so
+and the report leaves it out); and the gate's verdict after it. A round from before then has none
+of it, and the per-feature tables size it by the PR's size now.
 What came after a round is read back from the history (a round after it, a redesign it answered)
 and, for the last round, from the feature's outcome.
 
@@ -760,7 +764,8 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
               ├─ matches a WONTFIX one      ─▶ skip, unless the repro answers its reason
               └─ distinct                   ─▶ `feature problem add --sev high|med|low`
                                                     (spec, design and comment findings: always low)
-   5. `feature review record --sha <the head feature reviewer printed> --found <problems filed & regressed>
+   5. `feature review record --sha <the head feature reviewer printed> --base <the base sha it printed>
+                             --found <problems filed & regressed>
                              --regressions <high/med reopened #s> --risk --door --blast-radius --complexity --why
                              --reviewer <model> <#s> … --code-review <model> <#s>`
                              (refuses if no PR linked;

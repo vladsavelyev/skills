@@ -6,6 +6,7 @@ from ship.report import Mean, Median, Share
 from ship.assess import Credit
 from ship.gate import Verdict
 from ship.gitwiring import Size
+from ship.measure import Measured, PreviousGone, RoundSize
 from ship.stats import PR, Credited, Feature, Find, Grade, Problem, Redesign, Repo, Roster, Round
 
 SOL, OPUS, GEMINI = Reviewer("sol", False), Reviewer("opus", True), Reviewer("gemini", False)
@@ -32,9 +33,7 @@ def _round(
     credited=True,
     filed: int = 0,
     dropped: dict[Reviewer, dict[str, int]] | None = None,
-    size: Size | None = None,
-    since_last: Size | None = None,
-    verdict: Verdict | None = None,
+    measured: Measured | None = None,
 ) -> tuple[Round, list[Problem]]:
     credits = tuple(
         Credit(r, frozenset(p.number for p, by in finds or () if r in by), None if dropped is None else dropped[r])
@@ -47,9 +46,7 @@ def _round(
         grade=grade,
         attribution=Credited(credits) if credited and finds is not None else Roster(reviewers),
         finds=None if finds is None else tuple(Find(p.number, p.severity, None) for p, _ in finds),
-        size=size,
-        since_last=since_last,
-        verdict=verdict,
+        measured=measured,
         after=after,
     )
     return round_, [p for p, _ in finds or ()]
@@ -327,18 +324,32 @@ def test_a_round_from_before_drops_were_counted_is_left_out_of_the_drops():
 
 
 def test_rounds_are_bucketed_by_the_prs_size_when_they_reviewed_it():
-    small = _round(1, [], size=Size(2, 30, 10))
-    large = _round(2, [_find(1), _find(2)], size=Size(20, 900, 100), verdict=Verdict.REVIEW_AGAIN)
+    small = _round(1, [], measured=_measured(Size(2, 30, 10), verdict=Verdict.REVIEW_AGAIN))
+    large = _round(2, [_find(1), _find(2)], measured=_measured(Size(20, 900, 100), verdict=Verdict.REVIEW_AGAIN))
     rows = _table([_feature([small, large])], "By PR size at the round").rows
     assert rows == [
-        ("S", 1, Median((40,), digits=0), Mean(0, 1), Share(1, 1), Share(0, 0)),
+        ("S", 1, Median((40,), digits=0), Mean(0, 1), Share(1, 1), Share(0, 1)),
         ("L", 1, Median((1000,), digits=0), Mean(2, 1), Share(0, 1), Share(0, 1)),
     ]
 
 
 def test_rounds_after_the_first_are_bucketed_by_what_was_written_since_the_round_before():
-    nothing = _round(2, [], since_last=Size(0, 0, 0, commits=0), verdict=Verdict.OPEN)
-    fix = _round(3, [_find(1)], since_last=Size(1, 12, 3, commits=1), verdict=Verdict.REVIEW_AGAIN)
-    rows = _table([_feature([_round(1, []), nothing, fix])], "By what was written since").rows
+    first = _round(1, [], measured=_measured(Size(1, 5, 0), since_last=None))
+    nothing = _round(2, [], measured=_measured(Size(1, 5, 0), since_last=Size(0, 0, 0), verdict=Verdict.OPEN))
+    fix = _round(3, [_find(1)], measured=_measured(Size(1, 9, 0), since_last=Size(1, 12, 3)))
+    gone = _round(4, [], measured=_measured(Size(1, 9, 0), since_last=PreviousGone("f00")))
+    rows = _table([_feature([first, nothing, fix, gone])], "By what was written since").rows
     assert [row[:2] for row in rows] == [("nothing written", 1), ("up to 20 lines", 1)]
     assert rows[0][5] == Share(1, 1) and rows[1][3] == Mean(1, 1)
+
+
+def test_a_round_after_a_change_of_binary_files_only_wrote_something():
+    binary = _round(2, [], measured=_measured(Size(1, 5, 0), since_last=Size(1, 0, 0)))
+    rows = _table([_feature([binary])], "By what was written since").rows
+    assert [row[:2] for row in rows] == [("up to 20 lines", 1)]
+
+
+def _measured(
+    pr: Size, *, since_last: Size | PreviousGone | None = None, verdict: Verdict = Verdict.REVIEW_AGAIN
+) -> Measured:
+    return Measured(RoundSize(pr, since_last), verdict)

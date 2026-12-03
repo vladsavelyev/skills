@@ -8,8 +8,7 @@ from . import assess, problems
 from .assess import Credit, Door, Level, Reviewer
 from .errors import Refusal
 from .feature import problems_among
-from .gate import Verdict
-from .gitwiring import Size
+from .measure import Measured
 from .state import found, found_in, redesigns, repeats
 
 OPEN = "open"
@@ -126,12 +125,9 @@ class Round:
     # None for a round recorded before ship kept its finds. Kept ON PURPOSE: those rounds are already written into
     # feature issues, which the stats read in full.
     finds: tuple[Find, ...] | None
-    # The PR's diff at the round, and what the branch wrote since the round before (None for the first); both None
-    # for a round recorded before ship sized them, as is the verdict the gate gave after it. Kept ON PURPOSE: those
-    # rounds are already written into feature issues, which the stats read in full.
-    size: Size | None
-    since_last: Size | None
-    verdict: Verdict | None
+    # None for a round recorded before ship measured its rounds. Kept ON PURPOSE: those rounds are already written
+    # into feature issues, which the stats read in full.
+    measured: Measured | None
     after: AfterRound
 
 
@@ -270,9 +266,7 @@ def _round(entry: dict, *, after: AfterRound) -> Round | Unrecorded:
         grade=None if "grade" not in entry else Grade.parse(entry["grade"]),
         attribution=_attribution(entry, credits),
         finds=None if by_severity is None else _finds(entry, by_severity),
-        size=_size(entry.get("size")),
-        since_last=_size(entry.get("since_last")),
-        verdict=None if "verdict" not in entry else Verdict(entry["verdict"]),
+        measured=None if "measured" not in entry else Measured.parse(entry["measured"]),
         after=after,
     )
 
@@ -281,10 +275,6 @@ def _attribution(entry: dict, credits: list[Credit] | None) -> Roster | Credited
     if credits is None:
         return Roster(tuple(assess.reviewers(entry)))
     return Credited(tuple(credits))
-
-
-def _size(stored: dict | None) -> Size | None:
-    return None if stored is None else Size(**stored)
 
 
 def _finds(entry: dict, by_severity: dict[str, list[int]]) -> tuple[Find, ...]:
@@ -316,6 +306,8 @@ def _dump_round(round_: Round | Unrecorded) -> dict:
     stored = {"recorded": isinstance(round_, Round), **asdict(round_)}
     if isinstance(round_, Round) and isinstance(round_.attribution, Credited):
         stored["attribution"] = {"credits": [c.stored() for c in round_.attribution.credits]}
+    if isinstance(round_, Round) and round_.measured is not None:
+        stored["measured"] = round_.measured.stored()
     return stored
 
 
@@ -367,9 +359,7 @@ def _load_round(stored: dict) -> Round | Unrecorded:
             "attribution": _load_attribution(fields["attribution"]),
             "grade": None if fields["grade"] is None else Grade.parse(fields["grade"]),
             "finds": None if finds is None else tuple(Find(**f) for f in finds),
-            "size": _size(fields["size"]),
-            "since_last": _size(fields["since_last"]),
-            "verdict": None if fields["verdict"] is None else Verdict(fields["verdict"]),
+            "measured": None if fields["measured"] is None else Measured.parse(fields["measured"]),
         }
     )
 
