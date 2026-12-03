@@ -7,7 +7,7 @@ All per-branch wiring lives in git config so a fresh session reconstructs it exa
 
 import os
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import account
@@ -135,22 +135,43 @@ def changed_paths(old: str, new: str, cwd: str | None = None) -> list[str]:
     return out.splitlines() if out else []
 
 
+@dataclass(frozen=True)
+class ListedWorktree:
+    """A worktree as `git worktree list` lists it: its absolute path, the branch it has checked out (None for a
+    detached HEAD), and, when git marks it so, why it is locked or prunable (`""` when no reason is given). Git
+    can't follow a prunable one's registration: its folder is gone, or the folder's `.git` link is broken."""
+
+    path: str
+    branch: str | None = None
+    locked: str | None = None
+    prunable: str | None = None
+
+
+def worktrees(cwd: str | None = None) -> list[ListedWorktree]:
+    """Every worktree of the repository, the main checkout first. `git worktree list --porcelain` emits
+    `worktree <path>`, then `branch refs/heads/<name>` or `detached`, and `locked [<reason>]` and
+    `prunable [<reason>]` when they apply, per entry."""
+    out = run(["git", "worktree", "list", "--porcelain"], cwd=cwd)
+    found: list[ListedWorktree] = []
+    for line in out.splitlines():
+        key, _, value = line.partition(" ")
+        if key == "worktree":
+            found.append(ListedWorktree(value))
+        elif key == "branch":
+            found[-1] = replace(found[-1], branch=value.removeprefix("refs/heads/"))
+        elif key in ("locked", "prunable"):
+            found[-1] = replace(found[-1], **{key: value})
+    return found
+
+
 def worktree_for_branch(branch: str, cwd: str | None = None) -> str | None:
     """Absolute path of the worktree that has `branch` checked out, or None if none does.
 
     A reviewer must read the branch's code from ITS worktree — the feature worktree lives under
     the main checkout (`.claude/worktrees/<name>`), so the main checkout's path is a prefix of it
     and holds the SAME files on a DIFFERENT branch. Reading from the wrong one reviews the wrong
-    code. `git worktree list --porcelain` emits `worktree <path>` then `branch refs/heads/<name>`
-    per entry."""
-    out = run(["git", "worktree", "list", "--porcelain"], cwd=cwd)
-    path: str | None = None
-    for line in out.splitlines():
-        if line.startswith("worktree "):
-            path = line[len("worktree ") :]
-        elif line == f"branch refs/heads/{branch}":
-            return path
-    return None
+    code."""
+    return next((tree.path for tree in worktrees(cwd=cwd) if tree.branch == branch), None)
 
 
 def status(checkout: str, *flags: str) -> list[tuple[str, str]]:

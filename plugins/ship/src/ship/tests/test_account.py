@@ -42,6 +42,7 @@ def test_remote_repo_takes_github_whatever_the_port_or_case_of_its_host(url):
         "git@git.example.org:github.com/another/project.git",
         "https://github.com/vladsavelyev",
         "/home/ubuntu/skills",
+        "https://[github.com/vladsavelyev/skills.git",
     ],
 )
 def test_remote_repo_refuses_other_hosts_even_when_their_url_contains_github_com(url):
