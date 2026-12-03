@@ -6,6 +6,7 @@ The `addSubIssue` mutation is still preview-ish; its behavior is pinned here.
 
 import json
 import re
+from urllib.parse import quote
 
 from . import account, prbody
 from .shell import run
@@ -88,32 +89,39 @@ def create_issue(title: str, body: str, labels: list[str]) -> int:
 
 
 def open_pr_for_branch(branch: str) -> int | None:
-    """Return the number of the open PR whose head is `branch`, or None if there is none.
-
-    Used by `adopt` so wiring a branch that already has a PR links it automatically instead
-    of leaving `pr: null` until someone remembers to run `feature pr`, and by `reconcile` to
-    find the PR that took over from a closed one.
-    """
-    return _pr_for_branch(branch, "open")
+    """The number of the open PR whose head is this repo's `branch`, or None if there is none."""
+    return next((pr["number"] for pr in _prs_for_branch(branch, "open")), None)
 
 
 def merged_pr_for_branch(branch: str) -> int | None:
-    """The number of the merged PR whose head was `branch`, or None if there is none."""
-    return _pr_for_branch(branch, "merged")
+    """The number of the newest merged PR whose head was this repo's `branch`, or None if there is none."""
+    return next((pr["number"] for pr in _prs_for_branch(branch, "closed") if pr["merged_at"]), None)
 
 
-def _pr_for_branch(branch: str, state: str) -> int | None:
-    """The newest PR in `state` whose head is `branch` of this repo, or None if there is none.
+def _prs_for_branch(branch: str, state: str) -> list[dict]:
+    """Every PR in `state` (`open` or `closed`) whose head is this repo's `branch`, newest first.
 
-    `gh pr list --head` matches the branch name in any repo, so a fork's PR from its own `docs` or
-    `main` would pass for this repo's `docs` or `main`: the fork's PRs are dropped. `gh pr list`
-    returns an empty array (not an error) when nothing matches, so None is a real "no PR", not a
-    swallowed failure.
+    `gh pr list --head` matches the branch name in any repo and lists only the newest 30, so forks'
+    PRs from their own `main` can push this repo's out. The pulls API's `head=<owner>:<branch>`
+    filters by owner on the server, and every page is read; a fork under the same owner is dropped here.
     """
-    prs = json.loads(
-        _gh(["gh", "pr", "list", "--head", branch, "--state", state, "--json", "number,isCrossRepository"])
+    pages = json.loads(
+        _gh(
+            [
+                "gh",
+                "api",
+                "--paginate",
+                "--slurp",
+                f"repos/{{owner}}/{{repo}}/pulls?head={{owner}}:{quote(branch, safe='')}&state={state}&per_page=100",
+            ]
+        )
     )
-    return next((pr["number"] for pr in prs if not pr["isCrossRepository"]), None)
+    return [
+        pr
+        for page in pages
+        for pr in page
+        if pr["head"]["repo"] and pr["head"]["repo"]["full_name"] == pr["base"]["repo"]["full_name"]
+    ]
 
 
 def set_pr_block(pr: int, content: str, issue: int) -> bool:
