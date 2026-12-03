@@ -579,10 +579,10 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
 
 
 def _round_size(issue: int, base: str, sha: str, history: list[dict]) -> measure.RoundSize:
-    fork = merge_base(base, sha)
-    if fork is None:
+    size = measure.round_size(base, sha, measure.previous_pin(history))
+    if size is None:
         sys.exit(f"Refusing to record a review for #{issue}: {sha} has no commit in common with its base {base}.")
-    return measure.round_size(fork, sha, measure.previous_pin(history))
+    return size
 
 
 # GitHub refuses a 101st sub-issue on one parent.

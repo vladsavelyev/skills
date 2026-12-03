@@ -127,6 +127,15 @@ def test_a_clone_another_user_owns_is_measured_as_the_users_git_trusts_it(fork, 
             diff_size(fork, head)
 
 
+def test_a_round_is_sized_from_where_the_commits_leave_the_base_whatever_replace_ref_the_clone_keeps(fork):
+    git("checkout", "-q", "main")
+    moved = commit("main.txt", "m\n", "on main")
+    git("checkout", "-q", "feat")
+    head = commit("a.txt", "1\n", "add a")
+    git("replace", "--graft", head, moved)
+    assert _round_size(head, []) == RoundSize(fork, pr=Size(files=1, additions=1, deletions=0), since_last=None)
+
+
 def test_what_was_written_since_leaves_out_what_a_merge_of_the_base_brought(fork):
     first = commit("a.txt", "1\n", "add a")
     git("checkout", "-q", "main")

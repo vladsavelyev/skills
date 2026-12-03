@@ -546,8 +546,9 @@ round's fork (`git merge-tree --merge-base -X ours`), so what the base brought i
 the fix round's work however the branch took it in (a merge, a rebase, a parent squash-merged into
 the base); where the patch and the base changed the same lines the replay keeps the patch's, so a
 conflict's resolution counts what it changed of the branch's code, and keeping the branch's side
-counts nothing; and the gate's verdict after it. Every number is a fact of the commits alone:
-`measure` runs git in a throwaway bare repository over the clone's objects (`_sealed`), in an
+counts nothing; and the gate's verdict after it. Every number is a fact of the commits alone,
+the fork too, which no replace ref of the clone can move: `measure` runs git in a throwaway bare
+repository over the clone's objects (`_sealed`), in an
 environment built from nothing, so no config or attributes of the clone, the user or the system,
 and no `GIT_*` variable, reaches it; the clone is only asked where its objects are, by git as the
 user runs it, so it is trusted as the user's config says (`safe.directory`); git's output is read as

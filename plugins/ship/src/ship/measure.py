@@ -131,10 +131,15 @@ def previous_pin(history: list[dict]) -> Reviewed | Unmeasured | None:
     return Reviewed(last["sha"], Measured.parse(last["measured"]).size.fork)
 
 
-def round_size(fork: str, head: str, before: Reviewed | Unmeasured | None, clone: str | None = None) -> RoundSize:
-    """The size of a round at `head`, whose PR left its base at `fork`, after the round `before`, measured from the
-    objects of `clone` alone."""
+def round_size(
+    base: str, head: str, before: Reviewed | Unmeasured | None, clone: str | None = None
+) -> RoundSize | None:
+    """The size of a round at `head`, whose PR's base is at `base`, after the round `before`, measured from the
+    objects of `clone` alone. None when `head` has no commit in common with `base`."""
     with _sealed(clone) as git:
+        fork = git.merge_base(base, head)
+        if fork is None:
+            return None
         since = git.written_since(before, head, fork) if isinstance(before, Reviewed) else before
         return RoundSize(fork, git.size(fork, head), since)
 
@@ -183,6 +188,10 @@ class _Sealed:
 
     def __call__(self, *args: str, ok: tuple[int, ...] = (0,)) -> tuple[int, bytes]:
         return _git(list(args), env=self.env, ok=ok)
+
+    def merge_base(self, a: str, b: str) -> str | None:
+        code, out = self("merge-base", a, b, ok=(0, 1))
+        return out.decode("ascii").strip() if code == 0 else None
 
     def has_commit(self, sha: str) -> bool:
         code, _ = self("rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}", ok=(0, 1))
