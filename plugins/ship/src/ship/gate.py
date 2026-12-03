@@ -160,7 +160,7 @@ def chain_root(problem: int, history: list[dict]) -> int:
 
 def recurrences(history: list[dict], *, dismissed: frozenset[int]) -> dict[int, int]:
     """What the last round of `history` found again of a kind an earlier fix should have ruled out, each
-    find with the problem it brings back: a fixed problem re-opened (a regression, `regressed`, which brings
+    find with the problem it brings back: a fixed problem re-opened (a regression, `_regressed`, which brings
     back itself), or a new one filed as repeating a fixed one (`problem add --repeats`, kept as `repeats`). A
     find since closed without a fix (`dismissed`, `problems.is_dismissed`) is no recurrence: it wasn't a bug.
 
@@ -173,11 +173,11 @@ def recurrences(history: list[dict], *, dismissed: frozenset[int]) -> dict[int, 
     entry = rounds[-1]
     serious = problems.serious(found(entry) or {})
     back = {problem: repeated for problem, repeated in repeats(entry).items() if problem in serious}
-    back |= {problem: problem for problem in regressed(entry, serious, earlier=found_in(history[:-1]))}
+    back |= {problem: problem for problem in _regressed(entry, serious, earlier=found_in(history[:-1]))}
     return {problem: back[problem] for problem in sorted(back) if problem not in dismissed}
 
 
-def regressed(entry: dict, serious: set[int], *, earlier: set[int]) -> list[int]:
+def _regressed(entry: dict, serious: set[int], *, earlier: set[int]) -> list[int]:
     """The fixed problems round `entry` re-opened, given its high/med finds (`serious`) and every problem
     the rounds before it found (`earlier`).
 
