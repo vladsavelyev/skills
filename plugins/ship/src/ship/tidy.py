@@ -351,7 +351,15 @@ class Open:
 
 @dataclass(frozen=True)
 class InUse:
-    """Someone the sweep read as rooted in the checkout before it asked GitHub about the feature."""
+    """Those the sweep read as rooted in the checkout (`held`) before it asked GitHub about the feature."""
+
+    held: tuple[roots.Held, ...]
+
+    @property
+    def left_running(self) -> bool:
+        """Whether a process or container holds it, which the user ends, where a session ends and a thread is
+        archived on their own."""
+        return any(held.stop is not None for held in self.held)
 
 
 @dataclass(frozen=True)
@@ -419,8 +427,8 @@ def _swept(tree: ListedWorktree, main: str, did: Callable[[str], None], everyone
     asked about it."""
     if tree.path == main or tree.branch is None or feature_issue(tree.branch, cwd=main) is None:
         return None
-    if roots.rooted_in(tree.path, everyone):
-        return InUse()
+    if held := roots.rooted_in(tree.path, everyone):
+        return InUse(tuple(held))
     return judge(Target(tree.branch, tree), main, did)
 
 

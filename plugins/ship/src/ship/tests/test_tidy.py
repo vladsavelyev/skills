@@ -1210,10 +1210,7 @@ def test_the_merged_sweep_removes_what_no_one_is_rooted_in_and_keeps_the_rest(fe
     assert f"Keeping {checkouts['free']} and the branch free:" in out and "notes.md" in out
     assert checkouts["free"].exists() and checkouts["feat"].exists() and checkouts["open"].exists()
     assert "feat" in _branches(main)
-    assert (
-        "Skipped 1 checkout(s) a live session, a T3 thread, a process, a Docker container or this command is rooted in"
-        in out
-    )
+    assert "Skipped 1 checkout(s) a live session, a T3 thread or this command is rooted in" in out
     assert "Left 1 checkout(s) of features whose PRs haven't merged." in out
     assert str(checkouts["feat"]) not in out and str(checkouts["open"]) not in out
     assert sorted(judged) == ["free", "open"]
@@ -1227,6 +1224,22 @@ def test_the_merged_sweep_removes_what_no_one_is_rooted_in_and_keeps_the_rest(fe
     cli.main(["tidy", "--merged"])
     assert capsys.readouterr().out.count("Removed") == 2
     assert _branches(main) == ["main", "open"]
+
+
+def test_the_merged_sweep_names_a_process_a_checkout_is_kept_for_and_how_to_end_it(features, running, capsys):
+    """A closed feature's server left running is the leftover to end: a count of checkouts in use wouldn't say."""
+    main, checkouts, judged = features
+    server, _ = running(WAIT, checkouts["feat"])
+    _t3_thread("mcp:ship-free", checkouts["free"])
+    cli.main(["tidy", "--merged"])
+    out = capsys.readouterr().out
+    assert (
+        f"Skipped {checkouts['feat']}, the checkout of feat, without asking whether its PR merged:\n"
+        f"  process {server} (`{PYTHON}`) (in {checkouts['feat']}): `kill {server}` stops it\n"
+    ) in out
+    assert "Skipped 1 checkout(s) a live session, a T3 thread or this command is rooted in" in out
+    assert "mcp:ship-free" not in out and checkouts["feat"].exists() and checkouts["free"].exists()
+    assert judged == ["open"]
 
 
 def test_the_merged_sweep_reads_who_is_rooted_where_once_and_again_before_each_removal(features, monkeypatch):
@@ -1376,10 +1389,7 @@ def test_the_merged_sweep_keeps_the_worktree_it_is_run_from_and_goes_on(features
     main, checkouts, _ = features
     monkeypatch.chdir(checkouts["feat"])
     cli.main(["tidy", "--merged"])
-    assert (
-        "Skipped 1 checkout(s) a live session, a T3 thread, a process, a Docker container or this command is rooted in"
-        in capsys.readouterr().out
-    )
+    assert "Skipped 1 checkout(s) a live session, a T3 thread or this command is rooted in" in capsys.readouterr().out
     assert checkouts["feat"].exists() and not checkouts["free"].exists()
 
 

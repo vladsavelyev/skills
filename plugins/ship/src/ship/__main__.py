@@ -1123,6 +1123,9 @@ def _tidy_merged(main: str) -> None:
             case tidy.Tidied(branch_kept=why) | tidy.Kept(why=why):
                 if why is not None:
                     print(why)
+            case tidy.InUse(held=held) as used if used.left_running:
+                print(f"Skipped {tree.path}, the checkout of {tree.branch}, without asking whether its PR merged:")
+                print("\n".join(f"  {each}" for each in held))
             case tidy.InUse():
                 in_use += 1
             case tidy.Open():
@@ -1132,8 +1135,8 @@ def _tidy_merged(main: str) -> None:
                 failed.append(tree.path)
     if in_use:
         print(
-            f"Skipped {in_use} checkout(s) a live session, a T3 thread, a process, a Docker container or this command is "
-            "rooted in, without asking whether their PRs merged."
+            f"Skipped {in_use} checkout(s) a live session, a T3 thread or this command is rooted in, without asking "
+            "whether their PRs merged."
         )
     if still_open:
         print(f"Left {still_open} checkout(s) of features whose PRs haven't merged.")
