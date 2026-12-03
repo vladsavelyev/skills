@@ -1,10 +1,11 @@
 """Tests for the GitHub layer helpers that have branching logic worth pinning."""
 
 import json
+import subprocess
 
 import pytest
 
-from ship import github
+from ship import github, problems
 
 
 def test_open_pr_for_branch_returns_number_when_present(monkeypatch):
@@ -213,14 +214,23 @@ def test_set_pr_description_uploads_each_attachment(monkeypatch):
     assert body.startswith("Why.\n\n**After**: ![](./demo.mp4)")
 
 
-def test_every_reader_of_an_issue_body_gets_it_as_github_holds_it(monkeypatch):
-    issue = {"number": 7, "title": "A feature", "state": "OPEN", "body": " <!--FEATURE-STATE:BEGIN-->\nnote\n"}
+def test_every_reader_of_an_issue_body_gets_it_with_its_line_ends_normalised(monkeypatch):
+    # As GitHub's web editor saves a body: `\r\n` line ends, text below the Repeats line, a space before the first.
+    body = " Problem text\r\n\r\nRepeats #42: the same kind of bug, back after its fix.\r\n\r\nAdditional notes."
+    issue = {"number": 7, "title": "A feature", "state": "OPEN", "body": body}
 
-    def fake_gh(cmd):
-        assert cmd[:3] == ["gh", "issue", "view"], cmd
-        selected = {field: issue[field] for field in cmd[cmd.index("--json") + 1].split(",")}
-        # As `shell.run` does, which strips what gh prints.
-        return (selected["body"] if "--jq" in cmd else json.dumps(selected)).strip()
+    def gh(cmd, **kwargs):
+        assert kwargs["text"] and kwargs["capture_output"], kwargs
+        if cmd[:3] == ["gh", "issue", "view"]:
+            out = json.dumps({field: issue[field] for field in cmd[cmd.index("--json") + 1].split(",")})
+        elif cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
+            out = "o\tr"
+        else:
+            assert cmd[:3] == ["gh", "api", "graphql"], cmd
+            out = json.dumps([issue])
+        return subprocess.CompletedProcess(cmd, 0, f"{out}\n", "")
 
-    monkeypatch.setattr(github, "run", fake_gh)
-    assert github.get_issue_body(7) == github.get_issue(7)["body"] == issue["body"]
+    monkeypatch.setattr(subprocess, "run", gh)
+    read = {github.get_issue_body(7), github.get_issue(7)["body"], github.feature_issues()[0]["body"]}
+    assert read == {body.replace("\r\n", "\n")}
+    assert problems.repeated(github.get_issue_body(7)) == 42

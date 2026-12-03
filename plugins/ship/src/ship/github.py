@@ -347,8 +347,14 @@ def remove_label(number: int, label: str) -> None:
     _gh(["gh", "issue", "edit", str(number), "--remove-label", label])
 
 
+def _issue(fields: dict) -> dict:
+    """`fields` of an issue, its body with `\\n` line ends, read once here for every reader of a body (`issuebody`,
+    `problems.repeated`): GitHub's web editor saves `\\r\\n`."""
+    return fields | {"body": fields["body"].replace("\r\n", "\n").replace("\r", "\n")}
+
+
 def get_issue_body(number: int) -> str:
-    return json.loads(_gh(["gh", "issue", "view", str(number), "--json", "body"]))["body"]
+    return _issue(json.loads(_gh(["gh", "issue", "view", str(number), "--json", "body"])))["body"]
 
 
 def issue_labels(number: int) -> list[str]:
@@ -358,7 +364,7 @@ def issue_labels(number: int) -> list[str]:
 def get_issue(number: int) -> dict:
     """{number, title, state, body} for one issue — the same shape `feature_issues` yields, so a
     single-feature reconcile runs through the same code as the repo-wide sweep."""
-    return json.loads(_gh(["gh", "issue", "view", str(number), "--json", "number,title,state,body"]))
+    return _issue(json.loads(_gh(["gh", "issue", "view", str(number), "--json", "number,title,state,body"])))
 
 
 def feature_issues() -> list[dict]:
@@ -396,7 +402,7 @@ def feature_issues() -> list[dict]:
     for page in out.splitlines():
         page = page.strip()
         if page:
-            issues.extend(json.loads(page))
+            issues.extend(_issue(fields) for fields in json.loads(page))
     return issues
 
 
