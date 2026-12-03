@@ -27,7 +27,9 @@ run from it, and this command, which lose it if the checkout goes.
 - This command is rooted in its own cwd, and each of its parents (the shell that ran it) in its own: removing it
   would leave them nowhere.
 
-This user's processes are listed once per read, from `/proc` on Linux and on macOS with `ps`, and each one's folder
+This user's processes are listed last in each read, after Docker and T3 (whose servers an earlier listing finds), so a
+process that starts in a checkout while those are read is seen. They are listed from `/proc` on Linux and on macOS
+with `ps`, and each one's folder
 and arguments read from there, or with `lsof` and the kernel's `KERN_PROCARGS2`. One that ended since it was listed has
 no folder; one still running whose folder can't be read fails, one that made itself undumpable (Linux gives its
 `/proc` entries to root) among them, but for those that run from `/` by design (`sshd`'s for each connection,
@@ -717,17 +719,24 @@ class Everyone:
 
 
 def live() -> Everyone:
-    """Everyone rooted anywhere, read now from one listing of the processes: who is rooted in each checkout is
-    `rooted_in` of this. Any failure to read it is `Unknown`."""
+    """Everyone rooted anywhere, read now: who is rooted in each checkout is `rooted_in` of this. Any failure to read
+    it is `Unknown`.
+
+    Docker and T3 are read first, Docker waiting up to its timeout, and the processes and their folders last, right
+    before the caller decides: a process that starts in a checkout after they are listed isn't seen, so nothing slow
+    sits between the listing and the decision. T3's state is found through its servers, from a listing of its own.
+    """
     try:
+        held_by_containers = containers()
+        threads = t3_threads(Processes.read())
         processes = Processes.read()
         sessions = agent_sessions(processes)
         return Everyone(
             [
                 *sessions,
                 *running_processes(processes, sessions, os.getpid(), os.getcwd()),
-                *t3_threads(processes),
-                *containers(),
+                *threads,
+                *held_by_containers,
             ]
         )
     except Exception as error:

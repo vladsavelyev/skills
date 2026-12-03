@@ -1590,15 +1590,37 @@ def test_tidy_keeps_a_merged_feature_not_yet_closed_out_for_the_close_skill(repo
     _kept(main, checkout)
 
 
-def test_the_merged_sweep_reads_the_processes_once_for_each_read_of_who_is_rooted_where(monkeypatch, tmp_path):
-    listings = []
+def test_who_is_rooted_where_lists_the_processes_after_reading_docker_and_t3(monkeypatch, tmp_path):
+    """The listing the decision is made on comes last: one before it finds T3's servers, and none per source."""
+    reads = []
     monkeypatch.setattr(roots, "_system", lambda: roots._Linux)
-    monkeypatch.setattr(roots._Linux, "mine", classmethod(lambda cls: listings.append(1) or []))
+    monkeypatch.setattr(roots._Linux, "mine", classmethod(lambda cls: reads.append("processes") or []))
+    monkeypatch.setattr(roots, "containers", lambda: reads.append("docker") or [])
+    threads = roots.t3_threads
+    monkeypatch.setattr(roots, "t3_threads", lambda processes: reads.append("t3") or threads(processes))
     monkeypatch.delenv("T3CODE_HOME")
     monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     roots.live()
-    assert listings == [1]
+    assert reads == ["docker", "processes", "t3", "processes"]
+
+
+@pytest.mark.parametrize("source", ["containers", "t3_threads"])
+def test_a_process_that_starts_in_a_checkout_while_docker_or_t3_is_read_keeps_it(repo, monkeypatch, running, source):
+    """Docker can take up to its timeout to answer: a process started in the checkout meanwhile is listed."""
+    main, checkout = repo
+    read = getattr(roots, source)
+    started = []
+
+    def then_a_process_starts(*args):
+        started.append(running(WAIT, checkout)[0])
+        return read(*args)
+
+    monkeypatch.setattr(roots, source, then_a_process_starts)
+    refused = _refused()
+    [pid] = started
+    assert f"process {pid} (`{PYTHON}`) (in {checkout}): `kill {pid}` stops it" in refused
+    _kept(main, checkout)
 
 
 def test_the_merged_sweep_stops_before_asking_github_when_who_is_rooted_where_cant_be_read(features, capsys):
