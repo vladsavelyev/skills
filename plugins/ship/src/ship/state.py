@@ -40,6 +40,12 @@ def render_block(state: dict) -> str:
     return f"{BEGIN}\n```json\n{body}\n```\n{END}"
 
 
+def has_block(issue_body: str) -> bool:
+    """Whether `issue_body` holds a state block at all, readable or not: an issue without one is no feature's
+    record, however it is labelled."""
+    return BEGIN in issue_body or END in issue_body
+
+
 def parse_block_raw(state_body: str) -> dict:
     """Extract and parse the state dict *without* checking its schema version.
 

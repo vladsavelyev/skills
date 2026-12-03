@@ -12,9 +12,11 @@ import json
 import os
 import sys
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum, auto
+from functools import cached_property
 from pathlib import Path
 from time import monotonic, sleep
 
@@ -45,7 +47,9 @@ from .gitwiring import (
 from .state import (
     SCHEMA,
     TERMINAL_STATUS,
+    VALID_STATUS,
     found_in,
+    has_block,
     migrate,
     new_state,
     parse_block_raw,
@@ -143,6 +147,9 @@ def cmd_start(args: argparse.Namespace) -> None:
 def cmd_adopt(args: argparse.Namespace) -> None:
     """Wire an already-existing branch into tracking (no new branch/worktree)."""
     name = args.branch or current_branch()
+    if args.as_issue is not None:
+        _adopt_as(args, name)
+        return
     with feature.locked(name):
         _adopt(args, name)
 
@@ -155,6 +162,14 @@ def _adopt(args: argparse.Namespace, name: str) -> None:
     # the tracking issue sits at pr:null until someone remembers `feature pr`, and the PR has
     # no visible connection back to the feature. Mirror cmd_pr's state transition here.
     pr = github.open_pr_for_branch(name)
+    if pr is not None and not (owners := _Claims(github.feature_issues).on(pr)).nobodys:
+        if (owner := owners.only(name)) is None:
+            sys.exit(_already_linked(owners, name))
+        # The branch already has its record, which this checkout's git config just doesn't name (a fresh clone,
+        # another machine): wire it, rather than open a second record of the same PR.
+        set_feature_issue(name, owner.issue)
+        print(f"Branch '{name}' is feature #{owner.issue}'s, which links PR #{pr}: wired the branch to it.")
+        return
 
     # An explicit --base is authoritative and must win everywhere, including the git-town
     # parent pointer that status/gate read first. Without --base, fall back to the existing
@@ -1196,8 +1211,8 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
     A feature whose PR was closed *unmerged* is the same orphan seen from the other side — an open
     tracking issue for work that will never land — so it closes too, as `abandoned` rather than
     `merged`, since the record must not claim a merge that never happened. The one exception is a
-    branch that has since been re-proposed under a new PR: that feature is alive, and it gets handed
-    back with the number to link instead of being buried.
+    branch that has since been re-proposed under a new PR no other feature links: that feature is
+    alive, and it gets handed back with the number to link instead of being buried.
 
     Deliberately git-free: it reads GitHub only, so it works from any checkout long after the
     feature's branch and worktree are gone. It also repairs the link on still-open PRs, which is
@@ -1209,15 +1224,16 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
     pending: list[tuple[dict, dict]] = []  # (issue row, state block)
     for row in rows:
         state = _swept_state(row, unreadable)
-        if state is not None and state.get("pr") is not None and state.get("status") not in TERMINAL_STATUS:
+        if state is not None and state["pr"] is not None and state["status"] not in TERMINAL_STATUS:
             pending.append((row, state))
 
     states = github.pr_states([state["pr"] for _, state in pending])
+    claims = _Claims(github.feature_issues if args.branch else lambda: rows)
     tally: Counter[Outcome] = Counter()
     for row, swept in pending:
         pr_state = states[swept["pr"]]
         if args.dry_run:
-            decision = _decide(row, swept, pr_state)
+            decision = _decide(row, swept, pr_state, claims)
             print(decision.line)
             tally[decision.outcome] += 1
             continue
@@ -1231,7 +1247,7 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
                     f"#{now['pr']} and '{now['status']}', so left as it is"
                 )
                 continue
-            decision = _decide(row, now, pr_state)
+            decision = _decide(row, now, pr_state, claims)
             if _carry_out(decision, row, feature.Draft(row["number"], now, row["body"]), unreadable):
                 tally[decision.outcome] += 1
 
@@ -1269,7 +1285,225 @@ def _swept_state(row: dict, unreadable: list[tuple[int, str]]) -> dict | None:
     if state.get("schema") not in (1, SCHEMA):
         unreadable.append((row["number"], f"state block has unknown schema {state.get('schema')!r}"))
         return None
+    if (why := _swept_fields_wrong(state)) is not None:
+        unreadable.append((row["number"], why))
+        return None
     return state
+
+
+def _swept_fields_wrong(state: dict) -> str | None:
+    """What is wrong with the fields the sweep reads, `pr`, `status` and `branch`, or None: a block parses whatever a
+    hand edit left in them, and a quoted PR number would match no PR, a misspelled status would count as live."""
+    pr, status, branch = state.get("pr"), state.get("status"), state.get("branch")
+    if pr is not None and type(pr) is not int:
+        return f"state block's pr is {pr!r}, not a PR number"
+    if not isinstance(status, str) or status not in VALID_STATUS:
+        return f"state block's status is {status!r}, not one of {', '.join(sorted(VALID_STATUS))}"
+    if not isinstance(branch, str):
+        return f"state block's branch is {branch!r}, not a branch name"
+    return None
+
+
+@dataclass(frozen=True)
+class _Claim:
+    """Feature issue `issue`'s state block linking PR `pr`."""
+
+    issue: int
+    pr: int
+    status: str
+    open: bool
+    branch: str
+
+    @property
+    def live(self) -> bool:
+        return self.open and self.status not in TERMINAL_STATUS
+
+    def __str__(self) -> str:
+        return f"#{self.issue} ({self.status}, branch '{self.branch}'{'' if self.open else ', issue closed'})"
+
+
+def _claim(row: dict, unreadable: list[tuple[int, str]]) -> _Claim | None:
+    """The PR feature issue `row`'s state block links, or None: it links none, or `unreadable` says why it can't be read."""
+    if (state := _swept_state(row, unreadable)) is None or state["pr"] is None:
+        return None
+    return _Claim(row["number"], state["pr"], state["status"], row["state"] == "OPEN", state["branch"])
+
+
+@dataclass(frozen=True)
+class _Owners:
+    """What the feature issues' state blocks say of whose PR `pr` is: the readable ones that link it, and the ones
+    that can't be read, any of which might. Each caller decides what that evidence lets it do."""
+
+    pr: int
+    claims: list[_Claim]
+    unreadable: list[tuple[int, str]]
+
+    @property
+    def nobodys(self) -> bool:
+        """No feature issue links the PR, and none whose block can't be read might."""
+        return not self.claims and not self.unreadable
+
+    def only(self, branch: str) -> _Claim | None:
+        """The feature of `branch` that links the PR, when the blocks prove it's the one live record of the PR:
+        nothing else links it, and no block that can't be read might."""
+        if self.unreadable or len(self.claims) != 1:
+            return None
+        claim = self.claims[0]
+        return claim if claim.live and claim.branch == branch else None
+
+    def unknown(self) -> str:
+        return (
+            f"Can't tell whether PR #{self.pr} is another feature's, as these feature issues' state blocks can't be "
+            f"read: {self.unreadable_list()}"
+        )
+
+    def unreadable_list(self) -> str:
+        return "; ".join(f"#{number}: {why}" for number, why in self.unreadable)
+
+    def still_held(self) -> bool:
+        """Whether a feature issue that linked the PR still does, its issue read again now: the claims come from
+        one read of every feature issue, and one relinked since may have left the PR to nobody."""
+        return any((now := _claim(github.get_issue(claim.issue), [])) and now.pr == self.pr for claim in self.claims)
+
+
+class _Claims:
+    """Which feature issues' state blocks link each PR, read from every feature issue once, when first asked.
+
+    The state block's `pr` is the one record of which feature a PR belongs to: a branch name says
+    nothing, since one is reused by a later feature, and the PR body's `closes #<issue>` only shows
+    on GitHub for a PR into the default branch. An issue with no state block at all is no feature's
+    record, only an issue that shares the `feature` label (a repo's own feature requests), so it is
+    passed over, not counted as a block that can't be read.
+    """
+
+    def __init__(self, read: Callable[[], list[dict]]):
+        self._read = read
+
+    @cached_property
+    def _index(self) -> tuple[dict[int, list[_Claim]], list[tuple[int, str]]]:
+        by_pr: dict[int, list[_Claim]] = {}
+        unreadable: list[tuple[int, str]] = []
+        for row in filter(lambda row: has_block(row["body"]), self._read()):
+            if (claim := _claim(row, unreadable)) is not None:
+                by_pr.setdefault(claim.pr, []).append(claim)
+        return by_pr, unreadable
+
+    def on(self, pr: int, other_than: int | None = None) -> _Owners:
+        """What every feature issue but `other_than` says of whose PR `pr` is."""
+        by_pr, unreadable = self._index
+        return _Owners(
+            pr,
+            [claim for claim in by_pr.get(pr, []) if claim.issue != other_than],
+            [(number, why) for number, why in unreadable if number != other_than],
+        )
+
+
+def _already_linked(owners: _Owners, branch: str) -> str:
+    if not owners.claims:
+        return owners.unknown()
+    issues = "feature issue" if len(owners.claims) == 1 else "feature issues"
+    unknown = (
+        f", and these feature issues' state blocks can't be read, so any of them might link it too: "
+        f"{owners.unreadable_list()};"
+        if owners.unreadable
+        else ","
+    )
+    numbers = [f"#{claim.issue}" for claim in owners.claims]
+    pick = (
+        f"Once those blocks read again, pick the issue that tracks it and run `feature adopt --as <issue>` with it "
+        f"({', '.join(numbers)}, or one of those)"
+        if owners.unreadable
+        else f"Pick the issue that tracks it and run `feature adopt --as <issue>` with it "
+        f"({', '.join(numbers[:-1]) + ' or ' + numbers[-1] if len(numbers) > 1 else numbers[0]})"
+    )
+    return (
+        f"PR #{owners.pr} is already linked to {issues} {', '.join(map(str, owners.claims))}{unknown} so no one live "
+        f"record of branch '{branch}' is known to be its. {pick}: it wires this branch to that issue, reopened at "
+        f"in-review if it's finished, and unlinks the PR from the others."
+    )
+
+
+def _adopt_as(args: argparse.Namespace, name: str) -> None:
+    """Make feature issue `args.as_issue`, one of those that link the branch's open PR, the PR's one record, as a human
+    picked it once `adopt` refused to: unlink the PR from the others, put the chosen one on this branch, reopened at
+    in-review if it's finished, and wire the branch to it. Each claimant's feature is locked, in one order, before any
+    is read again for writing."""
+    if args.base or args.title:
+        sys.exit(
+            "`--as` wires the branch to a feature issue that exists, which keeps its own base and title: drop `--base` "
+            "and `--title`."
+        )
+    if (pr := github.open_pr_for_branch(name)) is None:
+        sys.exit(
+            f"Branch '{name}' has no open PR, so no feature issue's link to it needs settling: run `feature adopt` "
+            f"without `--as`."
+        )
+    owners = _Claims(github.feature_issues).on(pr)
+    if owners.unreadable:
+        sys.exit(
+            f"{owners.unknown()}. `--as` can't unlink the PR from a block it can't read: run it again once those blocks "
+            f"read again."
+        )
+    if not owners.claims:
+        sys.exit(f"No feature issue links PR #{pr}: run `feature adopt` without `--as`, which opens one.")
+    if all(claim.issue != args.as_issue for claim in owners.claims):
+        sys.exit(
+            f"#{args.as_issue} doesn't link PR #{pr}, so it can't be its feature issue: pick one of the feature issues "
+            f"that do, {', '.join(map(str, owners.claims))}."
+        )
+    with contextlib.ExitStack() as held:
+        for branch in sorted({name, *(claim.branch for claim in owners.claims)}):
+            held.enter_context(feature.locked(branch))
+        _settle(name, pr, args.as_issue, owners.claims)
+
+
+def _settle(name: str, pr: int, chosen: int, claims: list[_Claim]) -> None:
+    if feature_issue(name) is not None:
+        sys.exit(f"Branch '{name}' is already tracked (issue #{feature_issue(name)}).")
+    rows = {claim.issue: github.get_issue(claim.issue) for claim in claims}
+    drafts = {number: _claimant(row, pr) for number, row in rows.items()}
+    if (change := drafts.pop(chosen)) is None:
+        sys.exit(
+            f"#{chosen} no longer links PR #{pr}, changed by another command meanwhile, so nothing was changed: run "
+            f"`feature adopt` again."
+        )
+    others = [other for other in drafts.values() if other is not None]
+    for other in others:
+        note = f"🔗 Unlinked PR #{pr}: `feature adopt --as {chosen}` made #{chosen} its feature issue."
+        github.comment(other.issue, note)
+        other.state["pr"] = None
+        if other.state["status"] not in TERMINAL_STATUS:
+            set_status(other.state, "in-progress")
+        _save(other, published="the comment saying so")
+    finished = change.state["status"] in TERMINAL_STATUS
+    if finished:
+        set_status(change.state, "in-review")
+    record = f"`feature adopt --as {chosen}` made this PR #{pr}'s feature issue, on branch '{name}'."
+    if rows[chosen]["state"] != "OPEN":
+        github.reopen_issue(chosen, f"🔗 Reopened at {change.state['status']}: {record}")
+    else:
+        github.comment(chosen, f"🔗 {record}")
+    change.state["branch"] = name
+    _save(change, published="the comment saying so")
+    _publish_block(change, done=f"feature issue #{chosen}'s link to PR #{pr}")
+    set_feature_issue(name, chosen)
+    unlinked = f"unlinked the PR from {', '.join(f'#{other.issue}' for other in others)}" if others else ""
+    reopened = f"reopened #{chosen} at in-review" if finished else ""
+    did = ", and ".join(filter(None, [unlinked, reopened]))
+    print(f"Branch '{name}' is feature #{chosen}'s, PR #{pr}'s one feature issue now{': ' + did if did else ''}.")
+
+
+def _claimant(row: dict, pr: int) -> feature.Draft | None:
+    """Feature issue `row` read again for `_settle` to write, upgraded to this CLI's schema, or None once it no longer
+    links PR `pr`."""
+    unreadable: list[tuple[int, str]] = []
+    if (state := _swept_state(row, unreadable)) is None:
+        sys.exit(f"#{row['number']}'s state block can't be read now, so nothing was changed: {unreadable[0][1]}")
+    if state["pr"] != pr:
+        return None
+    change = feature.Draft(row["number"], state, row["body"])
+    change.state = migrate(change.state)
+    return change
 
 
 class Outcome(Enum):
@@ -1286,7 +1520,7 @@ class _Decision:
     blocking: list[dict] = field(default_factory=list)
 
 
-def _decide(row: dict, state: dict, pr_state: str) -> _Decision:
+def _decide(row: dict, state: dict, pr_state: str, claims: _Claims) -> _Decision:
     subject, pr = f"#{row['number']} ({row['title']})", state["pr"]
     if pr_state == "OPEN":
         # Still in flight. Repair its PR body's block if it is stale (a reference from before the
@@ -1301,13 +1535,29 @@ def _decide(row: dict, state: dict, pr_state: str) -> _Decision:
         # First rule out the one case where the feature is alive anyway — the branch was
         # re-proposed under a new PR the state block doesn't know about. Closing that feature
         # would bury work in flight, so hand it back with the number to link instead.
-        successor = github.open_pr_for_branch(state["branch"])
-        if successor is not None:
-            return _Decision(
-                Outcome.HUMAN,
-                f"{subject}: PR #{pr} was closed unmerged, but branch '{state['branch']}' has open PR "
-                f"#{successor} — run `feature pr {successor}`",
-            )
+        if open_prs := github.open_prs_for_branch(state["branch"]):
+            branch = f"branch '{state['branch']}'"
+            owners = [claims.on(n, other_than=row["number"]) for n in open_prs]
+            if unclaimed := [each.pr for each in owners if each.nobodys]:
+                pick = "`feature pr <number>` with the one that carries this feature on"
+                link = f"`feature pr {unclaimed[0]}`" if len(unclaimed) == 1 else pick
+                return _Decision(
+                    Outcome.HUMAN,
+                    f"{subject}: PR #{pr} was closed unmerged, but {branch} has open {_prs(unclaimed)} — run {link}",
+                )
+            if unknown := next((each for each in owners if not each.claims), None):
+                return _Decision(
+                    Outcome.HUMAN,
+                    f"{subject}: PR #{pr} was closed unmerged, and {branch} has open {_prs(open_prs)}. {unknown.unknown()}",
+                )
+            # Every open PR is another feature's as the sweep read them, before this feature's lock: confirm it of
+            # the few claimants now, since closing this feature on a claim since dropped would bury work in flight.
+            if moved := [each.pr for each in owners if not each.still_held()]:
+                return _Decision(
+                    Outcome.HUMAN,
+                    f"{subject}: PR #{pr} was closed unmerged, and {branch} has open {_prs(moved)}, which another "
+                    f"feature issue linked when the sweep read it but no longer does — run `feature reconcile` again",
+                )
     blocking = _blocking(row["number"], state)
     # Every open problem needs a decision first, merged or abandoned alike: once the feature is
     # closed nothing would ever come back to an undecided one.
@@ -1324,6 +1574,10 @@ def _decide(row: dict, state: dict, pr_state: str) -> _Decision:
         f"{subject}: PR #{pr} {pr_state}, status '{state['status']}' → {would}{_upgrade(state)}",
         blocking,
     )
+
+
+def _prs(numbers: list[int]) -> str:
+    return f"PR #{numbers[0]}" if len(numbers) == 1 else "PRs " + ", ".join(f"#{n}" for n in numbers)
 
 
 def _stale(state: dict) -> str:
@@ -1475,6 +1729,14 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--branch", help="Branch to adopt (default: current)")
     c.add_argument("--base", help="Base branch (default: git-town parent, else the open PR's base, else main)")
     c.add_argument("--title", help="Issue title (default: the open PR's title, else derived from branch name)")
+    c.add_argument(
+        "--as",
+        dest="as_issue",
+        type=int,
+        metavar="ISSUE",
+        help="Of the feature issues that link the open PR, the one that tracks it: wire the branch to it, reopened at "
+        "in-review if it's finished, and unlink the PR from the others",
+    )
     c.set_defaults(func=cmd_adopt)
 
     c = sub.add_parser("prompt", help="Record the latest prompt")
