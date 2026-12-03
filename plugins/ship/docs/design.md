@@ -82,15 +82,27 @@ git config (per branch, local wiring):
 ```
 
 `status` ∈ `planning | in-progress | in-review | needs-decision | ready | merged | abandoned`
-(the last two are terminal: the PR merged, or it was closed without ever merging). Ship finds
-the block by the exact lines `render_block` writes: `<!--FEATURE-STATE:BEGIN-->`, a ```` ```json ````
-fence, the JSON, a closing ```` ``` ```` fence and `<!--FEATURE-STATE:END-->`, each on a line of its
-own at column 0 (trailing whitespace, such as the `\r` of a body GitHub's editor saved, aside). The
-block may sit anywhere in the body, and replacing it keeps the text above and below it. No Markdown
-is parsed: a marker inline in a sentence or in indented code is text. Any other line that holds just
-a marker is refused as malformed, as is a second block, since either could be the live block or a
-damaged one: quote a marker by indenting it. A body with no marker line has no block
-(`NoStateBlock`). Never blind-string-replace.
+(the last two are terminal: the PR merged, or it was closed without ever merging).
+
+**The issue body.** One codec, `issuebody.py`, owns ship's two parts of a feature issue's body, the
+rounds table and the state block, and reads the body with them (`parse`) from the same frames it
+writes them from (`Body.render`): `<!--FEATURE-STATE:BEGIN-->`, a ```` ```json ```` fence, the JSON, a
+closing ```` ``` ```` fence and `<!--FEATURE-STATE:END-->`, each on a line of its own at column 0,
+with the rounds section, if any, right above it (below). The block may sit anywhere in the body, and a
+write keeps the text above and below ship's parts as it was. No Markdown is parsed: a marker inline
+in a sentence or in indented code is text. Any other line that holds just a marker (even with trailing
+whitespace) is refused as malformed, as is a second block or section, since either could be
+ship's part or a damaged one: quote a marker by indenting it. A body with no marker line has no
+block (`NoStateBlock`); one with a rounds section and no block is malformed (`MalformedBody`). Both
+are `UnreadableBody`, a `Refusal`, so the CLI says it in one line.
+
+Every reader takes the body from GitHub with its line ends made `\n` (`github._issue`: GitHub's web
+editor saves `\r\n`), and every command reads and checks the whole body when it reads the feature
+(`feature.read`), before it writes anything, so a body ship can't read stops it with nothing written,
+and the status, the gate and the merge guard refuse it too. Each write re-reads the body (`_current`)
+and refuses, naming what already went out, if it changed meanwhile: its state, or into a body ship
+can't read. Before a command publishes the PR's block it checks the body it will write, with the new
+state and table, against GitHub's size limit (`feature.check`).
 
 `review_budget` is `null` for "auto-size from the PR diff at query time" (so a growing branch earns
 its extra round without anyone re-running a command) or an integer a human pinned with
@@ -260,15 +272,15 @@ The feature issue's body carries the same table, between `<!--SHIP-ROUNDS:BEGIN-
 (`assess.issue_rounds`, `issuebody.py`): the PR's table is the brief one, the issue's the full record.
 It is rendered from the same read of the feature as the PR's block, and written with it by every
 command that writes the block (`_publish_block`; `describe` too), so the two show the same rounds.
-The section is found the way the state block is, by the lines `with_rounds` writes:
-`<!--SHIP-ROUNDS:BEGIN-->`, a blank line, the table's rows, a blank line and
-`<!--SHIP-ROUNDS:END-->`, with only blank lines between it and the state block. Any other line
-that holds just one of its markers (a section cut short, a note inside it or between it and the
-block, a second section, one below the block) is refused as malformed. The command checks the
-section can be written before it publishes the PR's block (`feature.check_rounds`), so a refused
-section leaves the PR as it was. The write re-reads the body and refuses as `feature.save` does,
-on a state block changed since the command read it or a body past GitHub's limit, and it leaves the
-rest of the body as it is. The section is absent while the PR's block has no table.
+The section is `<!--SHIP-ROUNDS:BEGIN-->`, a blank line, the table, a blank line and
+`<!--SHIP-ROUNDS:END-->`, with only blank lines between it and the state block, which the codec
+writes as one. Its rows are read as `assess._rounds_table` renders them (`assess.is_rounds_table`):
+its header, its separator, a numbered row per round, each as wide as the header, and each line as
+`_row` writes it, `\|` escaped. Anything else between the markers, a section cut short, a note
+between it and the block, a second section or one below the block is refused as malformed, and the
+refusal says to delete the section, which ship writes again from the state. Ship refuses to write
+a table it wouldn't read back. The write leaves the rest of the body as it is, and the section is
+absent while the PR's block has no table.
 
 ## Lifecycle
 
@@ -440,6 +452,8 @@ and worktrees are long gone, and any git-dependent path (including `feature migr
 its issue through `branch.<name>.feature-issue`) can no longer reach them. For the same reason it
 reads `pr`/`status` out of the state block without the usual schema check, and migrates a schema-1
 block itself on the way to closing it out — the alternative is a permanently unreachable orphan.
+An issue it can't reconcile (a body ship can't read, a state changed meanwhile, a body past GitHub's
+limit) is listed with why, and the sweep goes on to the rest, then exits non-zero.
 
 A PR **closed without merging** is the same orphan from the other side: an open tracking issue for
 work that will never land. Those close too, at `status: abandoned` — a second terminal status, added

@@ -1,4 +1,5 @@
-"""The rounds table in a feature issue's body: a tagged section the CLI owns, right above the state block.
+"""A feature issue's body as ship reads and writes it: the person's text, and ship's two parts, the rounds table and
+the state block, right below it.
 
     ## <title>
 
@@ -11,62 +12,128 @@
     <!--SHIP-ROUNDS:END-->
 
     <!--FEATURE-STATE:BEGIN-->
-    …
+    ```json
+    {…}
+    ```
+    <!--FEATURE-STATE:END-->
 
-It is the PR body's table (`assess.render`) with every problem numbered: the PR's counts its low problems without
-their numbers, so a reader of the PR finds what was serious, and the numbers are here. The section is rewritten
+    <more of the person's text, if any>
+
+The rounds table is the PR body's (`assess.render`) with every problem numbered: the PR's counts its low problems
+without their numbers, so a reader of the PR finds what was serious, and the numbers are here. It is rewritten
 whenever the PR's block is (`feature.save_rounds`), and absent while the PR's block has no table.
+
+`parse` reads a body as `Body.render` writes it, from the same frames, and refuses any other line that holds just a
+marker: it could be ship's part or a damaged one. A marker inline in a sentence or indented is text.
 """
 
-from . import state
-from .bodylines import body_lines, marker_lines
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
 
-BEGIN = "<!--SHIP-ROUNDS:BEGIN-->"
-END = "<!--SHIP-ROUNDS:END-->"
+from . import assess
+from .errors import Refusal
 
+STATE_BEGIN = "<!--FEATURE-STATE:BEGIN-->"
+STATE_END = "<!--FEATURE-STATE:END-->"
+ROUNDS_BEGIN = "<!--SHIP-ROUNDS:BEGIN-->"
+ROUNDS_END = "<!--SHIP-ROUNDS:END-->"
 
-def with_rounds(body: str, table: list[str]) -> str:
-    """`body` with its rounds section set to `table`'s lines, or taken out when `table` has none. A feature issue's
-    body always has its state block, which the section goes above."""
-    at = state.block_start(body)
-    head = body[:at]
-    if (start := _section_start(body, at)) is not None:
-        head = head[:start]
-    if not table:
-        return f"{head}{body[at:]}"
-    # A table needs a blank line between it and the tags: GitHub reads an HTML comment's line as an HTML block, and
-    # the blank line is what ends one.
-    section = "\n".join([BEGIN, "", *table, "", END])
-    return f"{head}{section}\n\n{body[at:]}"
+_BLOCK = ((STATE_BEGIN, "```json"), ("```", STATE_END))
+# A table needs a blank line between it and the tags: GitHub reads an HTML comment's line as an HTML block, and the
+# blank line is what ends one.
+_SECTION = ((ROUNDS_BEGIN, ""), ("", ROUNDS_END))
+_SHAPES = ((STATE_BEGIN, STATE_END), (ROUNDS_BEGIN, ROUNDS_END, STATE_BEGIN, STATE_END))
+_MARKERS = frozenset(marker for shape in _SHAPES for marker in shape)
 
-
-_MALFORMED = (
-    f"The SHIP-ROUNDS section is malformed: ship reads the one section in the issue body, as it writes it right above "
-    f"the state block: {BEGIN}, a blank line, the table's rows, a blank line and {END}, each on a line of its own, "
-    "with only blank lines between it and the state block, and no other line holding just a marker. Move any text in "
-    "or below it above it, and indent a quote of a marker."
+_STATE_MALFORMED = (
+    f"FEATURE-STATE block is malformed: ship reads the one block in the issue body, as it writes it: {STATE_BEGIN}, "
+    f"a ```json fence, the JSON, a closing ``` fence and {STATE_END}, each on a line of its own, and no other line "
+    "holding just a marker. Indent a quote of a marker, and merge or delete a second block."
+)
+_ROUNDS_MALFORMED = (
+    f"The SHIP-ROUNDS section is malformed: ship writes it right above the state block, as {ROUNDS_BEGIN}, a blank "
+    f"line, the rounds table as ship renders it, a blank line and {ROUNDS_END}, each on a line of its own. Ship writes "
+    f"it again from the state: delete it, from {ROUNDS_BEGIN} to {ROUNDS_END}, keeping a note of yours above it, and "
+    "indent a quote of a marker."
 )
 
 
-def _section_start(body: str, block: int) -> int | None:
-    """Where the rounds section of `body`, whose state block starts at `block`, starts, None when no line holds just
-    a marker."""
-    found = body_lines(body)
-    markers = marker_lines(found, BEGIN, END)
-    if not markers:
-        return None
-    texts = [line.text for line in found]
-    below = next(i for i, line in enumerate(found) if line.start == block)
-    if len(markers) == 2:
-        first, last = markers
-        rows = texts[first + 2 : last - 1]
+class UnreadableBody(Refusal):
+    pass
+
+
+class NoStateBlock(UnreadableBody):
+    """No line of the body holds just a marker: the issue has no state block at all, as against a damaged one."""
+
+
+class MalformedBody(UnreadableBody):
+    pass
+
+
+@dataclass(frozen=True)
+class Body:
+    above: str
+    rounds: tuple[str, ...]
+    state: dict
+    below: str
+
+    def __post_init__(self) -> None:
+        if self.rounds and not assess.is_rounds_table(self.rounds):
+            raise ValueError(f"Ship would write a rounds table it can't read back: {self.rounds}")
+
+    def render(self) -> str:
+        section = [*_framed(_SECTION, self.rounds), ""] if self.rounds else []
+        return self.above + "\n".join([*section, *_block_lines(self.state)]) + self.below
+
+
+def _framed(frame: tuple[tuple[str, ...], tuple[str, ...]], inner: Sequence[str]) -> list[str]:
+    opening, closing = frame
+    return [*opening, *inner, *closing]
+
+
+def _block_lines(state: dict) -> list[str]:
+    return _framed(_BLOCK, json.dumps(state, indent=2).split("\n"))
+
+
+def render_block(state: dict) -> str:
+    return "\n".join(_block_lines(state))
+
+
+def new_body(above: str, state: dict) -> str:
+    """A new feature issue's body: `above`, then the state block."""
+    return Body(above, (), state, "").render()
+
+
+def parse(text: str) -> Body:
+    lines = text.split("\n")
+    marked = [i for i, line in enumerate(lines) if line.rstrip() in _MARKERS]
+    if not marked:
+        raise NoStateBlock("No FEATURE-STATE block found in issue body")
+    shape = tuple(lines[i] for i in marked)
+    if shape not in _SHAPES:
+        state_markers = [m for m in shape if m.rstrip() in (STATE_BEGIN, STATE_END)]
+        raise MalformedBody(_ROUNDS_MALFORMED if state_markers == [STATE_BEGIN, STATE_END] else _STATE_MALFORMED)
+    *section, begin, end = marked
+    inner = lines[begin + 2 : end - 1]
+    if lines[begin : end + 1] != _framed(_BLOCK, inner):
+        raise MalformedBody(_STATE_MALFORMED)
+    try:
+        state = json.loads("\n".join(inner))
+    except json.JSONDecodeError as exc:
+        raise MalformedBody(f"FEATURE-STATE block is malformed: its JSON doesn't parse ({exc})") from exc
+    if not isinstance(state, dict):
+        raise MalformedBody("FEATURE-STATE block is malformed: its JSON is not an object")
+    start, rounds = begin, ()
+    if section:
+        start, last = section
+        rounds = tuple(lines[start + 2 : last - 1])
         if (
-            texts[first : first + 2] == [BEGIN, ""]
-            and texts[last - 1 : last + 1] == ["", END]
-            and rows
-            and all(row.startswith("|") and row.endswith("|") for row in rows)
-            and last < below
-            and not any(texts[last + 1 : below])
+            lines[start : last + 1] != _framed(_SECTION, rounds)
+            or any(line.strip() for line in lines[last + 1 : begin])
+            or not assess.is_rounds_table(rounds)
         ):
-            return found[first].start
-    raise ValueError(_MALFORMED)
+            raise MalformedBody(_ROUNDS_MALFORMED)
+    above = "\n".join(lines[:start]) + "\n" if start else ""
+    below = "\n" + "\n".join(lines[end + 1 :]) if end + 1 < len(lines) else ""
+    return Body(above, rounds, state, below)

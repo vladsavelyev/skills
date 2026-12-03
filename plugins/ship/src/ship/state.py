@@ -1,18 +1,7 @@
-"""The feature-state JSON block embedded in a feature issue body.
-
-Ship finds the block by the lines it writes (`render_block`), wherever it sits in the body, and keeps the text on
-both sides of it when it replaces it. Any other line holding just a marker, or a second block, makes the body
-malformed: it could be the live block or a damaged one. We never blind-string-replace.
-"""
-
-import json
-from typing import NamedTuple
+"""The feature state: the dict a feature issue's state block holds (`issuebody`), and what changes it."""
 
 from . import problems
-from .bodylines import body_lines, marker_lines
 
-BEGIN = "<!--FEATURE-STATE:BEGIN-->"
-END = "<!--FEATURE-STATE:END-->"
 SCHEMA = 2
 
 # `abandoned` is the other terminal status: the PR was closed without ever merging, so the work
@@ -31,79 +20,10 @@ class StaleSchema(ValueError):
     that wouldn't fix it."""
 
 
-class NoStateBlock(ValueError):
-    pass
-
-
-_OPENING = (BEGIN, "```json")
-_CLOSING = ("```", END)
-
-
-def render_block(state: dict) -> str:
-    """Render the full marker-delimited block for a state dict."""
-    return "\n".join([*_OPENING, json.dumps(state, indent=2, sort_keys=False), *_CLOSING])
-
-
-class _Block(NamedTuple):
-    start: int
-    end: int
-    inner: str
-
-
-_MALFORMED = (
-    f"FEATURE-STATE block is malformed: ship reads the one block in the issue body, as it writes it: {BEGIN}, a "
-    f"```json fence, the JSON, a closing ``` fence and {END}, each on a line of its own, and no other line holding "
-    "just a marker. Indent a quote of a marker, and merge or delete a second block."
-)
-
-
-def _block(body: str) -> _Block | None:
-    """The state block of `body`, None when no line holds just a marker."""
-    found = body_lines(body)
-    markers = marker_lines(found, BEGIN, END)
-    if not markers:
-        return None
-    texts = [line.text for line in found]
-    if len(markers) == 2:
-        first, last = markers
-        if tuple(texts[first : first + 2]) == _OPENING and tuple(texts[last - 1 : last + 1]) == _CLOSING:
-            return _Block(
-                found[first].start, found[last].start + len(END), body[found[first + 2].start : found[last - 1].start]
-            )
-    raise ValueError(_MALFORMED)
-
-
-def block_start(body: str) -> int:
-    if (block := _block(body)) is None:
-        raise NoStateBlock("No FEATURE-STATE block found in issue body")
-    return block.start
-
-
-def parse_block_raw(state_body: str) -> dict:
-    """Extract and parse the state dict *without* checking its schema version.
-
-    Only the migration path should use this — everything else wants `parse_block`, which refuses
-    to operate on a state block it doesn't understand.
-    """
-    block = _block(state_body)
-    if block is None:
-        raise NoStateBlock("No FEATURE-STATE block found in issue body")
-    try:
-        state = json.loads(block.inner)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"FEATURE-STATE block is malformed: its JSON doesn't parse ({exc})") from exc
-    if not isinstance(state, dict):
-        raise ValueError("FEATURE-STATE block is malformed: its JSON is not an object")
-    return state
-
-
-def parse_block(issue_body: str) -> dict:
-    """Extract and parse the state dict from an issue body. Aborts if absent/malformed/stale.
-
-    A version mismatch aborts with the fix rather than limping along on missing keys: reading a
-    schema-1 block as schema 2 would mean guessing at review counts the old block never recorded.
-    """
-    state = parse_block_raw(issue_body)
+def require_schema(state: dict) -> dict:
+    """`state`, refused unless it is of the schema this CLI speaks. A version mismatch aborts with the fix rather
+    than limping along on missing keys: reading a schema-1 block as schema 2 would mean guessing at review counts the
+    old block never recorded."""
     version = state.get("schema")
     if version != SCHEMA:
         raise StaleSchema(
@@ -111,18 +31,6 @@ def parse_block(issue_body: str) -> dict:
             f"Run `feature migrate` to upgrade this feature issue's state block."
         )
     return state
-
-
-def replace_block(issue_body: str, state: dict) -> str:
-    """Return `issue_body` with its state block replaced by the rendered `state`.
-
-    If no block exists yet, append one. Idempotent w.r.t. surrounding human-written text.
-    """
-    new_block = render_block(state)
-    if (block := _block(issue_body)) is not None:
-        return f"{issue_body[: block.start]}{new_block}{issue_body[block.end :]}"
-    sep = "" if issue_body.endswith("\n") else "\n"
-    return f"{issue_body}{sep}\n{new_block}\n"
 
 
 def set_status(state: dict, status: str) -> None:

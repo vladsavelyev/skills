@@ -1,6 +1,7 @@
 """Tests for the command-layer logic worth pinning: the merge close-out's ordering and wording."""
 
 import fcntl
+import io
 import json
 import os
 import re
@@ -8,6 +9,7 @@ import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -18,9 +20,18 @@ from ship.errors import Refusal
 from ship.placement import Repo, Run
 from ship.reviewer import Reviewer
 from ship.shell import CommandFailed, run
-from ship.state import BEGIN, SCHEMA, StaleSchema, new_state, parse_block, record_review, render_block
+from ship.issuebody import ROUNDS_BEGIN, ROUNDS_END, STATE_BEGIN, render_block
+from ship.state import SCHEMA, StaleSchema, new_state, record_review
 
 from .factories import problem
+
+
+def parse_block(body: str) -> dict:
+    return issuebody.parse(body).state
+
+
+def _draft(branch: str) -> feature.Draft:
+    return feature.Draft(*feature.load_state(branch))
 
 
 @pytest.fixture(autouse=True)
@@ -46,7 +57,7 @@ def _stub_issue(monkeypatch, state: dict) -> dict:
 
 
 def _stub_gate(monkeypatch, state: dict, blocking: list[dict], decision) -> None:
-    monkeypatch.setattr(feature, "load_state", lambda branch, raw=False: (7, state, render_block(state)))
+    monkeypatch.setattr(feature, "load_state", lambda branch, raw=False: (7, state))
     monkeypatch.setattr(feature, "judge", lambda branch, issue, state: (blocking, decision))
 
 
@@ -69,7 +80,7 @@ def _stub_github(monkeypatch, *, calls: list[str], failing: str | None = None) -
 def test_record_outcome_closes_then_writes_state(monkeypatch):
     calls: list[str] = []
     _stub_github(monkeypatch, calls=calls)
-    change = feature.Draft(42, _merged_state(), render_block(_merged_state()))
+    change = feature.Draft(42, _merged_state())
     cli._record_outcome(change, "✅ Merged.", status="merged", already_closed=False)
     # The state write is LAST, and the close carries the note (one call, not close + comment).
     assert calls == ["close_issue", "set_issue_body"]
@@ -82,7 +93,7 @@ def test_record_outcome_only_comments_when_already_closed(monkeypatch):
     calls: list[str] = []
     _stub_github(monkeypatch, calls=calls)
     cli._record_outcome(
-        feature.Draft(42, _merged_state(), render_block(_merged_state())),
+        feature.Draft(42, _merged_state()),
         "✅ Merged.",
         status="merged",
         already_closed=True,
@@ -96,7 +107,7 @@ def test_record_outcome_leaves_state_unwritten_if_closing_fails(monkeypatch):
     # means a re-run does the whole thing again.
     calls: list[str] = []
     _stub_github(monkeypatch, calls=calls, failing="close_issue")
-    change = feature.Draft(42, _merged_state(), render_block(_merged_state()))
+    change = feature.Draft(42, _merged_state())
     with pytest.raises(CommandFailed):
         cli._record_outcome(change, "✅ Merged.", status="merged", already_closed=False)
     assert "set_issue_body" not in calls
@@ -137,7 +148,7 @@ def _stub_adopt(monkeypatch, *, parent: str | None, pr: int | None, pr_base: str
         did["title"] = title
         state = new_state(branch=name, base=base, updated="t") | {"pr": pr}
         monkeypatch.setattr(github, "get_issue_body", lambda issue: render_block(state))
-        return feature.Draft(7, state, render_block(state))
+        return feature.Draft(7, state)
 
     monkeypatch.setattr(cli, "_open_feature_issue", open_issue)
     monkeypatch.setattr(github, "open_pr_for_branch", lambda name: pr)
@@ -275,7 +286,7 @@ def _stub_gate_inputs(
     state = _merged_state()
     state["last_review"] = {"run": 1, "sha": reviewed, "new_blocking": 0, "new_low": 0, "regressions": 0, "summary": ""}
     state["review_history"] = [state["last_review"]]
-    monkeypatch.setattr(feature, "load_state", lambda branch, raw=False: (7, state, ""))
+    monkeypatch.setattr(feature, "load_state", lambda branch, raw=False: (7, state))
     monkeypatch.setattr(github, "sub_issues", lambda issue: subs or [])
     monkeypatch.setattr(feature, "resolve_budget", lambda state: (2, False, []))
     monkeypatch.setattr(github, "pr_state", lambda number: pr_state)
@@ -320,8 +331,8 @@ def test_a_low_problem_left_open_keeps_the_gate_shut(monkeypatch):
 
 def _stub_problem_edits(monkeypatch, sub: dict) -> list[str]:
     did: list[str] = []
-    monkeypatch.setattr(feature, "snapshot", lambda branch: feature.Snapshot(7, _merged_state(), "", [sub]))
-    monkeypatch.setattr(feature, "load_state", lambda branch, raw=False: (7, _merged_state(), ""))
+    monkeypatch.setattr(github, "sub_issues", lambda issue: [sub])
+    _stub_issue(monkeypatch, _merged_state())
     monkeypatch.setattr(github, "init_labels", lambda: did.append("init_labels"))
     monkeypatch.setattr(github, "add_label", lambda number, label: did.append(f"add {label}"))
     monkeypatch.setattr(github, "remove_label", lambda number, label: did.append(f"remove {label}"))
@@ -348,7 +359,7 @@ def test_wontfix_refuses_a_closed_problem(monkeypatch):
 
 
 def _stub_pr(monkeypatch, pr_state: str) -> None:
-    monkeypatch.setattr(feature, "load_state", lambda branch, raw=False: (7, _merged_state(), ""))
+    monkeypatch.setattr(feature, "load_state", lambda branch, raw=False: (7, _merged_state()))
     monkeypatch.setattr(github, "pr_state", lambda number: pr_state)
 
 
@@ -596,10 +607,8 @@ def test_a_round_outside_a_claude_session_refuses(monkeypatch, tmp_path):
 
 def test_closing_a_problem_holds_nobody(monkeypatch, tmp_path):
     _in_session(monkeypatch, tmp_path)
-    monkeypatch.setattr(
-        feature, "snapshot", lambda branch: feature.Snapshot(7, _merged_state(), "", [problem(5, "sev:med")])
-    )
-    monkeypatch.setattr(feature, "load_state", lambda branch, raw=False: (7, _merged_state(), ""))
+    monkeypatch.setattr(github, "sub_issues", lambda issue: [problem(5, "sev:med")])
+    _stub_issue(monkeypatch, _merged_state())
     monkeypatch.setattr(github, "init_labels", lambda: None)
     monkeypatch.setattr(github, "add_label", lambda number, label: None)
     monkeypatch.setattr(github, "close_issue", lambda number, note, not_planned=False: None)
@@ -692,15 +701,83 @@ def test_review_record_says_what_went_out_when_the_state_changes_while_it_publis
     assert did == ["block", "comment"] and parse_block(github.get_issue_body(7))["review_runs"] == 0
 
 
-_A_NOTE_IN_THE_ROUNDS_MARKERS = f"{issuebody.BEGIN}\n\nMy note.\n\n{issuebody.END}\n\n"
+_A_NOTE_IN_THE_ROUNDS_MARKERS = f"{ROUNDS_BEGIN}\n\nMy note.\n\n{ROUNDS_END}\n\n"
 
 
-def test_review_record_refuses_before_publishing_anything_when_the_rounds_section_is_malformed(monkeypatch):
-    stored, did = _stub_review_record(monkeypatch)
-    stored["body"] = _A_NOTE_IN_THE_ROUNDS_MARKERS + stored["body"]
-    with pytest.raises(ValueError, match="SHIP-ROUNDS section is malformed"):
-        cli.main(_RECORD)
-    assert did == [] and parse_block(stored["body"])["review_runs"] == 0
+_WRITERS = (
+    "set_issue_body",
+    "set_pr_block",
+    "set_pr_description",
+    "comment",
+    "close_issue",
+    "reopen_issue",
+    "add_label",
+    "remove_label",
+    "create_issue",
+    "link_sub_issue",
+    "unlink_sub_issue",
+    "init_labels",
+)
+_EVERY_WRITING_COMMAND = {
+    "prompt": ["prompt", "next"],
+    "pr": ["pr", "102"],
+    "describe": ["describe", "--body-file", "-"],
+    "review record": _RECORD,
+    "problem add": ["problem", "add", "--title", "t", "--sev", "low"],
+    "problem resolve": ["problem", "resolve", "8", "--commit", "abc"],
+    "problem wontfix": ["problem", "wontfix", "8", "--reason", "by design"],
+    "problem block": ["problem", "block", "8", "--reason", "back again"],
+    "problem hand-off": ["problem", "hand-off", "8", "--reason", "later"],
+    "budget": ["budget", "--set", "4"],
+    "redesign": ["redesign", "--reason", "the cause"],
+    "migrate": ["migrate"],
+    "merge": ["merge", "--force"],
+    "sync": ["sync"],
+}
+_DAMAGED_BODIES = {
+    "a note in the rounds section": (_A_NOTE_IN_THE_ROUNDS_MARKERS, "The SHIP-ROUNDS section is malformed"),
+    "a second state block": (render_block({"schema": 2}) + "\n\n", "FEATURE-STATE block is malformed"),
+}
+
+
+@pytest.mark.parametrize(("damage", "refusal"), _DAMAGED_BODIES.values(), ids=_DAMAGED_BODIES.keys())
+@pytest.mark.parametrize("argv", _EVERY_WRITING_COMMAND.values(), ids=_EVERY_WRITING_COMMAND.keys())
+def test_a_command_refuses_an_issue_body_it_cannot_read_in_one_line_before_it_writes_anything(
+    monkeypatch, argv, damage, refusal
+):
+    stored = _stub_issue(monkeypatch, _graded_state() | {"review_history": [{"run": 1, "found": {"med": [8]}}]})
+    stored["body"] = damage + stored["body"]
+    before = stored["body"]
+    wrote: list[str] = []
+    for name in _WRITERS:
+        monkeypatch.setattr(github, name, lambda *args, name=name, **kwargs: wrote.append(name))
+    monkeypatch.setattr(cli, "git_town_sync", lambda stack: wrote.append("git_town_sync"))
+    monkeypatch.setattr(cli, "current_branch", lambda: "add-oauth")
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO("Why."))
+    monkeypatch.setattr(github, "sub_issues", lambda issue: [problem(8, "sev:med")])
+    with pytest.raises(SystemExit) as exited:
+        cli.main(argv)
+    assert exited.value.code.startswith(refusal) and "\n" not in exited.value.code
+    assert (wrote, stored["body"]) == ([], before)
+
+
+def test_a_body_damaged_after_the_read_refuses_the_publish_naming_what_went_out(monkeypatch):
+    subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med"), problem(38, "sev:low", closed="fixed")]
+    blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
+    close = github.close_issue
+
+    def close_while_a_note_goes_in(number, note, not_planned=False):
+        github.set_issue_body(7, _A_NOTE_IN_THE_ROUNDS_MARKERS + github.get_issue_body(7))
+        close(number, note, not_planned)
+
+    monkeypatch.setattr(github, "close_issue", close_while_a_note_goes_in)
+    with pytest.raises(SystemExit) as exited:
+        cli.main(["problem", "resolve", "36", "--commit", "c3", "--branch", "add-oauth"])
+    assert str(exited.value.code).startswith(
+        "#7's body changed since this command read it, and ship can't read it now, so nothing more was written, "
+        "though the record of the fix and #36's close went out. The SHIP-ROUNDS section is malformed"
+    )
+    assert blocks == []
 
 
 def test_recording_a_review_holds_nobody(monkeypatch, tmp_path):
@@ -1469,7 +1546,7 @@ def pr_repo(tmp_path, monkeypatch, clock):
 
     def load_state(branch, raw=False):
         loaded.append(branch)
-        return 7, state, render_block(state)
+        return 7, state
 
     monkeypatch.setattr(feature, "load_state", load_state)
     monkeypatch.setattr(cli, "current_branch", lambda: "add-oauth")
@@ -2025,14 +2102,15 @@ def test_resolving_a_rounds_last_open_problem_shows_its_row(monkeypatch):
     body = github.get_issue_body(7)
     assert "| 2 | 1 med (#36), 1 low (#38) |" in body
     # The table goes above the state block, which the command left as it was.
-    assert body.index(issuebody.END) < body.index(BEGIN) and parse_block(body)["review_runs"] == 2
+    assert body.index(ROUNDS_END) < body.index(STATE_BEGIN) and parse_block(body)["review_runs"] == 2
 
 
 def test_reopening_a_rounds_problem_takes_its_row_down(monkeypatch):
     subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med", closed="fixed")]
     subs.append(problem(38, "sev:low", closed="fixed"))
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
-    github.set_issue_body(7, issuebody.with_rounds(github.get_issue_body(7), ["| 1 | … |", "| 2 | … |"]))
+    table = ("| # | Problems (fixed/reported) | Found by ≥2 |", "| --- | --- | --- |", "| 1 | … | … |", "| 2 | … | … |")
+    github.set_issue_body(7, replace(issuebody.parse(github.get_issue_body(7)), rounds=table).render())
     cli.main(["problem", "block", "36", "--reason", "back again", "--branch", "add-oauth"])
     assert "| 2 |" not in blocks[-1] and "| 1 |" in blocks[-1]
     assert "| 2 |" not in github.get_issue_body(7) and "| 1 |" in github.get_issue_body(7)
@@ -2100,7 +2178,7 @@ def test_a_block_written_while_a_problem_reopens_is_written_over(monkeypatch):
     concurrent: list[str] = []
 
     def reopen_meanwhile(number, note):
-        concurrent.append(cli._render(feature.Snapshot(7, state, "", list(subs))).block)
+        concurrent.append(cli._render(feature.Snapshot(7, state, list(subs))).block)
         blocks.append(concurrent[-1])
         reopen(number, note)
 
@@ -2138,7 +2216,7 @@ def test_a_round_recorded_while_a_problem_closes_stays_in_the_block(monkeypatch)
         (["problem", "resolve", "36", "--commit", "c3"], True, "the record of the fix and #36's close"),
         (["problem", "wontfix", "36", "--reason", "by design"], True, "#36's close"),
         (["problem", "block", "36", "--reason", "back again"], False, "#36's reopen"),
-        (["pr", "123"], True, "the link to PR #123"),
+        (["pr", "123"], True, None),
     ],
 )
 def test_a_command_refuses_to_publish_the_block_over_a_change_made_while_it_renders_it(
@@ -2149,7 +2227,8 @@ def test_a_command_refuses_to_publish_the_block_over_a_change_made_while_it_rend
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
     relinked = _graded_state() | {"pr": 124}
     monkeypatch.setattr(github, "pr_diff_stats", lambda pr: github.set_issue_body(7, render_block(relinked)) or (3, 40))
-    with pytest.raises(SystemExit, match=re.escape(f"nothing more was written, though {went_out} went out")):
+    unwritten = "nothing was written" if went_out is None else f"nothing more was written, though {went_out} went out"
+    with pytest.raises(SystemExit, match=re.escape(unwritten)):
         cli.main([*command, "--branch", "add-oauth"])
     assert blocks == [] and parse_block(github.get_issue_body(7))["pr"] == 124
 
@@ -2175,7 +2254,7 @@ def _stub_filing(monkeypatch, subs: list[dict]) -> tuple[feature.Draft, list[tup
     monkeypatch.setattr(github, "unlink_sub_issue", lambda parent, child: calls.append(("unlink", child)))
     monkeypatch.setattr(github, "create_issue", lambda title, detail, labels: 200)
     monkeypatch.setattr(github, "link_sub_issue", lambda parent, child: calls.append(("link", child)))
-    return feature.draft("add-oauth"), calls
+    return _draft("add-oauth"), calls
 
 
 def test_add_problem_at_the_sub_issue_limit_records_then_unlinks_the_oldest_closed_one_first(monkeypatch):
@@ -2197,7 +2276,7 @@ def test_a_retried_unlink_records_its_problem_once(monkeypatch):
         cli._add_problem(change, "t", "low", "d")
     assert [s["number"] for s in feature.problems_of(7, change.state)].count(101) == 1
     monkeypatch.setattr(github, "unlink_sub_issue", lambda parent, child: calls.append(("unlink", child)))
-    cli._add_problem(feature.draft("add-oauth"), "t", "low", "d")
+    cli._add_problem(_draft("add-oauth"), "t", "low", "d")
     record = [101, "sev:low", "fixed", "problem 101"]
     assert calls == [("save", [record]), ("save", [record]), ("unlink", 101), ("link", 200)]
 
@@ -2253,15 +2332,16 @@ def test_a_change_made_elsewhere_between_the_read_and_the_write_is_refused_not_u
 def test_an_unlink_that_would_take_the_body_past_githubs_limit_is_refused_before_anything_goes_out(monkeypatch):
     subs = [problem(n, "sev:low", closed="fixed") for n in range(101, 101 + cli.SUB_ISSUE_LIMIT)]
     change, calls = _stub_filing(monkeypatch, subs)
-    prose = "n" * (feature.ISSUE_BODY_LIMIT - len(change.body) - 20)
-    github.set_issue_body(7, f"{prose}\n{change.body}")
+    body = github.get_issue_body(7)
+    prose = "n" * (feature.ISSUE_BODY_LIMIT - len(body) - 20)
+    github.set_issue_body(7, f"{prose}\n{body}")
     calls.clear()
     with pytest.raises(
         Refusal,
         match=r"^#7's body would be 65\d\d\d characters, past GitHub's limit of 65536, so nothing was written\. "
         r"Its state block is \d+ of them, holding 0 review rounds and 1 problems unlinked at the sub-issue limit\.$",
     ):
-        cli._add_problem(feature.draft("add-oauth"), "t", "low", "d")
+        cli._add_problem(_draft("add-oauth"), "t", "low", "d")
     assert calls == []
 
 
@@ -2378,7 +2458,7 @@ def test_reconcile_reports_a_schema_1_block_it_cannot_upgrade(monkeypatch, capsy
     state = _merged_state() | {"schema": 1}
     del state["last_review"]
     repo = _Repo(monkeypatch, state, {123: "MERGED"})
-    with pytest.raises(SystemExit, match="Fix those by hand"):
+    with pytest.raises(SystemExit, match="Fix each as it says"):
         cli.main(["reconcile"])
     assert (repo.issue["state"], repo.notes) == ("OPEN", [])
     assert "#7: could not migrate its schema-1 state block" in capsys.readouterr().out
@@ -2403,7 +2483,7 @@ def test_reconcile_leaves_a_feature_relinked_to_a_new_pr_meanwhile(monkeypatch, 
 def test_reconcile_refuses_a_schema_it_never_wrote_that_a_block_got_meanwhile(monkeypatch, capsys):
     repo = _Repo(monkeypatch, _merged_state(), {123: "OPEN"})
     repo.before_lock(monkeypatch, lambda: repo.change(schema=99))
-    with pytest.raises(SystemExit, match="Fix those by hand"):
+    with pytest.raises(SystemExit, match="Fix each as it says"):
         cli.main(["reconcile"])
     assert repo.blocks == [] and "#7: state block has unknown schema 99" in capsys.readouterr().out
 
@@ -2411,12 +2491,12 @@ def test_reconcile_refuses_a_schema_it_never_wrote_that_a_block_got_meanwhile(mo
 def test_reconcile_reports_a_block_mangled_meanwhile_as_unreadable(monkeypatch, capsys):
     repo = _Repo(monkeypatch, _merged_state(), {123: "MERGED"})
     repo.before_lock(monkeypatch, lambda: repo.issue.update(body="The block was deleted by hand."))
-    with pytest.raises(SystemExit, match="Fix those by hand"):
+    with pytest.raises(SystemExit, match="Fix each as it says"):
         cli.main(["reconcile"])
     assert repo.notes == [] and "1 feature issue(s) could not be reconciled" in capsys.readouterr().out
 
 
-def test_reconcile_refuses_to_write_over_a_change_made_while_it_closes_out(monkeypatch):
+def test_reconcile_refuses_to_write_over_a_change_made_while_it_closes_out(monkeypatch, capsys):
     repo = _Repo(monkeypatch, _merged_state(), {123: "MERGED"})
     close = repo._close
 
@@ -2425,16 +2505,55 @@ def test_reconcile_refuses_to_write_over_a_change_made_while_it_closes_out(monke
         close(number, note, not_planned)
 
     monkeypatch.setattr(github, "close_issue", close_while_the_laptop_writes)
-    with pytest.raises(SystemExit, match="though the outcome's comment and the issue's close went out"):
+    with pytest.raises(SystemExit, match="Fix each as it says"):
         cli.main(["reconcile"])
+    assert "though the outcome's comment and the issue's close went out" in capsys.readouterr().out
     assert (repo.state["last_prompt"], repo.state["status"]) == ("from the laptop", "in-review")
 
 
-def test_reconcile_refuses_to_repair_the_block_over_a_change_made_while_it_renders_it(monkeypatch):
+def test_reconcile_reports_each_issue_it_cannot_reconcile_and_goes_on_to_the_rest(monkeypatch, capsys):
+    states = {
+        1: _merged_state() | {"branch": "noted", "pr": 101},
+        2: _merged_state() | {"branch": "raced", "pr": 102},
+        3: _merged_state() | {"branch": "merged", "pr": 103},
+    }
+    bodies = {n: render_block(state) for n, state in states.items()}
+    bodies[1] = _A_NOTE_IN_THE_ROUNDS_MARKERS + bodies[1]
+    closed: list[int] = []
+
+    def issue(number):
+        return {"number": number, "title": f"F{number}", "state": "OPEN", "body": bodies[number]}
+
+    def sub_issues(number):
+        if number == 2:
+            bodies[2] = render_block(states[2] | {"last_prompt": "from the laptop"})
+        return []
+
+    monkeypatch.setattr(account, "use_origin", lambda: None)
+    monkeypatch.setattr(github, "feature_issues", lambda: [issue(n) for n in bodies])
+    monkeypatch.setattr(github, "get_issue", issue)
+    monkeypatch.setattr(github, "get_issue_body", lambda number: bodies[number])
+    monkeypatch.setattr(github, "set_issue_body", bodies.__setitem__)
+    monkeypatch.setattr(github, "pr_states", lambda numbers: {101: "OPEN", 102: "OPEN", 103: "MERGED"})
+    monkeypatch.setattr(github, "sub_issues", sub_issues)
+    monkeypatch.setattr(github, "set_pr_block", lambda pr, content, issue: pytest.fail(f"published PR #{pr}'s block"))
+    monkeypatch.setattr(github, "close_issue", lambda number, note, not_planned=False: closed.append(number))
+    with pytest.raises(SystemExit, match="Fix each as it says"):
+        cli.main(["reconcile"])
+    out = capsys.readouterr().out
+    assert closed == [3] and parse_block(bodies[3])["status"] == "merged"
+    assert (
+        "Scanned 3 feature issue(s): closed out 1 merged" in out and "2 feature issue(s) could not be reconciled" in out
+    )
+    assert "  #1: The SHIP-ROUNDS section is malformed" in out and "  #2: #2's state changed since" in out
+
+
+def test_reconcile_refuses_to_repair_the_block_over_a_change_made_while_it_renders_it(monkeypatch, capsys):
     repo = _Repo(monkeypatch, _merged_state(), {123: "OPEN"})
     monkeypatch.setattr(github, "sub_issues", lambda number: repo.change(pr=124) or [])
-    with pytest.raises(SystemExit, match="nothing was written"):
+    with pytest.raises(SystemExit, match="Fix each as it says"):
         cli.main(["reconcile"])
+    assert "  #7: #7's state changed since this command read it" in capsys.readouterr().out
     assert repo.blocks == []
 
 
@@ -2461,12 +2580,15 @@ def test_describe_writes_the_issues_table_with_the_block(monkeypatch, tmp_path):
     assert "| 2 | 1 med (#36), 1 low (#38) |" in stored["body"]
 
 
+_A_TABLE = ("| # | Problems (fixed/reported) | Found by ≥2 |", "| --- | --- | --- |", "| 1 | none | none |")
+
+
 def test_the_issues_table_is_refused_past_githubs_limit(monkeypatch):
     stored = _stub_issue(monkeypatch, _merged_state())
-    change = feature.Draft(7, _merged_state(), stored["body"])
+    change = feature.Draft(7, _merged_state())
     monkeypatch.setattr(feature, "ISSUE_BODY_LIMIT", len(stored["body"]) + 10)
     with pytest.raises(Refusal, match="rounds table wasn't written, though PR #123's ship block went out"):
-        feature.save_rounds(change, ["| # |", "| --- |", "| 1 | none |"], published="PR #123's ship block")
+        feature.save_rounds(change, list(_A_TABLE), published="PR #123's ship block")
     assert stored["body"] == render_block(_merged_state())
 
 
@@ -2479,19 +2601,6 @@ def test_describe_refuses_to_publish_over_a_change_made_while_it_renders_the_blo
     monkeypatch.setattr(github, "set_pr_description", lambda pr, *args: published.append(pr))
     (tmp_path / "body.md").write_text("Why it changed.")
     with pytest.raises(SystemExit, match="nothing was written"):
-        cli.main(["describe", "--body-file", str(tmp_path / "body.md"), "--branch", "add-oauth"])
-    assert published == []
-
-
-def test_describe_refuses_before_publishing_when_the_rounds_section_is_malformed(monkeypatch, tmp_path):
-    stored = _stub_issue(monkeypatch, _graded_state())
-    stored["body"] = _A_NOTE_IN_THE_ROUNDS_MARKERS + stored["body"]
-    monkeypatch.setattr(github, "sub_issues", lambda issue: [])
-    monkeypatch.setattr(github, "pr_diff_stats", lambda pr: (3, 40))
-    published: list[int] = []
-    monkeypatch.setattr(github, "set_pr_description", lambda pr, *args: published.append(pr))
-    (tmp_path / "body.md").write_text("Why it changed.")
-    with pytest.raises(ValueError, match="SHIP-ROUNDS section is malformed"):
         cli.main(["describe", "--body-file", str(tmp_path / "body.md"), "--branch", "add-oauth"])
     assert published == []
 

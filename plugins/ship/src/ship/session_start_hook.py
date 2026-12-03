@@ -13,6 +13,7 @@ from contextlib import redirect_stdout
 from . import account
 from .__main__ import cmd_status
 from .gitwiring import current_branch, feature_issue
+from .issuebody import UnreadableBody
 from .state import StaleSchema
 
 
@@ -45,10 +46,16 @@ def main() -> None:
         # names `feature migrate`) beats a traceback in the session-context hook. Caught by its own
         # exception type, not by `ValueError`: `cmd_status` also makes several `gh` calls whose
         # parsing raises plain ValueErrors, and reporting those as "run feature migrate" would be
-        # advice that cannot fix them. Nothing else is softened.
+        # advice that cannot fix them.
         print("<feature-context>")
         print(f"This branch is a TRACKED FEATURE, but its state could not be read: {exc}")
         print("Run `feature migrate` on this branch before using any other `feature` command.")
+        print("</feature-context>")
+        return
+    except UnreadableBody as exc:
+        # The other failure whose fix the message names: ship's part of the issue body, damaged by hand.
+        print("<feature-context>")
+        print(f"This branch is a TRACKED FEATURE, but its issue body could not be read: {exc}")
         print("</feature-context>")
         return
 

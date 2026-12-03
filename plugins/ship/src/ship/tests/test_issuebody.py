@@ -1,85 +1,197 @@
+"""Tests for the issue-body codec: what `Body.render` writes `parse` reads back, and nothing else."""
+
+from dataclasses import replace
+
 import pytest
 
-from ship.issuebody import BEGIN, END, with_rounds
-from ship.state import BEGIN as STATE_BEGIN
-from ship.state import new_state, render_block
+from ship import assess
+from ship.errors import Refusal
+from ship.issuebody import (
+    ROUNDS_BEGIN,
+    ROUNDS_END,
+    STATE_BEGIN,
+    STATE_END,
+    Body,
+    MalformedBody,
+    NoStateBlock,
+    new_body,
+    parse,
+    render_block,
+)
+from ship.state import new_state
 
-_STATE = render_block(new_state(branch="b", base="main", updated="2026-12-01T00:00:00Z"))
-_BODY = f"## Add OAuth\n\nFeature tracking issue.\n\n{_STATE}"
-_TABLE = ["| # | Problems (fixed/reported) |", "| --- | --- |", "| 1 | 1 low (#40) |"]
+_STATE = new_state(branch="feat-x", base="main", updated="t0")
+_NEXT = {**_STATE, "status": "in-review"}
+_REAL = render_block(_STATE)
+_EXAMPLE = render_block({"schema": 2, "branch": "example"})
+_INTRO = "## Add OAuth\n\nFeature tracking issue.\n\n"
+_BODY = new_body(_INTRO, _STATE)
+_TABLE = ("| # | Problems (fixed/reported) | Found by ≥2 |", "| --- | --- | --- |", "| 1 | 1 low (#40) | none |")
+_SECTION = "\n".join([ROUNDS_BEGIN, "", *_TABLE, "", ROUNDS_END])
+# As ship wrote it into a live feature issue (vladsavelyev/skills#777), so a change to the table that would leave
+# the sections already written unreadable fails here.
+_WRITTEN = (
+    "| # | Problems (fixed/reported) | gpt-6.2-sol | Gemini 4 Neon | Claude Opus 5.5 /code-review | Found by ≥2 |",
+    "| --- | --- | --- | --- | --- | --- |",
+    "| 1 | 2 low (#781, #782) | 2 low (#781, #782); *unique: none* | 1 low (#781); *unique: none* | 2 low (#781, #782); "
+    "*unique: none* | 2 low (#781, #782) |",
+)
+
+
+def _with_rounds(body: str, table) -> str:
+    return replace(parse(body), rounds=tuple(table)).render()
+
+
+def test_a_body_reads_back_as_it_was_written():
+    for body in (_BODY, f"{_BODY}\n\nA maintainer note.\n", _REAL, f"{_REAL}\n", _with_rounds(_BODY, _TABLE)):
+        assert parse(body).render() == body
+    written = Body(_INTRO, _WRITTEN, _STATE, "\n\nbelow\n")
+    assert parse(written.render()) == written
 
 
 def test_the_rounds_go_above_the_state_block_with_a_blank_line_around_the_table():
-    assert with_rounds(_BODY, _TABLE) == (
-        f"## Add OAuth\n\nFeature tracking issue.\n\n{BEGIN}\n\n" + "\n".join(_TABLE) + f"\n\n{END}\n\n{_STATE}"
-    )
+    assert _with_rounds(_BODY, _TABLE) == f"{_INTRO}{_SECTION}\n\n{_REAL}"
 
 
 def test_new_rounds_replace_the_old_in_place_and_none_take_the_section_out():
-    later = [*_TABLE, "| 2 | none |"]
-    assert with_rounds(with_rounds(_BODY, _TABLE), later) == with_rounds(_BODY, later)
-    assert with_rounds(with_rounds(_BODY, _TABLE), []) == _BODY
-    assert with_rounds(_BODY, []) == _BODY
+    later = [*_TABLE, "| 2 | none | none |"]
+    assert _with_rounds(_with_rounds(_BODY, _TABLE), later) == _with_rounds(_BODY, later)
+    assert _with_rounds(_with_rounds(_BODY, _TABLE), []) == _BODY
+    assert _with_rounds(_BODY, []) == _BODY
 
 
-def test_text_around_the_section_is_kept():
-    body = with_rounds(_BODY, _TABLE).replace("Feature tracking issue.", "Feature tracking issue. Notes by hand.")
-    assert with_rounds(body, []) == _BODY.replace("Feature tracking issue.", "Feature tracking issue. Notes by hand.")
+def test_a_new_state_replaces_the_block_and_keeps_the_text_and_the_rounds_around_it():
+    body = _with_rounds(f"{_INTRO}Notes by hand.\n\n{_REAL}\n\nMore human text.\n", _TABLE)
+    assert replace(parse(body), state=_NEXT).render() == body.replace(_REAL, render_block(_NEXT))
 
 
-def test_a_body_without_its_state_block_is_refused():
-    with pytest.raises(ValueError):
-        with_rounds("## Add OAuth", _TABLE)
+def test_a_section_ship_wrote_reads_and_every_table_ship_renders_is_one_it_reads():
+    assert parse(_with_rounds(_BODY, _WRITTEN)).rounds == _WRITTEN
+    found = {"low": [7], "med": [8]}
+    reviewers = [{"model": "a|b", "code_review": False, "found": [7]}, {"model": "c", "code_review": True, "found": []}]
+    histories = [
+        [{"run": 1, "placeholder": True, "summary": "old"}],
+        [{"run": 1, "found": found, "new_blocking": 1, "new_low": 1, "regressions": 0}],
+        [
+            {
+                "run": 1,
+                "new_blocking": 2,
+                "new_low": 0,
+                "regressions": 1,
+                "models": {"reviewer": "x", "code_review": "y"},
+            }
+        ],
+        [{"run": 1, "found": found, "new_blocking": 1, "new_low": 1, "regressions": 0, "reviewers": reviewers}],
+    ]
+    for history in histories:
+        review = assess.Review({"risk": "low", "why": "w", "complexity": "low"}, "S", 1, 1, history, {7: "fixed"})
+        table = assess.issue_rounds(review)
+        assert table and parse(_with_rounds(_BODY, table)).rounds == tuple(table)
 
 
-def test_a_quoted_rounds_marker_above_the_section_is_text_it_keeps():
-    body = _BODY.replace("Feature tracking issue.", f"Feature tracking issue. Mentions `{BEGIN}` and\n\n    {END}\n")
-    once = with_rounds(body, _TABLE)
-    assert with_rounds(once, [*_TABLE, "| 2 | none |"]) == with_rounds(body, [*_TABLE, "| 2 | none |"])
-    assert with_rounds(once, []) == body
+def test_ship_refuses_to_write_a_table_it_would_not_read_back():
+    with pytest.raises(ValueError, match="can't read back"):
+        Body(_INTRO, ("| a note |",), _STATE, "")
 
 
-def test_a_section_saved_by_githubs_editor_is_replaced_in_place():
-    body = with_rounds(_BODY, _TABLE).replace("\n", "\r\n")
-    assert with_rounds(body, []) == _BODY.replace("\n", "\r\n")
+_QUOTES = {
+    "inline code": f"Please document the `{STATE_BEGIN}` marker.\n",
+    "an unclosed fence": "Feature request\n\n```\nsome unfinished example\n",
+    "a line opening with an inline ```json``` span": "Run ```json``` to see it\n",
+    "a lone BEGIN in indented code": f"see:\n\n    {STATE_BEGIN}\n\nend\n",
+    "a BEGIN/END pair in indented code": f"Example:\n\n    {STATE_BEGIN}\n    {{}}\n    {STATE_END}\n",
+    "a whole block in indented code": "Example:\n\n" + "".join(f"    {line}\n" for line in _EXAMPLE.split("\n")),
+    "rounds markers inline and indented": f"Mentions `{ROUNDS_BEGIN}` and\n\n    {ROUNDS_END}\n",
+}
 
 
-def test_text_between_the_section_and_the_state_block_is_refused_not_left_behind():
-    body = with_rounds(_BODY, _TABLE).replace(f"{END}\n\n", f"{END}\n\nA note.\n\n")
-    with pytest.raises(ValueError, match="SHIP-ROUNDS section is malformed"):
-        with_rounds(body, _TABLE)
+@pytest.mark.parametrize("quote", _QUOTES.values(), ids=_QUOTES.keys())
+def test_text_quoting_the_markers_is_no_block_and_leaves_the_real_parts_below_it_read_and_replaced(quote):
+    with pytest.raises(NoStateBlock):
+        parse(quote)
+    body = _with_rounds(f"{quote}\n{_REAL}\n", _TABLE)
+    assert parse(body).state == _STATE
+    assert replace(parse(body), state=_NEXT, rounds=()).render() == f"{quote}\n{render_block(_NEXT)}\n"
 
 
-def test_text_below_the_state_block_is_kept():
-    body = f"{_BODY}\n\nA maintainer note.\n"
-    assert with_rounds(with_rounds(body, _TABLE), []) == body
-
-
-_SECTION = "\n".join([BEGIN, "", *_TABLE, "", END])
+def test_a_body_with_no_marker_line_has_no_block_and_the_refusal_is_one_the_cli_reports():
+    with pytest.raises(NoStateBlock, match="No FEATURE-STATE block") as exc:
+        parse("## Title\n\njust prose, no block\n")
+    assert isinstance(exc.value, Refusal)
 
 
 def _above_the_block(text: str) -> str:
     return _BODY.replace(STATE_BEGIN, f"{text}\n\n{STATE_BEGIN}")
 
 
-_DAMAGED = {
-    "a note quoting the markers between it and the state block": _above_the_block(
-        f"{_SECTION}\n\n{BEGIN}\n\nMy note.\n\n{END}"
-    ),
-    "its END cut": _above_the_block(f"{BEGIN}\n\n" + "\n".join(_TABLE)),
-    "its BEGIN cut": _above_the_block("\n".join(_TABLE) + f"\n\n{END}"),
-    "a note in place of its rows": _above_the_block(f"{BEGIN}\n\nMy note.\n\n{END}"),
-    "a note inside it": _above_the_block(_SECTION.replace(f"\n\n{END}", f"\n\nA note.\n\n{END}")),
-    "it below the state block": f"{_BODY}\n\n{_SECTION}\n",
-    "a second section above it": _above_the_block(f"{_SECTION}\n\nold:\n\n{_SECTION}"),
-    "the markers quoted at column 0 in a fence, with no section": _BODY.replace(
-        "Feature tracking issue.", f"Feature tracking issue.\n\n```\n{BEGIN}\n{END}\n```"
-    ),
+_DAMAGED_BLOCKS = {
+    "END cut": _REAL.replace(STATE_END, ""),
+    "BEGIN cut": _REAL.replace(STATE_BEGIN, ""),
+    "its json fence cut": _REAL.replace("```json\n", ""),
+    "its closing fence cut": _REAL.replace("\n```\n", "\n"),
+    "an earlier block pasted below it": f"{_REAL}\n\nEarlier snapshot:\n\n{_EXAMPLE}",
+    "a whole example quoted in a fence above it": f"It looks like:\n\n````md\n{_EXAMPLE}\n````\n\n{_REAL}",
+    "a lone BEGIN in a fence above it": f"```\n{STATE_BEGIN}\n```\n\n{_REAL}",
+    "a BEGIN/END pair with no json fence in a fence above it": f"```\n{STATE_BEGIN}\n{{}}\n{STATE_END}\n```\n\n{_REAL}",
+    "the markers out of order": f"{STATE_END}\n```json\n{{}}\n```\n{STATE_BEGIN}",
+    "no json in it": f"{STATE_BEGIN}\nno json here\n{STATE_END}",
+    "a marker with trailing spaces": _REAL.replace(STATE_END, f"{STATE_END}  "),
+    "line ends GitHub's boundary didn't normalise": _REAL.replace("\n", "\r\n"),
+    "a rounds section with no block below it": _SECTION,
 }
 
 
-@pytest.mark.parametrize("body", _DAMAGED.values(), ids=_DAMAGED.keys())
-def test_a_section_out_of_shape_is_refused_whatever_the_table(body):
-    for table in (_TABLE, []):
-        with pytest.raises(ValueError, match="SHIP-ROUNDS section is malformed"):
-            with_rounds(body, table)
+@pytest.mark.parametrize("below", ["", "\n\nA note typed under it.\n"], ids=["at the end", "with text below"])
+@pytest.mark.parametrize("body", _DAMAGED_BLOCKS.values(), ids=_DAMAGED_BLOCKS.keys())
+def test_a_block_out_of_shape_is_malformed_not_absent(body, below):
+    with pytest.raises(MalformedBody, match="FEATURE-STATE block is malformed"):
+        parse(f"intro\n\n{body}{below}")
+
+
+@pytest.mark.parametrize("json_text", ['{"schema": 2,}', "[2]"])
+def test_a_block_whose_json_is_not_an_object_is_malformed(json_text):
+    with pytest.raises(MalformedBody, match="FEATURE-STATE block is malformed: its JSON"):
+        parse(f"{STATE_BEGIN}\n```json\n{json_text}\n```\n{STATE_END}\n")
+
+
+def _table_with(*lines: str) -> str:
+    return _above_the_block("\n".join([ROUNDS_BEGIN, "", *lines, "", ROUNDS_END]))
+
+
+_DAMAGED_SECTIONS = {
+    "a note quoting the markers between it and the state block": _above_the_block(
+        f"{_SECTION}\n\n{ROUNDS_BEGIN}\n\nMy note.\n\n{ROUNDS_END}"
+    ),
+    "its END cut": _above_the_block(f"{ROUNDS_BEGIN}\n\n" + "\n".join(_TABLE)),
+    "its BEGIN cut": _above_the_block("\n".join(_TABLE) + f"\n\n{ROUNDS_END}"),
+    "a note in place of its rows": _table_with("My note."),
+    "a note that looks like a row in place of its rows": _table_with(
+        "| Manual notes: do not merge until Finance signs off |"
+    ),
+    "a note inside it": _above_the_block(_SECTION.replace(f"\n\n{ROUNDS_END}", f"\n\nA note.\n\n{ROUNDS_END}")),
+    "a note between it and the state block": _BODY.replace(STATE_BEGIN, f"{_SECTION}\n\nA note.\n\n{STATE_BEGIN}"),
+    "it below the state block": f"{_BODY}\n\n{_SECTION}\n",
+    "a second section above it": _above_the_block(f"{_SECTION}\n\nold:\n\n{_SECTION}"),
+    "the markers quoted at column 0 in a fence, with no section": _BODY.replace(
+        "Feature tracking issue.", f"Feature tracking issue.\n\n```\n{ROUNDS_BEGIN}\n{ROUNDS_END}\n```"
+    ),
+    "no rows": _table_with(),
+    "a header ship doesn't write": _table_with("| # | Notes | Found by ≥2 |", *_TABLE[1:]),
+    "no separator": _table_with(_TABLE[0], _TABLE[2]),
+    "a separator of another width": _table_with(_TABLE[0], "| --- | --- |", _TABLE[2]),
+    "an unnumbered row": _table_with(*_TABLE[:2], "| one | none | none |"),
+    "a row of another width": _table_with(*_TABLE[:2], "| 1 | none |"),
+    "a cell with a bare pipe": _table_with(*_TABLE[:2], "| 1 | a|b | none |"),
+    "a row with no space inside its pipes": _table_with(*_TABLE[:2], "|1 | none | none|"),
+}
+
+
+@pytest.mark.parametrize("body", _DAMAGED_SECTIONS.values(), ids=_DAMAGED_SECTIONS.keys())
+def test_a_section_out_of_shape_is_malformed(body):
+    with pytest.raises(MalformedBody, match="SHIP-ROUNDS section is malformed"):
+        parse(body)
+
+
+def test_blank_lines_between_the_section_and_the_block_are_ship_s_and_rewritten_as_one():
+    body = _with_rounds(_BODY, _TABLE).replace(f"{ROUNDS_END}\n\n", f"{ROUNDS_END}\n\n  \n\n")
+    assert parse(body).render() == _with_rounds(_BODY, _TABLE)

@@ -211,14 +211,50 @@ def _reviewer_cell(finds: _Finds | None, show: Callable[[AbstractSet[int]], str]
     return f"{show(finds.found)}; *unique: {show(finds.unique)}*"
 
 
+def _header(headings: Sequence[str]) -> list[str]:
+    return ["#", "Problems (fixed/reported)", *headings, f"Found by ≥{_FOUND_BY_AT_LEAST}"]
+
+
+_FIXED_COLUMNS = len(_header([]))
+
+
+def _separator(width: int) -> list[str]:
+    return ["---"] * width
+
+
+def _row(cells: Sequence[str]) -> str:
+    return f"| {' | '.join(_cell(c) for c in cells)} |"
+
+
+def _cells(line: str) -> list[str] | None:
+    if not (line.startswith("| ") and line.endswith(" |")):
+        return None
+    cells = [c.replace("\\|", "|") for c in line[2:-2].split(" | ")]
+    return cells if _row(cells) == line else None
+
+
+def is_rounds_table(lines: Sequence[str]) -> bool:
+    """Whether `lines` are a table `_rounds_table` renders: its header, its separator and a numbered row per round,
+    each line as `_row` writes it."""
+    if len(lines) < 3 or any("\n" in line for line in lines):
+        return False
+    parsed = [_cells(line) for line in lines]
+    if None in parsed:
+        return False
+    header, separator, *rows = parsed
+    width = len(header)
+    return (
+        width >= _FIXED_COLUMNS
+        and header == _header(header[2:-1])
+        and separator == _separator(width)
+        and all(len(row) == width and row[0].isascii() and row[0].isdigit() for row in rows)
+    )
+
+
 def _rounds_table(shown: list[dict], closes: Mapping[int, str | None], unlinked: AbstractSet[str]) -> list[str]:
     """A row per round of `shown`, each cell numbering its problems but those of an `unlinked` severity."""
     columns = sorted(dict.fromkeys(r for e in shown for r in _reviewers(e)), key=lambda r: r.code_review)
-    headings = [c.heading for c in columns]
-    rows = [
-        ["#", "Problems (fixed/reported)", *headings, f"Found by ≥{_FOUND_BY_AT_LEAST}"],
-        ["---"] * (len(columns) + 3),
-    ]
+    rows = [_header([c.heading for c in columns]), _separator(len(columns) + _FIXED_COLUMNS)]
     for entry in shown:
         if entry.get("placeholder"):
             rows.append([str(entry["run"]), *[_NOT_RECORDED] * (len(columns) + 2)])
@@ -233,7 +269,7 @@ def _rounds_table(shown: list[dict], closes: Mapping[int, str | None], unlinked:
         cells = [_reviewer_cell(round_finds.by_reviewer.get(c), show) for c in columns]
         found_by = show(round_finds.found_by_several)
         rows.append([str(entry["run"]), _problems_cell(entry, closes, unlinked), *cells, found_by])
-    return [f"| {' | '.join(_cell(c) for c in row)} |" for row in rows]
+    return [_row(row) for row in rows]
 
 
 @dataclass(frozen=True)

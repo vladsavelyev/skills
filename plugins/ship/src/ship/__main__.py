@@ -18,7 +18,7 @@ from enum import Enum, auto
 from pathlib import Path
 from time import monotonic, sleep
 
-from . import account, assess, feature, gate, github, handover, hold, placement, problems, reviewer, tidy
+from . import account, assess, feature, gate, github, handover, hold, issuebody, placement, problems, reviewer, tidy
 from .errors import Refusal
 from .shell import run, try_run
 from .gitwiring import (
@@ -49,8 +49,6 @@ from .state import (
     found_in,
     migrate,
     new_state,
-    parse_block_raw,
-    render_block,
     record_fix,
     record_redesign,
     record_review,
@@ -76,11 +74,11 @@ def _blocking(issue: int, state: dict) -> list[dict]:
     return problems.blocking(feature.problems_of(issue, state))
 
 
-def _reconcile_block(branch: str, number: int, *, done: str | None) -> None:
-    """Re-render the PR's ship block from the feature as GitHub has it now, once a command has changed
-    problem `number` (`done` names how, for a refusal to say), if a review round found it: that round's
-    row shows only once every problem it found is closed (`assess.render`)."""
-    change = feature.draft(branch)
+def _reconcile_block(change: feature.Draft, number: int, *, done: str | None) -> None:
+    """Re-render the PR's ship block from the feature of `change` as GitHub has it now, once a command has changed
+    problem `number` (`done` names how, for a refusal to say), if a review round found it: that round's row shows
+    only once every problem it found is closed (`assess.render`)."""
+    change = feature.again(change, done=done)
     if change.state["pr"] is None or number not in found_in(change.state["review_history"]):
         return
     _publish_block(change, done=done)
@@ -95,14 +93,15 @@ def _open_feature_issue(name: str, base: str, title: str | None, pr: int | None)
         state["pr"] = pr
         set_status(state, "in-review")
     resolved_title = title or name.replace("-", " ").capitalize()
-    body = (
+    body = issuebody.new_body(
         f"## {resolved_title}\n\n"
         "Feature tracking issue. Machine state below — edited by the `feature` CLI, "
-        "don't hand-edit the JSON.\n\n" + render_block(state)
+        "don't hand-edit the JSON.\n\n",
+        state,
     )
     issue = github.create_issue(resolved_title, body, labels=["feature"])
     set_feature_issue(name, issue)
-    return feature.Draft(issue, state, body)
+    return feature.Draft(issue, state)
 
 
 def cmd_start(args: argparse.Namespace) -> None:
@@ -205,10 +204,12 @@ def cmd_pr(args: argparse.Namespace) -> None:
     with feature.changing(branch) as change:
         change.state["pr"] = args.number
         set_status(change.state, "in-review")
-        _save(change)
         # Native link: `closes #<issue>` in the PR body so GitHub shows the connection in the PR
         # sidebar and the issue timeline — not just a comment that no linked-issues view reads.
-        _publish_block(change, done=f"the link to PR #{args.number}")
+        # The block goes first: it is what the merge guard finds the feature by, so the issue never
+        # links a PR that doesn't link it back.
+        _publish_block(change)
+        _save(change, published=f"PR #{args.number}'s ship block")
     github.comment(change.issue, f"🔗 Linked PR #{args.number}.")
     print(f"Linked PR #{args.number} to feature #{change.issue}")
 
@@ -248,10 +249,8 @@ def _render(feat: feature.Snapshot) -> _Rendered:
 
 
 def _checked_render(change: feature.Draft, *, done: str | None = None) -> _Rendered:
-    """`_render` of `change`, checked (`feature.check_rounds`) only after the render: rendering reads GitHub, and a
-    change to the feature made meanwhile would go out written over."""
     rendered = _render(change.snapshot())
-    feature.check_rounds(change, rendered.rounds, done=done)
+    feature.check(change, rounds=rendered.rounds, done=done)
     return rendered
 
 
@@ -325,7 +324,7 @@ class PinnedRound:
 
 
 def _pin_round(branch: str) -> PinnedRound:
-    _, state, _ = feature.load_state(branch)
+    _, state = feature.load_state(branch)
     pr = state["pr"]
     if pr is None:
         raise Refusal(f"No PR linked to '{branch}'. Run `feature pr <number>` first.")
@@ -564,10 +563,9 @@ def _make_room(change: feature.Draft) -> None:
     print(f"Unlinked closed problem #{oldest['number']} from #{parent}: GitHub allows {SUB_ISSUE_LIMIT} sub-issues.")
 
 
-def _link_again(branch: str, number: int) -> None:
+def _link_again(change: feature.Draft, number: int) -> None:
     """Link problem `number` to the feature again if it was unlinked at the sub-issue limit, so the
     feature reads it from GitHub once it is reopened."""
-    change = feature.draft(branch)
     if number not in {p["number"] for p in unlinked(change.state)}:
         return
     if number not in {s["number"] for s in github.sub_issues(change.issue)}:
@@ -623,7 +621,7 @@ def cmd_problem_resolve(args: argparse.Namespace) -> None:
         note = f"Fixed in {', '.join(c[:9] for c in commits)}." if commits else "Resolved."
         github.close_issue(args.number, note)
         _reconcile_block(
-            branch,
+            change,
             args.number,
             done=f"the record of the fix and #{args.number}'s close" if commits else f"#{args.number}'s close",
         )
@@ -638,8 +636,8 @@ def cmd_problem_wontfix(args: argparse.Namespace) -> None:
     so a problem that matters is fixed, and one that doesn't is closed here with the reason on it.
     """
     branch = args.branch or current_branch()
-    with feature.locked(branch):
-        sub = feature.snapshot(branch).problem(args.number)
+    with feature.changing(branch) as change:
+        sub = change.snapshot().problem(args.number)
         closing = sub["state"] == "OPEN"
         if closing:
             # The label may be missing from a repo onboarded on an older CLI; creating them is idempotent.
@@ -650,7 +648,7 @@ def cmd_problem_wontfix(args: argparse.Namespace) -> None:
             github.close_issue(args.number, f"🙅 Won't fix — not relevant: {args.reason}", not_planned=True)
         elif problems.closed_as(sub) != problems.WONTFIX:
             sys.exit(f"#{args.number} is already closed.")
-        _reconcile_block(branch, args.number, done=f"#{args.number}'s close" if closing else None)
+        _reconcile_block(change, args.number, done=f"#{args.number}'s close" if closing else None)
     print(f"Problem #{args.number} [{problems.severity(sub)}] closed as wontfix")
 
 
@@ -712,17 +710,17 @@ def cmd_problem_block(args: argparse.Namespace) -> None:
     block again; the `wontfix` label goes too, so the record doesn't call a live problem irrelevant.
     """
     branch = args.branch or current_branch()
-    with feature.locked(branch):
-        _block_problem(args, branch)
+    with feature.changing(branch) as change:
+        _block_problem(args, change)
 
 
-def _block_problem(args: argparse.Namespace, branch: str) -> None:
-    sub = feature.snapshot(branch).problem(args.number)
+def _block_problem(args: argparse.Namespace, change: feature.Draft) -> None:
+    sub = change.snapshot().problem(args.number)
     stale = problems.WONTFIX in sub["labels"]
     # An open problem still labelled `wontfix` is a block whose label removal failed after the reopen;
     # the re-run finishes it rather than refusing.
     if sub["state"] == "OPEN" and not stale:
-        _reconcile_block(branch, args.number, done=None)
+        _reconcile_block(change, args.number, done=None)
         print(f"#{args.number} is open, so it already blocks the gate.")
         return
     # Reopen first: if removing the label fails afterwards, the problem is open and blocks with a
@@ -730,9 +728,9 @@ def _block_problem(args: argparse.Namespace, branch: str) -> None:
     # looking fixed.
     reopened = sub["state"] != "OPEN"
     if reopened:
-        _link_again(branch, args.number)
+        _link_again(change, args.number)
         github.reopen_issue(args.number, f"↩️ Re-opened: {args.reason}")
-    _reconcile_block(branch, args.number, done=f"#{args.number}'s reopen" if reopened else None)
+    _reconcile_block(change, args.number, done=f"#{args.number}'s reopen" if reopened else None)
     if stale:
         github.remove_label(args.number, problems.WONTFIX)
     github.comment(args.number, f"⛔ Blocking again: {args.reason}")
@@ -764,7 +762,7 @@ def cmd_status(args: argparse.Namespace) -> None:
         # Not a tracked feature — report plainly rather than crash (bootstrap-friendly).
         print(f"Branch '{branch}' is not a tracked feature (no wired issue).")
         return
-    _, state, _ = feature.load_state(branch)
+    _, state = feature.load_state(branch)
     subs = feature.problems_of(issue, state)
     blocking = problems.blocking(subs)
     # The PR's real state, not just its number: a merged PR whose feature never reached `merged` is
@@ -902,10 +900,10 @@ def _escalate(args: argparse.Namespace, branch: str, change: feature.Draft) -> N
         sys.exit(f"Refusing to escalate #{issue}: {refusal}")
     # The questions first: the escalation is what ends a held ship run, so it must never land without
     # each problem saying what the user is asked.
+    set_status(state, "needs-decision")
     feature.check(change)
     for number in args.problem:
         github.comment(number, f"⏸ Waiting on the user's call: {args.reason}")
-    set_status(state, "needs-decision")
     _save(change, published="the question on each problem" if args.problem else None)
     asked = f"Needs the user's call: {', '.join(f'#{n}' for n in args.problem)}\n\n" if args.problem else ""
     github.comment(
@@ -1020,8 +1018,8 @@ def cmd_migrate(args: argparse.Namespace) -> None:
     label the repo doesn't have. Labels first, then the state block.
     """
     branch = args.branch or current_branch()
-    github.init_labels()
     with feature.changing(branch, raw=True) as change:
+        github.init_labels()
         was = change.state.get("schema")
         if was == SCHEMA:
             print(f"Workflow labels are up to date; #{change.issue} is already at schema {SCHEMA}.")
@@ -1209,19 +1207,13 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
             print(decision.line)
             tally[decision.outcome] += 1
             continue
-        with feature.locked(swept["branch"]):
-            row = github.get_issue(row["number"])
-            if (now := _swept_state(row, unreadable)) is None:
-                continue
-            if (now["pr"], now["status"]) != (swept["pr"], swept["status"]):
-                print(
-                    f"#{row['number']} ({row['title']}): changed by another command meanwhile, now PR "
-                    f"#{now['pr']} and '{now['status']}', so left as it is"
-                )
-                continue
-            decision = _decide(row, now, pr_state)
-            if _carry_out(decision, row, feature.Draft(row["number"], now, row["body"]), unreadable):
-                tally[decision.outcome] += 1
+        try:
+            outcome = _reconcile_one(row, swept, pr_state, unreadable)
+        except Refusal as refusal:
+            unreadable.append((row["number"], str(refusal)))
+            continue
+        if outcome is not None:
+            tally[outcome] += 1
 
     scope = f"feature for branch '{args.branch}'" if args.branch else f"{len(rows)} feature issue(s)"
     did = "would close" if args.dry_run else "closed"
@@ -1234,7 +1226,7 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
         print(f"\n{len(unreadable)} feature issue(s) could not be reconciled:")
         for number, why in unreadable:
             print(f"  #{number}: {why}")
-        sys.exit("Fix those by hand (the state block is in the issue body) and re-run.")
+        sys.exit("Fix each as it says, and re-run.")
 
 
 def _swept_state(row: dict, unreadable: list[tuple[int, str]]) -> dict | None:
@@ -1250,8 +1242,8 @@ def _swept_state(row: dict, unreadable: list[tuple[int, str]]) -> dict | None:
     could mean anything), and nothing is written back until the block has been migrated.
     """
     try:
-        state = parse_block_raw(row["body"])
-    except ValueError as exc:
+        state = issuebody.parse(row["body"]).state
+    except issuebody.UnreadableBody as exc:
         unreadable.append((row["number"], str(exc)))
         return None
     if state.get("schema") not in (1, SCHEMA):
@@ -1320,6 +1312,22 @@ def _stale(state: dict) -> str:
 
 def _upgrade(state: dict) -> str:
     return "" if state["schema"] == SCHEMA else f" + state upgraded from schema {state['schema']}"
+
+
+def _reconcile_one(row: dict, swept: dict, pr_state: str, unreadable: list[tuple[int, str]]) -> Outcome | None:
+    """Reconcile feature issue `row`, read as `swept`, under its lock: the outcome, None if it did nothing."""
+    with feature.locked(swept["branch"]):
+        row = github.get_issue(row["number"])
+        if (now := _swept_state(row, unreadable)) is None:
+            return None
+        if (now["pr"], now["status"]) != (swept["pr"], swept["status"]):
+            print(
+                f"#{row['number']} ({row['title']}): changed by another command meanwhile, now PR "
+                f"#{now['pr']} and '{now['status']}', so left as it is"
+            )
+            return None
+        decision = _decide(row, now, pr_state)
+        return decision.outcome if _carry_out(decision, row, feature.Draft(row["number"], now), unreadable) else None
 
 
 def _carry_out(decision: _Decision, row: dict, change: feature.Draft, unreadable: list[tuple[int, str]]) -> bool:
