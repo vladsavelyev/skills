@@ -53,6 +53,7 @@ class Unmeasured(StrEnum):
     GONE = "gone"
     UNRECORDED = "unrecorded"
     CONFLICTED = "conflicted"
+    REBASED_MERGE = "rebased-merge"
 
     @property
     def meaning(self) -> str:
@@ -66,6 +67,9 @@ _UNMEASURED_MEANINGS = {
     Unmeasured.CONFLICTED: "its patch, replayed onto the round's fork, leaves a path git can't merge line by line, "
     "one side having deleted, renamed or replaced what the other changed, so neither side is what the branch had "
     "before it wrote its resolution",
+    Unmeasured.REBASED_MERGE: "the branch rewrote its commits since, and the round before's patch holds a merge, which "
+    "a rebase either drops, with what it resolved, or makes again, as the branch chose, so what the branch had before "
+    "it wrote can't be told",
 }
 
 
@@ -170,7 +174,7 @@ def _sealed(clone: str | None) -> Iterator["_Sealed"]:
     """A throwaway bare repository over the objects of `clone` and nothing else of it: no config, no attributes, no
     refs (so no replace refs), no worktree. Its git runs in an environment built from nothing, so no `GIT_*`
     variable, `-c` passed down, or user or system config or attributes file reaches it either. What it writes (a
-    replayed tree) stays out of the clone. The clone's git, as the user runs it (trusting the clone as their config
+    replayed tree or commit) stays out of the clone. The clone's git, as the user runs it (trusting the clone as their config
     says, `safe.directory`, with their credentials), is asked only where its objects are and to fetch those the seal
     names (`_Sealed`). A shallow clone's history is cut where the clone's is: the seal reads its `shallow` file
     too."""
@@ -194,9 +198,11 @@ def _sealed(clone: str | None) -> Iterator["_Sealed"]:
         )
         (gitdir / "objects" / "info").mkdir(parents=True, exist_ok=True)
         (gitdir / "objects" / "info" / "alternates").write_bytes(objects + b"\n")
-        if is_shallow := cut.exists():
+        cuts = frozenset()
+        if cut.exists():
             shutil.copyfile(cut, gitdir / "shallow")
-        yield _Sealed(env | {"GIT_DIR": str(gitdir)}, shallow=is_shallow, clone=clone)
+            cuts = frozenset(cut.read_bytes().decode("ascii").split())
+        yield _Sealed(env | {"GIT_DIR": str(gitdir)}, shallow=cuts, clone=clone)
 
 
 @dataclass(frozen=True)
@@ -220,7 +226,8 @@ class _Sealed:
     lacks before reading them."""
 
     env: dict[str, str]
-    shallow: bool
+    shallow: frozenset[str]
+    """The commits whose parents a shallow clone's cut hides; none in a full clone."""
     clone: str | None
 
     def __call__(self, *args: str, ok: tuple[int, ...] = (0,), input: bytes | None = None) -> tuple[int, bytes]:
@@ -230,7 +237,10 @@ class _Sealed:
     def fetch_trees(self, *commits: str) -> None:
         """Have the clone fetch the trees of `commits` it lacks (a treeless clone). A tree a promisor remote sends
         comes with the trees under it, so the topmost missing ones are all it asks for."""
-        _, out = self("rev-list", "--objects", "--filter=blob:none", "--no-walk", "--missing=print", *commits)
+        asked = "".join(f"{commit}\n" for commit in commits).encode()
+        _, out = self(
+            "rev-list", "--objects", "--filter=blob:none", "--no-walk", "--missing=print", "--stdin", input=asked
+        )
         self._fetch([line[1:] for line in out.splitlines() if line.startswith(b"?")])
 
     def _fetch_blobs(self, blobs: set[str | None]) -> None:
@@ -255,12 +265,7 @@ class _Sealed:
 
     def _changes(self, old: str, new: str) -> dict[str, _Change]:
         _, out = self("diff-tree", "-r", "-z", "--no-renames", "--ignore-submodules=none", old, new)
-        fields = nul_fields(out)
-        changes = {}
-        for meta, path in zip(fields[0::2], fields[1::2], strict=True):
-            old_mode, new_mode, old_oid, new_oid, status = meta.removeprefix(":").split(" ")
-            changes[path] = _Change(status, _blob(old_mode, old_oid), _blob(new_mode, new_oid))
-        return changes
+        return _changes(nul_fields(out))
 
     def _attributes_files(self, commit: str) -> set[str | None]:
         _, out = self("ls-tree", "-r", "-z", "--format=%(objecttype) %(objectname) %(path)", commit)
@@ -295,27 +300,126 @@ class _Sealed:
         return Size(files, additions, deletions)
 
     def written_since(self, before: Reviewed, head: str, fork: str) -> Size | Unmeasured:
-        """The diff to `head` from the round before's own patch, its fork to its head, replayed onto `fork`: what the
-        base brought in is left out however the branch took it in (a merge, a rebase, a parent squash-merged into the
-        base). Where the patch and the base change the same lines, the replay keeps the patch's, so what a conflict's
-        resolution changed of the branch's code counts and keeping it counts nothing. A merge driver's result depends
-        on which side it merges into (a union puts that side's lines first), and a merge takes the base into the
-        patch where a rebase takes the patch onto the base, so the replay is made both ways and the smaller diff
-        counts: either is what git would have written itself."""
-        self._fetch_blobs(self._replay_reads(before, fork))
-        merged = self._replay(before, into=before.head, taken=fork, keep="ours")
-        rebased = self._replay(before, into=fork, taken=before.head, keep="theirs")
-        if merged is None or rebased is None:
-            return Unmeasured.CONFLICTED
-        return min(self.size(merged, head), self.size(rebased, head), key=lambda size: (size.lines, size.files))
+        """The diff to `head` from the round before's own patch, its fork to its head, replayed onto `fork` the way
+        the branch took the base in, so what the base brought in is left out (a merge, a rebase, a parent
+        squash-merged into the base). The history says which way: a branch whose head still descends from the round
+        before's merged the base in, and one whose head doesn't rewrote its commits onto it, as a rebase does. Where
+        the patch and the base change the same lines, the replay keeps the patch's, so what a conflict's resolution
+        changed of the branch's code counts and keeping it counts nothing."""
+        if self._descends(head, before.head):
+            replayed = self._merge(before.fork, before.head, fork, keep="ours")
+        else:
+            replayed = self._rebase(before, fork)
+        match replayed:
+            case None:
+                return Unmeasured.CONFLICTED
+            case Unmeasured():
+                return replayed
+            case _:
+                return self.size(replayed, head)
 
-    def _replay(self, before: Reviewed, *, into: str, taken: str, keep: str) -> str | None:
-        """The tree of `taken` merged into `into` from the round before's fork, keeping the patch's side, `keep`, of
-        each conflicting hunk; None where a path can't be merged line by line."""
-        # The merge base is the round before's fork, never one git picks, so the histories needn't share a commit.
-        # The attributes are those committed in `into`, as a merge in its checkout reads them (a merge driver).
+    def _descends(self, head: str, ancestor: str) -> bool:
+        code, _ = self("merge-base", "--is-ancestor", ancestor, head, ok=(0, 1))
+        if code == 1:
+            self._require_whole(f"the history of {head} back to {ancestor}", head, f"^{ancestor}")
+        return code == 0
+
+    def _rebase(self, before: Reviewed, fork: str) -> str | Unmeasured | None:
+        """The round before's commits picked onto `fork` one by one, as `git rebase` picks them: in order, leaving
+        out a commit whose patch the base already holds (by patch id), each by the attributes committed where it
+        lands, keeping the commit's side of a conflicting hunk; None where a path can't be merged line by line. A
+        rebase either drops a merge or makes it again, as the branch chose, so a patch that holds one can't be
+        replayed."""
+        patch = [f"{fork}...{before.head}", f"^{before.fork}"]
+        self._require_whole("the round before's commits and the base's since", *patch)
+        commits = self._commits("--left-right", *patch)
+        if any(len(parents) != 1 for side, _, parents in commits if side == ">"):
+            return Unmeasured.REBASED_MERGE
+        self._fetch_patch_id_reads(commits)
+        onto = fork
+        picks = self._commits("--reverse", "--topo-order", "--no-merges", "--cherry-pick", "--right-only", *patch)
+        for _, commit, (parent,) in picks:
+            tree = self._merge(parent, onto, commit, keep="theirs")
+            if tree is None:
+                return None
+            onto = self._commit(tree, onto)
+        return onto
+
+    def _commits(self, *revs: str) -> list[tuple[str, str, tuple[str, ...]]]:
+        """`rev-list`'s commits, each with its side of a symmetric range (`<` or `>`, when asked) and its parents."""
+        _, out = self("rev-list", "--parents", *revs)
+        commits = []
+        for line in out.decode("ascii").splitlines():
+            side = line[0] if line[0] in "<>" else ""
+            commit, *parents = line.removeprefix(side).split(" ")
+            commits.append((side, commit, tuple(parents)))
+        return commits
+
+    def _require_whole(self, what: str, *revs: str) -> None:
+        """Refuse a shallow clone whose cut falls within `revs`, where a commit it hides may change the answer."""
+        if not self.shallow:
+            return
+        _, out = self("rev-list", *revs)
+        if self.shallow & set(out.decode("ascii").split()):
+            raise _cut(f"This shallow clone's history is cut within {what}")
+
+    def _fetch_patch_id_reads(self, commits: list[tuple[str, str, tuple[str, ...]]]) -> None:
+        """Have the clone fetch what `rev-list --cherry-pick` reads of `commits`, both sides of a symmetric range:
+        the trees of each commit but a merge, which has no patch id, and of its parent, and the blobs of those that
+        change the same paths as one on the other side, the only ones whose patches it compares by content."""
+        plain = [(side, commit, parents) for side, commit, parents in commits if len(parents) <= 1]
+        self.fetch_trees(
+            *{commit for _, commit, _ in plain}, *{parent for _, _, parents in plain for parent in parents}
+        )
+        changes = self._commit_changes([commit for _, commit, _ in plain])
+        paths = {commit: frozenset(changed) for commit, changed in changes.items()}
+        shared = {paths[c] for side, c, _ in plain if side == "<"} & {paths[c] for side, c, _ in plain if side == ">"}
+        self._fetch_blobs(
+            {
+                blob
+                for commit, changed in changes.items()
+                if paths[commit] in shared
+                for change in changed.values()
+                for blob in (change.old, change.new)
+            }
+        )
+
+    def _commit_changes(self, commits: list[str]) -> dict[str, dict[str, _Change]]:
+        """What each of `commits` changes of its parent, a root commit of nothing."""
+        _, out = self(
+            "diff-tree",
+            "--stdin",
+            "--always",
+            "--root",
+            "-r",
+            "-z",
+            "--no-renames",
+            "--ignore-submodules=none",
+            input="".join(f"{commit}\n" for commit in commits).encode(),
+        )
+        # Each commit's id, then the fields of what it changes.
+        changes: dict[str, dict[str, _Change]] = {}
+        changed: dict[str, _Change] = {}
+        fields = iter(nul_fields(out))
+        for field in fields:
+            if field.startswith(":"):
+                changed.update(_changes([field, next(fields)]))
+            else:
+                changed = changes[field] = {}
+        return changes
+
+    def _commit(self, tree: str, parent: str) -> str:
+        _, out = self("-c", "user.name=ship", "-c", "user.email=ship", "commit-tree", "-p", parent, "-m", "-", tree)
+        return out.decode("ascii").strip()
+
+    def _merge(self, base: str, ours: str, theirs: str, *, keep: str) -> str | None:
+        """The tree of `theirs` merged into `ours` from `base`, keeping the side `keep` of each conflicting hunk;
+        None where a path can't be merged line by line."""
+        self._fetch_blobs(self._merge_reads(base, ours, theirs))
+        # The merge base is given, never one git picks, so the histories needn't share a commit. The attributes are
+        # those committed in `ours`, as a merge or a rebase in its checkout reads them (a merge driver).
         code, out = self(
-            f"--attr-source={into}",
+            f"--attr-source={ours}",
             "-c",
             f"merge.renameLimit={NO_MERGE_RENAME_LIMIT}",
             "merge-tree",
@@ -324,23 +428,30 @@ class _Sealed:
             "--no-messages",
             "-X",
             keep,
-            f"--merge-base={before.fork}",
-            into,
-            taken,
+            f"--merge-base={base}",
+            ours,
+            theirs,
             ok=(0, 1),
         )
         return None if code == 1 else out.split(b"\0", 1)[0].decode("ascii")
 
-    def _replay_reads(self, before: Reviewed, fork: str) -> set[str | None]:
-        """The blobs the replay of `before`'s patch onto `fork` may read: those of each path both sides change, which
-        git merges by content, those its rename detection may compare, and the attributes files it reads merge
+    def _merge_reads(self, base: str, ours: str, theirs: str) -> set[str | None]:
+        """The blobs the merge of `theirs` into `ours` from `base` may read: those of each path both sides change,
+        which git merges by content, those its rename detection may compare, and the attributes files it reads merge
         drivers from. A path only one side changes merges by its object id alone."""
-        patch, base = self._changes(before.fork, before.head), self._changes(before.fork, fork)
-        both = {
-            blob for path in patch.keys() & base.keys() for blob in (patch[path].old, patch[path].new, base[path].new)
-        }
-        renames = _rename_reads(patch, base) | _rename_reads(base, patch)
-        return both | renames | self._attributes_files(before.head) | self._attributes_files(fork)
+        one, other = self._changes(base, ours), self._changes(base, theirs)
+        both = {blob for path in one.keys() & other.keys() for blob in (one[path].old, one[path].new, other[path].new)}
+        renames = _rename_reads(one, other) | _rename_reads(other, one)
+        return both | renames | self._attributes_files(ours)
+
+
+def _changes(fields: list[str]) -> dict[str, _Change]:
+    """The paths the fields of `diff-tree -z --raw` change."""
+    changes = {}
+    for meta, path in zip(fields[0::2], fields[1::2], strict=True):
+        old_mode, new_mode, old_oid, new_oid, status = meta.removeprefix(":").split(" ")
+        changes[path] = _Change(status, _blob(old_mode, old_oid), _blob(new_mode, new_oid))
+    return changes
 
 
 def _top(path: str) -> str | None:

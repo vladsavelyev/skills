@@ -686,32 +686,37 @@ enough. Each round keeps what ship measured of it (`measure.Measured`): the PR's
 reviewed it, the diff from where the PR left the base its reviewers read (`fork`, which the round
 keeps), renames counted once as GitHub counts them; what was written since the round before, the
 diff to the round's head from the round before's own patch, its fork to its head, replayed onto this
-round's fork (`git merge-tree --merge-base`, keeping the patch's side of a conflicting hunk, by the
-attributes committed in the side merged into, such as a merge driver, as a merge in its checkout
-reads them), made both ways, the base into the patch as a merge takes it and the patch onto the base
-as a rebase does, since a merge driver such as a union orders its result by side, and the smaller
-diff counted, so what the base brought in doesn't count as the fix round's work however the branch
-took it in (a merge, a rebase, a parent squash-merged into the base); where the patch and the base changed the same lines the replay keeps the patch's, so a
-conflict's resolution counts what it changed of the branch's code, and keeping the branch's side
-counts nothing; and the gate's verdict after it. Every number is a fact of the commits alone,
-the fork too, which no replace ref of the clone can move: `measure` runs git in a throwaway bare
-repository over the clone's objects (`_sealed`), in an
+round's fork the way the history says the branch took the base in, so what the base brought in
+doesn't count as the fix round's work (a merge, a rebase, a parent squash-merged into the base). A
+head that still descends from the round before's merged the base in: the replay merges the base
+into the patch (`git merge-tree --merge-base`). One that doesn't rewrote the patch's commits onto
+the base: the replay picks them onto the fork one by one, as `git rebase` does, leaving out those
+whose patch the base already holds (`rev-list --cherry-pick`). Each merge reads the attributes
+committed in the side merged into, such as a merge driver, as git in its checkout reads them, and
+keeps the patch's side of a conflicting hunk, so a conflict's resolution counts what it changed of
+the branch's code, and keeping the branch's side counts nothing; and the gate's verdict after it.
+Every number is a fact of the commits alone, the fork too, which no replace ref of the clone can
+move: `measure` runs git in a throwaway bare repository over the clone's objects (`_sealed`), in an
 environment built from nothing, so no config or attributes of the clone, the user or the system,
 and no `GIT_*` variable, reaches it; the clone is only asked where its objects are and to fetch
 the ones the sealed repository names, by git as the user runs it, so it is trusted as the user's
 config says (`safe.directory`); git's output is read as bytes, and only counts and object ids are
 decoded, never a path; and nothing it writes lands in the clone. A shallow clone's history is cut
-for the sealed repository where it is for the clone (its `shallow` file), and a fork or a round before
-beyond the cut is refused as such, never stored as force-pushed away. A partial clone fetches,
-through its own promisor remote, only the objects the measure reads that it lacks: the measured commits' trees, then the blobs of the paths each diff
-changes, and for the replay those of the paths both sides changed, its rename candidates and the
-attributes files; the sealed repository, which has no remote, works them out from the history it
-sees, so no replace ref of the clone picks them. That needs git 2.43, for
-`merge-tree -X`; `feature reviewer` and `feature review record` refuse an older one, naming it.
-When the round before can't be compared (`measure.Unmeasured`: its head or fork gone from the
-clone, force-pushed away; a round before that kept neither, from before the schema-2 upgrade or
-before ship measured rounds; or a path the replay can't merge line by line, one side having deleted,
-renamed or replaced what the other changed), the round says why and the report leaves it out;
+for the sealed repository where it is for the clone (its `shallow` file), and a fork, a round
+before, or history the replay walks, beyond the cut is refused as such, never stored as
+force-pushed away or replayed the wrong way. A partial clone fetches, through its own promisor
+remote, only the objects the measure reads that it lacks: the measured commits' trees, then the
+blobs of the paths each diff changes; for each merge of the replay those of the paths both sides
+changed, its rename candidates and the attributes files; and for a rebase's, the trees of the
+commits its patch-id check compares and the blobs of those that change the same paths. The sealed
+repository, which has no remote, works them out from the history it sees, so no replace ref of the
+clone picks them. That needs git 2.43, for `merge-tree -X`; `feature reviewer` and
+`feature review record` refuse an older one, naming it. When the round before can't be compared
+(`measure.Unmeasured`: its head or fork gone from the clone, force-pushed away; a round before that
+kept neither, from before the schema-2 upgrade or before ship measured rounds; a path the replay
+can't merge line by line, one side having deleted, renamed or replaced what the other changed; or a
+branch that rewrote a patch holding a merge, which a rebase drops or makes again, as the branch
+chose), the round says why and the report leaves it out;
 `None` means only a first round. A round from before then has none of it, and the per-feature
 tables size it by the PR's size now.
 What came after a round is read back from the history (a round after it) and, for the last round,

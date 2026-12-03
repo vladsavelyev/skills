@@ -252,6 +252,56 @@ def test_the_base_taken_in_as_the_commits_own_attributes_resolve_it_counts_nothi
     assert _round_size(head, [_reviewed(previous, start)]).since_last == Size(0, 0, 0)
 
 
+def test_an_edit_the_branch_wrote_after_merging_the_base_counts_though_a_rebase_would_have_made_it(fork):
+    _on_main_and_feat(".gitattributes", "entries.txt merge=union\n")
+    start = _on_main_and_feat("entries.txt", "start\n")
+    previous = commit("entries.txt", "start\nbranch entry\n", "feat adds an entry")
+    git("checkout", "-q", "main")
+    commit("entries.txt", "start\nbase entry\n", "main adds one")
+    git("checkout", "-q", "feat")
+    merge("main")
+    assert Path("entries.txt").read_text() == "start\nbranch entry\nbase entry\n"
+    head = commit("entries.txt", "start\nbase entry\nbranch entry\n", "reorder the entries by hand")
+    assert _round_size(head, [_reviewed(previous, start)]).since_last == Size(1, 1, 1)
+
+
+def _main_cherry_picks_a_fix_and_follows_it_up() -> tuple[str, str]:
+    """feat's fix and a feature on top, the round before; main cherry-picks the fix, then changes its line again."""
+    start = _on_main_and_feat("conf.txt", "a\nsetting=A\nz\n")
+    fix = commit("conf.txt", "a\nsetting=B\nz\n", "feat's fix")
+    previous = commit("feat.txt", "feature\n", "feat's feature")
+    git("checkout", "-q", "main")
+    commit("other.txt", "x\n", "unrelated")
+    git("cherry-pick", fix)
+    commit("conf.txt", "a\nsetting=C\nz\n", "a follow-up to the fix")
+    git("checkout", "-q", "feat")
+    return start, previous
+
+
+def test_a_rebase_that_skips_a_commit_the_base_cherry_picked_counts_nothing_written(fork):
+    start, previous = _main_cherry_picks_a_fix_and_follows_it_up()
+    rebased = subprocess.run(["git", "rebase", "main"], capture_output=True, text=True, check=True)
+    assert "skipped previously applied commit" in rebased.stderr
+    head = git("rev-parse", "HEAD")
+    assert Path("conf.txt").read_text() == "a\nsetting=C\nz\n"
+    assert _round_size(head, [_reviewed(previous, start)]).since_last == Size(0, 0, 0)
+
+
+def test_a_rebased_round_whose_round_before_merged_says_its_replay_cant_be_told(fork):
+    _on_main_and_feat("a.txt", _forty("a"))
+    commit("a.txt", "feat's\n" + _forty("a")[len("a 0\n") :], "feat edits a")
+    git("checkout", "-q", "main")
+    start = commit("main.txt", "m\n", "on main")
+    git("checkout", "-q", "feat")
+    previous = merge("main")
+    git("checkout", "-q", "main")
+    commit("main.txt", "m\nn\n", "main again")
+    git("checkout", "-q", "feat")
+    git("rebase", "-q", "main")
+    head = git("rev-parse", "HEAD")
+    assert _round_size(head, [_reviewed(previous, start)]).since_last == Unmeasured.REBASED_MERGE
+
+
 def _partial_clone(tmp_path, monkeypatch, partial: str = "blob:none") -> None:
     git("push", "-q", "origin", "main", "feat")
     git("-C", str(tmp_path / "origin.git"), "config", "uploadpack.allowFilter", "true")
@@ -311,6 +361,21 @@ def test_a_round_in_a_partial_clone_finds_renames_as_in_a_full_one(fork, monkeyp
     history = [_reviewed(previous, start)]
     full = _round_size(head, history)
     _partial_clone(tmp_path, monkeypatch)
+    assert _round_size(head, history) == full
+
+
+@pytest.mark.parametrize("partial", ["blob:none", "tree:0"])
+def test_a_rebased_round_in_a_partial_clone_skips_what_the_base_cherry_picked_as_in_a_full_one(
+    fork, monkeypatch, tmp_path, partial
+):
+    start, previous = _main_cherry_picks_a_fix_and_follows_it_up()
+    git("push", "-q", "origin", f"{previous}:refs/heads/reviewed")
+    git("rebase", "-q", "main")
+    head = commit("feat.txt", "feature\nmore\n", "a fix")
+    history = [_reviewed(previous, start)]
+    full = _round_size(head, history)
+    _partial_clone(tmp_path, monkeypatch, partial)
+    assert full.since_last == Size(1, 1, 0)
     assert _round_size(head, history) == full
 
 
@@ -397,6 +462,23 @@ def test_a_shallow_clone_cut_above_the_round_before_is_refused_as_shallow_not_st
     with pytest.raises(
         Refusal, match=rf"shallow clone lacks the round before's head {previous}.*git fetch --unshallow"
     ):
+        _round_size(head, history)
+
+
+def test_a_shallow_clone_cut_between_the_head_and_the_round_before_is_refused_as_shallow(fork, monkeypatch, tmp_path):
+    previous = commit("a.txt", "1\n", "add a")
+    git("branch", "reviewed")
+    commit("b.txt", "b\n", "add b")
+    git("checkout", "-q", "main")
+    commit("main.txt", "m\n", "on main")
+    git("checkout", "-q", "feat")
+    head = merge("main")
+    history = [_reviewed(previous, fork)]
+    assert _round_size(head, history).since_last == Size(1, 1, 0)
+    git("push", "-q", "origin", "reviewed")
+    _shallow_clone(tmp_path, monkeypatch, depth=2)
+    assert git("cat-file", "-t", previous) == "commit"
+    with pytest.raises(Refusal, match=rf"history is cut within the history of {head} back to {previous}.*unshallow"):
         _round_size(head, history)
 
 
