@@ -13,7 +13,8 @@ request for the user, or a team they're in, that it hasn't announced yet. A re-r
 request, so it pops up again; the user's own reviews and comments make none. The plugin's README
 says why it uses search and not notification threads.
 
-- **Which PRs wait on the user's review**: `review-notifier pending` prints one line per open PR
+- **Which PRs wait on the user's review**: `review-notifier pending` (what the user's `/prs` shows)
+  prints a Markdown list item per open PR
   where someone asked gh's active account for a review by name, newest first. It leaves out
   requests from CODEOWNERS and to the user's teams, and merged and closed PRs; a PR the user
   already reviewed shows only when someone asked them again, and its line says so.

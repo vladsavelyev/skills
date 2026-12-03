@@ -1,6 +1,6 @@
 """`review-notifier poll --login <login>`: one poll, a popup for each PR newly waiting on that account's review.
 `review-notifier install`: set up the launchd job that polls every minute for gh's active account (macOS).
-`review-notifier pending`: list the open PRs where someone asked for your review by name, not through CODEOWNERS."""
+`review-notifier pending`: list, in Markdown, the open PRs where someone asked for your review by name, not through CODEOWNERS."""
 
 import argparse
 import functools
@@ -38,8 +38,7 @@ def main() -> int:
             fetch = functools.partial(poll.snapshot, args.login)
             poll.poll(poll.STATE_DIR / f"{args.login}.json", fetch, forget=args.forget)
         elif args.command == "pending":
-            for pr in pending.fetch():
-                print(pr.line())
+            print(pending.markdown(pending.fetch()))
         else:
             launchd.install()
     except Exception as exc:

@@ -1,4 +1,5 @@
-"""The open PRs where someone asked for your review by name, as gh's active account.
+"""The open PRs where someone asked for your review by name, as gh's active account, as a Markdown
+list for the `/prs` skill to show.
 
 A request to a team you're in doesn't count, nor does one GitHub made because CODEOWNERS names you
 (its ReviewRequest says `asCodeOwner`). Submitting a review deletes the request to you, so a PR you
@@ -6,6 +7,7 @@ reviewed is listed only when someone asked you again since, and says so. Merged 
 and those in archived repos, aren't listed.
 """
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -17,8 +19,10 @@ query($ids: [ID!]!, $after: String) {
   nodes(ids: $ids) {
     ... on PullRequest {
       url
+      number
       title
       createdAt
+      repository { name }
       author { login ... on User { name } ... on Mannequin { name } }
       viewerLatestReview { submittedAt }
       reviewRequests(first: 100, after: $after) {
@@ -37,17 +41,30 @@ query($ids: [ID!]!, $after: String) {
 @dataclass(frozen=True)
 class Pending:
     url: str
+    repo: str
+    number: int
     title: str
     author: str
     created: datetime
     reviewed: datetime | None
     """When you last submitted a review, for a PR someone asked you about again since."""
 
-    def line(self) -> str:
-        line = f"{self.url}  {self.title}, by {self.author}"
+    def markdown(self) -> str:
+        line = f"- [{self.repo}#{self.number}]({self.url}) {escape(self.title)} — {escape(self.author)}"
         if self.reviewed is not None:
             line += f" (asked again since your review of {self.reviewed:%Y-%m-%d})"
         return line
+
+
+def markdown(prs: list[Pending]) -> str:
+    if not prs:
+        return "No PRs wait on your review."
+    return "\n".join(pr.markdown() for pr in prs)
+
+
+def escape(text: str) -> str:
+    """So a title such as `fix __init__ for <T>` reads as written, not as Markdown."""
+    return re.sub(r"([\\`*_\[\]<>~])", r"\\\1", text)
 
 
 def fetch() -> list[Pending]:
@@ -68,6 +85,8 @@ def parse(node: dict) -> Pending | None:
     submitted = review and review["submittedAt"]
     return Pending(
         url=node["url"],
+        repo=node["repository"]["name"],
+        number=node["number"],
         title=node["title"],
         author=gh.parse_author(node["author"]),
         created=datetime.fromisoformat(node["createdAt"]),

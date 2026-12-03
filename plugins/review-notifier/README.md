@@ -41,7 +41,8 @@ apps also see nothing from an org that hasn't approved them; gh's token can.
 
 ## The PRs waiting on you
 
-`review-notifier pending` lists, newest first, the open PRs where someone asked gh's active account
+`/prs` in a Claude Code session shows `review-notifier pending`, which lists, newest first and as
+a Markdown list, the open PRs where someone asked gh's active account
 for a review by name: search `is:pr is:open archived:false user-review-requested:@me`, then each
 PR's review requests. Requests to a team you're in don't count, nor do ones GitHub made because
 CODEOWNERS names you (the request's `asCodeOwner`). Submitting a review deletes the request to you,

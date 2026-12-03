@@ -20,6 +20,8 @@ def request(reviewer: dict | None, code_owner: bool = False) -> dict:
 def pr_node(n: int, *requests: dict, reviewed: str | None = None, created: str = "2026-11-01T10:00:00Z") -> dict:
     return {
         "url": f"https://github.com/o/r/pull/{n}",
+        "number": n,
+        "repository": {"name": "r"},
         "title": f"PR {n}",
         "createdAt": created,
         "author": {"login": "jdoe", "name": "Jane Doe"},
@@ -50,14 +52,22 @@ def test_a_pr_that_asks_you_only_as_a_code_owner_or_not_by_name_is_not_listed(re
 
 def test_a_pr_you_reviewed_and_were_asked_about_again_says_so():
     pr = pending.parse(pr_node(1, request(YOU), reviewed="2026-11-20T09:00:00Z"))
-    assert pr.line() == (
-        "https://github.com/o/r/pull/1  PR 1, by Jane Doe (asked again since your review of 2026-11-20)"
+    assert pr.markdown() == (
+        "- [r#1](https://github.com/o/r/pull/1) PR 1 — Jane Doe (asked again since your review of 2026-11-20)"
     )
 
 
 def test_a_review_you_started_and_did_not_submit_is_no_review():
     pr = pending.parse(pr_node(1, request(YOU), reviewed=None) | {"viewerLatestReview": {"submittedAt": None}})
-    assert pr.line() == "https://github.com/o/r/pull/1  PR 1, by Jane Doe"
+    assert pr.markdown() == "- [r#1](https://github.com/o/r/pull/1) PR 1 — Jane Doe"
+
+
+def test_a_title_and_an_author_read_as_written_in_markdown():
+    node = pr_node(1, request(YOU)) | {"title": r"fix __init__ for <T> in [a]*b* `c` \ ~d~"}
+    node["author"] = {"login": "j_doe_bot"}
+    assert pending.parse(node).markdown() == (
+        r"- [r#1](https://github.com/o/r/pull/1) fix \_\_init\_\_ for \<T\> in \[a\]\*b\* \`c\` \\ \~d\~ — j\_doe\_bot"
+    )
 
 
 def test_fetch_reads_every_page_of_requests_and_lists_the_newest_pr_first(monkeypatch):
@@ -95,12 +105,22 @@ def test_fetch_reads_every_page_of_requests_and_lists_the_newest_pr_first(monkey
     assert calls[0][calls[0].index("-f") + 1] == f"q={pending.SEARCH_QUERY}"
 
 
-def test_the_command_prints_a_line_per_pr(monkeypatch, capsys):
-    prs = [pending.parse(pr_node(n, request(YOU))) for n in (1, 2)]
+@pytest.mark.parametrize(
+    ("numbers", "out"),
+    [
+        (
+            (1, 2),
+            "- [r#1](https://github.com/o/r/pull/1) PR 1 — Jane Doe\n- [r#2](https://github.com/o/r/pull/2) PR 2 — Jane Doe\n",
+        ),
+        ((), "No PRs wait on your review.\n"),
+    ],
+)
+def test_the_command_prints_a_markdown_list_of_the_prs(monkeypatch, capsys, numbers, out):
+    prs = [pending.parse(pr_node(n, request(YOU))) for n in numbers]
     monkeypatch.setattr(pending, "fetch", lambda: prs)
     monkeypatch.setattr(sys, "argv", ["review-notifier", "pending"])
     assert review_notifier.__main__.main() == 0
-    assert capsys.readouterr().out == "".join(f"{pr.line()}\n" for pr in prs)
+    assert capsys.readouterr().out == out
 
 
 def test_the_readme_quotes_the_query_pending_runs():
