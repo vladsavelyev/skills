@@ -224,8 +224,10 @@ class _Sealed:
         if not (self.has_commit(before.head) and self.has_commit(before.fork)):
             return Unmeasured.GONE
         # The merge base is the round before's fork, never one git picks, so the histories needn't share a commit.
-        # No rename limit, as for the diff.
+        # The attributes are those committed in the round before's head, as a merge in its checkout reads them (a
+        # merge driver), and no rename limit, as for the diff.
         code, out = self(
+            f"--attr-source={before.head}",
             "-c",
             "merge.renameLimit=0",
             "merge-tree",

@@ -542,7 +542,8 @@ enough. Each round keeps what ship measured of it (`measure.Measured`): the PR's
 reviewed it, the diff from where the PR left the base its reviewers read (`fork`, which the round
 keeps), renames counted once as GitHub counts them; what was written since the round before, the
 diff to the round's head from the round before's own patch, its fork to its head, replayed onto this
-round's fork (`git merge-tree --merge-base -X ours`), so what the base brought in doesn't count as
+round's fork (`git merge-tree --merge-base -X ours`, by the attributes committed in the round
+before's head, such as a merge driver, as a merge in its checkout reads them), so what the base brought in doesn't count as
 the fix round's work however the branch took it in (a merge, a rebase, a parent squash-merged into
 the base); where the patch and the base changed the same lines the replay keeps the patch's, so a
 conflict's resolution counts what it changed of the branch's code, and keeping the branch's side
