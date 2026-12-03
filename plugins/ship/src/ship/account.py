@@ -23,10 +23,13 @@ _SCP_LIKE_RE = re.compile(r"^(?:[^@/]+@)?(?P<host>[^:/]+):(?P<path>.+)$")
 
 def remote_repo(url: str, *, ssh_hostname: Callable[[str], str] | None = None) -> str | None:
     """`OWNER/NAME` of a GitHub remote URL, a scheme URL whatever its port or git's scp-like
-    `user@host:path`, or None for a remote on another host. `ssh_hostname` gives the host an SSH
+    `user@host:path`, or None for a remote on another host or a URL that isn't one. `ssh_hostname` gives the host an SSH
     remote's host stands for (a `Host` alias in `~/.ssh/config`)."""
     if "://" in url:
-        parts = urlsplit(url)
+        try:
+            parts = urlsplit(url)
+        except ValueError:  # git takes as a remote a URL that isn't one, such as `https://[github.com/o/n`
+            return None
         host, path, ssh = parts.hostname, parts.path, parts.scheme in {"ssh", "git+ssh"}
     elif m := _SCP_LIKE_RE.match(url):
         host, path, ssh = m["host"].lower(), m["path"], True

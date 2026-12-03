@@ -601,7 +601,11 @@ the plugin holds the session instead (`hold.py`):
   session id but hold nobody, so a review the user asks for alone, outside a run, holds nobody to
   fixing. The hold is a file per session under `$XDG_STATE_HOME/ship/holds/`, naming each run
   (its repository and branch) with that repository's main checkout: it survives the worktree's removal, the same branch name in two
-  repos is two holds, and parallel sessions never share one.
+  repos is two holds, and parallel sessions never share one. Each read or change of a file holds a
+  lock from its read to its write, so two commands of one session never write over each other. A
+  file from before #630, whose holds named no repository, is rewritten on its first read, with each
+  hold's repository taken from its checkout's origin; one whose checkout can't tell it is dropped
+  with a message.
 - The Stop hook (`stop_hook.py`) runs whenever the agent is about to end its turn; a subagent's
   end is a `SubagentStop`, so it never holds a round itself. For each branch the session holds it
   first looks for the branch's round among the session's in-flight background tasks, which Claude
