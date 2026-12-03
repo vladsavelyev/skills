@@ -9,23 +9,30 @@ the hold (`Hold.round_description`); the Stop hook finds it among the session's 
 session may end its turn and answer the user meanwhile, and the round's completion wakes it to take
 in the report. A held session leaves the loop early in two recorded ways only: `feature escalate`
 (the budget is spent with every problem closed, or a problem needs the user's call) and `feature
-release` (the user stopped the run, or the review can't run).
+release` (the user stopped the run, the review can't run, or a thread the run started on a checkout
+that can hold the PR took it over: `--handed-over`).
 
-One file per Claude session, under the user's state dir, listing the branches it holds, each with
-its repo's main checkout (a branch name alone could be in two repos; the main checkout outlives
-the feature's worktree). Keyed by session rather than by branch, so parallel sessions on other
-features in the same repo never inherit each other's holds; kept outside the repo, so the Stop hook
-finds it from whatever directory the session ends in, with one file check when nothing is held.
+One file per Claude session, under the user's state dir, listing the runs it holds, each a PR's
+repository and head branch with that repository's main checkout (a branch name alone could be in
+two repos; the main checkout outlives the feature's worktree). Keyed by session rather than by
+branch, so parallel sessions on other features in the same repo never inherit each other's holds;
+kept outside the repo, so the Stop hook finds it from whatever directory the session ends in, with
+one file check when nothing is held.
 `bin/feature-stop-hook` reads the same directory before it starts Python.
 """
 
+import fcntl
 import json
 import os
 import shlex
-from dataclasses import asdict, dataclass
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
-from .gitwiring import feature_issue
+from .gitwiring import feature_issue, probe
+from .placement import Repo, Run, checkout_repo
 from .statedir import ship_state_dir
 
 # The id Claude Code gives every Bash command of a session, subagents and forked skills included;
@@ -51,18 +58,17 @@ def _path(session: str) -> Path:
 
 @dataclass(frozen=True)
 class Hold:
-    branch: str
-    checkout: str
+    """A hold of `run`, by its repository's main checkout. The run is recorded, not worked out again from the
+    checkout, whose remotes can change under it."""
 
-    def same(self, branch: str, checkout: str) -> bool:
-        # A branch name alone isn't a feature: two repos can each have a `fix-tests`.
-        return self.branch == branch and self.checkout == checkout
+    run: Run
+    checkout: str
 
     def round_description(self, kind: str) -> str:
         """The description of the background subagent running a `kind` round of this hold's ship run:
         the Stop hook knows the round runs by finding it among the session's in-flight tasks. It names
         the checkout too, so a round of one repo's `fix-tests` never lets another repo's go unjudged."""
-        return f"ship {kind} {self.branch} in {self.checkout}"
+        return f"ship {kind} {self.run.branch} in {self.checkout}"
 
     def round_running(self, tasks: list[dict]) -> bool:
         """Whether a round of this hold is among `tasks`, the session's in-flight background tasks (the
@@ -72,29 +78,119 @@ class Hold:
         return any(t["type"] == "subagent" and t["description"] in rounds for t in tasks)
 
     def untracked(self) -> bool:
-        return feature_issue(self.branch, cwd=self.checkout) is None
+        return feature_issue(self.run.branch, cwd=self.checkout) is None
+
+
+def _encode(h: Hold) -> dict:
+    return {"repo": str(h.run.repo), "branch": h.run.branch, "checkout": h.checkout}
+
+
+_KEYS = {"repo", "branch", "checkout"}
 
 
 def _decode(entry: object, path: Path) -> Hold:
-    if not (
-        isinstance(entry, dict)
-        and entry.keys() == {"branch", "checkout"}
-        and isinstance(entry["branch"], str)
-        and isinstance(entry["checkout"], str)
-    ):
-        raise ValueError(f"{path} holds {entry!r}, not a hold: {{branch, checkout}}")
-    return Hold(branch=entry["branch"], checkout=entry["checkout"])
+    if not (isinstance(entry, dict) and entry.keys() == _KEYS and all(isinstance(v, str) for v in entry.values())):
+        raise ValueError(f"{path} holds {entry!r}, not a hold: {{repo, branch, checkout}}")
+    return Hold(Run(Repo.parse(entry["repo"]), entry["branch"]), entry["checkout"])
 
 
-def held(session: str) -> list[Hold]:
-    """The holds of `session`, oldest first."""
-    path = _path(session)
-    if not path.exists():
-        return []
+def _load(path: Path) -> list:
     entries = json.loads(path.read_text())
     if not isinstance(entries, list):
         raise ValueError(f"{path} holds {entries!r}, not a list of holds")
-    return [_decode(entry, path) for entry in entries]
+    return entries
+
+
+# Deliberate legacy support, not cruft: holds written before #630 were `{branch, checkout}`, naming no repository,
+# and sessions in the middle of a ship run still have them on disk; without this, every hold-reading command of those
+# sessions failed once the plugin updated. The first read of such a file migrates it (`_migrated`).
+def _is_legacy(entry: object) -> bool:
+    return (
+        isinstance(entry, dict)
+        and entry.keys() == {"branch", "checkout"}
+        and all(isinstance(v, str) for v in entry.values())
+    )
+
+
+@contextmanager
+def _locked() -> Iterator[None]:
+    path = ship_state_dir() / "locks" / "holds.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _with(holds: list[Hold], new: Hold) -> list[Hold]:
+    """`holds` with `new` last, in place of its run's hold before: a run has one hold."""
+    return [*(h for h in holds if h.run != new.run), new]
+
+
+def _legacy_checkout_repo(checkout: str) -> Repo | None:
+    """The repository of `checkout`, a hold's from before #630, or None when it is no work tree's top level: a hold
+    was by its repository's main checkout, so a folder inside another checkout now isn't the one it named."""
+    repo = checkout_repo(checkout)
+    if repo is None or probe(["git", "rev-parse", "--show-toplevel"], cwd=checkout) != os.path.realpath(checkout):
+        return None
+    return repo
+
+
+def _migrated(entries: list, path: Path) -> tuple[list[Hold], list[str]]:
+    holds: list[Hold] = []
+    dropped: list[str] = []
+    legacy: dict[Run, Hold] = {}
+    for entry in entries:
+        if not _is_legacy(entry):
+            holds = _with(holds, _decode(entry, path))
+            continue
+        branch, checkout = entry["branch"], entry["checkout"]
+        repo = _legacy_checkout_repo(checkout)
+        if repo is None:
+            why = "is gone" if not Path(checkout).is_dir() else "isn't a checkout of a GitHub repository"
+            dropped.append(f"ship: stopped holding `{branch}`: its checkout {checkout} {why}.")
+            continue
+        new = Hold(Run(repo, branch), checkout)
+        # Two clones of a repository holding one run: the later is kept, as `hold` would have, unless only the
+        # earlier tracks the branch, without which the Stop hook drops the run unjudged.
+        earlier = legacy.get(new.run)
+        if earlier is None or earlier.untracked() or not new.untracked():
+            legacy[new.run] = new
+            holds = _with(holds, new)
+    return holds, dropped
+
+
+def _held_and_dropped(session: str) -> tuple[list[Hold], list[str]]:
+    """`held_and_dropped`, by a caller that holds `_locked()` from this read to its last write, so no other command's
+    change lands in between and is written over."""
+    path = _path(session)
+    try:
+        entries = _load(path)
+    except FileNotFoundError:
+        return [], []
+    if not any(_is_legacy(entry) for entry in entries):
+        return [_decode(entry, path) for entry in entries], []
+    holds, dropped = _migrated(entries, path)
+    _write(session, holds)
+    return holds, dropped
+
+
+def held_and_dropped(session: str) -> tuple[list[Hold], list[str]]:
+    """The holds of `session`, oldest first, and a message for each hold from before #630 that reading them dropped,
+    for the Stop hook to show."""
+    with _locked():
+        return _held_and_dropped(session)
+
+
+def _print_dropped(dropped: list[str]) -> None:
+    for message in dropped:
+        print(message, file=sys.stderr)
+
+
+def held(session: str) -> list[Hold]:
+    """The holds of `session`, oldest first. What reading them dropped goes to stderr, for the command's caller."""
+    holds, dropped = held_and_dropped(session)
+    _print_dropped(dropped)
+    return holds
 
 
 def _write(session: str, holds: list[Hold]) -> None:
@@ -104,38 +200,48 @@ def _write(session: str, holds: list[Hold]) -> None:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps([asdict(h) for h in holds], indent=2) + "\n")
+    tmp.write_text(json.dumps([_encode(h) for h in holds], indent=2) + "\n")
     tmp.replace(path)
 
 
-def hold(session: str, *, branch: str, checkout: str) -> Hold:
-    """Hold `branch` of the repo whose main checkout is `checkout`, for `session`."""
-    new = Hold(branch=branch, checkout=checkout)
-    _write(session, [*(h for h in held(session) if not h.same(branch, checkout)), new])
+def hold(session: str, run: Run, checkout: str) -> Hold:
+    """Hold `run` for `session` by `checkout`, its repository's main checkout, in place of the run's hold before."""
+    new = Hold(run, checkout)
+    with _locked():
+        before, dropped = _held_and_dropped(session)
+        if new not in before:
+            _write(session, _with(before, new))
+    _print_dropped(dropped)
     return new
 
 
-def holds(session: str, *, branch: str, checkout: str) -> bool:
-    return any(h.same(branch, checkout) for h in held(session))
+def of_run(session: str, run: Run) -> Hold | None:
+    """`session`'s hold of `run`: one at most, since `hold` replaces the run's hold before."""
+    return next((h for h in held(session) if h.run == run), None)
 
 
-def release(session: str, *, branch: str, checkout: str) -> bool:
-    """Drop `session`'s hold on `branch` of `checkout`'s repo. Returns whether there was one."""
-    before = held(session)
-    kept = [h for h in before if not h.same(branch, checkout)]
-    _write(session, kept)
-    return len(kept) != len(before)
+def release(session: str, run: Run) -> bool:
+    """Drop `session`'s hold of `run`. Returns whether there was one."""
+    with _locked():
+        before, dropped = _held_and_dropped(session)
+        kept = [h for h in before if h.run != run]
+        if kept != before:
+            _write(session, kept)
+    _print_dropped(dropped)
+    return kept != before
 
 
-def work(branch: str) -> str:
-    """What keeps a held session going, for the Stop hook: the ship run, and its two ways out on the
+def work(run: Run) -> str:
+    """What keeps a held session going, for the Stop hook: the ship run, and its ways out on the
     record. What this gate asks for is the skill's loop and the gate's next
     step to say: a gate-specific text here drifted from them once (#153: a redesign round was told to
     fix every open problem), and restated the skill's loop each time the hook fired."""
-    escalate = shlex.join(["feature", "escalate", "--branch", branch, "--reason", "<…>"])
-    release = shlex.join(["feature", "release", "--branch", branch, "--reason", "<…>"])
+    flags = ["--repo", str(run.repo), "--branch", run.branch]
+    escalate = shlex.join(["feature", "escalate", *flags, "--reason", "<…>"])
+    release = shlex.join(["feature", "release", *flags, "--reason", "<…>"])
+    handed_over = shlex.join(["feature", "release", *flags, "--handed-over", "<link>"])
     return (
         "Go on with the ship run (`Skill(ship:ship)`): its loop says what this gate asks for. Short of OPEN, leave "
         f"only on the record: `{escalate} [--problem <#> …]` when the user must decide, `{release}` when they "
-        "stopped the run or the review can't run."
+        f"stopped the run or the review can't run, `{handed_over}` once a thread you started took the run over."
     )

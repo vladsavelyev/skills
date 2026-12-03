@@ -6,33 +6,54 @@ stats. Before anyone has read a change, `path_risk` judges it from the paths it 
 gate's question of whether a commit needs a review at all.
 """
 
+import re
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence, Sized
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
+from enum import StrEnum
 from fnmatch import fnmatch
 from functools import partial
+from typing import NamedTuple
 
-from . import problems
+from . import budget, problems
 from .state import found, found_in
 
-LEVELS = ("low", "med", "high")
-# Whether reverting the PR undoes what a bug in it did: a two-way door can be walked back through,
-# a one-way door can't (stored data rewritten, data sent out, a cutover others now depend on).
-DOORS = ("one-way", "two-way")
 
-# (max files, max changed lines) per size bucket; anything beyond L is XL (`BEYOND`). M's ceiling matches
-# budget.py's "large diff" threshold, so the size label and the extra review round agree.
-SIZE_CEILINGS = (("S", 5, 100), ("M", 15, 500), ("L", 40, 1500))
-BEYOND = "XL"
-SIZES = (*(name for name, _, _ in SIZE_CEILINGS), BEYOND)
+class Level(StrEnum):
+    LOW = "low"
+    MED = "med"
+    HIGH = "high"
+
+
+class Door(StrEnum):
+    """Whether reverting the PR undoes what a bug in it did: a two-way door can be walked back through, a one-way
+    door can't (stored data rewritten, data sent out, a cutover others now depend on)."""
+
+    ONE_WAY = "one-way"
+    TWO_WAY = "two-way"
+
+
+class SizeCeiling(NamedTuple):
+    name: str
+    max_files: int
+    max_lines: int
+
+
+SIZE_CEILINGS = (
+    SizeCeiling("S", 5, 100),
+    SizeCeiling("M", budget.LARGE_FILES, budget.LARGE_LINES),
+    SizeCeiling("L", 40, 1500),
+)
+LARGEST_SIZE = "XL"
+SIZES = (*(c.name for c in SIZE_CEILINGS), LARGEST_SIZE)
 
 
 def size_bucket(changed_files: int, changed_lines: int) -> str:
-    for name, max_files, max_lines in SIZE_CEILINGS:
-        if changed_files <= max_files and changed_lines <= max_lines:
-            return name
-    return BEYOND
+    for ceiling in SIZE_CEILINGS:
+        if changed_files <= ceiling.max_files and changed_lines <= ceiling.max_lines:
+            return ceiling.name
+    return LARGEST_SIZE
 
 
 # Paths whose bugs rarely cost anything: docs and tests. `fnmatch`'s `*` crosses `/`.
@@ -89,31 +110,72 @@ class Reviewer:
         return f"{self.model}{CODE_REVIEW_MARK}" if self.code_review else self.model
 
 
-# Why the review dropped a reviewer's finding instead of filing it: it didn't hold up against the code, it is an
-# open problem already, it is a problem closed as wontfix and nothing answers the reason, or this PR didn't cause it.
-DROP_REASONS = ("unconfirmed", "tracked", "wontfix", "pre-existing")
+class DropReason(StrEnum):
+    """Why the review dropped a reviewer's finding that repeats no problem of the feature instead of filing it."""
+
+    UNCONFIRMED = "unconfirmed"
+    PRE_EXISTING = "pre-existing"
+
+    @property
+    def meaning(self) -> str:
+        return _DROP_MEANINGS[self]
+
+
+_DROP_MEANINGS = {
+    DropReason.UNCONFIRMED: "didn't hold up against the code, or its citation doesn't say what it claims",
+    DropReason.PRE_EXISTING: "real, but not caused by the PR",
+}
+
+MATCHED = "matched"
+
+
+@dataclass(frozen=True)
+class Drops:
+    """A reviewer's findings a round dropped instead of filing: the problems of the feature they repeated
+    (`matched`), and how many of the others it dropped, by reason."""
+
+    matched: frozenset[int]
+    counts: Mapping[DropReason, int]
+
+    @classmethod
+    def parse(cls, stored: dict) -> "Drops":
+        counts = {key: count for key, count in stored.items() if key != MATCHED}
+        return cls(frozenset(stored[MATCHED]), {DropReason(reason): count for reason, count in counts.items()})
+
+    def stored(self) -> dict:
+        return {MATCHED: sorted(self.matched), **{reason.value: count for reason, count in self.counts.items()}}
 
 
 @dataclass(frozen=True)
 class Credit:
-    """A reviewer of a round, the problems of the round's `found` its findings went into, and how many of its
-    findings the round dropped, by reason (`DROP_REASONS`)."""
+    """A reviewer of a round, the problems of the round's `found` its findings went into, and those of its findings
+    the round dropped."""
 
     reviewer: Reviewer
     found: frozenset[int]
-    dropped: Mapping[str, int] | None
+    dropped: Drops | None
 
     @classmethod
     def parse(cls, stored: dict) -> "Credit":
         # A round recorded before the drops were counted has none: None, not zero. Kept ON PURPOSE, as those
         # rounds are written into the feature issues.
-        return cls(Reviewer(stored["model"], stored["code_review"]), frozenset(stored["found"]), stored.get("dropped"))
+        dropped = stored.get("dropped")
+        return cls(
+            Reviewer(stored["model"], stored["code_review"]),
+            frozenset(stored["found"]),
+            None if dropped is None else Drops.parse(dropped),
+        )
 
     def stored(self) -> dict:
         stored = {"model": self.reviewer.model, "code_review": self.reviewer.code_review, "found": sorted(self.found)}
         if self.dropped is not None:
-            stored["dropped"] = dict(self.dropped)
+            stored["dropped"] = self.dropped.stored()
         return stored
+
+
+def matched_in(history: list[dict]) -> set[int]:
+    """Every problem a finding the recorded rounds of `history` dropped repeated."""
+    return {n for entry in history for c in credits(entry) or () if c.dropped is not None for n in c.dropped.matched}
 
 
 def _refs(numbers: list[int]) -> str:
@@ -171,7 +233,8 @@ _DIDNT_RUN = "—"
 
 def credits(entry: dict) -> list[Credit] | None:
     """The reviewers of a round, each with the problems credited to it, or None for a round recorded before the
-    credits existed, which `reviewers` still names."""
+    credits existed, which `reviewers` still names. Kept ON PURPOSE: those rounds are already written into feature
+    issues of PRs in flight, and the stats read every feature issue."""
     return [Credit.parse(r) for r in entry["reviewers"]] if "reviewers" in entry else None
 
 
@@ -191,6 +254,10 @@ def _cell(text: str) -> str:
     return text.replace("|", "\\|")
 
 
+def has_several_reviewers(reviewers: Sized) -> bool:
+    return len(reviewers) >= 2
+
+
 @dataclass(frozen=True)
 class _Finds:
     found: frozenset[int]
@@ -206,7 +273,7 @@ class _RoundFinds:
     @classmethod
     def of(cls, credits: list[Credit]) -> "_RoundFinds":
         reviewers_per_problem = Counter(n for c in credits for n in c.found)
-        compared = len(credits) >= 2
+        compared = has_several_reviewers(credits)
         by_reviewer = {
             c.reviewer: _Finds(
                 c.found,
@@ -218,16 +285,59 @@ class _RoundFinds:
         return cls(by_reviewer, several)
 
 
-def _reviewer_cell(finds: _Finds | None, show: Callable[[AbstractSet[int]], str]) -> str:
+def _reviewer_cell(finds: _Finds | None, show: Callable[[AbstractSet[int]], str], *, unique: bool) -> str:
     if finds is None:
         return _DIDNT_RUN
-    if finds.unique is None:
+    if finds.unique is None or not unique:
         return show(finds.found)
     return f"{show(finds.found)}; *unique: {show(finds.unique)}*"
 
 
-def _rounds_table(shown: list[dict], closes: Mapping[int, str | None], unlinked: AbstractSet[str]) -> list[str]:
-    """A row per round of `shown`, each cell numbering its problems but those of an `unlinked` severity."""
+def _row(cells: Sequence[str]) -> str:
+    return f"| {' | '.join(_cell(c) for c in cells)} |"
+
+
+def _cells(line: str) -> list[str] | None:
+    if not (line.startswith("| ") and line.endswith(" |")):
+        return None
+    cells = [c.replace("\\|", "|") for c in line[2:-2].split(" | ")]
+    return cells if _row(cells) == line else None
+
+
+# A group of a problems cell that numbers its problems (`_severity_group`): `(#41, #42)`, all fixed, or
+# `1 wontfix: #45`.
+_NUMBERED = re.compile(r"(?:\d+ ([^:#()]+?): |\()(#\d+(?:, #\d+)*)")
+
+
+def is_issue_rounds(lines: Sequence[str], history: list[dict]) -> bool:
+    """Whether `lines` are the table `issue_rounds` renders for some rounds of `history`, in its order, each problem
+    of theirs closed the way its row says: the table ship wrote, as against a note typed in its place, however much
+    like a row. How each problem closed is on GitHub, not in the state, so it is read off the rows' problems cells,
+    and the table rendered from it has to be `lines` exactly."""
+    parsed = [_cells(line) for line in lines]
+    if len(parsed) < 3 or None in parsed:
+        return False
+    position = {str(e["run"]): i for i, e in enumerate(history) if "run" in e}
+    at = [position.get(row[0]) for row in parsed[2:]]
+    if None in at or at != sorted(set(at)):
+        return False
+    closes: dict[int, str | None] = {}
+    for row in parsed[2:]:
+        for match in _NUMBERED.finditer(row[1]):
+            for ref in match[2].split(", "):
+                closes[int(ref[1:])] = match[1] or problems.FIXED
+    shown = [history[i] for i in at]
+    # A table written before the reviewers' cells counted their unique finds (#539, 2 Dec 2026) reads too. Kept ON
+    # PURPOSE: feature issues of PRs in flight hold one until ship next writes their table, and refusing it would stop
+    # every command on them.
+    return any(_rounds_table(shown, closes, frozenset(), unique=unique) == list(lines) for unique in (True, False))
+
+
+def _rounds_table(
+    shown: list[dict], closes: Mapping[int, str | None], unlinked: AbstractSet[str], *, unique: bool = True
+) -> list[str]:
+    """A row per round of `shown`, each cell numbering its problems but those of an `unlinked` severity, and each
+    reviewer's counting its `unique` finds apart (`_RoundFinds`)."""
     columns = sorted(dict.fromkeys(r for e in shown for r in reviewers(e)), key=lambda r: r.code_review)
     headings = [c.heading for c in columns]
     rows = [
@@ -244,11 +354,11 @@ def _rounds_table(shown: list[dict], closes: Mapping[int, str | None], unlinked:
             rows.append([str(entry["run"]), _problems_cell(entry, closes, unlinked), *cells, _NOT_RECORDED])
             continue
         round_finds = _RoundFinds.of(credited)
-        show = partial(_tally, entry["found"], closes=closes, unlinked=unlinked)
-        cells = [_reviewer_cell(round_finds.by_reviewer.get(c), show) for c in columns]
+        show = partial(_tally, found(entry), closes=closes, unlinked=unlinked)
+        cells = [_reviewer_cell(round_finds.by_reviewer.get(c), show, unique=unique) for c in columns]
         found_by = show(round_finds.found_by_several)
         rows.append([str(entry["run"]), _problems_cell(entry, closes, unlinked), *cells, found_by])
-    return [f"| {' | '.join(_cell(c) for c in row)} |" for row in rows]
+    return [_row(row) for row in rows]
 
 
 @dataclass(frozen=True)
@@ -266,7 +376,7 @@ class Review:
 
 
 def door(grade: dict) -> str | None:
-    """The door `grade` says the PR is (`DOORS`). A grade recorded before the door and blast radius existed carries
+    """The door `grade` says the PR is (`Door`). A grade recorded before the door and blast radius existed carries
     neither, and has None: kept ON PURPOSE, as those are already written into feature issues of PRs in flight."""
     return grade.get("door")
 

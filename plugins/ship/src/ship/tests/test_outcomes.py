@@ -4,8 +4,9 @@ merged PR's review. Recorded by `feature escalate`, `feature split` and `feature
 import pytest
 
 from ship import __main__ as cli
-from ship import feature, github, problems, stats
-from ship.state import new_state, parse_block, render_block
+from ship import feature, github, issuebody, problems, stats
+from ship.issuebody import render_block
+from ship.state import new_state
 from ship.stats import Escalation, Escape, Split
 from ship.tests.factories import problem
 from ship.tests.test_stats import PR, _round
@@ -20,30 +21,42 @@ def _record(state_extra: dict, *, history=None, status="in-review", escaped=()) 
         **state_extra,
     }
     return stats.feature_record(
-        repo="o/r", issue=7, title="T", state=state, pr={**PR, "state": "OPEN"}, problem_issues={}, escaped=escaped
+        repo=stats.Repo("R_1", "o/r"),
+        issue=7,
+        title="T",
+        state=state,
+        pr=PR,
+        issues={},
+        reproposed=False,
+        escaped=escaped,
     )
 
 
-def test_a_split_outranks_a_redesign_which_outranks_an_escalation_after_the_same_round():
+def test_a_round_says_each_of_a_redesign_an_escalation_and_a_split_that_answered_it_and_keeps_what_came_after():
     record = _record(
         {
             "escalations": [
                 {"run": 1, "reason": "e", "problems": [], "at": "t"},
-                {"run": 2, "reason": "e2", "problems": [], "at": "t"},
+                {"run": 3, "reason": "e3", "problems": [], "at": "t"},
             ],
-            "redesigns": [{"run": 2, "chains": [5], "reason": "r"}],
+            "redesigns": [{"run": 3, "chains": [5], "reason": "r"}],
             "splits": [{"run": 3, "into": [20, 21], "reason": "s", "at": "t"}],
-        }
+        },
+        status="merged",
     )
-    assert [r.decision for r in record.rounds] == ["escalate", "redesign", "split"]
+    assert [(r.after, r.redesigned, r.escalated, r.split) for r in record.rounds] == [
+        ("review again", False, True, False),
+        ("review again", False, False, False),
+        ("merge", True, True, True),
+    ]
     assert record.splits == (Split(3, (20, 21), "s"),)
-    assert record.escalations == (Escalation(1, "e"), Escalation(2, "e2"))
+    assert record.escalations == (Escalation(1, "e"), Escalation(3, "e3"))
 
 
 def test_a_feature_from_before_escalations_and_splits_were_recorded_has_none():
     record = _record({})
     assert (record.escalations, record.splits, record.escapes) == ((), (), ())
-    assert [r.decision for r in record.rounds] == ["review again", "review again", "pending"]
+    assert [(r.escalated, r.split) for r in record.rounds] == [(False, False)] * 3
 
 
 def test_a_bug_that_got_past_the_prs_review_is_counted_against_its_feature():
@@ -73,7 +86,7 @@ def test_split_records_the_prs_the_feature_was_split_into_after_its_last_round(m
     monkeypatch.setattr(github, "pr_states", lambda numbers: asked.append(numbers) or dict.fromkeys(numbers, "OPEN"))
     monkeypatch.setattr(github, "comment", lambda n, text: said.append(text))
     cli.main(["split", "--into", "21", "20", "21", "--reason", "the API half and the UI half"])
-    (split,) = parse_block(stored["body"])["splits"]
+    (split,) = issuebody.parse(stored["body"]).state["splits"]
     assert (split["run"], split["into"], split["reason"]) == (2, [20, 21], "the API half and the UI half")
     assert asked == [[20, 21]] and said == ["✂️ **Split** after run 2 into #20, #21. the API half and the UI half"]
 
@@ -117,12 +130,12 @@ def test_escaped_refuses_an_unmerged_pr_and_a_bug_already_marked(monkeypatch, st
 
 def test_export_attaches_each_escaped_bug_to_the_feature_of_its_pr_and_names_the_rest(monkeypatch, tmp_path, capsys):
     tracked = {**new_state(branch="b", base="main", updated="t"), "pr": 12}
-    monkeypatch.setattr(github, "current_repo", lambda: "o/r")
+    monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_1", "o", "r"))
     monkeypatch.setattr(
         github, "feature_issues", lambda: [{"number": 9, "title": "T", "state": "OPEN", "body": render_block(tracked)}]
     )
     monkeypatch.setattr(github, "pr_facts", lambda numbers: {12: PR})
-    monkeypatch.setattr(github, "problem_issues", lambda: {})
+    monkeypatch.setattr(github, "problems_by_number", lambda numbers: {})
     monkeypatch.setattr(
         github,
         "escaped_issues",
@@ -140,12 +153,12 @@ def test_export_attaches_each_escaped_bug_to_the_feature_of_its_pr_and_names_the
 
 def test_escalate_records_the_escalation_after_the_last_round(monkeypatch):
     state = {**new_state(branch="b", base="main", updated="t"), "pr": 12, "review_runs": 3}
-    stored = _stub_feature(monkeypatch, state)
     decision = cli.gate.GateDecision(cli.gate.Verdict.NEEDS_DECISION, ["spent"], "decide", 3, 3)
     monkeypatch.setattr(feature, "judge", lambda branch, issue, state: ([], decision))
     monkeypatch.setattr(feature, "check", lambda change: None)
+    monkeypatch.setattr(cli, "_save", lambda change, published=None: None)
     monkeypatch.setattr(github, "comment", lambda n, text: None)
-    monkeypatch.setattr(cli.hold, "current_session", lambda: None)
-    cli.main(["escalate", "--reason", "budget spent; split or ship?"])
-    (escalation,) = parse_block(stored["body"])["escalations"]
+    change = feature.Draft(7, state)
+    cli._escalate(cli.argparse.Namespace(reason="budget spent; split or ship?", problem=[]), "b", change)
+    (escalation,) = change.state["escalations"]
     assert (escalation["run"], escalation["reason"], escalation["problems"]) == (3, "budget spent; split or ship?", [])

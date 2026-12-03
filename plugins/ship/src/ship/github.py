@@ -6,11 +6,20 @@ The `addSubIssue` mutation is still preview-ish; its behavior is pinned here.
 
 import json
 import re
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, fields
+from urllib.parse import quote
 
 from . import account, prbody
-from .shell import run
+from .shell import CommandFailed, run
+
+# On every issue ship files, so a human browsing the tracker (or a project board) can filter out ship's
+# own bookkeeping: it needs no triage, milestone or priority. A handed-off problem loses it, since it
+# then stays open as an ordinary issue.
+SHIP = "ship"
 
 LABELS = [
+    (SHIP, "ededed", "Ship's own bookkeeping for an open PR: no triage, milestone or priority needed"),
     ("feature", "0e8a16", "Feature tracking issue"),
     ("problem", "d93f0b", "Review-found problem"),
     ("sev:high", "b60205", "High severity problem (blocks the merge gate until closed)"),
@@ -30,25 +39,19 @@ def _gh(cmd: list[str], **kwargs) -> str:
 
 def init_labels() -> None:
     """Create the workflow labels. --force makes it idempotent (updates if present)."""
-    for name, color, desc in LABELS:
-        _gh(
-            [
-                "gh",
-                "label",
-                "create",
-                name,
-                "--color",
-                color,
-                "--description",
-                desc,
-                "--force",
-            ]
-        )
+    for name, _, _ in LABELS:
+        ensure_label(name)
+
+
+def ensure_label(name: str) -> None:
+    """Create one workflow label, or update it if present."""
+    color, desc = next((color, desc) for label, color, desc in LABELS if label == name)
+    _gh(["gh", "label", "create", name, "--color", color, "--description", desc, "--force"])
 
 
 def _node_id(number: int) -> str:
     """Resolve an issue number to its GraphQL node id (in the current repo)."""
-    owner, name = _owner_repo()
+    repo = current_repository()
     q = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issue(number:$n){id}}}"
     out = _gh(
         [
@@ -58,9 +61,9 @@ def _node_id(number: int) -> str:
             "-f",
             f"query={q}",
             "-f",
-            f"o={owner}",
+            f"o={repo.owner}",
             "-f",
-            f"r={name}",
+            f"r={repo.name}",
             "-F",
             f"n={number}",
             "--jq",
@@ -72,10 +75,23 @@ def _node_id(number: int) -> str:
     return out
 
 
-def _owner_repo() -> tuple[str, str]:
-    out = _gh(["gh", "repo", "view", "--json", "owner,name", "--jq", "[.owner.login, .name] | @tsv"])
-    owner, name = out.split("\t")
-    return owner, name
+@dataclass(frozen=True)
+class Repository:
+    # GitHub's node id, which a rename keeps.
+    id: str
+    owner: str
+    name: str
+
+    @property
+    def full_name(self) -> str:
+        return f"{self.owner}/{self.name}"
+
+
+def current_repository() -> Repository:
+    """The repo the current directory is a checkout of, all of one read."""
+    # Not `gh repo view`, which ignores `GH_REPO` and picks a remote itself.
+    out = _gh(["gh", "api", "repos/{owner}/{repo}", "--jq", "[.node_id, .owner.login, .name] | @tsv"])
+    return Repository(*out.split("\t"))
 
 
 def create_issue(title: str, body: str, labels: list[str]) -> int:
@@ -88,25 +104,48 @@ def create_issue(title: str, body: str, labels: list[str]) -> int:
 
 
 def open_pr_for_branch(branch: str) -> int | None:
-    """Return the number of the open PR whose head is `branch`, or None if there is none.
+    """The number of the newest open PR whose head is this repo's `branch`, or None if there is none."""
+    return next(iter(open_prs_for_branch(branch)), None)
 
-    Used by `adopt` so wiring a branch that already has a PR links it automatically instead
-    of leaving `pr: null` until someone remembers to run `feature pr`. `gh pr list` returns
-    an empty array (not an error) when nothing matches, so no result is a real "no PR" — not
-    a swallowed failure — and we surface that as None.
-    """
-    out = _gh(
-        ["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number", "--jq", ".[0].number // empty"]
-    )
-    return int(out) if out else None
+
+def open_prs_for_branch(branch: str) -> list[int]:
+    """The numbers of every open PR whose head is this repo's `branch`, newest first: one per base it's proposed to."""
+    return [pr["number"] for pr in _prs_for_branch(branch, "open")]
 
 
 def merged_pr_for_branch(branch: str) -> int | None:
-    """The number of the merged PR whose head was `branch`, or None if there is none."""
-    out = _gh(
-        ["gh", "pr", "list", "--head", branch, "--state", "merged", "--json", "number", "--jq", ".[0].number // empty"]
+    """The number of the PR whose head was this repo's `branch` that merged last, or None if none has."""
+    merged = [pr for pr in _prs_for_branch(branch, "closed") if pr["merged_at"]]
+    return max(merged, key=lambda pr: pr["merged_at"])["number"] if merged else None
+
+
+def _prs_for_branch(branch: str, state: str) -> list[dict]:
+    """Every PR in `state` (`open` or `closed`) whose head is this repo's `branch`, newest first.
+
+    `gh pr list --head` matches the branch name in any repo and lists only the newest 30, so forks'
+    PRs from their own `main` can push this repo's out.
+    """
+    # The canonical owner: after a transfer origin still names the old one, which GitHub redirects in
+    # the path but doesn't match in `head`. The `:` is sent encoded, or `gh api` would expand a branch
+    # starting `repo`, `owner` or `branch` after it as one of its `:repo` placeholders.
+    repo = current_repository()
+    head = f"{repo.owner}%3A{quote(branch, safe='')}"
+    pages = json.loads(
+        _gh(
+            [
+                "gh",
+                "api",
+                "--paginate",
+                "--slurp",
+                f"repos/{repo.full_name}/pulls?head={head}&state={state}&per_page=100",
+            ]
+        )
     )
-    return int(out) if out else None
+    return [pr for page in pages for pr in page if _from_this_repo(pr)]
+
+
+def _from_this_repo(pr: dict) -> bool:
+    return pr["head"]["repo"] is not None and pr["head"]["repo"]["full_name"] == pr["base"]["repo"]["full_name"]
 
 
 def set_pr_block(pr: int, content: str, issue: int) -> bool:
@@ -139,7 +178,7 @@ def pr_deployments(pr: int) -> list[tuple[str, str]]:
     deployment of a PR's commit to the PR's timeline, and for each environment the latest one counts,
     if it is still active and its status gives a URL. A deleted deployment leaves its event with no
     deployment, and is passed over. Fully paginated, so a long-lived PR's last deployment is seen."""
-    owner, name = _owner_repo()
+    repo = current_repository()
     q = (
         "query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r)"
         "{pullRequest(number:$n){timelineItems(itemTypes:[DEPLOYED_EVENT],first:100,after:$endCursor){"
@@ -155,9 +194,9 @@ def pr_deployments(pr: int) -> list[tuple[str, str]]:
             "-f",
             f"query={q}",
             "-f",
-            f"o={owner}",
+            f"o={repo.owner}",
             "-f",
-            f"r={name}",
+            f"r={repo.name}",
             "-F",
             f"n={pr}",
             "--jq",
@@ -198,9 +237,7 @@ def create_draft_pr(*, branch: str, base: str, title: str, body: str, cwd: str) 
     )
 
 
-# How many PRs to ask about per aliased GraphQL query. Well under any complexity limit, and it
-# keeps a repo with hundreds of tracked features to a handful of round trips.
-_PR_BATCH = 50
+_BATCH = 50
 
 
 def pr_states(numbers: list[int]) -> dict[int, str]:
@@ -208,48 +245,72 @@ def pr_states(numbers: list[int]) -> dict[int, str]:
     return {n: pr["state"] for n, pr in _prs(numbers, "state").items()}
 
 
-def pr_facts(numbers: list[int]) -> dict[int, dict]:
-    """Map PR number → its `state`, `additions`, `deletions`, `changedFiles`, `createdAt`, `mergedAt` and
-    `closedAt` (`_prs`): what the review stats keep of each feature's PR."""
-    return _prs(numbers, "state additions deletions changedFiles createdAt mergedAt closedAt")
+@dataclass(frozen=True)
+class PullRequest:
+    """What the review stats keep of a feature's PR (`pr_facts`). Each field is the GraphQL field of its name in
+    camelCase, which `pr_facts` asks for."""
+
+    number: int
+    state: str
+    additions: int
+    deletions: int
+    changed_files: int
+    created_at: str
+    merged_at: str | None
+    closed_at: str | None
+
+    @property
+    def lines(self) -> int:
+        return self.additions + self.deletions
+
+
+_PULL_REQUEST = {f.name: re.sub(r"_(.)", lambda m: m[1].upper(), f.name) for f in fields(PullRequest)}
+
+
+def pr_facts(numbers: list[int]) -> dict[int, PullRequest | None]:
+    """Map PR number → its `PullRequest`, or None where the repo has no PR of that number (`_by_number`): the stats
+    export refuses that as the corruption it is, naming the feature issue whose state block links it, which a
+    failed query couldn't."""
+    return _by_number("pullRequest", " ".join(_PULL_REQUEST.values()), numbers, _pull_request, may_be_gone=True)
+
+
+def _pull_request(repo: Repository, node: dict) -> PullRequest:
+    return PullRequest(**{name: node[wire] for name, wire in _PULL_REQUEST.items()})
 
 
 def _prs(numbers: list[int], fields: str) -> dict[int, dict]:
-    """Map PR number → its GraphQL `fields` (and `number`), batched into aliased GraphQL queries.
+    """Map PR number → its GraphQL `fields` (and `number`) (`_by_number`). A number with no such PR makes the whole
+    query fail rather than reading as an absent PR: a state block pointing at a PR that doesn't exist is corruption,
+    not a normal case."""
+    return _by_number("pullRequest", f"number {fields}", numbers, lambda repo, pr: pr, may_be_gone=False)
 
-    Batched because the reconcile sweep and the stats export ask about every tracked feature at once, and a
-    `gh pr view` per PR turns a one-second command into a minute of round trips. A number with no
-    such PR makes the whole query fail (GraphQL reports it as an error) rather than reading as an
-    absent PR — a state block pointing at a PR that doesn't exist is corruption, not a normal case.
-    """
+
+def _by_number[T](
+    kind: str, fields: str, numbers: Iterable[int], read: Callable[[Repository, dict], T], *, may_be_gone: bool
+) -> dict[int, T | None]:
+    """Map each of `numbers` → `read(repo, node)` of the current repo's `kind` node (`pullRequest`, `issue`) of that
+    number, with its GraphQL `fields`, or, where `may_be_gone`, None for a number the repo has none of; otherwise
+    that number fails the query. Batched into aliased GraphQL queries, because the reconcile sweep and the stats
+    export ask about every tracked feature at once, and a call per number turns a one-second command into a minute
+    of round trips."""
     unique = sorted({int(n) for n in numbers})
     if not unique:
         return {}  # nothing to ask about; don't even resolve the repo
-    owner, name = _owner_repo()
-    prs: dict[int, dict] = {}
-    for start in range(0, len(unique), _PR_BATCH):
-        aliased = " ".join(
-            f"p{n}: pullRequest(number:{n}){{number {fields}}}" for n in unique[start : start + _PR_BATCH]
-        )
+    repo = current_repository()
+    nodes: dict[int, T | None] = {}
+    for start in range(0, len(unique), _BATCH):
+        aliases = {f"n{n}": n for n in unique[start : start + _BATCH]}
+        aliased = " ".join(f"{alias}: {kind}(number:{n}){{{fields}}}" for alias, n in aliases.items())
         q = f"query($o:String!,$r:String!){{repository(owner:$o,name:$r){{{aliased}}}}}"
-        out = _gh(
-            [
-                "gh",
-                "api",
-                "graphql",
-                "-f",
-                f"query={q}",
-                "-f",
-                f"o={owner}",
-                "-f",
-                f"r={name}",
-                "--jq",
-                ".data.repository",
-            ]
+        cmd = ["gh", "api", "graphql", "-f", f"query={q}", "-f", f"o={repo.owner}", "-f", f"r={repo.name}"]
+        found = (
+            _repository_where_some_are_missing(cmd, aliases)
+            if may_be_gone
+            else json.loads(_gh(cmd))["data"]["repository"]
         )
-        for pr in json.loads(out).values():
-            prs[pr["number"]] = pr
-    return prs
+        for alias, n in aliases.items():
+            nodes[n] = None if (node := found[alias]) is None else read(repo, node)
+    return nodes
 
 
 def pr_state(number: int) -> str:
@@ -281,7 +342,7 @@ def merge_queue_enabled(number: int, repo: str) -> bool:
 
 def current_repo() -> str:
     """`OWNER/NAME` of the repo the current directory is a checkout of."""
-    return "/".join(_owner_repo())
+    return current_repository().full_name
 
 
 def pr_head_sha(number: int) -> str:
@@ -337,9 +398,9 @@ def pr_changed_paths(number: int, *, expected: int) -> list[str]:
     3000 files and then stops without an error, so the count is checked against `expected` (the
     PR's `changedFiles`) — a budget sized on a partial path list would miss sensitive hits.
     """
-    owner, name = _owner_repo()
+    repo = current_repository()
     out = _gh(
-        ["gh", "api", f"repos/{owner}/{name}/pulls/{number}/files?per_page=100", "--paginate", "--jq", ".[].filename"]
+        ["gh", "api", f"repos/{repo.full_name}/pulls/{number}/files?per_page=100", "--paginate", "--jq", ".[].filename"]
     )
     paths = out.splitlines() if out else []
     if len(paths) != expected:
@@ -355,13 +416,24 @@ def add_label(number: int, label: str) -> None:
     _gh(["gh", "issue", "edit", str(number), "--add-label", label])
 
 
+def swap_label(number: int, add: str, remove: str) -> None:
+    """Add one label and remove another in one edit, so the issue never shows both or neither."""
+    _gh(["gh", "issue", "edit", str(number), "--add-label", add, "--remove-label", remove])
+
+
 def remove_label(number: int, label: str) -> None:
     """Remove a label from an issue (used to clear `wontfix` from a reopened problem)."""
     _gh(["gh", "issue", "edit", str(number), "--remove-label", label])
 
 
+def _issue(fields: dict) -> dict:
+    """`fields` of an issue, its body with `\\n` line ends, read once here for every reader of a body (`issuebody`,
+    `problems.repeated`): GitHub's web editor saves `\\r\\n`."""
+    return fields | {"body": fields["body"].replace("\r\n", "\n").replace("\r", "\n")}
+
+
 def get_issue_body(number: int) -> str:
-    return _gh(["gh", "issue", "view", str(number), "--json", "body", "--jq", ".body"])
+    return _issue(json.loads(_gh(["gh", "issue", "view", str(number), "--json", "body"])))["body"]
 
 
 def issue_labels(number: int) -> list[str]:
@@ -371,7 +443,7 @@ def issue_labels(number: int) -> list[str]:
 def get_issue(number: int) -> dict:
     """{number, title, state, body} for one issue — the same shape `feature_issues` yields, so a
     single-feature reconcile runs through the same code as the repo-wide sweep."""
-    return json.loads(_gh(["gh", "issue", "view", str(number), "--json", "number,title,state,body"]))
+    return _issue(json.loads(_gh(["gh", "issue", "view", str(number), "--json", "number,title,state,body"])))
 
 
 def feature_issues() -> list[dict]:
@@ -383,29 +455,11 @@ def feature_issues() -> list[dict]:
     uses this workflow, and a sweep that silently stops at 100 would leave the oldest ones orphaned
     forever.
     """
-    return _labelled_issues("feature", "number title state body")
-
-
-def problem_issues() -> dict[int, dict]:
-    """Every `problem`-labelled issue in the repo, by number, as problems (`_problem`): open and closed,
-    linked to a feature or not. One sweep for the stats export, which would otherwise ask for every
-    feature's sub-issues in turn."""
-    nodes = _labelled_issues("problem", "number title state stateReason labels(first:50){nodes{name}}")
-    return {n["number"]: _problem(n) for n in nodes}
-
-
-def escaped_issues() -> list[dict]:
-    """Every `escaped`-labelled issue in the repo, open and closed, as problems (`_problem`) with their `body`."""
-    nodes = _labelled_issues("escaped", "number title state stateReason body labels(first:50){nodes{name}}")
-    return [{**_problem(n), "body": n["body"]} for n in nodes]
-
-
-def _labelled_issues(label: str, fields: str) -> list[dict]:
-    owner, name = _owner_repo()
+    repo = current_repository()
     q = (
         "query($o:String!,$r:String!,$endCursor:String){repository(owner:$o,name:$r)"
-        f'{{issues(first:50,labels:["{label}"],after:$endCursor){{'
-        f"pageInfo{{hasNextPage,endCursor}} nodes{{{fields}}}}}}}}}"
+        '{issues(first:50,labels:["feature"],after:$endCursor){'
+        "pageInfo{hasNextPage,endCursor} nodes{number title state body}}}}"
     )
     out = _gh(
         [
@@ -416,9 +470,9 @@ def _labelled_issues(label: str, fields: str) -> list[dict]:
             "-f",
             f"query={q}",
             "-f",
-            f"o={owner}",
+            f"o={repo.owner}",
             "-f",
-            f"r={name}",
+            f"r={repo.name}",
             "--jq",
             ".data.repository.issues.nodes",
         ]
@@ -427,8 +481,74 @@ def _labelled_issues(label: str, fields: str) -> list[dict]:
     for page in out.splitlines():
         page = page.strip()
         if page:
-            issues.extend(json.loads(page))
+            issues.extend(_issue(fields) for fields in json.loads(page))
     return issues
+
+
+def escaped_issues() -> list[dict]:
+    """Every `escaped`-labelled issue in the repo, open and closed, as problems (`_problem`) with their `body`."""
+    repo = current_repository()
+    q = (
+        "query($o:String!,$r:String!,$endCursor:String){repository(owner:$o,name:$r)"
+        '{issues(first:50,labels:["escaped"],after:$endCursor){'
+        f"pageInfo{{hasNextPage,endCursor}} nodes{{number title state stateReason body {_LABELS}}}}}}}}}"
+    )
+    out = _gh(
+        [
+            "gh",
+            "api",
+            "graphql",
+            "--paginate",
+            "-f",
+            f"query={q}",
+            "-f",
+            f"o={repo.owner}",
+            "-f",
+            f"r={repo.name}",
+            "--jq",
+            ".data.repository.issues.nodes",
+        ]
+    )
+    return [{**_problem(n), "body": n["body"]} for page in out.splitlines() if page.strip() for n in json.loads(page)]
+
+
+def problems_by_number(numbers: list[int]) -> dict[int, dict | None]:
+    """Map issue number → that issue as a problem (`_problem`) with `closed_at` (None while open) and `parent`, the
+    number of the issue of this repo it is a sub-issue of (None for none, and for one of another repo, as GitHub
+    allows), or None where the repo has no issue of that number (deleted, or transferred out) (`_by_number`). Looked
+    up by number, so a problem whose label someone removed still reads as how it closed."""
+    fields = f"number title state stateReason closedAt {_LABELS} parent{{number repository{{id}}}}"
+    return _by_number("issue", fields, numbers, _numbered_problem, may_be_gone=True)
+
+
+def _numbered_problem(repo: Repository, node: dict) -> dict:
+    parent = node["parent"]
+    in_repo = parent is not None and parent["repository"]["id"] == repo.id
+    return {**_problem(node), "closed_at": node["closedAt"], "parent": parent["number"] if in_repo else None}
+
+
+def _repository_where_some_are_missing(cmd: list[str], aliases: Iterable[str]) -> dict:
+    """The `repository` that GraphQL query `cmd` asks for, where one of its `aliases` GitHub resolves to no node is
+    None. `gh` exits 1 on any GraphQL error, with what data it has on stdout: the call fails as `gh` did
+    unless every error is a `NOT_FOUND` of one of `aliases`."""
+    try:
+        return json.loads(_gh(cmd))["data"]["repository"]
+    except CommandFailed as exc:
+        if not _only_missing(exc.stdout, aliases):
+            raise
+        return json.loads(exc.stdout)["data"]["repository"]
+
+
+def _only_missing(stdout: str, aliases: Iterable[str]) -> bool:
+    try:
+        answer = json.loads(stdout)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(answer, dict) or not isinstance((answer.get("data") or {}).get("repository"), dict):
+        return False
+    missing = [["repository", alias] for alias in aliases]
+    errors = answer.get("errors") or []
+    return bool(errors) and all(e.get("type") == "NOT_FOUND" and e.get("path") in missing for e in errors)
 
 
 def set_issue_body(number: int, body: str) -> None:
@@ -486,15 +606,24 @@ def unlink_sub_issue(parent: int, child: int) -> None:
     )
 
 
+_LABELS = "labels(first:100){totalCount nodes{name}}"
+
+
 def _problem(node: dict) -> dict:
     """A problem issue as ship reads it: {number, title, state, state_reason, labels:[...]}, where
     `state_reason` is how GitHub says it was closed (`COMPLETED`, `NOT_PLANNED`, `DUPLICATE`) or reopened."""
+    labels = node["labels"]
+    if labels["totalCount"] > len(labels["nodes"]):
+        raise ValueError(
+            f"Issue #{node['number']} has {labels['totalCount']} labels, more than the {len(labels['nodes'])} "
+            "GitHub returns at once: remove the ones ship doesn't set."
+        )
     return {
         "number": node["number"],
         "title": node["title"],
         "state": node["state"],
         "state_reason": node["stateReason"],
-        "labels": [label["name"] for label in node["labels"]["nodes"]],
+        "labels": [label["name"] for label in labels["nodes"]],
     }
 
 
@@ -505,12 +634,11 @@ def sub_issues(parent: int) -> list[dict]:
     exposes `pageInfo{hasNextPage,endCursor}` and an `$endCursor` variable. No arbitrary cap:
     the gate open-count and dedup set must see every sub-issue, however many review runs filed.
     """
-    owner, name = _owner_repo()
+    repo = current_repository()
     q = (
         "query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r)"
         "{issue(number:$n){subIssues(first:100,after:$endCursor){"
-        "pageInfo{hasNextPage,endCursor} nodes{number title state stateReason "
-        "labels(first:50){nodes{name}}}}}}}"
+        f"pageInfo{{hasNextPage,endCursor}} nodes{{number title state stateReason {_LABELS}}}}}}}}}}}"
     )
     # --paginate concatenates each page's JSON document; --jq runs per page, so we get one
     # JSON array of nodes per page. Parse each line and flatten.
@@ -523,9 +651,9 @@ def sub_issues(parent: int) -> list[dict]:
             "-f",
             f"query={q}",
             "-f",
-            f"o={owner}",
+            f"o={repo.owner}",
             "-f",
-            f"r={name}",
+            f"r={repo.name}",
             "-F",
             f"n={parent}",
             "--jq",

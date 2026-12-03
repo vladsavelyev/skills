@@ -7,8 +7,8 @@ background: false
 
 # review
 
-You run in a forked subagent and do one review round of a PR: three reviewers find, blind (at
-least two when the user names one, and more when the user adds some); you verify, dedup and file
+You run in a forked subagent and do one review round of a PR: its reviewers find, blind (the
+defaults, or the one the user names, and any the user adds); you verify, dedup and file
 what they found, and record the round. Then end with the **report** below: the caller, usually
 `Skill(ship:ship)`, sees only that. Your arguments name the PR (else take the current
 branch's) and anything the user asked of this round (a fresh review past an OPEN
@@ -35,31 +35,40 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 | Record the user's request | `feature prompt "<request>"` |
 | Link the PR | `feature pr <number>` |
 | Rewrite the PR description | `feature describe [--title "<t>"] [--attach <file>]… --body-file - <<'EOF' … EOF` |
-| Find the PR's worktree, refusing one outside this thread's checkout | `feature worktree --branch <branch> --inside <checkout>` |
-| Pin the round: the default reviewers, the worktree they read, the head to record, the range they review | `feature reviewer --branch <branch>` |
-| Record a review | `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer "<model>" [<problem#> ...] [<reason>=<count> ...] [--reviewer …] --code-review "<model>" [<problem#> ...] [<reason>=<count> ...]` |
+| Find the PR's worktree, refusing one outside this thread's checkout or a checkout of another repo | `feature worktree --repo <OWNER/NAME> --branch <branch> --inside <checkout>` |
+| Pin the round: the default reviewers, the worktree they read, the head and base to record, the range they review | `feature reviewer --branch <branch>` |
+| Record a review | `feature review record --sha <sha> --base <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer "<model>" [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...] [--reviewer …] --code-review "<model>" [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...]` |
 | Problems | `feature problem list [--open]`, `add [--repeats <fixed #>]`, `block <#> --reason "…"` |
 | Merge check | `feature gate`: exit 0 OPEN, 10 REVIEW_AGAIN, 20 NEEDS_DECISION, 30 MERGED, 40 REDESIGN; 1/2 mean the command failed |
 | Old repo/issue after a CLI upgrade | `feature migrate` |
 
 ## Review round
 
-1. **Track the PR.** Take the PR the caller named, else the current branch's open PR
-   (`gh pr view --json number,headRefName,baseRefName,isDraft,state`). No PR → don't review;
+1. **Track the PR.** Take the PR the caller named, else the current branch's open PR in the
+   repository of this checkout's `origin` (`git remote get-url origin`). Look it up with that
+   repository named: `gh pr view <PR#, URL or branch> --repo <OWNER/NAME> --json
+   number,url,headRefName,baseRefName,isDraft,state`. Without `--repo`, gh picks among the
+   checkout's remotes itself, preferring `upstream`, so PR #N can resolve in another repo. The PR's
+   repository is the `OWNER/NAME` in its `url`; every `gh` command this round runs names it with
+   `--repo`. No PR → don't review;
    report that one must be opened against the parent branch. Load the T3 tools the round uses
    with ToolSearch now: `t3_worktree_status` here, and step 3's `orchestrator_capabilities`,
    `delegate_task`, `t3_thread_wait`, `t3_thread_read` and `task_cancel`.
    **This thread's checkout** is the folder every reviewer starts in: `t3_worktree_status` gives
    it, its `worktreePath` when `attached`, else its `projectWorkspaceRoot`. `feature worktree
-   --branch <the PR's head branch> --inside <this thread's checkout>` prints the **worktree**: the
-   checkout that has the branch, or the one to make.
-   - It refuses, changing nothing: the worktree isn't inside this thread's checkout, so a
-     reviewer's `cd` into it wouldn't hold. Don't review, and report it as blocked with its message,
-     which says which thread to ship the PR from.
-   - `Worktree to make`: `git worktree add --detach <the worktree>`, then `gh pr checkout <PR#>`
-     inside it.
+   --repo <the PR's repository> --branch <the PR's head branch> --inside <this thread's checkout>`
+   prints the **worktree**: the checkout that has the branch, or the one to make.
+   - Exit 3, changing nothing: this thread's checkout can't hold the PR (it's another repo's, or
+     the worktree isn't inside it), so a reviewer's `cd` into it wouldn't hold. Don't review, and
+     report `Blocked:` this thread's checkout can't hold the PR, with its message and the PR's URL.
+   - `Worktree to make`: `git worktree add --detach <the worktree>`, then `gh pr checkout <PR#> --repo <the PR's
+     repository>` inside it.
    - Untracked branch (`feature status` says so): `feature adopt`. It links the open PR and takes the PR's base as the parent, or refuses if
-     the branch's git-town parent differs.
+     the branch's git-town parent differs. When another feature issue links the PR already and is the branch's one
+     live record, it wires the branch to that issue instead: go on. When it refuses over whose the PR is (several
+     issues link it, the one that does is finished or tracks another branch, or a state block can't be read),
+     don't review, and report `Blocked:` feature ownership, with its message. It names `feature adopt --as
+     <issue>` and the issues to pick from: the pick is the user's, so don't run it unless your arguments name it.
    - Tracked branch with no PR linked: `feature pr <PR#>`.
    - The PR's base isn't the tracked parent: don't review. Report the mismatch.
    - Unpushed commits in the worktree: push them first. The review reads the PR, not the disk.
@@ -82,9 +91,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    line if your harness asks for one. `feature describe` takes the text with or without ship's
    block (editing the fetched body is fine) and writes exactly one, above that signature. The
    reviewers and step 5 read this description to know the PR's intent, so it comes first.
-3. **Have the reviewers find, blind, side by side.** Every round runs three by default: the two
-   default brief reviewers and the `/code-review` reviewer; a reviewer the user names replaces both
-   brief defaults for the run, so a round runs at least two. `feature reviewer
+3. **Have the reviewers find, blind, side by side.** Every round runs each default brief
+   reviewer `feature reviewer` prints and the `/code-review` reviewer; a reviewer the user names
+   replaces every brief default for the run, never `/code-review`. `feature reviewer
    --branch <branch>` pins what they review: the PR's head and base as one `gh pr view` saw them,
    the base fetched. It refuses, changing nothing, unless the PR's worktree is at that head with no
    changes to tracked files. When GitHub hasn't yet moved the PR's head to a push, it waits for it,
@@ -101,7 +110,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    - **each reviewer your arguments add** ("also review with Grok"), beside those, with the
      brief. One the arguments add runs every round of the run, and gets a column of its own in
      the PR body's rounds table. An added model that already runs the brief this round (adding
-     Sol when Sol is a default) is that reviewer: start it once, and record it once in step 7.
+     one `feature reviewer` printed as a default) is that reviewer: start it once, and record it once in step 7.
 
    Those are the round's reviewers: look up and check only them, never a default it doesn't run.
    Call `orchestrator_capabilities` once, for all of them.
@@ -109,7 +118,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    another of its family, even a newer one: the short list lags what T3 can run. Only an id
    missing from the list gets a second call, with `search: "<the id>"`, which must return that
    id. A reviewer your arguments name is a name, not an id. When it is one of the names
-   `feature reviewer` printed for a reviewer (`named Gemini Neon or Gemini`, whatever the case), it
+   `feature reviewer` printed for a reviewer (the `named …` part of its line, whatever the case), it
    is that reviewer's provider and id, taken as above. Any other name is a family with no pin: it
    takes that family's newest model, from the list and a second call with `search: "<the name>"`
    both, since the list alone lags.
@@ -147,7 +156,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    The reviewer's brief:
    ```
    Review PR #<n> in <owner/repo> at its head <the head feature reviewer printed>, which <the
-   worktree feature reviewer printed> has checked out. `gh pr view <n>` for its description, and
+   worktree feature reviewer printed> has checked out. `gh pr view <n> --repo <owner/repo>` for its description, and
    its diff as `git diff <the range feature reviewer printed>` in that worktree; read code only
    there, never another checkout. Read-only: no edits, commits, pushes or GitHub comments.
 
@@ -258,11 +267,15 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 4. **Now load state**: `feature problem list --open`, plus closed problems for regression checks.
 5. **Verify and dedup each finding** of every reviewer against the real code. Keep which reviewer
    each finding came from, so each problem steps 5–6 file or block is credited to every reviewer
-   whose findings went into it, and count, per reviewer, each finding you drop by why (step 7
-   records them): `unconfirmed` (it didn't hold up against the code, or its citation doesn't say
-   what it claims), `tracked` (an OPEN problem already), `wontfix` (a WONTFIX problem, its reason
-   unanswered) or `pre-existing` (real, but this PR didn't cause it). A finding merged with
-   another reviewer's isn't dropped: it is credited.
+   whose findings went into it, and keep, per reviewer, each finding you drop as step 7 records it:
+   the problem it repeats, as `matched=<#>` (the same meaning as an OPEN problem, or as a WONTFIX one
+   whose reason it doesn't answer), else its reason: `unconfirmed` (stuck at cited, or it didn't
+   hold up against the code: a citation that doesn't say what it claims, a spec gap whose quoted
+   intent doesn't, a rule breach the cited rule doesn't cover, a comment the brief's keep list
+   covers) or `pre-existing` (real, but this PR didn't cause it: a smell outside the PR's own code
+   and a comment the PR didn't add or rewrite among them). A finding merged into a problem this
+   round files or blocks is credited, not dropped, whoever else found it, and two findings of one
+   reviewer that are the same defect are one finding of it.
    - The same defect from several reviewers is one finding: merge them, keeping the better
      evidence and failure scenario, and credit its problem to each of them.
    - Take its evidence at least to traced, and to ran when a script or test against the real
@@ -273,7 +286,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      scratch dir can be deleted.
    - Outside the PR's intent (other paths, rare cases, small perf) → `low`. So is code, a test or
      a guard the intent doesn't need.
-   - Same meaning as an OPEN problem → skip.
+   - Same meaning as an OPEN problem → skip, kept as `matched=<#>`.
    - Same as a CLOSED fixed problem → regression. `feature problem block <#> --reason
      "rediscovered: <repro>"`, and pass it in `--found` (and, if high/med, in `--regressions`).
      Never `gh issue reopen`.
@@ -282,7 +295,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      the gate the fix patched an instance, not the cause. A shared category isn't enough: two
      unrelated missing null checks don't repeat each other.
    - Same as a WONTFIX problem (closed as not relevant; older ones are labelled `rejected`) → skip,
-     unless the new repro answers the reason. Then `block` it. A problem disputed twice goes to the
+     kept as `matched=<#>`, unless the new repro answers the reason. Then `block` it. A problem disputed twice goes to the
      human: escalate with both sides.
    - Not caused by this PR → not a problem of this PR, so don't `problem add` it and it doesn't hold
      the gate. If it survives the same verification, list it under `Pre-existing` in the report,
@@ -310,9 +323,10 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    intent; for a design finding, the rule or smell and the code; for a comment, the comment, which kind
    it is and why no keep clause covers it), `file:line` and the suggested
    root-cause fix.
-7. **Record**: `feature review record --sha <the head feature reviewer printed> --found <#> … …`,
-   never the worktree's `git rev-parse HEAD`: a commit that lands there mid-round was reviewed by
-   no reviewer, and recording the printed head leaves it to the next round. Pass
+7. **Record**: `feature review record --sha <the head feature reviewer printed> --base <the base
+   sha it printed> --found <#> … …`, never the worktree's `git rev-parse HEAD`: a commit that lands
+   there mid-round was reviewed by no reviewer, and recording the printed head leaves it to the next
+   round. The base sizes the round as the diff the reviewers read, though the base moved since. Pass
    `--found` listing every problem steps 5–6 filed or blocked this round (bare `--found` if none);
    the CLI counts them by severity and lists them in the round's row of the rounds table, in the PR body (low ones
    counted, not numbered) and in the tracking issue (all numbered), which shows once they're all closed. Write
@@ -331,10 +345,13 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    `--code-review "<model>" <#> …` for the `/code-review` one. The model is as
    `orchestrator_capabilities` listed it in step 3: its `label`, else its `id`. The numbers are the
    problems of `--found` its findings went into, none if it had none, then the findings step 5
-   dropped as `<reason>=<count>` (`unconfirmed=2 pre-existing=1`), leaving out a reason with none. A
-   problem several reviewers found goes after each of them, and every problem of `--found` after at
-   least one: the CLI refuses a problem no reviewer found. The drops are what the review stats
-   measure each reviewer's false positives by, so count every one.
+   dropped: each problem one repeated as `matched=<#>`, once however many of its findings did, and
+   the others as `<reason>=<count>` (`matched=41 unconfirmed=2 pre-existing=1`), leaving out a reason
+   with none. A problem several reviewers found goes after each of them, and every problem of
+   `--found` after at least one: the CLI refuses a problem no reviewer found, and a `matched` one
+   that is in `--found`, isn't the feature's or closed as fixed (a regression: block it). The drops
+   are what the review stats measure each reviewer's false positives by, a matched one by how its
+   problem closes, so record every one.
 
 ## Rules
 
@@ -356,5 +373,5 @@ Review: <provider> <model> for each reviewer, the /code-review one marked; grade
 Gate: <the gate line from `feature review record` or `feature gate`, its reasons included, or not run>
 Open: #<n> [sev] <title> — <file:line>, fix: <root-cause fix>   (every open problem, low included, one per line; or none)
 Pre-existing: [sev] <title> — <file:line>, <failure scenario>, fix: <root-cause fix>, brought in by: <PR#, or unknown>   (bugs this PR didn't cause, one per line; or none)
-Blocked: <only when the round couldn't run: no PR, the PR's base isn't the tracked parent, the worktree outside this thread's checkout, a reviewer unavailable or failed; what it needs>
+Blocked: <only when the round couldn't run: no PR, the PR's base isn't the tracked parent, this thread's checkout can't hold the PR, feature ownership (adopt's refusal over whose the PR is), a reviewer unavailable or failed; what it needs>
 ```

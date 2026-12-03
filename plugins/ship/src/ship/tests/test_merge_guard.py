@@ -52,13 +52,12 @@ def _stub_pr(
         verdict=verdict, reasons=["1 problem(s) open, every one blocking"], next_step="", rounds_used=1, budget=2
     )
     monkeypatch.setattr(merge_guard.os, "chdir", lambda path: None)
-    monkeypatch.setattr(account, "use_owner_account", lambda: None)
+    monkeypatch.setattr(account, "use_origin", lambda: None)
     monkeypatch.setattr(github, "pr_view", lambda target, repo: pr)
     monkeypatch.setattr(github, "current_repo", lambda: "org/app")
     monkeypatch.setattr(github, "merge_queue_enabled", lambda number, repo: queue)
     monkeypatch.setattr(merge_guard, "has_object", lambda sha: True)
-    monkeypatch.setattr(github, "get_issue_body", lambda n: "")
-    monkeypatch.setattr(merge_guard, "parse_block", lambda body: {"pr": 5355})
+    monkeypatch.setattr(merge_guard.feature, "issue_state", lambda n: {"pr": 5355})
     monkeypatch.setattr(
         github,
         "sub_issues",
@@ -133,7 +132,7 @@ def test_a_refusal_from_the_account_check_denies_the_merge(monkeypatch, capsys):
         raise Refusal("Found 2 personal accounts")
 
     monkeypatch.setattr(merge_guard.os, "chdir", lambda path: None)
-    monkeypatch.setattr(account, "use_owner_account", two_personal_accounts)
+    monkeypatch.setattr(account, "use_origin", two_personal_accounts)
     out = json.loads(_run_hook(monkeypatch, capsys, "gh pr merge 5355 --admin"))["hookSpecificOutput"]
     assert out["permissionDecision"] == "deny" and "Found 2 personal accounts" in out["permissionDecisionReason"]
 

@@ -13,6 +13,7 @@ from contextlib import redirect_stdout
 from . import account
 from .__main__ import cmd_status
 from .gitwiring import current_branch, feature_issue
+from .issuebody import UnreadableBody
 from .state import StaleSchema
 
 
@@ -24,8 +25,7 @@ class _Args:
 def main() -> None:
     # The only "expected absent" case is running outside a git repo: `git rev-parse` exits
     # non-zero. That's not an error for a hook that may fire anywhere, so we return quietly.
-    # ANY OTHER failure (broken wiring, gh unauthenticated, malformed state) propagates and
-    # aborts loudly — per repo policy we never hide problems behind a blanket catch.
+    # ANY OTHER failure (broken wiring, gh unauthenticated) propagates and aborts loudly — per repo policy we never hide problems behind a blanket catch.
     try:
         branch = current_branch()
     except subprocess.CalledProcessError:
@@ -33,7 +33,7 @@ def main() -> None:
 
     if feature_issue(branch) is None:
         return  # not a tracked feature; nothing to inject
-    account.use_owner_account()
+    account.use_origin()
 
     buf = io.StringIO()
     try:
@@ -45,10 +45,15 @@ def main() -> None:
         # names `feature migrate`) beats a traceback in the session-context hook. Caught by its own
         # exception type, not by `ValueError`: `cmd_status` also makes several `gh` calls whose
         # parsing raises plain ValueErrors, and reporting those as "run feature migrate" would be
-        # advice that cannot fix them. Nothing else is softened.
+        # advice that cannot fix them.
         print("<feature-context>")
         print(f"This branch is a TRACKED FEATURE, but its state could not be read: {exc}")
         print("Run `feature migrate` on this branch before using any other `feature` command.")
+        print("</feature-context>")
+        return
+    except UnreadableBody as exc:
+        print("<feature-context>")
+        print(f"This branch is a TRACKED FEATURE, but its issue body could not be read: {exc}")
         print("</feature-context>")
         return
 
@@ -84,7 +89,8 @@ def main() -> None:
         "after its fix: redesign in a fix round without asking, closing the problems the redesign "
         "fixes, `feature redesign --reason '<cause>'`, then review it; NEEDS_DECISION means STOP "
         "reviewing, still close the open problems (the budget limits reviews, not fixes), and "
-        "`feature escalate --reason '<recommendation>'` for a human. Nothing ships as debt: "
+        "`feature escalate --repo <OWNER/NAME> --branch <b> --reason '<recommendation>'` for a human. "
+        "Nothing ships as debt: "
         "every open problem blocks, at every severity, until it is fixed (`feature problem "
         "resolve <#> --commit <sha>`) or closed as not relevant (`feature problem wontfix <#> "
         "--reason '<why>'`)."

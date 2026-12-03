@@ -31,7 +31,6 @@ from typing import Literal
 
 from . import account, feature, github, prbody, problems, shellscan
 from .gitwiring import fetch_pr_head, has_object
-from .state import parse_block
 
 OVERRIDE = "SHIP_PAST_GATE"
 T3_MERGE = "mcp__t3-code__pull_request_merge"
@@ -268,7 +267,7 @@ def check(call: MergeCall) -> str | None:
     """Why `call` must not run, or None if it may: its PR isn't ship's, its gate is OPEN, or the
     user's reason for merging past it is now on the record."""
     os.chdir(call.cwd)
-    account.use_owner_account()
+    account.use_origin()
     pr = github.pr_view(call.target, repo=call.repo)
     issue = prbody.tracking_issue(pr["body"])
     if issue is None:
@@ -283,7 +282,7 @@ def check(call: MergeCall) -> str | None:
     head = call.head or pr["headRefOid"]
     if not has_object(head):
         fetch_pr_head(pr["number"])
-    state = parse_block(github.get_issue_body(issue))
+    state = feature.issue_state(issue)
     subs = feature.problems_of(issue, state)
     decision = feature.decide(pr["headRefName"], state, subs, False, head=head)
     deferral = _deferral(call, pr)

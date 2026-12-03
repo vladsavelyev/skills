@@ -5,11 +5,13 @@ All per-branch wiring lives in git config so a fresh session reconstructs it exa
   branch.<branch>.feature-issue     -> feature issue number (owned by us)
 """
 
-from dataclasses import dataclass
+import os
+import subprocess
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import account
-from .shell import run, try_run
+from .shell import CommandFailed, nul_fields, run, run_raw, try_run
 
 WORKTREE_ROOT = ".claude/worktrees"
 
@@ -26,6 +28,18 @@ def current_branch(cwd: str | None = None) -> str:
 
 def repo_root(cwd: str | None = None) -> str:
     return run(["git", "rev-parse", "--show-toplevel"], cwd=cwd)
+
+
+def probe(cmd: list[str], cwd: str | None = None) -> str | None:
+    """Run a git command where there may be no repository: its output, or None when git says there is none (a folder
+    outside any repository, or a `.git` file pointing nowhere). Any other failure raises. In the C locale, since git
+    words that answer in the user's language."""
+    result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=os.environ | {"LC_ALL": "C"})
+    if result.returncode == 0:
+        return result.stdout.strip()
+    if result.returncode == 128 and ("not a git repository" in result.stderr or "invalid gitfile" in result.stderr):
+        return None
+    raise CommandFailed(result.returncode, cmd, result.stdout, result.stderr)
 
 
 def main_checkout_root(cwd: str | None = None) -> str:
@@ -122,62 +136,32 @@ def changed_paths(old: str, new: str, cwd: str | None = None) -> list[str]:
 
 
 @dataclass(frozen=True)
-class Size:
-    """How much a diff changes: the files it touches and the lines it adds and deletes (a binary file's
-    none). `commits` is how many non-merge commits made it, for a size taken over commits."""
+class ListedWorktree:
+    """A worktree as `git worktree list` lists it: its absolute path, the branch it has checked out (None for a
+    detached HEAD), and, when git marks it so, why it is locked or prunable (`""` when no reason is given). Git
+    can't follow a prunable one's registration: its folder is gone, or the folder's `.git` link is broken."""
 
-    files: int
-    additions: int
-    deletions: int
-    commits: int | None = None
-
-    @property
-    def lines(self) -> int:
-        return self.additions + self.deletions
-
-    def stored(self) -> dict:
-        stored = {"files": self.files, "additions": self.additions, "deletions": self.deletions}
-        return stored if self.commits is None else {"commits": self.commits, **stored}
+    path: str
+    branch: str | None = None
+    locked: str | None = None
+    prunable: str | None = None
 
 
-def _numstat(lines: list[str]) -> tuple[set[str], int, int]:
-    paths: set[str] = set()
-    additions = deletions = 0
-    for line in lines:
-        added, deleted, path = line.split("\t", 2)
-        paths.add(path)
-        # A binary file's line counts are `-`.
-        additions += 0 if added == "-" else int(added)
-        deletions += 0 if deleted == "-" else int(deleted)
-    return paths, additions, deletions
-
-
-def diff_size(base: str, head: str, cwd: str | None = None) -> Size:
-    """The size of `git diff <base> <head>`."""
-    out = run(["git", "diff", "--numstat", "--no-renames", base, head], cwd=cwd)
-    paths, additions, deletions = _numstat(out.splitlines() if out else [])
-    return Size(len(paths), additions, deletions)
-
-
-def commits_size(since: str, head: str, *, base: str, cwd: str | None = None) -> Size:
-    """The size of the non-merge commits `head` has and neither `since` nor `base` has, each file counted once:
-    what was written on the branch between the two, leaving out what merging its base brought in."""
-    log = [
-        "git",
-        "log",
-        "--no-merges",
-        "--numstat",
-        "--no-renames",
-        "--format=commit %H",
-        head,
-        f"^{since}",
-        f"^{base}",
-    ]
-    out = run(log, cwd=cwd)
-    lines = [line for line in (out.splitlines() if out else []) if line]
-    commits = [line for line in lines if line.startswith("commit ")]
-    paths, additions, deletions = _numstat([line for line in lines if not line.startswith("commit ")])
-    return Size(len(paths), additions, deletions, commits=len(commits))
+def worktrees(cwd: str | None = None) -> list[ListedWorktree]:
+    """Every worktree of the repository, the main checkout first. `git worktree list --porcelain` emits
+    `worktree <path>`, then `branch refs/heads/<name>` or `detached`, and `locked [<reason>]` and
+    `prunable [<reason>]` when they apply, per entry."""
+    out = run(["git", "worktree", "list", "--porcelain"], cwd=cwd)
+    found: list[ListedWorktree] = []
+    for line in out.splitlines():
+        key, _, value = line.partition(" ")
+        if key == "worktree":
+            found.append(ListedWorktree(value))
+        elif key == "branch":
+            found[-1] = replace(found[-1], branch=value.removeprefix("refs/heads/"))
+        elif key in ("locked", "prunable"):
+            found[-1] = replace(found[-1], **{key: value})
+    return found
 
 
 def worktree_for_branch(branch: str, cwd: str | None = None) -> str | None:
@@ -186,26 +170,17 @@ def worktree_for_branch(branch: str, cwd: str | None = None) -> str | None:
     A reviewer must read the branch's code from ITS worktree — the feature worktree lives under
     the main checkout (`.claude/worktrees/<name>`), so the main checkout's path is a prefix of it
     and holds the SAME files on a DIFFERENT branch. Reading from the wrong one reviews the wrong
-    code. `git worktree list --porcelain` emits `worktree <path>` then `branch refs/heads/<name>`
-    per entry."""
-    out = run(["git", "worktree", "list", "--porcelain"], cwd=cwd)
-    path: str | None = None
-    for line in out.splitlines():
-        if line.startswith("worktree "):
-            path = line[len("worktree ") :]
-        elif line == f"branch refs/heads/{branch}":
-            return path
-    return None
+    code."""
+    return next((tree.path for tree in worktrees(cwd=cwd) if tree.branch == branch), None)
 
 
 def status(checkout: str, *flags: str) -> list[tuple[str, str]]:
     """`git status` entries as (kind, path), kind one of changed, untracked, ignored.
 
-    Porcelain v2 with NUL separators: no path is quoted or split, and no record starts with a space for the stripped
-    output to eat (v1's " M" would lose it).
+    Porcelain v2 with NUL separators, read as bytes: no path is quoted, split or rewritten.
     """
-    out = run(["git", "-C", checkout, "status", "--porcelain=v2", "-z", *flags])
-    entries, records = [], iter(out.split("\0"))
+    out = run_raw(["git", "-C", checkout, "status", "--porcelain=v2", "-z", *flags])
+    entries, records = [], iter(nul_fields(out))
     for record in records:
         match record[:1]:
             case "1":
@@ -285,16 +260,23 @@ def remote_tip(branch: str, cwd: str | None = None) -> str | None:
     return next((sha for sha, name in (line.split("\t") for line in out.splitlines()) if name == ref), None)
 
 
+def fetch_tip(branch: str, cwd: str | None = None) -> str | None:
+    """Fetch `branch` from origin into `origin/<branch>` and return the full sha it was fetched at, or None if origin
+    doesn't have it. A shallow clone stays shallow. The refspec names the destination explicitly: a plain `git fetch
+    origin <branch>` only updates `origin/<branch>` when the configured fetch refspec covers it, which a
+    single-branch clone's doesn't."""
+    if remote_tip(branch, cwd=cwd) is None:
+        return None
+    ref = f"refs/remotes/origin/{branch}"
+    _remote(["git", "fetch", "--quiet", "origin", f"+refs/heads/{branch}:{ref}"], cwd=cwd)
+    return full_sha(ref, cwd=cwd)
+
+
 def remote_ref(branch: str, cwd: str | None = None) -> str | None:
     """Fetch `branch` from origin and return `origin/<branch>`, or None if origin doesn't have it.
     Branching off the fetched ref means a stale local base can't put an old starting point under
-    the new branch, and the main checkout isn't touched. The refspec names the destination
-    explicitly: a plain `git fetch origin <branch>` only updates `origin/<branch>` when the
-    configured fetch refspec covers it, which a single-branch clone's doesn't."""
-    if remote_tip(branch, cwd=cwd) is None:
-        return None
-    _remote(["git", "fetch", "--quiet", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"], cwd=cwd)
-    return f"origin/{branch}"
+    the new branch, and the main checkout isn't touched."""
+    return None if fetch_tip(branch, cwd=cwd) is None else f"origin/{branch}"
 
 
 def start_commit_and_push(name: str, worktree: str) -> None:

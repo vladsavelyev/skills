@@ -8,6 +8,10 @@ import pytest
 from ship import account, hold, stop_hook
 from ship.errors import Refusal
 from ship.gate import GateDecision, Verdict
+from ship.placement import Repo, Run
+
+SKILLS = Repo("vladsavelyev", "skills")
+NAVARI = Repo("azu-oncology-rd", "navari")
 
 
 def _payload(session: str, *, stop_hook_active: bool = False, rounds: tuple[str, ...] = ()) -> io.StringIO:
@@ -23,7 +27,7 @@ def _payload(session: str, *, stop_hook_active: bool = False, rounds: tuple[str,
 
 def _run(monkeypatch, capsys, tmp_path, verdict: Verdict, *, checkout: str | None = None) -> str:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    hold.hold("s1", branch="fix-it", checkout=checkout or str(tmp_path))
+    hold.hold("s1", Run(SKILLS, "fix-it"), checkout=checkout or str(tmp_path))
     decision = GateDecision(
         verdict=verdict,
         reasons=["1 problem(s) open, every one blocking"],
@@ -33,7 +37,7 @@ def _run(monkeypatch, capsys, tmp_path, verdict: Verdict, *, checkout: str | Non
     )
     blocking = [{"number": 5400, "title": "stale cache", "state": "OPEN", "labels": ["sev:med"]}]
     monkeypatch.setattr(stop_hook.os, "chdir", lambda path: None)
-    monkeypatch.setattr(account, "use_owner_account", lambda: None)
+    monkeypatch.setattr(account, "use_origin", lambda: None)
     monkeypatch.setattr(stop_hook.feature, "gate_for", lambda branch: (39, {"pr": 5355}, blocking, decision))
     monkeypatch.setattr(hold, "feature_issue", lambda branch, cwd: 39)
     monkeypatch.setattr("sys.stdin", _payload("s1"))
@@ -53,6 +57,12 @@ def test_the_reason_points_back_to_the_ship_run_instead_of_repeating_its_loop(mo
     """It lands in the agent's context each time it fires; it used to restate the skill's fixing steps."""
     reason = json.loads(_run(monkeypatch, capsys, tmp_path, Verdict.REVIEW_AGAIN))["reason"]
     assert "`Skill(ship:ship)`" in reason and "root cause" not in reason and "Fix it." not in reason
+
+
+def test_the_reason_names_the_held_runs_repo_in_its_ways_out(monkeypatch, capsys, tmp_path):
+    reason = json.loads(_run(monkeypatch, capsys, tmp_path, Verdict.REVIEW_AGAIN))["reason"]
+    assert "`feature release --repo vladsavelyev/skills --branch fix-it --reason" in reason
+    assert "<OWNER/NAME>" not in reason
 
 
 def test_a_settled_gate_lets_the_session_stop_and_drops_the_hold(monkeypatch, capsys, tmp_path):
@@ -82,15 +92,15 @@ def test_a_session_holding_nothing_stops(monkeypatch, capsys, tmp_path):
 
 
 def _round(checkout, kind: str, branch: str) -> str:
-    return hold.Hold(branch=branch, checkout=str(checkout)).round_description(kind)
+    return hold.Hold(Run(SKILLS, branch), str(checkout)).round_description(kind)
 
 
 def _two_holds(
     monkeypatch, tmp_path, *, feat_error: Exception | None, stop_hook_active: bool = False, rounds: tuple[str, ...] = ()
 ):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    hold.hold("s1", branch="feat", checkout=str(tmp_path))
-    hold.hold("s1", branch="fix-it", checkout=str(tmp_path))
+    hold.hold("s1", Run(SKILLS, "feat"), checkout=str(tmp_path))
+    hold.hold("s1", Run(SKILLS, "fix-it"), checkout=str(tmp_path))
     decision = GateDecision(verdict=Verdict.REVIEW_AGAIN, reasons=[], next_step="", rounds_used=1, budget=2)
 
     def gate_for(branch):
@@ -99,7 +109,7 @@ def _two_holds(
         return 39, {"pr": 5355}, [], decision
 
     monkeypatch.setattr(stop_hook.os, "chdir", lambda path: None)
-    monkeypatch.setattr(account, "use_owner_account", lambda: None)
+    monkeypatch.setattr(account, "use_origin", lambda: None)
     monkeypatch.setattr(hold, "feature_issue", lambda branch, cwd: None if branch == "untracked" else 39)
     monkeypatch.setattr(stop_hook.feature, "gate_for", gate_for)
     monkeypatch.setattr("sys.stdin", _payload("s1", stop_hook_active=stop_hook_active, rounds=rounds))
@@ -108,12 +118,25 @@ def _two_holds(
 def test_a_hold_whose_branch_isnt_tracked_is_dropped_and_the_others_still_hold(monkeypatch, capsys, tmp_path):
     """#137: a stray hold on an untracked branch ended the hook before it checked the real one."""
     _two_holds(monkeypatch, tmp_path, feat_error=None)
-    hold.hold("s1", branch="untracked", checkout=str(tmp_path))
+    hold.hold("s1", Run(SKILLS, "untracked"), checkout=str(tmp_path))
     stop_hook.main()
     out = json.loads(capsys.readouterr().out)
     assert out["decision"] == "block" and "`fix-it`" in out["reason"]
     assert "`untracked`: it isn't a tracked feature" in out["systemMessage"]
-    assert [h.branch for h in hold.held("s1")] == ["feat", "fix-it"]
+    assert [h.run.branch for h in hold.held("s1")] == ["feat", "fix-it"]
+
+
+def test_a_hold_from_before_it_named_its_repo_whose_checkout_is_gone_is_dropped_out_loud_and_the_others_judged(
+    monkeypatch, capsys, tmp_path
+):
+    _two_holds(monkeypatch, tmp_path, feat_error=None)
+    path = hold.holds_dir() / "s1.json"
+    path.write_text(json.dumps([{"branch": "old", "checkout": str(tmp_path / "gone")}, *json.loads(path.read_text())]))
+    stop_hook.main()
+    out = json.loads(capsys.readouterr().out)
+    assert out["decision"] == "block" and "`feat`" in out["reason"] and "`fix-it`" in out["reason"]
+    assert f"ship: stopped holding `old`: its checkout {tmp_path / 'gone'} is gone." in out["systemMessage"]
+    assert [h.run.branch for h in hold.held("s1")] == ["feat", "fix-it"]
 
 
 def test_a_gate_github_cant_answer_keeps_the_hold_and_holds_the_stop_once(monkeypatch, capsys, tmp_path):
@@ -122,16 +145,16 @@ def test_a_gate_github_cant_answer_keeps_the_hold_and_holds_the_stop_once(monkey
     stop_hook.main()
     out = json.loads(capsys.readouterr().out)
     assert out["decision"] == "block" and "HTTP 503" in out["reason"]
-    assert [h.branch for h in hold.held("s1")] == ["feat", "fix-it"]
+    assert [h.run.branch for h in hold.held("s1")] == ["feat", "fix-it"]
 
 
 def test_a_second_stop_in_a_row_with_github_down_goes_through_with_the_error_shown(monkeypatch, capsys, tmp_path):
     _two_holds(monkeypatch, tmp_path, feat_error=Refusal("gh: HTTP 503"), stop_hook_active=True)
-    hold.release("s1", branch="fix-it", checkout=str(tmp_path))
+    hold.release("s1", Run(SKILLS, "fix-it"))
     stop_hook.main()
     out = json.loads(capsys.readouterr().out)
     assert "decision" not in out and "HTTP 503" in out["systemMessage"]
-    assert [h.branch for h in hold.held("s1")] == ["feat"]
+    assert [h.run.branch for h in hold.held("s1")] == ["feat"]
 
 
 def test_a_held_session_ends_its_turn_while_its_round_runs(monkeypatch, capsys, tmp_path):
@@ -140,7 +163,7 @@ def test_a_held_session_ends_its_turn_while_its_round_runs(monkeypatch, capsys, 
     monkeypatch.setattr(stop_hook.feature, "gate_for", lambda branch: pytest.fail("judged a gate"))
     stop_hook.main()
     assert capsys.readouterr().out == ""
-    assert [h.branch for h in hold.held("s1")] == ["feat", "fix-it"]
+    assert [h.run.branch for h in hold.held("s1")] == ["feat", "fix-it"]
 
 
 def test_only_the_branch_whose_round_runs_may_wait(monkeypatch, capsys, tmp_path):
@@ -155,12 +178,12 @@ def test_a_round_of_one_repos_branch_leaves_the_same_branch_of_another_repo_judg
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
-    hold.hold("s1", branch="fix-tests", checkout=str(tmp_path / "a"))
-    hold.hold("s1", branch="fix-tests", checkout=str(tmp_path / "b"))
+    hold.hold("s1", Run(NAVARI, "fix-tests"), checkout=str(tmp_path / "a"))
+    hold.hold("s1", Run(SKILLS, "fix-tests"), checkout=str(tmp_path / "b"))
     decision = GateDecision(verdict=Verdict.REVIEW_AGAIN, reasons=[], next_step="", rounds_used=1, budget=2)
     judged = []
     monkeypatch.setattr(stop_hook.os, "chdir", judged.append)
-    monkeypatch.setattr(account, "use_owner_account", lambda: None)
+    monkeypatch.setattr(account, "use_origin", lambda: None)
     monkeypatch.setattr(hold, "feature_issue", lambda branch, cwd: 39)
     monkeypatch.setattr(stop_hook.feature, "gate_for", lambda branch: (39, {"pr": 5355}, [], decision))
     monkeypatch.setattr("sys.stdin", _payload("s1", rounds=(_round(tmp_path / "a", "review", "fix-tests"),)))
@@ -172,12 +195,12 @@ def test_a_round_of_one_repos_branch_leaves_the_same_branch_of_another_repo_judg
 
 def test_a_first_round_keeps_its_hold_before_it_tracks_the_branch(monkeypatch, capsys, tmp_path):
     _two_holds(monkeypatch, tmp_path, feat_error=None, rounds=(_round(tmp_path, "review", "untracked"),))
-    hold.release("s1", branch="feat", checkout=str(tmp_path))
-    hold.release("s1", branch="fix-it", checkout=str(tmp_path))
-    hold.hold("s1", branch="untracked", checkout=str(tmp_path))
+    hold.release("s1", Run(SKILLS, "feat"))
+    hold.release("s1", Run(SKILLS, "fix-it"))
+    hold.hold("s1", Run(SKILLS, "untracked"), checkout=str(tmp_path))
     stop_hook.main()
     assert capsys.readouterr().out == ""
-    assert [h.branch for h in hold.held("s1")] == ["untracked"]
+    assert [h.run.branch for h in hold.held("s1")] == ["untracked"]
 
 
 @pytest.mark.parametrize("stop_hook_active", [False, True])
@@ -193,4 +216,4 @@ def test_an_input_without_the_sessions_tasks_holds_the_stop_once_and_keeps_the_h
     said = out["systemMessage"] if stop_hook_active else out["reason"]
     assert ("decision" in out) is not stop_hook_active
     assert "`feat`" in said and "`fix-it`" in said and "no `background_tasks`" in said
-    assert [h.branch for h in hold.held("s1")] == ["feat", "fix-it"]
+    assert [h.run.branch for h in hold.held("s1")] == ["feat", "fix-it"]

@@ -1,0 +1,96 @@
+"""The files the stats write: each made only once its content is whole, and never in place of anything.
+
+An export is a snapshot of GitHub that may not be had again, and a report reads exports, so nothing that is
+at the path is opened, replaced or followed, and whatever stops a command, a file at the path is all of it."""
+
+import os
+import secrets
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+
+from .errors import Refusal
+
+
+@contextmanager
+def making(path: str) -> Iterator[Callable[[str], None]]:
+    """Check that `path` can be made before the work that makes its content, rather than after it, and give the
+    function that makes it, holding a text as UTF-8, with the mode any new file gets.
+
+    The text is written whole beside `path`, as `.stats.<random>.partial`, and then linked to `path`: link(2)
+    makes the name in one step, and never in place of an entry, a symlink's included. That file is made here,
+    up front, and linked once to a name of its own, so a directory that is missing, can't be written, or takes no
+    hard links fails before the work too. Whatever stops the command leaves nothing at `path`, and at most those
+    dot-files beside it if it is killed. Every name is taken in the directory as it was opened here, so one renamed
+    meanwhile still gets the file, and the staging file is removed once: as `path` is made, or as the command
+    stops."""
+    name, directory = os.path.basename(path), os.path.dirname(path) or "."
+    at = _checked_directory_fd(path, name, directory)
+    staging = f".stats.{secrets.token_hex(4)}.partial"
+    made = False
+    try:
+        fd = os.open(staging, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666, dir_fd=at)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                _probe_link(staging, directory, at)
+
+                def make(text: str) -> None:
+                    nonlocal made
+                    f.write(text.encode("utf-8"))
+                    f.flush()
+                    # Without it a crash can keep the new name and lose the data, leaving `path` empty.
+                    os.fsync(f.fileno())
+                    try:
+                        os.link(staging, name, src_dir_fd=at, dst_dir_fd=at)
+                    except FileExistsError:
+                        raise _exists(path) from None
+                    made = True
+                    os.unlink(staging, dir_fd=at)
+
+                yield make
+        except BaseException as stopped:
+            if not made:
+                _discard(staging, directory, at, stopped)
+            raise
+        if not made:
+            os.unlink(staging, dir_fd=at)
+    finally:
+        os.close(at)
+
+
+def _checked_directory_fd(path: str, name: str, directory: str) -> int:
+    if name in ("", ".", ".."):
+        raise Refusal(f"Refusing to write to {path}: it names a directory, not a file. Pass a file's path.")
+    if os.path.lexists(path):
+        raise _exists(path)
+    if not os.path.isdir(directory):
+        raise Refusal(f"Refusing to write to {path}: its directory {directory} doesn't exist. Make it first.")
+    longest = os.pathconf(directory, "PC_NAME_MAX")
+    if (length := len(os.fsencode(name))) > longest:
+        raise Refusal(
+            f"Refusing to write to {path}: its name is {length} bytes, and {directory} takes names of up to "
+            f"{longest}. Pass a shorter one."
+        )
+    return os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+
+
+def _probe_link(staging: str, directory: str, at: int) -> None:
+    probe = f"{staging}.link"
+    try:
+        os.link(staging, probe, src_dir_fd=at, dst_dir_fd=at)
+    except OSError as exc:
+        exc.add_note(f"Hard-linking a file in {directory} failed, and the stats make their file that way.")
+        raise
+    os.unlink(probe, dir_fd=at)
+
+
+def _discard(staging: str, directory: str, at: int, stopped: BaseException) -> None:
+    """Remove the staging file of the command `stopped` stopped, and say so on that error, the command's outcome,
+    if something else removed it first."""
+    try:
+        os.unlink(staging, dir_fd=at)
+    except FileNotFoundError:
+        stopped.add_note(f"The file it was writing, {staging} in {directory}, had been removed meanwhile.")
+
+
+def _exists(path: str) -> Refusal:
+    return Refusal(f"Refusing to write to {path}: it exists. Pass a new path, or remove it first.")

@@ -1,5 +1,9 @@
 """Tests for which gh account GitHub calls go out as, and when it is picked."""
 
+import json
+import os
+import subprocess
+
 import pytest
 
 from ship import account, github, gitwiring
@@ -7,10 +11,127 @@ from ship.errors import Refusal
 from ship.shell import CommandFailed
 
 
-def test_remote_owner_parses_https_and_ssh():
-    assert account.remote_owner("https://github.com/vladsavelyev/skills.git") == "vladsavelyev"
-    assert account.remote_owner("git@github.com:AstraZeneca/navari.git") == "AstraZeneca"
-    assert account.remote_owner("https://gitlab.com/x/y.git") is None
+def test_remote_repo_parses_https_and_ssh_with_or_without_dot_git():
+    assert account.remote_repo("https://github.com/vladsavelyev/skills.git") == "vladsavelyev/skills"
+    assert account.remote_repo("https://github.com/vladsavelyev/skills") == "vladsavelyev/skills"
+    assert account.remote_repo("git@github.com:azu-oncology-rd/navari.git") == "azu-oncology-rd/navari"
+    assert account.remote_repo("https://gitlab.com/x/y.git") is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com:443/vladsavelyev/skills.git",
+        "ssh://git@ssh.github.com:443/vladsavelyev/skills.git",
+        "ssh://git@github.com:22/vladsavelyev/skills.git",
+        "https://GitHub.com/vladsavelyev/skills/",
+        "github.com:vladsavelyev/skills",
+        "git@github.com:/vladsavelyev/skills.git",
+        "https://www.github.com/vladsavelyev/skills",
+    ],
+)
+def test_remote_repo_takes_github_whatever_the_port_or_case_of_its_host(url):
+    assert account.remote_repo(url) == "vladsavelyev/skills"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://notgithub.com/vladsavelyev/skills.git",
+        "https://git.example.org/mirrors/github.com/another/project.git",
+        "git@git.example.org:github.com/another/project.git",
+        "https://github.com/vladsavelyev",
+        "/home/ubuntu/skills",
+        "https://[github.com/vladsavelyev/skills.git",
+    ],
+)
+def test_remote_repo_refuses_other_hosts_even_when_their_url_contains_github_com(url):
+    assert account.remote_repo(url) is None
+
+
+@pytest.mark.parametrize(
+    "url", ["git@github-personal:vladsavelyev/skills.git", "ssh://git@github-personal/vladsavelyev/skills.git"]
+)
+def test_remote_repo_takes_an_ssh_host_alias_for_github(url):
+    assert account.remote_repo(url) is None
+    assert account.remote_repo(url, ssh_hostname={"github-personal": "github.com"}.__getitem__) == "vladsavelyev/skills"
+
+
+def test_remote_repo_resolves_no_alias_for_an_https_remote():
+    assert (
+        account.remote_repo("https://github-personal/vladsavelyev/skills", ssh_hostname=lambda h: "github.com") is None
+    )
+
+
+@pytest.mark.parametrize("url", ["ssh:///tmp/repo.git", "-V:owner/repo", "ssh://-oProxyCommand=x/owner/repo"])
+def test_remote_repo_takes_a_remote_with_no_host_or_one_ssh_reads_as_an_option_as_no_github(url):
+    assert account.remote_repo(url, ssh_hostname=account._ssh_hostname) is None
+
+
+def test_an_ssh_host_without_ssh_on_the_machine_is_itself(monkeypatch):
+    monkeypatch.setenv("PATH", "/nonexistent")
+    account._ssh_hostname.cache_clear()
+    assert account.remote_repo("git@gh-alias:o/r.git", ssh_hostname=account._ssh_hostname) is None
+    account._ssh_hostname.cache_clear()
+
+
+def test_an_ssh_host_ssh_cant_resolve_is_itself(monkeypatch):
+    def failing(cmd, **kwargs):
+        raise CommandFailed(255, cmd, "", "hostname contains invalid characters")
+
+    monkeypatch.setattr(account, "run", failing)
+    account._ssh_hostname.cache_clear()
+    assert account._ssh_hostname("bad host") == "bad host"
+    account._ssh_hostname.cache_clear()
+
+
+def _clone(path, **remotes) -> str:
+    subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True)
+    for name, url in remotes.items():
+        subprocess.run(["git", "remote", "add", name, url], cwd=path, check=True)
+    return str(path)
+
+
+def test_gh_goes_to_origins_repo_not_the_one_gh_would_pick_among_the_remotes(monkeypatch, tmp_path):
+    """gh puts an `upstream` remote before `origin`: a run's comment went to that repository's issue."""
+    clone = _clone(tmp_path, upstream="https://github.com/cli/cli.git", origin="https://github.com/vladsavelyev/skills")
+    monkeypatch.chdir(clone)
+    monkeypatch.setenv("GH_TOKEN", "t")
+    monkeypatch.setenv("GH_REPO", "someone/else")
+    account.use_origin()
+    assert os.environ["GH_REPO"] == "vladsavelyev/skills"
+
+
+def test_a_checkout_whose_origin_isnt_github_leaves_gh_no_repo_from_an_earlier_one(monkeypatch, tmp_path):
+    monkeypatch.chdir(_clone(tmp_path, origin="https://gitlab.com/x/y.git"))
+    monkeypatch.setenv("GH_REPO", "vladsavelyev/skills")
+    account.use_origin()
+    assert "GH_REPO" not in os.environ
+
+
+def test_the_account_is_picked_by_origins_owner_through_an_ssh_alias(monkeypatch, tmp_path):
+    monkeypatch.chdir(_clone(tmp_path, origin="git@github-personal:vladsavelyev/skills.git"))
+    monkeypatch.setattr(account, "_ssh_hostname", {"github-personal": "github.com"}.__getitem__)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GH_REPO", raising=False)
+    accounts = [
+        {"login": "work", "active": True, "state": "success"},
+        {"login": "vladsavelyev", "active": False, "state": "success"},
+    ]
+    real = account.run
+
+    def gh(cmd, **kwargs):
+        if cmd[0] != "gh":
+            return real(cmd, **kwargs)
+        return {
+            "status": json.dumps({"hosts": {"github.com": accounts}}),
+            "api": "",
+            "token": f"token-of-{cmd[-1]}",
+        }[cmd[1] if cmd[1] != "auth" else cmd[2]]
+
+    monkeypatch.setattr(account, "run", gh)
+    account.use_origin()
+    assert os.environ["GH_TOKEN"] == "token-of-vladsavelyev" and os.environ["GH_REPO"] == "vladsavelyev/skills"
 
 
 def test_is_work_repo_by_active_account_or_its_orgs():
@@ -51,7 +172,7 @@ def _record(monkeypatch, pick=None) -> list:
         events.append(cmd)
         return "false" if "--is-shallow-repository" in cmd else ""
 
-    monkeypatch.setattr(account, "use_owner_account", fake_pick)
+    monkeypatch.setattr(account, "use_origin", fake_pick)
     monkeypatch.setattr(github, "run", fake_run)
     monkeypatch.setattr(gitwiring, "run", fake_run)
     return events

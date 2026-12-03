@@ -1,36 +1,80 @@
 import json
 from collections.abc import Iterable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass, fields, is_dataclass
+from enum import StrEnum
 from pathlib import Path
 
-from . import assess, gate, problems
-from .assess import Reviewer
+from . import assess, problems
+from .assess import Credit, Door, Level, Reviewer
 from .errors import Refusal
-from .feature import with_unlinked
-from .gitwiring import Size
-from .state import escalations, found, found_in, redesigns, repeats, splits
+from .feature import problems_among
+from .github import PullRequest
+from .measure import Measured
+from .state import escalations, found, found_in, redesigns, repeats, splits, unlinked
 
 OPEN = "open"
 
-REVIEW_AGAIN = "review again"
-REDESIGN = "redesign"
-MERGE = "merge"
-CLOSE = "close"
-ESCALATE = "escalate"
-SPLIT = "split"
-PENDING = "pending"
+
+class Outcome(StrEnum):
+    MERGE = "merge"
+    CLOSE = "close"
+    ESCALATE = "escalate"
+    PENDING = "pending"
+
+
+class Rework(StrEnum):
+    REVIEW_AGAIN = "review again"
+
+
+AfterRound = Rework | Outcome
+AFTER_ROUND: tuple[AfterRound, ...] = (*Rework, *Outcome)
+
+
+def _load_after(stored: str) -> AfterRound:
+    if stored in Outcome:
+        return Outcome(stored)
+    if stored in Rework:
+        return Rework(stored)
+    raise ValueError(f"{stored!r} is not what can come after a round: one of {', '.join(AFTER_ROUND)}")
 
 
 @dataclass(frozen=True)
-class Find:
+class Grade:
+    risk: Level
+    complexity: Level
+    why: str
+    # Both None for a grade recorded before the door and blast radius existed (`assess.door`). Kept ON PURPOSE:
+    # those grades are already written into feature issues, which the stats read in full.
+    door: Door | None
+    blast_radius: str | None
+
+    @classmethod
+    def parse(cls, stored: dict) -> "Grade":
+        door = assess.door(stored)
+        return cls(
+            Level(stored["risk"]),
+            Level(stored["complexity"]),
+            stored["why"],
+            None if door is None else Door(door),
+            None if door is None else stored["blast_radius"],
+        )
+
+
+@dataclass(frozen=True)
+class Problem:
+    """A problem the feature's rounds found, or dropped a finding as repeating, judged once for all of them: its
+    severity is the one the last round that found it filed it at, else its issue's."""
+
     number: int
     severity: str
     closed_as: str
+    # When its issue closed, None while it is open, and for one whose issue is gone or that is `unlinked`.
+    closed_at: str | None
     handed_off: bool
-    regressed: bool
-    repeats: int | None
-    # None when the round credits no find to its reviewers (`Round.credited`).
-    found_by: tuple[Reviewer, ...] | None
+    # Read from the feature's record of it, unlinked at the sub-issue limit (`state.unlinked`), which keeps no time
+    # it closed, but `_make_room` unlinks only a closed problem, as a review round files another: it closed while
+    # the PR was under review.
+    unlinked: bool
 
     @property
     def serious(self) -> bool:
@@ -38,38 +82,70 @@ class Find:
 
 
 @dataclass(frozen=True)
-class Dropped:
-    """How many of a reviewer's findings a round dropped, by reason (`assess.DROP_REASONS`)."""
+class Find:
+    """A problem a round found, at the severity that round filed it at."""
 
-    reviewer: Reviewer
-    counts: dict[str, int]
+    number: int
+    severity: str
+    repeats: int | None
+
+
+@dataclass(frozen=True)
+class Roster:
+    """The reviewers a round names, crediting none of its finds to any: rounds recorded before the credits name
+    their two models, and rounds from before that name none. Kept ON PURPOSE: those rounds are already written into
+    feature issues, which the stats read in full."""
+
+    reviewers: tuple[Reviewer, ...]
+
+    def found_by(self, number: int) -> tuple[Reviewer, ...]:
+        return ()
+
+    def matched(self) -> dict[int, tuple[Reviewer, ...]]:
+        return {}
+
+
+@dataclass(frozen=True)
+class Credited:
+    credits: tuple[Credit, ...]
+
+    @property
+    def reviewers(self) -> tuple[Reviewer, ...]:
+        return tuple(c.reviewer for c in self.credits)
+
+    def found_by(self, number: int) -> tuple[Reviewer, ...]:
+        return tuple(c.reviewer for c in self.credits if number in c.found)
+
+    def matched(self) -> dict[int, tuple[Reviewer, ...]]:
+        """Each problem a dropped finding repeated, with the reviewers whose finding it was."""
+        by: dict[int, list[Reviewer]] = {}
+        for c in self.credits:
+            for n in () if c.dropped is None else sorted(c.dropped.matched):
+                by.setdefault(n, []).append(c.reviewer)
+        return {n: tuple(reviewers) for n, reviewers in sorted(by.items())}
 
 
 @dataclass(frozen=True)
 class Round:
     run: int
     sha: str
-    new_blocking: int
-    new_low: int
-    regressions: int
-    # The round the schema-1 migration wrote after its placeholders (`state.migrate`), whose `new_blocking` counted
-    # every problem of the round and `new_low` none: they add up, but don't split by severity.
-    split_guessed: bool
-    grade: dict | None
-    reviewers: tuple[Reviewer, ...]
-    # Whether each find names the reviewers that found it: rounds recorded before the credits only name their
-    # reviewers, and rounds from before that name none.
-    credited: bool
-    # None for a round recorded before ship kept its finds, which has only its counts.
+    # How many problems the round filed. Only its finds split them by severity: a round recorded before them
+    # can't be told from the one the schema-1 migration rebuilt, which counted every problem as high/med.
+    filed: int
+    # None for a round recorded before rounds were graded. Kept ON PURPOSE: those rounds are already written into
+    # feature issues, which the stats read in full.
+    grade: Grade | None
+    attribution: Roster | Credited
+    # None for a round recorded before ship kept its finds. Kept ON PURPOSE: those rounds are already written into
+    # feature issues, which the stats read in full.
     finds: tuple[Find, ...] | None
-    # Each reviewer's findings the round dropped instead of filing; None for a round from before it counted them.
-    dropped: tuple[Dropped, ...] | None
-    # The PR's diff at the round, and what the branch wrote since the round before (None for the first); both None
-    # for a round from before ship sized them, as is the verdict the gate gave after it.
-    size: Size | None
-    since_last: Size | None
-    verdict: str | None
-    decision: str
+    # None for a round recorded before ship measured its rounds. Kept ON PURPOSE: those rounds are already written
+    # into feature issues, which the stats read in full.
+    measured: Measured | None
+    after: AfterRound
+    redesigned: bool
+    escalated: bool
+    split: bool
 
 
 @dataclass(frozen=True)
@@ -77,23 +153,10 @@ class Unrecorded:
     """A round reviewed before the schema-2 upgrade, which kept nothing of it (`state.migrate`)."""
 
     run: int
-    decision: str
-
-
-@dataclass(frozen=True)
-class PR:
-    number: int
-    state: str
-    additions: int
-    deletions: int
-    changed_files: int
-    created_at: str
-    merged_at: str | None
-    closed_at: str | None
-
-    @property
-    def lines(self) -> int:
-        return self.additions + self.deletions
+    after: AfterRound
+    redesigned: bool
+    escalated: bool
+    split: bool
 
 
 @dataclass(frozen=True)
@@ -129,47 +192,56 @@ class Escape:
 
 
 @dataclass(frozen=True)
+class Repo:
+    # GitHub's node id, which a rename keeps, beside the `OWNER/NAME` it had when exported.
+    id: str
+    name: str
+
+
+@dataclass(frozen=True)
 class Feature:
-    repo: str
+    repo: Repo
     issue: int
     title: str
     branch: str
     base: str
     status: str
-    outcome: str
-    pr: PR | None
+    outcome: Outcome
+    pr: PullRequest | None
     redesigns: tuple[Redesign, ...]
     escalations: tuple[Escalation, ...]
     splits: tuple[Split, ...]
     escapes: tuple[Escape, ...]
+    problems: tuple[Problem, ...]
     rounds: tuple[Round | Unrecorded, ...]
 
 
 def feature_record(
     *,
-    repo: str,
+    repo: Repo,
     issue: int,
     title: str,
     state: dict,
-    pr: dict | None,
-    problem_issues: Mapping[int, dict],
+    pr: PullRequest | None,
+    issues: Mapping[int, dict | None],
+    reproposed: bool,
     escaped: Iterable[dict] = (),
 ) -> Feature:
-    """The stats record of feature `issue` of `repo`: its schema-2 `state`, its PR's facts (`github.pr_facts`,
-    None while no PR is linked), the repo's problems by number (`github.problem_issues`), beside which the
-    feature's own records of the ones it unlinked (`feature.with_unlinked`) say how those closed, and the bugs
-    that got past its PR's review (`github.escaped_issues`, the ones that name its PR)."""
-    subs = {s["number"]: s for s in with_unlinked(list(problem_issues.values()), state)}
+    """The stats record of feature `issue` of `repo`: its schema-2 `state`, its PR (`github.pr_facts`, None while
+    no PR is linked), the issues of the problems its rounds found (`github.problems_by_number`),
+    whether an open PR proposes its branch again after its PR closed unmerged (`__main__._proposed_again`), and the
+    bugs that got past its PR's review (`github.escaped_issues`, the ones that name its PR)."""
     history = state["review_history"]
-    at = [i for i, e in enumerate(history) if "event" not in e]
-    runs = [history[i]["run"] for i in at]
-    after = {
-        **{e["run"]: ESCALATE for e in escalations(state)},
-        **{r["run"]: REDESIGN for r in redesigns(state)},
-        **{s["run"]: SPLIT for s in splits(state)},
-    }
-    linked = None if pr is None else _pr(pr)
-    outcome = _outcome(state["status"], linked)
+    subs = problems_among(issue, state, {n: issues[n] for n in named_in(history)})
+    records = unlinked(state)
+    filed_at = {n: sev for entry in history for sev, numbers in (found(entry) or {}).items() for n in numbers}
+    unfiled_at = {n: _labelled(subs[n]) for n in assess.matched_in(history) - filed_at.keys()}
+    entries = [e for e in history if "event" not in e]
+    runs = [e["run"] for e in entries]
+    redesigned = {r["run"] for r in redesigns(state)}
+    escalated = {e["run"] for e in escalations(state)}
+    split = {s["run"] for s in splits(state)}
+    outcome = _outcome(state["status"], pr, reproposed=reproposed)
     return Feature(
         repo=repo,
         issue=issue,
@@ -178,139 +250,116 @@ def feature_record(
         base=state["base"],
         status=state["status"],
         outcome=outcome,
-        pr=linked,
+        pr=pr,
         redesigns=tuple(Redesign(r["run"], r["reason"]) for r in redesigns(state)),
         escalations=tuple(Escalation(e["run"], e["reason"]) for e in escalations(state)),
         splits=tuple(Split(s["run"], tuple(s["into"]), s["reason"]) for s in splits(state)),
         escapes=tuple(
-            Escape(e["number"], problems.severity(e).removeprefix("sev:"), _closed_as(e))
+            Escape(e["number"], _labelled(e), problems.closed_as(e) or OPEN)
             for e in sorted(escaped, key=lambda e: e["number"])
         ),
+        problems=tuple(_problem(n, sev, subs[n], records) for n, sev in sorted((filed_at | unfiled_at).items())),
         rounds=tuple(
             _round(
-                history[i],
-                subs,
-                earlier=found_in(history[:i]),
-                after_placeholder=i > 0 and bool(history[i - 1].get("placeholder")),
-                decision=_decision(k, runs, after, outcome),
+                e,
+                after=_after(k, runs, outcome),
+                redesigned=e["run"] in redesigned,
+                escalated=e["run"] in escalated,
+                split=e["run"] in split,
             )
-            for k, i in enumerate(at)
+            for k, e in enumerate(entries)
         ),
     )
 
 
-def _pr(pr: dict) -> PR:
-    return PR(
-        number=pr["number"],
-        state=pr["state"],
-        additions=pr["additions"],
-        deletions=pr["deletions"],
-        changed_files=pr["changedFiles"],
-        created_at=pr["createdAt"],
-        merged_at=pr["mergedAt"],
-        closed_at=pr["closedAt"],
-    )
+def named_in(history: list[dict]) -> set[int]:
+    """Every problem the recorded rounds of `history` found, or dropped a finding as repeating."""
+    return found_in(history) | assess.matched_in(history)
 
 
-def _outcome(status: str, pr: PR | None) -> str:
-    """How the feature ended, or `pending` while it hasn't: a PR that merged or closed says so before the status
-    does, which only `feature merge` or `reconcile` brings up to date. A status of `merged` the PR doesn't bear out
-    was recorded with `feature merge --force`, for a feature that shipped some other way."""
+def _labelled(sub: dict | None) -> str:
+    return (problems.UNKNOWN_SEV if sub is None else problems.severity(sub)).removeprefix("sev:")
+
+
+def _outcome(status: str, pr: PullRequest | None, *, reproposed: bool) -> Outcome:
     if (pr is not None and pr.state == "MERGED") or status == "merged":
-        return MERGE
-    if (pr is not None and pr.state == "CLOSED") or status == "abandoned":
-        return CLOSE
+        return Outcome.MERGE
+    if pr is not None and pr.state == "CLOSED" and not reproposed:
+        return Outcome.CLOSE
     if status == "needs-decision":
-        return ESCALATE
-    return PENDING
+        return Outcome.ESCALATE
+    return Outcome.PENDING
 
 
-def _decision(index: int, runs: list[int], after: Mapping[int, str], outcome: str) -> str:
-    """What came after the round: what the run recorded after it (a split before a redesign before an escalation,
-    each a later choice than the one it outranks), else another round, else how the feature ended."""
-    if (recorded := after.get(runs[index])) is not None:
-        return recorded
-    if index + 1 < len(runs):
-        return REVIEW_AGAIN
-    return outcome
+def _after(index: int, runs: list[int], outcome: Outcome) -> AfterRound:
+    return Rework.REVIEW_AGAIN if index + 1 < len(runs) else outcome
 
 
-def _round(
-    entry: dict, subs: Mapping[int, dict], *, earlier: set[int], after_placeholder: bool, decision: str
-) -> Round | Unrecorded:
+def _round(entry: dict, *, after: AfterRound, redesigned: bool, escalated: bool, split: bool) -> Round | Unrecorded:
     if entry.get("placeholder"):
-        return Unrecorded(entry["run"], decision)
+        return Unrecorded(entry["run"], after, redesigned, escalated, split)
     by_severity = found(entry)
     credits = assess.credits(entry)
+    if credits is not None and by_severity is None:
+        raise ValueError(f"Run {entry['run']} credits its reviewers with finds it doesn't record (`found`).")
     return Round(
         run=entry["run"],
         sha=entry["sha"],
-        new_blocking=entry["new_blocking"],
-        new_low=entry["new_low"],
-        regressions=entry["regressions"],
-        split_guessed=after_placeholder,
-        grade=entry.get("grade"),
-        reviewers=tuple(assess.reviewers(entry)),
-        credited=credits is not None,
-        finds=None if by_severity is None else _finds(entry, by_severity, credits, subs, earlier=earlier),
-        dropped=_dropped(credits),
-        size=_size(entry, "size"),
-        since_last=_size(entry, "since_last"),
-        verdict=entry.get("verdict"),
-        decision=decision,
+        filed=entry["new_blocking"] + entry["new_low"],
+        grade=None if "grade" not in entry else Grade.parse(entry["grade"]),
+        attribution=_attribution(entry, credits),
+        finds=None if by_severity is None else _finds(entry, by_severity),
+        measured=None if "measured" not in entry else Measured.parse(entry["measured"]),
+        after=after,
+        redesigned=redesigned,
+        escalated=escalated,
+        split=split,
     )
 
 
-def _dropped(credits: list[assess.Credit] | None) -> tuple[Dropped, ...] | None:
-    if credits is None or any(c.dropped is None for c in credits):
-        return None
-    return tuple(Dropped(c.reviewer, dict(c.dropped)) for c in credits)
+def _attribution(entry: dict, credits: list[Credit] | None) -> Roster | Credited:
+    if credits is None:
+        return Roster(tuple(assess.reviewers(entry)))
+    return Credited(tuple(credits))
 
 
-def _size(entry: dict, key: str) -> Size | None:
-    # A round recorded before ship sized its rounds has no `size`, `since_last` or `verdict`. Kept ON PURPOSE, as
-    # those rounds are written into the feature issues.
-    stored = entry.get(key)
-    return None if stored is None else Size(**stored)
-
-
-def _finds(
-    entry: dict,
-    by_severity: dict[str, list[int]],
-    credits: list[assess.Credit] | None,
-    subs: Mapping[int, dict],
-    *,
-    earlier: set[int],
-) -> tuple[Find, ...]:
-    regressed = set(gate.regressed(entry, problems.serious(by_severity), earlier=earlier))
+def _finds(entry: dict, by_severity: dict[str, list[int]]) -> tuple[Find, ...]:
     links = repeats(entry)
-    finds = [
-        Find(
-            number=n,
-            severity=sev,
-            closed_as=_closed_as(subs.get(n)),
-            handed_off=n in subs and problems.is_handed_off(subs[n]),
-            regressed=n in regressed,
-            repeats=links.get(n),
-            found_by=None if credits is None else tuple(c.reviewer for c in credits if n in c.found),
-        )
-        for sev, numbers in by_severity.items()
-        for n in numbers
-    ]
+    finds = [Find(n, sev, links.get(n)) for sev, numbers in by_severity.items() for n in numbers]
     return tuple(sorted(finds, key=lambda f: f.number))
 
 
-def _closed_as(sub: dict | None) -> str:
+def _problem(number: int, severity: str, sub: dict | None, records: list[dict]) -> Problem:
     if sub is None:
-        return problems.UNKNOWN_CLOSE
-    return problems.closed_as(sub) or OPEN
+        return Problem(number, severity, problems.UNKNOWN_CLOSE, closed_at=None, handed_off=False, unlinked=False)
+    return Problem(
+        number,
+        severity,
+        problems.closed_as(sub) or OPEN,
+        closed_at=sub["closed_at"],
+        handed_off=problems.is_handed_off(sub),
+        unlinked=sub in records,
+    )
 
 
 def dumps(feature: Feature) -> str:
     """`feature` as one line of an export, which `loads` reads back."""
-    stored = asdict(feature)
-    stored["rounds"] = [{"recorded": isinstance(r, Round), **asdict(r)} for r in feature.rounds]
-    return json.dumps(stored)
+    return json.dumps(feature, default=_stored)
+
+
+def _stored(part: object) -> dict:
+    match part:
+        case Credit() | Measured():
+            return part.stored()
+        case Round() | Unrecorded():
+            return {"recorded": isinstance(part, Round), **_fields(part)}
+        case _ if is_dataclass(part):
+            return _fields(part)
+    raise TypeError(f"{part!r} is no part of a feature's stats record")
+
+
+def _fields(part: object) -> dict:
+    return {f.name: getattr(part, f.name) for f in fields(part)}
 
 
 def read(exports: Iterable[str]) -> list[Feature]:
@@ -319,13 +368,18 @@ def read(exports: Iterable[str]) -> list[Feature]:
     features: list[Feature] = []
     seen: dict[tuple[str, int], str] = {}
     for path in exports:
-        for line in Path(path).read_text().splitlines():
-            feature = loads(line)
-            if (where := seen.get((feature.repo, feature.issue))) is not None:
+        for number, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), start=1):
+            try:
+                feature = loads(line)
+            except Exception as exc:
+                exc.add_note(f"in {path}, line {number}")
+                raise
+            if (where := seen.get((feature.repo.id, feature.issue))) is not None:
                 raise Refusal(
-                    f"Feature {feature.repo}#{feature.issue} is in {where} and in {path}: pass each repo's export once."
+                    f"Feature {feature.repo.name}#{feature.issue} is in {where} and in {path}: pass each repo's "
+                    "export once."
                 )
-            seen[feature.repo, feature.issue] = path
+            seen[feature.repo.id, feature.issue] = path
             features.append(feature)
     return features
 
@@ -335,35 +389,36 @@ def loads(line: str) -> Feature:
     return Feature(
         **{
             **stored,
-            "pr": None if stored["pr"] is None else PR(**stored["pr"]),
+            "repo": Repo(**stored["repo"]),
+            "outcome": Outcome(stored["outcome"]),
+            "pr": None if stored["pr"] is None else PullRequest(**stored["pr"]),
             "redesigns": tuple(Redesign(**r) for r in stored["redesigns"]),
             "escalations": tuple(Escalation(**e) for e in stored["escalations"]),
             "splits": tuple(Split(**{**s, "into": tuple(s["into"])}) for s in stored["splits"]),
             "escapes": tuple(Escape(**e) for e in stored["escapes"]),
+            "problems": tuple(Problem(**p) for p in stored["problems"]),
             "rounds": tuple(_load_round(r) for r in stored["rounds"]),
         }
     )
 
 
 def _load_round(stored: dict) -> Round | Unrecorded:
-    fields = {k: v for k, v in stored.items() if k != "recorded"}
+    fields = {k: v for k, v in stored.items() if k != "recorded"} | {"after": _load_after(stored["after"])}
     if not stored["recorded"]:
         return Unrecorded(**fields)
     finds = fields["finds"]
     return Round(
         **{
             **fields,
-            "reviewers": tuple(Reviewer(**r) for r in fields["reviewers"]),
-            "finds": None if finds is None else tuple(_load_find(f) for f in finds),
-            "dropped": None
-            if fields["dropped"] is None
-            else tuple(Dropped(Reviewer(**d["reviewer"]), d["counts"]) for d in fields["dropped"]),
-            "size": None if fields["size"] is None else Size(**fields["size"]),
-            "since_last": None if fields["since_last"] is None else Size(**fields["since_last"]),
+            "attribution": _load_attribution(fields["attribution"]),
+            "grade": None if fields["grade"] is None else Grade.parse(fields["grade"]),
+            "finds": None if finds is None else tuple(Find(**f) for f in finds),
+            "measured": None if fields["measured"] is None else Measured.parse(fields["measured"]),
         }
     )
 
 
-def _load_find(stored: dict) -> Find:
-    found_by = stored["found_by"]
-    return Find(**{**stored, "found_by": None if found_by is None else tuple(Reviewer(**r) for r in found_by)})
+def _load_attribution(stored: dict) -> Roster | Credited:
+    if "credits" not in stored:
+        return Roster(tuple(Reviewer(**r) for r in stored["reviewers"]))
+    return Credited(tuple(Credit.parse(c) for c in stored["credits"]))
