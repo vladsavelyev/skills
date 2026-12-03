@@ -165,7 +165,7 @@ def test_a_hold_before_it_named_its_repo_that_cant_tell_it_is_dropped_out_loud_a
     _write_hold_file(
         [{"branch": "old", "checkout": stale}, {"repo": "azu-oncology-rd/navari", "branch": "b", "checkout": "/navari"}]
     )
-    assert hold.read("s1") == (
+    assert hold.held_and_dropped("s1") == (
         [hold.Hold(Run(NAVARI, "b"), "/navari")],
         [f"ship: stopped holding `old`: its checkout {stale} {why}."],
     )
@@ -211,7 +211,7 @@ _A, _B, _C = (hold.Hold(Run(SKILLS, branch), f"/{branch}") for branch in "abc")
 @pytest.mark.parametrize(
     ("command", "returns", "after"),
     [
-        (lambda: hold.read("s1"), ([_A, _B], []), [_A, _B]),
+        (lambda: hold.held_and_dropped("s1"), ([_A, _B], []), [_A, _B]),
         (lambda: hold.release("s1", _A.run), True, [_B]),
         (lambda: hold.hold("s1", _C.run, checkout=_C.checkout), _C, [_A, _B, _C]),
     ],

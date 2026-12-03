@@ -33,7 +33,7 @@ def _why(run: Run, issue: int, state: dict, blocking: list[dict], decision) -> s
 def main() -> None:
     payload = json.load(sys.stdin)
     session = payload["session_id"]
-    holds, gone = hold.read(session)
+    holds, gone = hold.held_and_dropped(session)
     blocks: list[str] = []
     failed: list[str] = []
     own_token = "GH_TOKEN" in os.environ

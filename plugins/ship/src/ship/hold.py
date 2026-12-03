@@ -159,9 +159,9 @@ def _migrated(entries: list, path: Path) -> tuple[list[Hold], list[str]]:
     return holds, dropped
 
 
-def _read(session: str) -> tuple[list[Hold], list[str]]:
-    """`read`, by a caller that holds `_locked()` from this read to its last write, so no other command's change
-    lands in between and is written over."""
+def _held_and_dropped(session: str) -> tuple[list[Hold], list[str]]:
+    """`held_and_dropped`, by a caller that holds `_locked()` from this read to its last write, so no other command's
+    change lands in between and is written over."""
     path = _path(session)
     try:
         entries = _load(path)
@@ -174,21 +174,22 @@ def _read(session: str) -> tuple[list[Hold], list[str]]:
     return holds, dropped
 
 
-def read(session: str) -> tuple[list[Hold], list[str]]:
-    """The holds of `session`, oldest first, and a message for each hold from before #630 that reading them dropped."""
+def held_and_dropped(session: str) -> tuple[list[Hold], list[str]]:
+    """The holds of `session`, oldest first, and a message for each hold from before #630 that reading them dropped,
+    for the Stop hook to show."""
     with _locked():
-        return _read(session)
+        return _held_and_dropped(session)
 
 
-def _tell(dropped: list[str]) -> None:
+def _print_dropped(dropped: list[str]) -> None:
     for message in dropped:
         print(message, file=sys.stderr)
 
 
 def held(session: str) -> list[Hold]:
     """The holds of `session`, oldest first. What reading them dropped goes to stderr, for the command's caller."""
-    holds, dropped = read(session)
-    _tell(dropped)
+    holds, dropped = held_and_dropped(session)
+    _print_dropped(dropped)
     return holds
 
 
@@ -207,10 +208,10 @@ def hold(session: str, run: Run, checkout: str) -> Hold:
     """Hold `run` for `session` by `checkout`, its repository's main checkout, in place of the run's hold before."""
     new = Hold(run, checkout)
     with _locked():
-        before, dropped = _read(session)
+        before, dropped = _held_and_dropped(session)
         if new not in before:
             _write(session, _with(before, new))
-    _tell(dropped)
+    _print_dropped(dropped)
     return new
 
 
@@ -222,11 +223,11 @@ def of_run(session: str, run: Run) -> Hold | None:
 def release(session: str, run: Run) -> bool:
     """Drop `session`'s hold of `run`. Returns whether there was one."""
     with _locked():
-        before, dropped = _read(session)
+        before, dropped = _held_and_dropped(session)
         kept = [h for h in before if h.run != run]
         if kept != before:
             _write(session, kept)
-    _tell(dropped)
+    _print_dropped(dropped)
     return kept != before
 
 
