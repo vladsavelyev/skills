@@ -305,6 +305,36 @@ def test_keeps_an_ignored_path_only_an_attributes_file_outside_the_repository_ma
     _kept(main, checkout)
 
 
+@pytest.mark.parametrize("replaced", ["commit", "blob"])
+def test_keeps_an_ignored_path_only_a_local_replacement_of_the_base_marks(repo, replaced):
+    main, checkout = repo
+    base = _commit(main, ".gitattributes", "# no marks\n")
+    _git("push", "-q", "origin", "main", cwd=main)
+    mark = subprocess.run(
+        ["git", "hash-object", "-w", "--stdin"],
+        cwd=main,
+        input="/results run-artifact\n",
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    if replaced == "commit":
+        tree = subprocess.run(
+            ["git", "mktree"],
+            cwd=main,
+            input=f"100644 blob {mark}\t.gitattributes\n",
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        _git("replace", base, _git("commit-tree", tree, "-m", "local", cwd=main), cwd=main)
+    else:
+        _git("replace", _git("rev-parse", f"{base}:.gitattributes", cwd=main), mark, cwd=main)
+    _results(checkout)
+    assert "results/" in _refused()
+    _kept(main, checkout)
+
+
 def test_removes_marked_paths_whatever_object_format_new_repositories_default_to(repo, monkeypatch):
     main, checkout = repo
     _commit(checkout, ".gitattributes", "/results run-artifact\n")

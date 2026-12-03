@@ -174,13 +174,15 @@ class BaseMarks:
     def _declared(self) -> dict[str, bytes]:
         """The tip's `.gitattributes` files by path. Read in `main`'s repository, which fetches any a partial clone
         doesn't hold yet, and fails on one it can't read: a mark tidy can't read must block, never count as absent.
-        A symlink named `.gitattributes` declares nothing: git doesn't follow one."""
+        A replacement (`git replace`) lives in this clone alone, unreviewed, so it is read past. A symlink named
+        `.gitattributes` declares nothing: git doesn't follow one."""
+        git = ["git", "--no-replace-objects", "-C", self.main]
         declared = {}
-        for entry in nul_fields(run_raw(["git", "-C", self.main, "ls-tree", "-r", "-z", self.tip])):
+        for entry in nul_fields(run_raw([*git, "ls-tree", "-r", "-z", self.tip])):
             meta, path = entry.split("\t", 1)
             mode, _, blob = meta.split(" ")
             if Path(path).name == ".gitattributes" and mode in ("100644", "100755"):
-                declared[path] = run_raw(["git", "-C", self.main, "cat-file", "blob", blob])
+                declared[path] = run_raw([*git, "cat-file", "blob", blob])
         for path, text in declared.items():
             if _unsets(text):
                 raise Refusal(
