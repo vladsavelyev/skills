@@ -1,5 +1,7 @@
 """`feature tidy` against real git repos: what it removes, and what makes it keep a checkout untouched."""
 
+import ctypes
+import errno
 import json
 import os
 import shutil
@@ -812,7 +814,7 @@ def test_on_macos_a_process_s_arguments_are_the_kernels_record_none_once_it_ende
 
 def test_on_macos_a_setuid_process_the_user_started_isnt_theirs(monkeypatch):
     """Terminal's `login -pf <user>`, the parent of each tab's shell, and a waiting `sudo` run as the user's real uid
-    and root's effective one: `lsof` can't read their folders, and they can't hold one of the user's checkouts."""
+    and root's effective one: the user can't read their folders, and they can't hold one of the user's checkouts."""
     me = os.getuid()
     _fake_macos_ps(
         monkeypatch,
@@ -964,35 +966,56 @@ def test_a_sessions_pwd_counts_only_as_an_absolute_path(repo, agent_process, pwd
     assert folders == [str(main)] + ([os.fsdecode(pwd)] if pwd.startswith(b"/") else [])
 
 
-@pytest.mark.skipif(shutil.which("lsof") is None, reason="needs lsof")
-def test_on_macos_a_session_that_ends_before_lsof_reads_it_is_left_out(repo, agent_process):
-    """macOS reads sessions' folders with `lsof`, which exits 1 when one of the processes has ended since."""
-    main, checkout = repo
-    proc = agent_process("claude", cwd=checkout, pwd=checkout)
-    ended = subprocess.Popen(["true"])
-    ended.wait()
-    assert procs._MacOS.cwds([proc.pid, ended.pid]) == {proc.pid: str(checkout)}
+def _fake_proc_pidinfo(monkeypatch, read) -> list[tuple[int, int]]:
+    """macOS's `proc_pidinfo`, which gives `read(pid)`: a process's folder (bytes), or the errno it fails with."""
+    asked = []
+
+    class Libc:
+        @staticmethod
+        def proc_pidinfo(pid, flavor, arg, buffer, size):
+            asked.append((pid, flavor))
+            if isinstance(got := read(pid), int):
+                ctypes.set_errno(got)
+                return 0
+            info = buffer._obj
+            info.pvi_cdir.vip_path, info.pvi_rdir.vip_path = got, b"/"
+            return size
+
+    monkeypatch.setattr(procs, "_libc", Libc)
+    return asked
 
 
-def _fake_lsof(monkeypatch, status: int, out: str, err: str = "") -> None:
-    real = subprocess.run
-
-    def run(cmd, **kwargs):
-        return subprocess.CompletedProcess(cmd, status, out, err) if cmd[0] == "lsof" else real(cmd, **kwargs)
-
-    monkeypatch.setattr(subprocess, "run", run)
-
-
-def test_on_macos_a_running_session_lsof_reads_no_folder_for_fails(monkeypatch):
-    _fake_lsof(monkeypatch, 1, "", "lsof: WARNING: can't stat() of process\n")
-    with pytest.raises(RuntimeError, match=rf"lsof read no folder for the running processes \[{os.getpid()}\]"):
-        procs._MacOS.cwds([os.getpid()])
+def test_on_macos_a_processs_folder_is_the_kernels_current_folder_of_it(monkeypatch):
+    """`proc_pidinfo`'s record of the folder, as the kernel holds it: lsof's `-F n` gave a line of text, which an error
+    (`cwd info error: …`) or a path it escaped for the C locale read as the folder."""
+    folders = {1: "/work/caf\u00e9".encode(), 2: b"/work/a\nb"}
+    asked = _fake_proc_pidinfo(monkeypatch, folders.__getitem__)
+    assert procs._MacOS.cwds([1, 2]) == {1: "/work/caf\u00e9", 2: "/work/a\nb"}
+    assert asked == [(1, procs._PROC_PIDVNODEPATHINFO), (2, procs._PROC_PIDVNODEPATHINFO)]
 
 
-def test_on_macos_lsof_naming_a_process_another_way_still_gives_its_folder(monkeypatch):
-    """A version binary of Claude's native installer runs as its version, and a pid can be reused since `ps`."""
-    _fake_lsof(monkeypatch, 0, f"p{os.getpid()}\nc2.1.332\nfcwd\nn/work\n")
-    assert procs._MacOS.cwds([os.getpid()]) == {os.getpid(): "/work"}
+def test_on_macos_a_process_that_ended_before_its_folder_is_read_has_none(monkeypatch):
+    _fake_proc_pidinfo(monkeypatch, lambda pid: errno.ESRCH if pid == 2 else b"/work")
+    assert procs._MacOS.cwds([1, 2]) == {1: "/work"}
+
+
+def test_on_macos_a_running_process_whose_folder_cant_be_read_fails(monkeypatch):
+    _fake_proc_pidinfo(monkeypatch, lambda pid: errno.EPERM)
+    with pytest.raises(OSError, match="proc_pidinfo of the folder of process 7: Operation not permitted"):
+        procs._MacOS.cwds([7])
+
+
+def test_on_macos_a_folder_read_as_empty_fails(monkeypatch):
+    _fake_proc_pidinfo(monkeypatch, lambda pid: b"")
+    with pytest.raises(RuntimeError, match="proc_pidinfo gave no folder of process 7"):
+        procs._MacOS.cwds([7])
+
+
+def test_on_macos_the_folder_is_read_into_xnus_proc_vnodepathinfo():
+    """`sizeof(struct proc_vnodepathinfo)` on macOS: two `vnode_info_path`s, each a 152-byte `vnode_info` and a
+    `MAXPATHLEN` path. `proc_pidinfo` fails on a buffer of any other size."""
+    assert ctypes.sizeof(procs._VnodePathInfo) == 2352
+    assert procs._VnodePathInfo.pvi_cdir.offset == 0 and procs._VnodeInfoPath.vip_path.offset == 152
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="a process's name is read from /proc")
@@ -1301,7 +1324,7 @@ def test_the_other_commands_of_this_commands_pipeline_in_its_folder_are_this_com
 
 
 def test_nothing_this_command_runs_to_read_who_is_rooted_where_is_among_them(monkeypatch):
-    """The processes are listed before anything that reads their folders and arguments starts (`lsof` on macOS), and
+    """The processes are listed before anything that reads their folders and arguments starts, and
     what ran before the listing (Docker's commands, `ps`, which lists itself) has ended by then: none of it is a
     process for the user to kill."""
     monkeypatch.setattr(containers, "read", lambda: run([sys.executable, "-c", ""]) and [])

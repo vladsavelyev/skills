@@ -2,23 +2,22 @@
 listed, and its folder and environment when asked for.
 
 They are listed from `/proc` on Linux and on macOS with `ps` and the kernel's `KERN_PROCARGS2`, and each one's folder
-and environment read from `/proc` again, or with `lsof` and `KERN_PROCARGS2`. One that ended since it was listed has no folder; one still running
-whose folder can't be read fails, an undumpable one (Linux gives its `/proc` entries to root) among them, but for
-those that run from `/` by design (`sshd`'s for each connection, systemd's `(sd-pam)`, a daemonized `ssh-agent`),
-which have no folder either.
+and environment read from `/proc` again, or with `proc_pidinfo` and `KERN_PROCARGS2`. One that ended since it was
+listed has no folder; one still running whose folder can't be read fails, an undumpable one (Linux gives its `/proc`
+entries to root) among them, but for those that run from `/` by design (`sshd`'s for each
+connection, systemd's `(sd-pam)`, a daemonized `ssh-agent`), which have no folder either.
 """
 
 import ctypes
 import errno
 import os
-import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache, cached_property
 from pathlib import Path
 
-from .shell import CommandFailed, run, try_run
+from .shell import run, try_run
 
 
 @dataclass(frozen=True)
@@ -250,7 +249,7 @@ class _MacOS:
         a live process whose executable was deleted or replaced since (Claude Code's old version once it updates, a
         Homebrew binary after `brew cleanup`), since it looks the path up again."""
         # The user's by effective uid (`uid`): `ps -U` selects by real uid, which a setuid process the user started
-        # (Terminal's `login`, `sudo`) keeps as theirs while it runs as root, whose folder lsof then can't read.
+        # (Terminal's `login`, `sudo`) keeps as theirs while it runs as root, whose folder the user can't read.
         ps = ["ps", "-A", "-o", "pid=", "-o", "uid=", "-o", "ppid=", "-o", "pgid="]
         me = str(os.getuid())
         mine = [
@@ -265,25 +264,25 @@ class _MacOS:
             if (args := cls.procargs(pid, buffer)) is not None
         ]
 
+    @staticmethod
+    def cwd(pid: int) -> str | None:
+        """The folder the process runs in, as the kernel holds it (`proc_pidinfo`'s `PROC_PIDVNODEPATHINFO`), None
+        once it has ended (ESRCH)."""
+        info = _VnodePathInfo()
+        written = _libc().proc_pidinfo(pid, _PROC_PIDVNODEPATHINFO, 0, ctypes.byref(info), ctypes.sizeof(info))
+        if written <= 0:
+            if (failed := ctypes.get_errno()) == errno.ESRCH:
+                return None
+            raise OSError(failed, f"proc_pidinfo of the folder of process {pid}: {os.strerror(failed)}")
+        if written != ctypes.sizeof(info) or not info.pvi_cdir.vip_path:
+            raise RuntimeError(
+                f"proc_pidinfo gave no folder of process {pid} ({written} of {ctypes.sizeof(info)} bytes)"
+            )
+        return os.fsdecode(info.pvi_cdir.vip_path)
+
     @classmethod
     def cwds(cls, pids: list[int]) -> dict[int, str]:
-        if not pids:
-            return {}
-        cmd = ["lsof", "-a", "-d", "cwd", "-p", ",".join(map(str, pids)), "-F", "pn"]
-        # lsof exits 1 on any error, a process that ended since it was listed among them: each process it read no
-        # folder for is checked below.
-        result = subprocess.run(cmd, capture_output=True, text=True)
-        if result.returncode not in (0, 1):
-            raise CommandFailed(result.returncode, cmd, result.stdout, result.stderr)
-        found, pid = {}, 0
-        for line in result.stdout.splitlines():
-            if line.startswith("p"):
-                pid = int(line[1:])
-            elif line.startswith("n"):
-                found[pid] = line[1:]
-        if unread := [p for p in pids if p not in found and not cls._ended(p)]:
-            raise RuntimeError(f"lsof read no folder for the running processes {unread}: {result.stderr.strip()}")
-        return found
+        return {pid: folder for pid in pids if (folder := cls.cwd(pid)) is not None}
 
     @classmethod
     def procargs(cls, pid: int, buffer: ctypes.Array) -> Procargs | None:
@@ -302,6 +301,46 @@ class _MacOS:
 
 
 _CTL_KERN, _KERN_ARGMAX, _KERN_PROCARGS2 = 1, 8, 49
+_PROC_PIDVNODEPATHINFO = 9
+_MAXPATHLEN = 1024
+
+
+class _VinfoStat(ctypes.Structure):
+    _fields_ = [
+        ("vst_dev", ctypes.c_uint32),
+        ("vst_mode", ctypes.c_uint16),
+        ("vst_nlink", ctypes.c_uint16),
+        ("vst_ino", ctypes.c_uint64),
+        ("vst_uid", ctypes.c_uint32),
+        ("vst_gid", ctypes.c_uint32),
+        ("vst_times", ctypes.c_int64 * 8),  # access, modification, status change and birth, each in s and ns
+        ("vst_size", ctypes.c_int64),
+        ("vst_blocks", ctypes.c_int64),
+        ("vst_blksize", ctypes.c_int32),
+        ("vst_flags", ctypes.c_uint32),
+        ("vst_gen", ctypes.c_uint32),
+        ("vst_rdev", ctypes.c_uint32),
+        ("vst_qspare", ctypes.c_int64 * 2),
+    ]
+
+
+class _VnodeInfoPath(ctypes.Structure):
+    """XNU's `struct vnode_info_path`: a `struct vnode_info` (its `vinfo_stat`, type, padding and `fsid_t`) and the
+    vnode's path."""
+
+    _fields_ = [
+        ("vip_stat", _VinfoStat),
+        ("vip_type", ctypes.c_int),
+        ("vip_pad", ctypes.c_int),
+        ("vip_fsid", ctypes.c_int32 * 2),
+        ("vip_path", ctypes.c_char * _MAXPATHLEN),
+    ]
+
+
+class _VnodePathInfo(ctypes.Structure):
+    """XNU's `struct proc_vnodepathinfo`: a process's current folder and its root folder."""
+
+    _fields_ = [("pvi_cdir", _VnodeInfoPath), ("pvi_rdir", _VnodeInfoPath)]
 
 
 @cache
@@ -316,6 +355,8 @@ def _libc() -> ctypes.CDLL:
         ctypes.c_size_t,
     ]
     libc.sysctl.restype = ctypes.c_int
+    libc.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+    libc.proc_pidinfo.restype = ctypes.c_int
     return libc
 
 
