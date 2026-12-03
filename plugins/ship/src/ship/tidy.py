@@ -3,8 +3,11 @@
 What a checkout holds beyond its commits is either work, which removing it would delete without a word, or what
 running the project made there. Work blocks the removal: a modified or untracked file, a commit the PR doesn't have,
 a file hidden from `status` by assume-unchanged or skip-worktree, a repository inside it. An ignored path is what the project made when the main checkout has it too (`.env`, a local config, logs: every
-checkout that runs the project carries them), or when it is a cache any checkout rebuilds (`.venv`, `node_modules`,
-`__pycache__`). Any other ignored path, eval results say, may be the user's, so it blocks until they accept it.
+checkout that runs the project carries them), when it is a cache any checkout rebuilds (`.venv`, `node_modules`,
+`__pycache__`), or when the repository says running it makes that path: its `.gitattributes` gives the path the
+`run-artifact` attribute (`mcp/rio/data run-artifact`), for what only some checkouts make, such as an app one runs
+in the feature's worktree alone, so the main checkout never has it. Any other ignored path, eval results say, may be
+the user's, so it blocks until they accept it.
 
 A repository inside the checkout (a clone, a worktree, a submodule, a bare repo) blocks wherever it sits, whatever
 state it is in, until the user accepts it: its work is its own (an uncommitted edit, a stash, a commit a reflog
@@ -83,7 +86,9 @@ class Check:
                 self.nested,
             ),
             (
-                "ignored, but neither in the main checkout nor a rebuildable cache: pass --accept <path> for each the user OKs deleting",
+                "ignored, but neither in the main checkout, a rebuildable cache nor marked `run-artifact` by the repository's"
+                " .gitattributes: pass --accept <path> for each the user OKs deleting, and mark in .gitattributes what"
+                " running the project makes",
                 self.unexpected,
             ),
             (
@@ -103,17 +108,34 @@ def rebuildable(path: str) -> bool:
     return any(part in REBUILDABLE or part.endswith(".egg-info") for part in parts)
 
 
+RUN_ARTIFACT = "run-artifact"
+
+
+def run_artifacts(checkout: str, paths: list[str]) -> set[str]:
+    """Those of `paths` the checkout's own `.gitattributes` marks as made by running the project. A folder is marked
+    by its own path (`mcp/rio/data`): a gitattributes pattern never matches a folder by a trailing slash."""
+    if not paths:
+        return set()
+    names = [path.rstrip("/") for path in paths]
+    out = run(["git", "-C", checkout, "check-attr", "-z", RUN_ARTIFACT, "--", *names])
+    fields = out.split("\0")
+    marked = {path for path, value in zip(fields[0::3], fields[2::3]) if value == "set"}
+    return {path for path, name in zip(paths, names) if name in marked}
+
+
 def unexpected_ignored(checkout: str, main: str, accepted: set[str]) -> list[str]:
     """Ignored paths that running the project doesn't explain: not in the main checkout, not a rebuildable cache, not
-    one of the `accepted` paths (as `check` normalises them)."""
+    marked a run artifact, not one of the `accepted` paths (as `check` normalises them)."""
     # `normal`, not `all`: an ignored folder is one entry, so `logs/` is matched as a whole against the main checkout.
     entries = status(checkout, "--ignored", "--untracked-files=normal")
     ignored = [path for kind, path in entries if kind == "ignored"]
-    return [
+    unexplained = [
         path
         for path in ignored
         if not rebuildable(path) and not (Path(main) / path).exists() and path.rstrip("/") not in accepted
     ]
+    made = run_artifacts(checkout, unexplained)
+    return [path for path in unexplained if path not in made]
 
 
 def _looks_like_git_dir(dirs: list[str], files: list[str]) -> bool:

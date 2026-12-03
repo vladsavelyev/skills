@@ -144,6 +144,33 @@ def test_keeps_an_ignored_path_nothing_explains_until_the_user_accepts_it(repo):
     assert not checkout.exists()
 
 
+def _declare(checkout: Path, monkeypatch, attributes: str) -> None:
+    """Commit the feature's `.gitattributes`, as its PR would hold it."""
+    (checkout / ".gitattributes").write_text(attributes)
+    _git("add", ".gitattributes", cwd=checkout)
+    _git("commit", "-q", "-m", "attributes", cwd=checkout)
+    head = _git("rev-parse", "HEAD", cwd=checkout)
+    monkeypatch.setattr(github, "pr_head_sha", lambda number: head)
+
+
+def test_removes_ignored_paths_the_repository_marks_as_made_by_running_it(repo, monkeypatch):
+    main, checkout = repo
+    _declare(checkout, monkeypatch, "results run-artifact\n")
+    (checkout / "results" / "app").mkdir(parents=True)
+    (checkout / "results" / "app" / "db.json").write_text("{}\n")
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
+def test_keeps_an_ignored_path_beside_one_the_repository_marks(repo, monkeypatch):
+    main, checkout = repo
+    _declare(checkout, monkeypatch, "results/app run-artifact\n")
+    (checkout / "results" / "app").mkdir(parents=True)
+    (checkout / "results" / "run1.json").write_text("{}\n")
+    assert "results/" in _refused()
+    _kept(main, checkout)
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can empty any folder")
 def test_removes_nothing_while_a_folder_cannot_be_emptied(repo):
     main, checkout = repo

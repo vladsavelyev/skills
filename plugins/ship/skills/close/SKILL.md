@@ -43,11 +43,15 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
        `status`;
      - a repository inside it, wherever it sits and whatever its state: a clone, a worktree, a
        submodule, a bare repo, or a `.git` git can't open outside a cache;
-     - an ignored path the main checkout doesn't have and that isn't a rebuildable cache;
+     - an ignored path the main checkout doesn't have, that isn't a rebuildable cache and that the
+       repository's `.gitattributes` doesn't mark `run-artifact`;
      - a folder you can't empty.
 
      Ignored files that running the project makes (`.env`, a local config, logs: the main
-     checkout has them too) and caches (`.venv`, `node_modules`) go without asking. A
+     checkout has them too), caches (`.venv`, `node_modules`) and what the repository marks
+     `run-artifact` in its `.gitattributes` (`mcp/rio/data run-artifact`: a folder by its own
+     path, no trailing slash) go without asking. When tidy lists a path that running the project
+     makes in some checkouts only, mark it there in a PR to the repository, so no later tidy asks. A
      branch another is stacked on stays; tidy says so.
 
      When it refuses, act on what it lists: commit and push work, or ask the user about an
