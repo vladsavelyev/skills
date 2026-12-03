@@ -7,8 +7,8 @@ background: false
 
 # review
 
-You run in a forked subagent and do one review round of a PR: three reviewers find, blind (at
-least two when the user names one, and more when the user adds some); you verify, dedup and file
+You run in a forked subagent and do one review round of a PR: its reviewers find, blind (the
+defaults, or the one the user names, and any the user adds); you verify, dedup and file
 what they found, and record the round. Then end with the **report** below: the caller, usually
 `Skill(ship:ship)`, sees only that. Your arguments name the PR (else take the current
 branch's) and anything the user asked of this round (a fresh review past an OPEN
@@ -87,9 +87,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    line if your harness asks for one. `feature describe` takes the text with or without ship's
    block (editing the fetched body is fine) and writes exactly one, above that signature. The
    reviewers and step 5 read this description to know the PR's intent, so it comes first.
-3. **Have the reviewers find, blind, side by side.** Every round runs three by default: the two
-   default brief reviewers and the `/code-review` reviewer; a reviewer the user names replaces both
-   brief defaults for the run, so a round runs at least two. `feature reviewer
+3. **Have the reviewers find, blind, side by side.** Every round runs each default brief
+   reviewer `feature reviewer` prints and the `/code-review` reviewer; a reviewer the user names
+   replaces every brief default for the run, never `/code-review`. `feature reviewer
    --branch <branch>` pins what they review: the PR's head and base as one `gh pr view` saw them,
    the base fetched. It refuses, changing nothing, unless the PR's worktree is at that head with no
    changes to tracked files. When GitHub hasn't yet moved the PR's head to a push, it waits for it,
@@ -106,7 +106,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    - **each reviewer your arguments add** ("also review with Grok"), beside those, with the
      brief. One the arguments add runs every round of the run, and gets a column of its own in
      the PR body's rounds table. An added model that already runs the brief this round (adding
-     Sol when Sol is a default) is that reviewer: start it once, and record it once in step 7.
+     one `feature reviewer` printed as a default) is that reviewer: start it once, and record it once in step 7.
 
    Those are the round's reviewers: look up and check only them, never a default it doesn't run.
    Call `orchestrator_capabilities` once, for all of them.
@@ -114,7 +114,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    another of its family, even a newer one: the short list lags what T3 can run. Only an id
    missing from the list gets a second call, with `search: "<the id>"`, which must return that
    id. A reviewer your arguments name is a name, not an id. When it is one of the names
-   `feature reviewer` printed for a reviewer (`named Gemini Neon or Gemini`, whatever the case), it
+   `feature reviewer` printed for a reviewer (the `named …` part of its line, whatever the case), it
    is that reviewer's provider and id, taken as above. Any other name is a family with no pin: it
    takes that family's newest model, from the list and a second call with `search: "<the name>"`
    both, since the list alone lags.

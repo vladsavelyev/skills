@@ -16,11 +16,7 @@ class Reviewer:
     names: tuple[str, ...]
 
 
-BRIEF = (
-    Reviewer(provider="codex", model="gpt-6.2-sol", names=("Sol",)),
-    # OpenCode, not Antigravity, which lists the same model with no reasoning-effort option.
-    Reviewer(provider="opencode", model="google/google/gemini-4-neon", names=("Gemini Neon", "Gemini")),
-)
+BRIEF = (Reviewer(provider="codex", model="gpt-6.2-sol", names=("Sol",)),)
 CODE_REVIEW = Reviewer(provider="claudeAgent", model="claude-opus-5-5", names=("Claude", "Opus"))
 
 # `/code-review`'s own level, on a scale of its own (low…max) that sets how many finders it runs.
