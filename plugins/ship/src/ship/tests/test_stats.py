@@ -8,7 +8,7 @@ from dataclasses import replace
 import pytest
 
 from ship import __main__ as cli
-from ship import github, newfile, report, stats
+from ship import github, issuebody, newfile, report, stats
 from ship.assess import Credit, Door, DropReason, Drops, Level, Reviewer
 from ship.problems import HANDED_OFF
 from ship.gate import Verdict
@@ -358,6 +358,24 @@ def test_export_reads_a_closed_pr_whose_branch_is_proposed_again_as_reconcile_do
     assert exported("in-review", [13], claimed=True) == "close"
 
 
+def test_export_reads_each_feature_issues_state_block_once(monkeypatch, tmp_path):
+    first = {**new_state(branch="b", base="main", updated="t"), "pr": 12, "status": "in-review"}
+    later = {**new_state(branch="b", base="main", updated="t"), "pr": 13, "status": "in-review"}
+    issues = [
+        {"number": 9, "title": "T", "state": "OPEN", "body": render_block(first)},
+        {"number": 10, "title": "Later", "state": "OPEN", "body": render_block(later)},
+    ]
+    out, export = _export_issues(monkeypatch, tmp_path, issues)
+    facts = {12: replace(PR, state="CLOSED"), 13: replace(PR, number=13, state="OPEN")}
+    monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: facts[n] for n in numbers})
+    monkeypatch.setattr(github, "open_prs_for_branch", lambda branch: [13])
+    parsed: list[str] = []
+    parse = issuebody.parse
+    monkeypatch.setattr(issuebody, "parse", lambda body: parsed.append(body) or parse(body))
+    export()
+    assert sorted(parsed) == sorted(i["body"] for i in issues)
+
+
 def _export_issues(monkeypatch, tmp_path, issues: list[dict]):
     monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_1", "o", "r"))
     monkeypatch.setattr(github, "feature_issues", lambda: issues)
@@ -418,6 +436,17 @@ def test_export_aborts_on_a_state_field_reconcile_cant_read_naming_its_issue(mon
     with pytest.raises(SystemExit) as exc:
         export()
     assert str(exc.value).startswith(why) and str(exc.value).endswith("\nin feature issue #9")
+    assert not out.exists()
+
+
+def test_export_aborts_on_a_pr_the_repo_has_none_of_naming_the_feature_issue_that_links_it(monkeypatch, tmp_path):
+    state = {**new_state(branch="b", base="main", updated="t"), "pr": 4040}
+    issue = {"number": 9, "title": "T", "state": "OPEN", "body": render_block(state)}
+    out, export = _export_issues(monkeypatch, tmp_path, [issue])
+    monkeypatch.setattr(github, "pr_facts", lambda numbers: dict.fromkeys(numbers))
+    with pytest.raises(SystemExit) as exc:
+        export()
+    assert str(exc.value) == "Its state block links PR #4040, which this repo has none of.\nin feature issue #9"
     assert not out.exists()
 
 

@@ -266,13 +266,15 @@ class PullRequest:
 _PULL_REQUEST = {f.name: re.sub(r"_(.)", lambda m: m[1].upper(), f.name) for f in fields(PullRequest)}
 
 
-def pr_facts(numbers: list[int]) -> dict[int, PullRequest]:
-    """Map PR number → its `PullRequest` (`_prs`)."""
-    asked = " ".join(wire for name, wire in _PULL_REQUEST.items() if name != "number")
-    return {
-        n: PullRequest(**{name: pr[wire] for name, wire in _PULL_REQUEST.items()})
-        for n, pr in _prs(numbers, asked).items()
-    }
+def pr_facts(numbers: list[int]) -> dict[int, PullRequest | None]:
+    """Map PR number → its `PullRequest`, or None where the repo has no PR of that number (`_by_number`): the stats
+    export refuses that as the corruption it is, naming the feature issue whose state block links it, which a
+    failed query couldn't."""
+    return _by_number("pullRequest", " ".join(_PULL_REQUEST.values()), numbers, _pull_request, may_be_gone=True)
+
+
+def _pull_request(repo: Repository, node: dict) -> PullRequest:
+    return PullRequest(**{name: node[wire] for name, wire in _PULL_REQUEST.items()})
 
 
 def _prs(numbers: list[int], fields: str) -> dict[int, dict]:
