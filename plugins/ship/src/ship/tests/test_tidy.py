@@ -4,6 +4,7 @@ import ctypes
 import errno
 import json
 import os
+import shlex
 import shutil
 import signal
 import socket
@@ -1942,15 +1943,52 @@ def test_nothing_this_command_runs_to_read_who_is_rooted_where_is_among_them(mon
     assert [proc for listed in listings for proc in listed.mine if proc.ppid == os.getpid()] == []
 
 
-def test_a_parent_of_this_command_in_another_checkout_keeps_it(repo, running):
+START_A_SHELL = (
+    "import subprocess, sys; shell = subprocess.Popen(['sh', '-c', sys.argv[1]], cwd=sys.argv[2]); "
+    "print(shell.pid, flush=True); sys.stdin.read()"
+)
+
+
+def _child(processes: procs.Processes, pid: int) -> int:
+    """The one child of the process `pid`, waiting for it to start."""
+    deadline = time.monotonic() + 10
+    while not (children := [proc.pid for proc in processes.mine if proc.ppid == pid]):
+        assert time.monotonic() < deadline, f"process {pid} started no child"
+        time.sleep(0.01)
+        processes = procs.Processes.read()
+    [child] = children
+    return child
+
+
+def test_a_parent_of_this_command_in_another_checkout_keeps_it(repo, running, tmp_path):
     """A shell in the checkout runs `(cd <main> && feature tidy --branch feat)`: removing the checkout would leave
     the shell in a deleted folder."""
     main, checkout = repo
-    shell, [command] = running(START_A_CHILD.replace("Popen(", f"Popen(cwd={str(main)!r}, args="), checkout, prints=1)
+    _, [shell] = running(
+        START_A_SHELL, tmp_path, f"(cd {shlex.quote(str(main))} && exec sleep 600); :", str(checkout), prints=1
+    )
+    command = _child(procs.Processes.read(), shell)
     processes = procs.Processes.read()
     everyone = roots.running_processes(processes, command, str(main))
     assert [str(held) for held in rooted.rooted_in(str(checkout), roots.Everyone(everyone, processes.lines))] == [
-        f"process {shell} (`{PYTHON}`), which this `feature` command runs under (in {checkout})"
+        f"process {shell} (`sh`), which this `feature` command runs under (in {checkout})"
+    ]
+
+
+def test_a_server_in_a_checkout_that_this_command_runs_under_beyond_its_shell_is_left_running_there(
+    repo, running, tmp_path
+):
+    """A tmux server started in the checkout keeps it as its folder, and its pane's shell, in the main checkout, runs
+    `feature tidy --merged`: the server ran before the command and runs on after it, so it is named with its stop,
+    which may end the command too, rather than passed over as ending with it."""
+    main, checkout = repo
+    tmux, [shell] = running(START_A_SHELL, checkout, "sleep 600; :", str(main), prints=1)
+    command = _child(procs.Processes.read(), shell)
+    processes = procs.Processes.read()
+    everyone = roots.running_processes(processes, command, str(main))
+    assert [str(held) for held in rooted.rooted_in(str(checkout), roots.Everyone(everyone, processes.lines))] == [
+        f"process {tmux} (`{PYTHON}`) (in {checkout}): `kill {tmux}` stops it; the kill may end what else it started "
+        f"too: this `feature` command (in {main})"
     ]
 
 

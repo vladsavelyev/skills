@@ -11,8 +11,9 @@ containers (`containers.py`) that run from it, and this command, which lose it i
   uvicorn) would go on serving from a deleted folder. A process that another one rooted in the same checkout started
   (by its line of parent processes) is named with the nearest such one: a session's with the session, a server's
   workers with the server. This command's own processes, its parents and what it runs, are this command's, below.
-- This command is rooted in its own cwd, and each of its parents (the shell that ran it) in its own: removing it
-  would leave them nowhere. The processes of its process group in its cwd (its pipeline's other commands) are it.
+- This command is rooted in its own cwd, and each of its parents up to the shell that ran it in its own: removing it
+  would leave them nowhere. The processes of its process group in its cwd (its pipeline's other commands) are it. A
+  parent further up (a tmux server, a terminal app) ran before it and runs on after it, as any other process.
 
 This user's processes (`processes.py`) are listed last in each read, after Docker and T3 (whose servers an earlier
 listing finds), so a process that starts in a checkout while those are read is seen. Any failure to read who is
@@ -73,7 +74,8 @@ class ThisCommand:
 
 @dataclass(frozen=True)
 class CommandParent:
-    """A parent process of this command (the shell that ran it, say) in another folder than this command's."""
+    """A parent process of this command, up to the shell that ran it (`_command_parents`), in another folder than
+    this command's."""
 
     pid: int
     name: str
@@ -83,6 +85,9 @@ class CommandParent:
 
 
 type Holder = Session | Running | Thread | Container | ThisCommand | CommandParent
+
+# Shells, by the names a process of one runs as.
+SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "tcsh", "csh"})
 type ProcessHolder = Session | Running | ThisCommand | CommandParent
 
 
@@ -135,14 +140,29 @@ def agent_sessions(processes: Processes) -> list[Root]:
     return roots
 
 
+def _command_parents(processes: Processes, me: int) -> set[int]:
+    """The parents of the process `me` that end with it: those up to the shell that ran it and the shells that ran
+    that one (`bash -c` in an interactive `zsh`), or up to the session that ran it without one. A parent further up
+    (a tmux or screen server, a terminal app, a program that ran a shell) ran before the command and runs on after
+    it; with no shell or session in its line, none ends with it."""
+    line = [next(proc for proc in processes.mine if proc.pid == pid) for pid in processes.parents(me)]
+    for i, proc in enumerate(line):
+        if _agent(proc) is not None:
+            return {proc.pid for proc in line[:i]}
+        if proc.names & SHELLS:
+            shells = next((j for j in range(i + 1, len(line)) if not line[j].names & SHELLS), len(line))
+            return {proc.pid for proc in line[:shells]}
+    return set()
+
+
 def running_processes(processes: Processes, me: int, here: str) -> list[Root]:
     """This command, the process `me` in the folder `here`, and every other process of this user's but the agent
-    sessions', rooted in its cwd. This command's parents (the shell that ran it) and the processes of its process
-    group (its pipeline's other commands: `tail` in `feature tidy | tail`) are this command's: its own root stands for
-    those in its folder, and a parent in another is rooted there as a parent of it, not the user's to kill. One of its
-    group in another folder is rooted there as any other process: its command line can start a server there in the
-    background, which runs on after it."""
-    parents, group = set(processes.parents(me)), processes.group(me)
+    sessions', rooted in its cwd. This command's parents up to the shell that ran it (`_command_parents`) and the
+    processes of its process group (its pipeline's other commands: `tail` in `feature tidy | tail`) are this
+    command's: its own root stands for those in its folder, and a parent in another is rooted there as a parent of
+    it, not the user's to kill. One of its group in another folder is rooted there as any other process: its command
+    line can start a server there in the background, which runs on after it."""
+    parents, group = _command_parents(processes, me), processes.group(me)
     skipped = {me, *(proc.pid for proc in processes.mine if _agent(proc) is not None)}
     others = [proc for proc in processes.mine if proc.pid not in skipped]
     cwds = processes.system.cwds([proc.pid for proc in others])

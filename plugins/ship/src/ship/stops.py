@@ -4,16 +4,14 @@
 import shlex
 
 from .containers import Project
-from .roots import Running
-
-# Shells, by the names a process of one runs as. An interactive one (a terminal's, a tmux pane's) ignores SIGTERM,
-# so a plain `kill` leaves it running; every shell ends on SIGHUP, as when its terminal closes.
-_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "tcsh", "csh"})
+from .roots import SHELLS, Running
 
 
 def kill(procs: list[Running], ended_too: list[str]) -> str:
-    """How the user ends `procs`, and `ended_too`, what else the first started, which ending it may end too."""
-    others, shells = [p for p in procs if p.name not in _SHELLS], [p for p in procs if p.name in _SHELLS]
+    """How the user ends `procs`, and `ended_too`, what else the first started, which ending it may end too. An
+    interactive shell (a terminal's, a tmux pane's) ignores SIGTERM, so a plain `kill` leaves it running; every shell
+    ends on SIGHUP, as when its terminal closes."""
+    others, shells = [p for p in procs if p.name not in SHELLS], [p for p in procs if p.name in SHELLS]
     kills = [
         f"`{shlex.join(['kill', *signal, *(str(proc.pid) for proc in them)])}`"
         for signal, them in (([], others), (["-HUP"], shells))
