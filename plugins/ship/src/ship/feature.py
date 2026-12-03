@@ -162,9 +162,11 @@ def check(change: Draft, *, done: str | None = None) -> None:
     """Refuse, as `save` does, if the block changed since `change` was read. A command that publishes something checks
     first, so a conflict already there stops it before that goes out. `done` names what the command did before, for
     the refusal to say."""
-    _unchanged_body(
-        change, written="nothing was written" if done is None else f"nothing more was written, though {done} went out"
-    )
+    _unchanged_body(change, written=_unwritten(done))
+
+
+def _unwritten(done: str | None) -> str:
+    return "nothing was written" if done is None else f"nothing more was written, though {done} went out"
 
 
 def save(change: Draft, *, updated: str, published: str | None = None) -> None:
@@ -189,22 +191,34 @@ def save(change: Draft, *, updated: str, published: str | None = None) -> None:
     change.baseline_json = _canonical(change.state)
 
 
+def check_rounds(change: Draft, table: list[str], *, done: str | None = None) -> None:
+    """Refuse, as `check` does and as `save_rounds` of `table` would, before a command publishes the PR's block, so
+    a rounds section that can't be written stops it before the PR shows the round."""
+    written = _unwritten(done)
+    _rounds_body(change, _unchanged_body(change, written=written), table, written=written)
+
+
 def save_rounds(change: Draft, table: list[str], *, published: str) -> None:
     """Write the issue's rounds table (`issuebody`, `table` from `assess.issue_rounds`) into its body as it is now,
     if that changes it. Refuses as `save` does: the state block changed since the read, or a body past GitHub's
     limit. `published` names what the command published before, for the refusal to say."""
     written = f"the issue's rounds table wasn't written, though {published} went out"
     current = _unchanged_body(change, written=written)
-    body = issuebody.with_rounds(current, table)
+    body = _rounds_body(change, current, table, written=written)
     if body == current:
         return
+    change.body = body
+    github.set_issue_body(change.issue, change.body)
+
+
+def _rounds_body(change: Draft, current: str, table: list[str], *, written: str) -> str:
+    body = issuebody.with_rounds(current, table)
     if len(body) > ISSUE_BODY_LIMIT:
         raise Refusal(
             f"#{change.issue}'s body would be {len(body)} characters with its rounds table, past GitHub's limit of "
             f"{ISSUE_BODY_LIMIT}, so {written}."
         )
-    change.body = body
-    github.set_issue_body(change.issue, change.body)
+    return body
 
 
 def resolve_budget(state: dict) -> tuple[int, bool, list[str]]:

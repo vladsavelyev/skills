@@ -248,10 +248,10 @@ def _render(feat: feature.Snapshot) -> _Rendered:
 
 
 def _checked_render(change: feature.Draft, *, done: str | None = None) -> _Rendered:
-    """`_render` of `change`, checked (`feature.check`) only after the render: rendering reads GitHub, and a change
-    to the feature made meanwhile would go out written over."""
+    """`_render` of `change`, checked (`feature.check_rounds`) only after the render: rendering reads GitHub, and a
+    change to the feature made meanwhile would go out written over."""
     rendered = _render(change.snapshot())
-    feature.check(change, done=done)
+    feature.check_rounds(change, rendered.rounds, done=done)
     return rendered
 
 

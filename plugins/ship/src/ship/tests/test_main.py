@@ -692,6 +692,17 @@ def test_review_record_says_what_went_out_when_the_state_changes_while_it_publis
     assert did == ["block", "comment"] and parse_block(github.get_issue_body(7))["review_runs"] == 0
 
 
+_A_NOTE_IN_THE_ROUNDS_MARKERS = f"{issuebody.BEGIN}\n\nMy note.\n\n{issuebody.END}\n\n"
+
+
+def test_review_record_refuses_before_publishing_anything_when_the_rounds_section_is_malformed(monkeypatch):
+    stored, did = _stub_review_record(monkeypatch)
+    stored["body"] = _A_NOTE_IN_THE_ROUNDS_MARKERS + stored["body"]
+    with pytest.raises(ValueError, match="SHIP-ROUNDS section is malformed"):
+        cli.main(_RECORD)
+    assert did == [] and parse_block(stored["body"])["review_runs"] == 0
+
+
 def test_recording_a_review_holds_nobody(monkeypatch, tmp_path):
     _in_session(monkeypatch, tmp_path)
     stored, _ = _stub_review_record(monkeypatch)
@@ -2468,6 +2479,19 @@ def test_describe_refuses_to_publish_over_a_change_made_while_it_renders_the_blo
     monkeypatch.setattr(github, "set_pr_description", lambda pr, *args: published.append(pr))
     (tmp_path / "body.md").write_text("Why it changed.")
     with pytest.raises(SystemExit, match="nothing was written"):
+        cli.main(["describe", "--body-file", str(tmp_path / "body.md"), "--branch", "add-oauth"])
+    assert published == []
+
+
+def test_describe_refuses_before_publishing_when_the_rounds_section_is_malformed(monkeypatch, tmp_path):
+    stored = _stub_issue(monkeypatch, _graded_state())
+    stored["body"] = _A_NOTE_IN_THE_ROUNDS_MARKERS + stored["body"]
+    monkeypatch.setattr(github, "sub_issues", lambda issue: [])
+    monkeypatch.setattr(github, "pr_diff_stats", lambda pr: (3, 40))
+    published: list[int] = []
+    monkeypatch.setattr(github, "set_pr_description", lambda pr, *args: published.append(pr))
+    (tmp_path / "body.md").write_text("Why it changed.")
+    with pytest.raises(ValueError, match="SHIP-ROUNDS section is malformed"):
         cli.main(["describe", "--body-file", str(tmp_path / "body.md"), "--branch", "add-oauth"])
     assert published == []
 
