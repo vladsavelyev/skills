@@ -43,7 +43,8 @@ class Grade:
     risk: Level
     complexity: Level
     why: str
-    # Both None for a grade recorded before the door and blast radius existed (`assess.door`).
+    # Both None for a grade recorded before the door and blast radius existed (`assess.door`). Kept ON PURPOSE:
+    # those grades are already written into feature issues, which the stats read in full.
     door: Door | None
     blast_radius: str | None
 
@@ -89,7 +90,8 @@ class Find:
 @dataclass(frozen=True)
 class Roster:
     """The reviewers a round names, crediting none of its finds to any: rounds recorded before the credits name
-    their two models, and rounds from before that name none."""
+    their two models, and rounds from before that name none. Kept ON PURPOSE: those rounds are already written into
+    feature issues, which the stats read in full."""
 
     reviewers: tuple[Reviewer, ...]
 
@@ -115,7 +117,8 @@ class Round:
     filed: int
     grade: Grade | None
     attribution: Roster | Credited
-    # None for a round recorded before ship kept its finds.
+    # None for a round recorded before ship kept its finds. Kept ON PURPOSE: those rounds are already written into
+    # feature issues, which the stats read in full.
     finds: tuple[Find, ...] | None
     decision: Decision
 
