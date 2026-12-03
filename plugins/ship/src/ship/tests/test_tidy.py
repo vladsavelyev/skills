@@ -865,21 +865,25 @@ def test_a_process_whose_main_thread_exited_runs_on_in_its_folder(repo, running)
     _kept(main, checkout)
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="a process's threads are read from /proc")
 def test_on_linux_an_agent_reaped_while_its_end_is_read_has_no_folder(monkeypatch):
     """Its environment refused as a zombie's is (EACCES), then its `stat` gone as its parent reaps it (ESRCH)."""
+    read = []
 
-    def refused(proc):
-        raise PermissionError(13, "Permission denied", str(proc / "environ"))
+    def refused(task):
+        read.append(task)
+        raise PermissionError(13, "Permission denied", str(task / "environ"))
 
     read_bytes = Path.read_bytes
 
     def reaped(path):
-        if path.name == "stat":
+        if path.name == "stat" and read:
             raise ProcessLookupError(3, "No such process", str(path))
         return read_bytes(path)
 
     monkeypatch.setattr(Path, "read_bytes", reaped)
     assert roots._Linux._read(os.getpid(), refused) is None
+    assert read == [Path(f"/proc/{os.getpid()}")]
 
 
 def test_keeps_the_checkout_this_command_runs_in(repo, monkeypatch):
