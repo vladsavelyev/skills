@@ -316,8 +316,11 @@ def _export_issues(monkeypatch, tmp_path, issues: list[dict]):
 def test_export_aborts_on_a_malformed_state_block_naming_its_issue_and_writes_nothing(monkeypatch, tmp_path):
     body = render_block({**new_state(branch="b", base="main", updated="t")}).replace('"schema": 2,', '"schema": 2,,')
     out, export = _export_issues(monkeypatch, tmp_path, [{"number": 9, "title": "T", "state": "OPEN", "body": body}])
-    with pytest.raises(SystemExit, match="^Feature issue #9: FEATURE-STATE block is malformed: its JSON doesn't parse"):
+    with pytest.raises(SystemExit) as exc:
         export()
+    assert re.fullmatch(
+        r"FEATURE-STATE block is malformed: its JSON doesn't parse.*\nin feature issue #9", str(exc.value), re.S
+    )
     assert not out.exists()
 
 
