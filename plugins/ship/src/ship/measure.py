@@ -1,6 +1,3 @@
-"""What ship measures of each review round, which the round's record keeps for the review stats: the PR's size at the
-round, what the branch wrote since the round before, and the gate's verdict after it."""
-
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 

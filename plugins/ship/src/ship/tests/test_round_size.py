@@ -13,7 +13,6 @@ from ship.tests.test_coverage import commit, git, merge
 
 @pytest.fixture
 def fork(tmp_path, monkeypatch):
-    """A clone of a bare origin, on branch `feat` off `main`'s first commit."""
     git("init", "-q", "--bare", "-b", "main", str(tmp_path / "origin.git"))
     git("clone", "-q", str(tmp_path / "origin.git"), str(tmp_path / "work"))
     monkeypatch.chdir(tmp_path / "work")
