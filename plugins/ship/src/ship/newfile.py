@@ -20,38 +20,50 @@ def making(path: str) -> Iterator[Callable[[str], None]]:
     makes the name in one step, and never in place of an entry, a symlink's included. That file is made here,
     up front, and linked once to a name of its own, so a directory that is missing, can't be written, or takes no
     hard links fails before the work too. Whatever stops the command leaves nothing at `path`, and at most those
-    dot-files beside it if it is killed."""
-    directory = _directory(path)
-    staging = os.path.join(directory, f".stats.{secrets.token_hex(4)}.partial")
-    fd = os.open(staging, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+    dot-files beside it if it is killed. Every name is taken in the directory as it was opened here, so one renamed
+    meanwhile still gets the file, and the staging file is removed once: as `path` is made, or as the command
+    stops."""
+    name, directory = os.path.basename(path), os.path.dirname(path) or "."
+    at = _opened_directory(path, name, directory)
+    staging = f".stats.{secrets.token_hex(4)}.partial"
+    made = False
     try:
-        with os.fdopen(fd, "wb") as f:
-            _probe_link(staging, directory)
+        fd = os.open(staging, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666, dir_fd=at)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                _probe_link(staging, directory, at)
 
-            def make(text: str) -> None:
-                f.write(text.encode("utf-8"))
-                f.flush()
-                # Without it a crash can keep the new name and lose the data, leaving `path` empty.
-                os.fsync(f.fileno())
-                try:
-                    os.link(staging, path)
-                except FileExistsError:
-                    raise _exists(path) from None
+                def make(text: str) -> None:
+                    nonlocal made
+                    f.write(text.encode("utf-8"))
+                    f.flush()
+                    # Without it a crash can keep the new name and lose the data, leaving `path` empty.
+                    os.fsync(f.fileno())
+                    try:
+                        os.link(staging, name, src_dir_fd=at, dst_dir_fd=at)
+                    except FileExistsError:
+                        raise _exists(path) from None
+                    made = True
+                    os.unlink(staging, dir_fd=at)
 
-            yield make
+                yield make
+        except BaseException as stopped:
+            if not made:
+                _discard(staging, directory, at, stopped)
+            raise
+        if not made:
+            os.unlink(staging, dir_fd=at)
     finally:
-        os.unlink(staging)
+        os.close(at)
 
 
-def _directory(path: str) -> str:
-    """The directory `path` would be made in, once `path` is refused if it names a directory, exists, or has a
-    name its directory doesn't take."""
-    name = os.path.basename(path)
+def _opened_directory(path: str, name: str, directory: str) -> int:
+    """The directory `path` would be made in, opened, once `path` is refused if it names a directory, exists, sits
+    in a directory that doesn't, or has a name its directory doesn't take."""
     if name in ("", ".", ".."):
         raise Refusal(f"Refusing to write to {path}: it names a directory, not a file. Pass a file's path.")
     if os.path.lexists(path):
         raise _exists(path)
-    directory = os.path.dirname(path) or "."
     if not os.path.isdir(directory):
         raise Refusal(f"Refusing to write to {path}: its directory {directory} doesn't exist. Make it first.")
     longest = os.pathconf(directory, "PC_NAME_MAX")
@@ -60,17 +72,26 @@ def _directory(path: str) -> str:
             f"Refusing to write to {path}: its name is {length} bytes, and {directory} takes names of up to "
             f"{longest}. Pass a shorter one."
         )
-    return directory
+    return os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
 
 
-def _probe_link(staging: str, directory: str) -> None:
+def _probe_link(staging: str, directory: str, at: int) -> None:
     probe = f"{staging}.link"
     try:
-        os.link(staging, probe)
+        os.link(staging, probe, src_dir_fd=at, dst_dir_fd=at)
     except OSError as exc:
         exc.add_note(f"Hard-linking a file in {directory} failed, and the stats make their file that way.")
         raise
-    os.unlink(probe)
+    os.unlink(probe, dir_fd=at)
+
+
+def _discard(staging: str, directory: str, at: int, stopped: BaseException) -> None:
+    """Remove the staging file of the command `stopped` stopped, and say so on that error, the command's outcome,
+    if something else removed it first."""
+    try:
+        os.unlink(staging, dir_fd=at)
+    except FileNotFoundError:
+        stopped.add_note(f"The file it was writing, {staging} in {directory}, had been removed meanwhile.")
 
 
 def _exists(path: str) -> Refusal:
