@@ -101,20 +101,20 @@ class ThreadRoot(Root):
 
 def agent_sessions(processes: Processes) -> list[Root]:
     system = processes.system
-    agents = {proc.pid: min(agent) for proc in processes.mine if (agent := proc.names & AGENTS.keys())}
-    cwds = system.cwds(list(agents))
+    agents = {proc: min(agent) for proc in processes.mine if (agent := proc.names & AGENTS.keys())}
+    cwds = system.cwds([proc.pid for proc in agents])
     roots = []
-    for pid, name in agents.items():
-        if (cwd := cwds.get(pid)) is None or (args := system.args(pid)) is None:
+    for proc, name in agents.items():
+        if (cwd := cwds.get(proc.pid)) is None or (environ := system.environ(proc.pid)) is None:
             continue
         agent = AGENTS[name]
         folders = [cwd]
-        if (started := args.environ.get("PWD")) is not None and os.path.isabs(started):
+        if (started := environ.get("PWD")) is not None and os.path.isabs(started):
             folders.append(started)
         for flag in agent.folder_flags:
-            if (folder := option(args.argv, flag)) is not None:
+            if (folder := option(proc.argv, flag)) is not None:
                 folders.append(os.path.normpath(os.path.join(cwd, folder)))
-        session = Session(pid, agent)
+        session = Session(proc.pid, agent)
         roots += [Root(folder, session) for folder in dict.fromkeys(folders)]
     return roots
 

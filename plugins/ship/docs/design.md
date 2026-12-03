@@ -466,8 +466,11 @@ is a live agent session, rooted in the folder it started in (`PWD` in its enviro
 absolute path; Claude Code's `CLAUDE_PROJECT_DIR`), in its cwd, and in the folder its command line
 names for it to work in (Codex's `-C`/`--cd`, which leaves its cwd where it was started). Linux names it in `/proc`; macOS
 names a process for the file the kernel ran, and Claude Code's native installer runs
-`~/.local/share/claude/versions/<version>`, so there a session is found by its executable (`ps`), its
-cwd by `lsof` and its environment by `KERN_PROCARGS2`. A process that ended while it was read has no
+`~/.local/share/claude/versions/<version>`, so there a session is found by its executable, its
+arguments and its environment, all in the kernel's record of its exec (`KERN_PROCARGS2`), which
+stays when the file is deleted or replaced (an updated Claude Code's old version), and its cwd by
+`lsof`. Each process's arguments are read once, as it is listed, and only a session's or a T3
+server's environment is read. A process that ended while it was read has no
 folder; one still running whose folder can't be read fails the read, rather than reading as free.
 A T3 thread is bound to its folder whether or not its agent ever `cd`'d
 there: its own worktree (`worktreePath` in its row of `orchestration_v2_projection_threads`), else

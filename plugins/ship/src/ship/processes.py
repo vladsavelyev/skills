@@ -1,8 +1,8 @@
-"""This user's processes, read from the kernel: each one's names, parents and process group, its folder and its
-arguments.
+"""This user's processes, read from the kernel: each one's names, parents, process group and arguments as they are
+listed, and its folder and environment when asked for.
 
-They are listed from `/proc` on Linux and on macOS with `ps`, and each one's folder and arguments read from there, or
-with `lsof` and the kernel's `KERN_PROCARGS2`. One that ended since it was listed has no folder; one still running
+They are listed from `/proc` on Linux and on macOS with `ps` and the kernel's `KERN_PROCARGS2`, and each one's folder
+and environment read from `/proc` again, or with `lsof` and `KERN_PROCARGS2`. One that ended since it was listed has no folder; one still running
 whose folder can't be read fails, an undumpable one (Linux gives its `/proc` entries to root) among them, but for
 those that run from `/` by design (`sshd`'s for each connection, systemd's `(sd-pam)`, a daemonized `ssh-agent`),
 which have no folder either.
@@ -15,7 +15,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cache, cached_property
 from pathlib import Path
 
 from .shell import CommandFailed, run, try_run
@@ -33,19 +33,19 @@ class Process:
     ppid: int
     pgid: int
     name: str
-
-
-@dataclass(frozen=True)
-class Args:
-    argv: list[str]
-    environ: dict[str, str]
+    argv: tuple[str, ...]
 
 
 def _environ(entries: list[bytes]) -> dict[str, str]:
     return {key: value for key, sep, value in (os.fsdecode(e).partition("=") for e in entries) if sep}
 
 
-def _names(name: str, argv: list[str]) -> frozenset[str]:
+def _strings(data: bytes) -> list[bytes]:
+    """The NUL-terminated strings of `data`, as `/proc` gives a command line or an environment."""
+    return data.removesuffix(b"\0").split(b"\0") if data else []
+
+
+def _names(name: str, argv: tuple[str, ...]) -> frozenset[str]:
     """The names a process runs as: `name`, its kernel's or its executable's; its first argument's, which a program
     sets (npm's Claude Code, which node runs, sets it to `claude`); and, when it is an interpreter running a script,
     the script's, without its extension. The kernel gives the interpreter of a script's shebang the script as the
@@ -57,7 +57,7 @@ def _names(name: str, argv: list[str]) -> frozenset[str]:
     return frozenset(name for name in names if name)
 
 
-def option(argv: list[str], flag: str) -> str | None:
+def option(argv: tuple[str, ...], flag: str) -> str | None:
     """The value `argv` gives the option `flag`, as `flag <value>` or `flag=<value>`."""
     for i, arg in enumerate(argv[1:], start=1):
         if arg == flag and i + 1 < len(argv):
@@ -134,11 +134,11 @@ class _Linux:
         me = os.getuid()
 
         def process(pid: int, task: Path) -> Process:
-            argv = [os.fsdecode(arg) for arg in (task / "cmdline").read_bytes().split(b"\0")]
+            argv = tuple(os.fsdecode(arg) for arg in _strings((task / "cmdline").read_bytes()))
             stat = (task / "stat").read_bytes()
             _, ppid, pgid = stat[stat.rindex(b")") + 2 :].split()[:3]
             comm = cls._comm(pid)
-            return Process(pid, _names(comm, argv), int(ppid), int(pgid), comm)
+            return Process(pid, _names(comm, argv), int(ppid), int(pgid), comm, argv)
 
         found = []
         for proc in Path("/proc").iterdir():
@@ -177,26 +177,33 @@ class _Linux:
         return found
 
     @classmethod
-    def args(cls, pid: int) -> Args | None:
-        def read(task: Path) -> Args:
-            argv = (task / "cmdline").read_bytes().split(b"\0")[:-1]
-            return Args([os.fsdecode(arg) for arg in argv], _environ((task / "environ").read_bytes().split(b"\0")))
-
-        return cls._read(pid, read)
+    def environ(cls, pid: int) -> dict[str, str] | None:
+        return cls._read(pid, lambda task: _environ(_strings((task / "environ").read_bytes())))
 
 
-def parse_procargs2(data: bytes) -> Args:
+@dataclass(frozen=True)
+class Procargs:
+    """What macOS's `KERN_PROCARGS2` gives of a process: the path of its executable as it was run (the kernel's record
+    of its exec, which stays when the file is deleted or replaced), its arguments and its environment."""
+
+    executable: str
+    argv: tuple[str, ...]
+    environ: dict[str, str]
+
+
+def parse_procargs2(data: bytes) -> Procargs:
     """macOS's `KERN_PROCARGS2` of a process: its argc, its executable's path, NUL padding, then its arguments and its
     environment, each NUL-terminated, the environment ending at an empty string."""
     argc = int.from_bytes(data[:4], sys.byteorder)
-    strings = iter(data[4:].partition(b"\0")[2].lstrip(b"\0").split(b"\0"))
-    argv = [os.fsdecode(next(strings)) for _ in range(argc)]
+    executable, _, rest = data[4:].partition(b"\0")
+    strings = iter(rest.lstrip(b"\0").split(b"\0"))
+    argv = tuple(os.fsdecode(next(strings)) for _ in range(argc))
     environ = []
     for entry in strings:
         if not entry:
             break
         environ.append(entry)
-    return Args(argv, _environ(environ))
+    return Procargs(os.fsdecode(executable), argv, _environ(environ))
 
 
 class _MacOS:
@@ -211,23 +218,11 @@ class _MacOS:
         return "claude" if Path(executable).parent == versions else os.path.basename(executable)
 
     @classmethod
-    def executable(cls, pid: int) -> str | None:
-        """The path of the process's executable, as the kernel recorded it at exec (`proc_pidpath`), None once it has
-        ended. Apple's `ps -o comm` prints its first argument instead, which a process sets (a login shell's `-zsh`)
-        and may rewrite."""
-        libc = ctypes.CDLL(None, use_errno=True)
-        libc.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
-        libc.proc_pidpath.restype = ctypes.c_int
-        buffer = ctypes.create_string_buffer(_PROC_PIDPATHINFO_MAXSIZE)
-        if (size := libc.proc_pidpath(pid, buffer, len(buffer))) > 0:
-            return os.fsdecode(buffer.raw[:size])
-        failed = ctypes.get_errno()
-        if cls._ended(pid):
-            return None
-        raise OSError(failed, f"proc_pidpath of process {pid}: {os.strerror(failed)}")
-
-    @classmethod
     def mine(cls) -> list[Process]:
+        """Each named by its executable as the kernel recorded it at exec: Apple's `ps -o comm` prints its first
+        argument instead, which a process sets (a login shell's `-zsh`) and may rewrite, and `proc_pidpath` fails for
+        a live process whose executable was deleted or replaced since (Claude Code's old version once it updates, a
+        Homebrew binary after `brew cleanup`), since it looks the path up again."""
         # The user's by effective uid (`uid`): `ps -U` selects by real uid, which a setuid process the user started
         # (Terminal's `login`, `sudo`) keeps as theirs while it runs as root, whose folder lsof then can't read.
         ps = ["ps", "-A", "-o", "pid=", "-o", "uid=", "-o", "ppid=", "-o", "pgid="]
@@ -237,10 +232,11 @@ class _MacOS:
             for pid, uid, ppid, pgid in (line.split() for line in run(ps).splitlines())
             if uid == me
         ]
+        buffer = _procargs_buffer()
         return [
-            Process(pid, _names(name := cls.name(executable), args.argv), ppid, pgid, name)
+            Process(pid, _names(name := cls.name(args.executable), args.argv), ppid, pgid, name, args.argv)
             for pid, ppid, pgid in mine
-            if (executable := cls.executable(pid)) is not None and (args := cls.args(pid)) is not None
+            if (args := cls.procargs(pid, buffer)) is not None
         ]
 
     @classmethod
@@ -264,25 +260,26 @@ class _MacOS:
         return found
 
     @classmethod
-    def args(cls, pid: int) -> Args | None:
-        argmax = ctypes.c_int(0)
-        _sysctl([_CTL_KERN, _KERN_ARGMAX], argmax, ctypes.sizeof(argmax))
-        buffer = ctypes.create_string_buffer(argmax.value)
+    def procargs(cls, pid: int, buffer: ctypes.Array) -> Procargs | None:
+        """The process's `KERN_PROCARGS2`, read into `buffer`, None once it has ended."""
         try:
-            size = _sysctl([_CTL_KERN, _KERN_PROCARGS2, pid], buffer, argmax.value)
+            size = _sysctl([_CTL_KERN, _KERN_PROCARGS2, pid], buffer, len(buffer))
         except OSError:
             if cls._ended(pid):
                 return None
             raise
         return parse_procargs2(buffer.raw[:size])
 
+    @classmethod
+    def environ(cls, pid: int) -> dict[str, str] | None:
+        return None if (args := cls.procargs(pid, _procargs_buffer())) is None else args.environ
+
 
 _CTL_KERN, _KERN_ARGMAX, _KERN_PROCARGS2 = 1, 8, 49
-_PROC_PIDPATHINFO_MAXSIZE = 4 * 1024  # libproc.h: 4 * MAXPATHLEN
 
 
-def _sysctl(mib: list[int], into: ctypes.Array | ctypes.c_int, size: int) -> int:
-    """macOS's sysctl(3) of `mib` into `into`, of `size` bytes: how many it wrote."""
+@cache
+def _libc() -> ctypes.CDLL:
     libc = ctypes.CDLL(None, use_errno=True)
     libc.sysctl.argtypes = [
         ctypes.POINTER(ctypes.c_int),
@@ -293,8 +290,20 @@ def _sysctl(mib: list[int], into: ctypes.Array | ctypes.c_int, size: int) -> int
         ctypes.c_size_t,
     ]
     libc.sysctl.restype = ctypes.c_int
+    return libc
+
+
+def _procargs_buffer() -> ctypes.Array:
+    """A buffer that holds any process's `KERN_PROCARGS2`: the kernel's limit on a command line and environment."""
+    argmax = ctypes.c_int(0)
+    _sysctl([_CTL_KERN, _KERN_ARGMAX], argmax, ctypes.sizeof(argmax))
+    return ctypes.create_string_buffer(argmax.value)
+
+
+def _sysctl(mib: list[int], into: ctypes.Array | ctypes.c_int, size: int) -> int:
+    """macOS's sysctl(3) of `mib` into `into`, of `size` bytes: how many it wrote."""
     written = ctypes.c_size_t(size)
-    if libc.sysctl((ctypes.c_int * len(mib))(*mib), len(mib), ctypes.byref(into), ctypes.byref(written), None, 0):
+    if _libc().sysctl((ctypes.c_int * len(mib))(*mib), len(mib), ctypes.byref(into), ctypes.byref(written), None, 0):
         failed = ctypes.get_errno()
         raise OSError(failed, f"sysctl {mib}: {os.strerror(failed)}")
     return written.value
@@ -311,7 +320,7 @@ def _system() -> type[_Linux] | type[_MacOS]:
 
 @dataclass(frozen=True)
 class Processes:
-    """This user's processes, listed once, and the platform's reader of each one's folder and arguments."""
+    """This user's processes, listed once, and the platform's reader of each one's folder and environment."""
 
     system: type[_Linux] | type[_MacOS]
     mine: list[Process]

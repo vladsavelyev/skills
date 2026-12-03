@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from collections import Counter
 from contextlib import closing
 from pathlib import Path
 
@@ -647,19 +648,20 @@ def test_an_empty_t3code_home_is_unset_here_and_for_a_t3_server(repo, monkeypatc
     assert tmp_path / ".t3" in homes and main not in homes and Path.cwd() not in homes
 
 
-def test_the_command_line_and_environment_macos_gives_keep_each_argument_whole():
-    argv = [b"/Applications/T3 Code.app/Contents/Resources/t3", b"serve", b"--base-dir", b"/Users/v/Library/T3 Code"]
+def test_the_executable_command_line_and_environment_macos_gives_keep_each_argument_whole():
+    executable = b"/Applications/T3 Code.app/Contents/Resources/t3"
+    argv = [b"t3", b"serve", b"--base-dir", b"/Users/v/Library/T3 Code"]
     environ = [b"HOME=/Users/v", b"T3CODE_HOME=/Users/v/t3", b"EMPTY="]
     data = (
         len(argv).to_bytes(4, sys.byteorder)
-        + argv[0]
+        + executable
         + b"\0\0\0\0"
         + b"".join(arg + b"\0" for arg in argv)
         + b"".join(entry + b"\0" for entry in environ)
         + b"\0ptr_munge=\0"
     )
     args = procs.parse_procargs2(data)
-    assert args.argv == [os.fsdecode(arg) for arg in argv]
+    assert args.executable == os.fsdecode(executable) and args.argv == tuple(map(os.fsdecode, argv))
     assert args.environ == {"HOME": "/Users/v", "T3CODE_HOME": "/Users/v/t3", "EMPTY": ""}
     assert procs.option(args.argv, "--base-dir") == "/Users/v/Library/T3 Code" and t3._serving(args.argv)
 
@@ -680,11 +682,27 @@ def test_on_macos_a_process_is_shown_by_its_executable_and_found_by_its_first_ar
         ],
     )
     assert procs._MacOS.mine() == [
-        procs.Process(101, frozenset({"claude"}), 1, 101, "claude"),
-        procs.Process(102, frozenset({"codex"}), 1, 102, "codex"),
-        procs.Process(103, frozenset({"t3"}), 1, 103, "t3"),
-        procs.Process(104, frozenset({"zsh", "-zsh"}), 103, 104, "zsh"),
-        procs.Process(105, frozenset({"node", "claude"}), 1, 105, "node"),
+        procs.Process(101, frozenset({"claude"}), 1, 101, "claude", ("claude",)),
+        procs.Process(102, frozenset({"codex"}), 1, 102, "codex", ("codex",)),
+        procs.Process(103, frozenset({"t3"}), 1, 103, "t3", ("t3", "serve")),
+        procs.Process(104, frozenset({"zsh", "-zsh"}), 103, 104, "zsh", ("-zsh",)),
+        procs.Process(105, frozenset({"node", "claude"}), 1, 105, "node", ("claude", "--resume")),
+    ]
+
+
+def test_on_macos_a_process_whose_executable_is_gone_is_named_by_the_path_it_ran(monkeypatch, tmp_path):
+    """A Claude Code session of a version an update has since removed, and a Homebrew binary `brew cleanup` took:
+    the kernel's record of what each ran stays, though the path no longer leads anywhere."""
+    versions = Path.home() / ".local" / "share" / "claude" / "versions"
+    me = os.getuid()
+    gone = tmp_path / "Cellar" / "node" / "22.1.0" / "bin" / "node"
+    _fake_macos_ps(
+        monkeypatch,
+        [(401, me, me, 1, f"{versions}/2.0.1-removed", ["claude"]), (402, me, me, 1, str(gone), ["node", "x.js"])],
+    )
+    assert not gone.exists() and [(proc.name, proc.names) for proc in procs._MacOS.mine()] == [
+        ("claude", frozenset({"claude"})),
+        ("node", frozenset({"node"})),
     ]
 
 
@@ -712,7 +730,7 @@ def test_on_macos_a_script_an_interpreter_runs_is_found_by_its_name(monkeypatch,
 
 
 def _fake_macos_ps(monkeypatch, table: list[tuple[int, int, int, int, str, list[str]]]) -> None:
-    """`ps`, `proc_pidpath` and `KERN_PROCARGS2` as macOS gives them for `table`'s processes, each (pid, real uid,
+    """`ps` and `KERN_PROCARGS2` as macOS gives them for `table`'s processes, each (pid, real uid,
     effective uid, parent pid, executable, arguments), each the leader of its own process group, and Apple's `ps -o
     comm` prints the first argument."""
     columns = {
@@ -737,16 +755,32 @@ def _fake_macos_ps(monkeypatch, table: list[tuple[int, int, int, int, str, list[
         return next(row for row in table if row[0] == pid)
 
     monkeypatch.setattr(procs, "run", ps)
-    monkeypatch.setattr(procs._MacOS, "executable", lambda pid: row(pid)[4])
-    monkeypatch.setattr(procs._MacOS, "args", lambda pid: procs.Args(row(pid)[5], {}))
+    read = []
+    monkeypatch.setattr(procs, "_procargs_buffer", lambda: read.append("buffer") or bytearray())
+    monkeypatch.setattr(
+        procs._MacOS,
+        "procargs",
+        lambda pid, buffer: read.append(pid) or procs.Procargs(row(pid)[4], (*row(pid)[5],), {}),
+    )
+    return read
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="proc_pidpath is macOS's")
-def test_on_macos_the_executable_of_a_process_is_the_kernels_record_none_once_it_ended():
+def test_on_macos_each_process_s_arguments_are_read_once_into_one_buffer(monkeypatch):
+    me = os.getuid()
+    read = _fake_macos_ps(
+        monkeypatch, [(501, me, me, 1, "/bin/zsh", ["-zsh"]), (502, me, me, 501, "/usr/bin/vim", ["vim", "notes"])]
+    )
+    procs._MacOS.mine()
+    assert read == ["buffer", 501, 502]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="KERN_PROCARGS2 is macOS's")
+def test_on_macos_a_process_s_arguments_are_the_kernels_record_none_once_it_ended():
     ended = subprocess.Popen(["true"])
     ended.wait()
-    assert procs._MacOS.executable(os.getpid()) == os.path.realpath(sys.executable)
-    assert procs._MacOS.executable(ended.pid) is None
+    buffer = procs._procargs_buffer()
+    assert procs._MacOS.procargs(os.getpid(), buffer).argv == tuple(sys.orig_argv)
+    assert procs._MacOS.procargs(ended.pid, buffer) is None
 
 
 def test_on_macos_a_setuid_process_the_user_started_isnt_theirs(monkeypatch):
@@ -761,7 +795,7 @@ def test_on_macos_a_setuid_process_the_user_started_isnt_theirs(monkeypatch):
             (1, 0, 0, 0, "/sbin/launchd", ["/sbin/launchd"]),
         ],
     )
-    assert procs._MacOS.mine() == [procs.Process(201, frozenset({"zsh", "-zsh"}), 202, 201, "zsh")]
+    assert procs._MacOS.mine() == [procs.Process(201, frozenset({"zsh", "-zsh"}), 202, 201, "zsh", ("-zsh",))]
 
 
 @pytest.fixture
@@ -824,6 +858,27 @@ def test_keeps_the_checkout_of_an_agent_that_runs_as_a_script_an_interpreter_run
     running.started[proc.pid] = proc
     assert f"the Codex session of process {proc.pid} (in {checkout})" in _refused()
     _kept(main, checkout)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="a process's command line is read from /proc")
+def test_each_process_s_command_line_is_read_once_and_only_a_session_s_environment(
+    agent_process, tmp_path, monkeypatch
+):
+    """A second read is work for nothing, and may see another process under a reused pid."""
+    agent_process("claude", cwd=tmp_path, pwd=tmp_path)
+    read_bytes, read = Path.read_bytes, []
+
+    def counted(path: Path) -> bytes:
+        if path.name in ("cmdline", "environ"):
+            read.append((int(path.parts[2]), path.name))
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", counted)
+    processes = procs.Processes.read()
+    roots.agent_sessions(processes)
+    sessions = {proc.pid for proc in processes.mine if proc.names & roots.AGENTS.keys()}
+    assert Counter(pid for pid, entry in read if entry == "cmdline") == Counter(proc.pid for proc in processes.mine)
+    assert {pid for pid, entry in read if entry == "environ"} == sessions
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="a session's start folder is read from /proc")
@@ -893,7 +948,7 @@ def test_an_agent_turned_zombie_has_no_folder_and_no_environment(agent_process, 
     proc = agent_process("claude", cwd=tmp_path, pwd=tmp_path)
     proc.kill()
     _wait_for_state(proc.pid, "Z")
-    assert procs._Linux.args(proc.pid) is None and procs._Linux.cwds([proc.pid]) == {}
+    assert procs._Linux.environ(proc.pid) is None and procs._Linux.cwds([proc.pid]) == {}
     assert all(root.holder.pid != proc.pid for root in roots.agent_sessions(procs.Processes.read()))
 
 
@@ -911,7 +966,7 @@ def test_a_process_whose_main_thread_exited_runs_on_in_its_folder(repo, running)
     pid, _ = running(MAIN_THREAD_EXITS, checkout, prints=1)
     _wait_for_state(pid, "Z")
     assert procs._Linux.cwds([pid]) == {pid: str(checkout)}
-    assert procs._Linux.args(pid).argv[0] == sys.executable
+    assert procs._Linux.environ(pid) == os.environ
     assert f"process {pid} (`{PYTHON}`) (in {checkout}): `kill {pid}` stops it" in _refused()
     _kept(main, checkout)
 
@@ -1112,8 +1167,8 @@ def test_a_process_is_named_with_the_nearest_of_its_parents_rooted_there_and_a_s
 def test_a_process_s_parents_are_only_this_user_s():
     """The line stops below the first parent that isn't this user's: root's `sshd`, or pid 1."""
     mine = [
-        procs.Process(30, frozenset({"bash"}), 20, 30, "bash"),
-        procs.Process(40, frozenset({"vim"}), 30, 40, "vim"),
+        procs.Process(30, frozenset({"bash"}), 20, 30, "bash", ("bash",)),
+        procs.Process(40, frozenset({"vim"}), 30, 40, "vim", ("vim",)),
     ]
     assert procs.Processes(procs._system(), mine).parents(40) == (30,)
 
@@ -1748,7 +1803,7 @@ def test_who_is_rooted_where_lists_the_processes_after_reading_docker_and_t3(mon
     """The listing the decision is made on comes last: one before it finds T3's servers, and none per source."""
     reads = []
     monkeypatch.setattr(procs, "_system", lambda: procs._Linux)
-    this = procs.Process(os.getpid(), frozenset({"pytest"}), os.getppid(), os.getpgid(0), "pytest")
+    this = procs.Process(os.getpid(), frozenset({"pytest"}), os.getppid(), os.getpgid(0), "pytest", ("pytest",))
     monkeypatch.setattr(procs._Linux, "mine", classmethod(lambda cls: reads.append("processes") or [this]))
     monkeypatch.setattr(containers, "read", lambda: reads.append("docker") or [])
     threads = t3.threads

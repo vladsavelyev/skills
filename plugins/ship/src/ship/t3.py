@@ -38,7 +38,7 @@ class Thread:
         )
 
 
-def _serving(argv: list[str]) -> bool:
+def _serving(argv: tuple[str, ...]) -> bool:
     return len(argv) > 1 and os.path.basename(argv[0]) == "t3" and argv[1] == "serve"
 
 
@@ -50,11 +50,11 @@ def _home(environ: Mapping[str, str]) -> str | None:
 def _server_homes(processes: Processes) -> list[Path]:
     system, homes = processes.system, []
     for proc in processes.mine:
-        if "t3" not in proc.names or (args := system.args(proc.pid)) is None or not _serving(args.argv):
+        if "t3" not in proc.names or not _serving(proc.argv) or (environ := system.environ(proc.pid)) is None:
             continue
-        home = option(args.argv, "--base-dir") or _home(args.environ)
+        home = option(proc.argv, "--base-dir") or _home(environ)
         if home is None:
-            home = os.path.join(args.environ.get("HOME") or pwd.getpwuid(os.getuid()).pw_dir, ".t3")
+            home = os.path.join(environ.get("HOME") or pwd.getpwuid(os.getuid()).pw_dir, ".t3")
         elif not os.path.isabs(home):
             if (cwd := system.cwds([proc.pid]).get(proc.pid)) is None:
                 continue
