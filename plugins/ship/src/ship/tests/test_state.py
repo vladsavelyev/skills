@@ -63,9 +63,13 @@ def test_replace_appends_when_no_block_present():
     assert parse_block(updated)["branch"] == "feat-x"
 
 
-def test_parse_missing_block_aborts():
+@pytest.mark.parametrize(
+    "body",
+    ["## Title\n\njust prose, no block\n", f"Feature request: document `{BEGIN}`.", f"Quoted:\n\n    {END}\n"],
+)
+def test_a_body_with_no_marker_on_a_line_of_its_own_has_no_block(body):
     with pytest.raises(NoStateBlock, match="No FEATURE-STATE block"):
-        parse_block("## Title\n\njust prose, no block\n")
+        parse_block(body)
 
 
 @pytest.mark.parametrize("cut", [END, BEGIN])

@@ -30,8 +30,9 @@ class StaleSchema(ValueError):
 
 
 class NoStateBlock(ValueError):
-    """The issue body has neither state marker: it isn't a feature ship tracks (the `feature` label also marks
-    feature requests). A body with a marker but no readable block is damage, a plain ValueError."""
+    """The issue body has no state marker on a line of its own, as `render_block` writes them: it isn't a feature
+    ship tracks (the `feature` label also marks feature requests), and a marker within a line or indented is one it
+    quotes. A body with such a marker line but no readable block is damage, a plain ValueError."""
 
 
 # Non-greedy match of everything between the markers, across newlines.
@@ -53,7 +54,7 @@ def parse_block_raw(state_body: str) -> dict:
     """
     block_match = _BLOCK_RE.search(state_body)
     if not block_match:
-        if BEGIN in state_body or END in state_body:
+        if {BEGIN, END} & {line.rstrip() for line in state_body.split("\n")}:
             raise ValueError("FEATURE-STATE block is malformed: the issue body has a marker but no whole block")
         raise NoStateBlock("No FEATURE-STATE block found in issue body")
     json_match = _JSON_RE.search(block_match.group(1))
