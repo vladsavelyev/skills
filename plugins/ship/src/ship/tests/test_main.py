@@ -2447,6 +2447,27 @@ def test_reconcile_hands_back_a_feature_when_another_features_block_cannot_say_w
     ) in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("mangled", "why"),
+    [
+        ({"status": None}, "status is None, not one of abandoned, in-progress"),
+        ({"pr": [130]}, "pr is [130], not a PR number"),
+        ({"pr": "130"}, "pr is '130', not a PR number"),
+        ({"pr": True}, "pr is True, not a PR number"),
+        ({"status": "in-reveiw"}, "status is 'in-reveiw', not one of"),
+        ({"branch": None}, "branch is None, not a branch name"),
+    ],
+)
+def test_reconcile_reports_a_feature_whose_block_holds_a_field_it_reads_mangled(monkeypatch, capsys, mangled, why):
+    repo = _Repo(monkeypatch, _merged_state(), {123: "CLOSED", 130: "OPEN"})
+    repo.open_prs = [130]
+    repo.other_features = [_another_feature(9, render_block(_merged_state() | {"pr": 130} | mangled))]
+    with pytest.raises(SystemExit, match="Fix those by hand"):
+        cli.main(["reconcile"])
+    assert (repo.state["status"], repo.issue["state"], repo.notes) == ("in-review", "OPEN", [])
+    assert f"  #9: state block's {why}" in capsys.readouterr().out
+
+
 def test_reconcile_hands_back_a_feature_whose_branch_has_a_new_pr_beside_another_features(monkeypatch, capsys):
     repo = _Repo(monkeypatch, _merged_state(), {123: "CLOSED", 130: "OPEN"})
     repo.open_prs = [130, 128]
