@@ -33,30 +33,37 @@ def _fake_pulls_api(monkeypatch, prs: list[dict]) -> None:
     monkeypatch.setattr(github, "run", fake_run)
 
 
-def _pr(number: int, head: str, state: str, *, repo: str | None = REPO, owner: str | None = None) -> dict:
-    """A pull of `REPO` from `head` in `repo` (None once that repo is deleted), owned by `owner`
-    (else `repo`'s owner); `state` is `open`, `closed` or `merged`, which the API reports as closed."""
+MERGED_AT = "2026-12-01T00:00:00Z"
+# How the API reports each state a test PR can be in: a merged PR is closed with its `merged_at` set.
+STATES = {"open": ("open", None), "closed": ("closed", None), "merged": ("closed", MERGED_AT)}
+
+
+def _pr(number: int, label: str, state: str, *, repo: str | None = REPO) -> dict:
+    """A pull of `REPO` from the head `label` (`<owner>:<branch>`) in `repo` (None once it is deleted)."""
+    api_state, merged_at = STATES[state]
     return {
         "number": number,
-        "state": "open" if state == "open" else "closed",
-        "merged_at": "2026-12-01T00:00:00Z" if state == "merged" else None,
-        "head": {"label": f"{owner or repo.split('/')[0]}:{head}", "repo": repo and {"full_name": repo}},
+        "state": api_state,
+        "merged_at": merged_at,
+        "head": {"label": label, "repo": repo and {"full_name": repo}},
         "base": {"repo": {"full_name": REPO}},
     }
 
 
 def test_open_pr_for_branch_returns_number_when_present(monkeypatch):
-    _fake_pulls_api(monkeypatch, [_pr(1910, "repl-persistent-kernel", "open")])
+    _fake_pulls_api(monkeypatch, [_pr(1910, "me:repl-persistent-kernel", "open")])
     assert github.open_pr_for_branch("repl-persistent-kernel") == 1910
 
 
 def test_open_pr_for_branch_returns_none_when_no_pr(monkeypatch):
-    _fake_pulls_api(monkeypatch, [_pr(1910, "other-branch", "open")])
+    _fake_pulls_api(monkeypatch, [_pr(1910, "me:other-branch", "open")])
     assert github.open_pr_for_branch("some-branch") is None
 
 
 def test_open_pr_for_branch_skips_a_fork_pr_from_a_branch_of_the_same_name(monkeypatch):
-    _fake_pulls_api(monkeypatch, [_pr(40, "docs", "open", repo="outsider/skills"), _pr(10, "docs", "closed")])
+    _fake_pulls_api(
+        monkeypatch, [_pr(40, "outsider:docs", "open", repo="outsider/skills"), _pr(10, "me:docs", "closed")]
+    )
     assert github.open_pr_for_branch("docs") is None
 
 
@@ -64,28 +71,30 @@ def test_open_pr_for_branch_skips_a_fork_of_the_same_owner_and_a_deleted_head_re
     _fake_pulls_api(
         monkeypatch,
         [
-            _pr(40, "docs", "open", repo="me/skills-fork"),
-            _pr(41, "docs", "open", repo=None, owner="me"),
-            _pr(12, "docs", "open"),
+            _pr(40, "me:docs", "open", repo="me/skills-fork"),
+            _pr(41, "me:docs", "open", repo=None),
+            _pr(12, "me:docs", "open"),
         ],
     )
     assert github.open_pr_for_branch("docs") == 12
 
 
 def test_open_pr_for_branch_quotes_the_branch(monkeypatch):
-    _fake_pulls_api(monkeypatch, [_pr(7, "fix/a&b", "open")])
+    _fake_pulls_api(monkeypatch, [_pr(7, "me:fix/a&b", "open")])
     assert github.open_pr_for_branch("fix/a&b") == 7
 
 
 def test_merged_pr_for_branch_skips_a_fork_pr_from_a_branch_of_the_same_name(monkeypatch):
-    _fake_pulls_api(monkeypatch, [_pr(41, "parent", "merged", repo="outsider/skills"), _pr(8, "parent", "open")])
+    _fake_pulls_api(
+        monkeypatch, [_pr(41, "outsider:parent", "merged", repo="outsider/skills"), _pr(8, "me:parent", "open")]
+    )
     assert github.merged_pr_for_branch("parent") is None
 
 
 def test_merged_pr_for_branch_finds_this_repo_pr_behind_pages_of_newer_prs(monkeypatch):
-    forks = [_pr(1000 + n, "canary", "merged", repo=f"outsider{n}/skills") for n in range(150)]
-    unmerged = [_pr(100 + n, "canary", "closed") for n in range(150)]
-    _fake_pulls_api(monkeypatch, [*forks, *unmerged, _pr(5, "canary", "merged"), _pr(3, "canary", "merged")])
+    forks = [_pr(1000 + n, f"outsider{n}:canary", "merged", repo=f"outsider{n}/skills") for n in range(150)]
+    unmerged = [_pr(100 + n, "me:canary", "closed") for n in range(150)]
+    _fake_pulls_api(monkeypatch, [*forks, *unmerged, _pr(5, "me:canary", "merged"), _pr(3, "me:canary", "merged")])
     assert github.merged_pr_for_branch("canary") == 5
 
 
