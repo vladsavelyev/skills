@@ -45,6 +45,7 @@ from .gitwiring import (
     worktree_for_branch,
 )
 from .state import (
+    READ,
     SCHEMA,
     TERMINAL_STATUS,
     VALID_STATUS,
@@ -68,8 +69,10 @@ def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _save(change: feature.Draft, *, rounds: list[str] | None = None, published: str | None = None) -> None:
-    feature.save(change, updated=_now(), rounds=rounds, published=published)
+def _save(
+    change: feature.Draft, *, rounds: list[str] | None = None, published: str | None = None, note: str | None = None
+) -> None:
+    feature.save(change, updated=_now(), rounds=rounds, published=published, note=note)
 
 
 def _blocking(issue: int, state: dict) -> list[dict]:
@@ -232,7 +235,7 @@ def _review(feat: feature.Snapshot) -> assess.Review | None:
     state = feat.state
     # `feature reconcile` reads schema-1 states too; those predate grading, so they show the
     # reference alone.
-    history = state["review_history"] if state["schema"] == SCHEMA else []
+    history = state["review_history"] if state["schema"] in READ else []
     grade = assess.last_grade(history)
     if grade is None:
         return None
@@ -537,20 +540,22 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
 
     # ORDER IS THE RETRY STRATEGY: every fallible call happens BEFORE the single state write, so a
     # failure anywhere leaves the round unrecorded and re-running the command records it exactly
-    # once. (A duplicated timeline comment, the one thing a retry can repeat, is harmless noise; a
-    # half-recorded round is not.) Reporting the verdict here is the point of the command — it's when
-    # the agent learns whether to fix and review again or to stop and escalate.
+    # once. (The round's comment, its record, goes out just before the body points to it; one a
+    # failed body write left behind is off the chain (`records`), harmless noise.) Reporting the
+    # verdict here is the point of the command — it's when the agent learns whether to fix and
+    # review again or to stop and escalate.
     blocking = problems.blocking(subs)
     published = _publish_block(change)
     decision = feature.decide(branch, state, subs, feature.pr_merged(state))
-    github.comment(
-        issue,
-        f"🔍 Review run {run_num} ({args.sha}): {new_serious} new high/med, {new_low} new low, "
+    _save(
+        change,
+        rounds=published.rounds,
+        published="the PR's ship block",
+        note=f"🔍 Review run {run_num} ({args.sha}): {new_serious} new high/med, {new_low} new low, "
         f"{len(regressed)} regression(s). {len(blocking)} problem(s) open, every one blocking. "
         f"{args.summary}\n\n"
         f"Gate: {decision}",
     )
-    _save(change, rounds=published.rounds, published="the PR's ship block and the round's comment")
     print(f"Recorded review run {run_num} for #{issue}")
     print(f"GATE {decision}")
     print(f"  → {decision.next_step}")
@@ -982,15 +987,13 @@ def _record_redesign(args: argparse.Namespace, branch: str, change: feature.Draf
     rounds = max(decision.budget, used + 1)
     chains = gate.redesign_chains(state["review_history"], dismissed=feature.dismissed(subs))
     record_redesign(state, rounds=rounds, chains=chains, reason=args.reason)
-    feature.check(change)
-    github.comment(
-        issue,
-        f"🔁 **Redesigned** after run {state['review_runs']}. {args.reason}\n\n"
+    _save(
+        change,
+        note=f"🔁 **Redesigned** after run {state['review_runs']}. {args.reason}\n\n"
         f"Why: {'; '.join(decision.reasons)}\n\n"
         f"Review budget {rounds} round(s), so a review covers the redesign: "
         f"{', '.join(sha[:9] for sha in commits)}.",
     )
-    _save(change, published="the redesign's comment")
     print(f"Recorded the redesign on #{issue}; review budget {rounds} round(s). Review it next.")
 
 
@@ -1250,7 +1253,7 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
         pr_state = states[swept["pr"]]
         try:
             if args.dry_run:
-                decision = _decide(row, swept, pr_state, claims)
+                decision = _decide(row, _whole(row), pr_state, claims)
                 print(decision.line)
                 tally[decision.outcome] += 1
                 continue
@@ -1288,17 +1291,24 @@ def _swept_state(row: dict, unreadable: list[tuple[int, str]]) -> dict | None:
     could mean anything), and nothing is written back until the block has been migrated.
     """
     try:
-        state = issuebody.parse(row["body"]).state
+        state = issuebody.block(row["body"])
     except issuebody.UnreadableBody as exc:
         unreadable.append((row["number"], str(exc)))
         return None
-    if state.get("schema") not in (1, SCHEMA):
+    if state.get("schema") not in {1, *READ}:
         unreadable.append((row["number"], f"state block has unknown schema {state.get('schema')!r}"))
         return None
     if (why := _swept_fields_wrong(state)) is not None:
         unreadable.append((row["number"], why))
         return None
     return state
+
+
+def _whole(row: dict) -> dict:
+    """The whole state of feature issue `row`, records and all (`issuebody.parse`), for a feature the sweep goes on
+    with: `_swept_state` reads only the block of each, which is all it needs of most. A body ship can't read is
+    refused (`issuebody.UnreadableBody`)."""
+    return issuebody.parse(row["body"], lambda: github.issue_comments(row["number"])).state
 
 
 def _swept_fields_wrong(state: dict) -> str | None:
@@ -1511,7 +1521,7 @@ def _claimant(row: dict, pr: int) -> feature.Draft | None:
         sys.exit(f"#{row['number']}'s state block can't be read now, so nothing was changed: {unreadable[0][1]}")
     if state["pr"] != pr:
         return None
-    change = feature.Draft(row["number"], state)
+    change = feature.Draft(row["number"], _whole(row))
     change.state = migrate(change.state)
     return change
 
@@ -1611,8 +1621,9 @@ def _reconcile_one(
                 f"#{now['pr']} and '{now['status']}', so left as it is"
             )
             return None
-        decision = _decide(row, now, pr_state, claims)
-        return decision.outcome if _carry_out(decision, row, feature.Draft(row["number"], now), unreadable) else None
+        whole = _whole(row)
+        decision = _decide(row, whole, pr_state, claims)
+        return decision.outcome if _carry_out(decision, row, feature.Draft(row["number"], whole), unreadable) else None
 
 
 def _carry_out(decision: _Decision, row: dict, change: feature.Draft, unreadable: list[tuple[int, str]]) -> bool:
@@ -1682,11 +1693,13 @@ def _record_sync(change: feature.Draft, after: str) -> None:
     if stale:
         state["review_history"].append({"event": "base-advanced", "sha": after, "at": _now()})
     state["last_review"] = None
-    _save(change)
     note = f"🔄 Synced with base — now at {after} (reviewed at {last['sha']}), resolving conflicts in a merge."
     if stale:
-        note += " Previous review invalidated; re-review and `feature review record` before merge."
-    github.comment(issue, note)
+        # The marker is the comment's record.
+        _save(change, note=note + " Previous review invalidated; re-review and `feature review record` before merge.")
+    else:
+        _save(change)
+        github.comment(issue, note)
     print(f"Synced to {after}." + (" The merge resolved conflicts, so the review was invalidated." if stale else ""))
 
 

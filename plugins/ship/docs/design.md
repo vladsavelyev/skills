@@ -19,7 +19,7 @@ The hard requirements and the choices they force:
 | Requirement | Choice | Why |
 | --- | --- | --- |
 | Org-wide access to status/reviews | **GitHub Issues** as source of truth | Everyone already authenticates to GitHub; no new infra, free notifications/search/permissions. |
-| Machine-readable feature state | **Fenced JSON block** in the feature issue body, between HTML-comment markers | Humans read a normal issue; Claude reads/writes one deterministic block. |
+| Machine-readable feature state | **Fenced JSON block** in the feature issue body, between HTML-comment markers, and **record comments** on the issue for the parts that grow | Humans read a normal issue; Claude reads/writes one deterministic block, which GitHub's limit on the body bounds. |
 | Per-problem status + timeline | **Sub-issues** under the feature issue | Native parent/child, each problem gets its own state, assignee, and history. |
 | Human dashboard | **GitHub Projects** (auto-add by label) | A board/table view *over* the issues — never the source of truth (GraphQL is painful, sub-item modeling weak). |
 | Stacked branches | **git-town** | Stores the parent-branch pointer in git config (`git-town-branch.<name>.parent`) — exactly the "base branch" a session bootstrap needs. Open-source, no account. |
@@ -41,7 +41,9 @@ GitHub Project "Features"  ──auto-adds by label──┐
                                                  ▼
 Feature issue #45  [feature][ship]  "Add OAuth login"
 ├─ body: <!--SHIP-ROUNDS:BEGIN--> <the rounds table> <!--SHIP-ROUNDS:END-->
-│        <!--FEATURE-STATE:BEGIN--> ```json {…} ``` <!--FEATURE-STATE:END-->
+│        <!--FEATURE-STATE:BEGIN--> ```json {…, "records": 7391} ``` <!--FEATURE-STATE:END-->
+├─ comment 7391  "🔍 Review run 2 …"  <!--ship-record {"prev": 7380, …} -->   ← the block points here
+├─ comment 7380  "🔍 Review run 1 …"  <!--ship-record {"prev": null, …} -->
 ├─ linked PR #123
 ├─ sub-issue #46  [problem][sev:high][ship]  "Token refresh race"   OPEN
 └─ sub-issue #47  [problem][sev:med][ship]   "Missing PKCE"          CLOSED (fixed abc1234)
@@ -51,11 +53,15 @@ git config (per branch, local wiring):
   branch.<branch>.feature-issue            ← issue number (exact bootstrap lookup)
 ```
 
-### Feature-state JSON (in the issue body)
+### Feature-state JSON (in the issue body, and its records in comments)
+
+The block, indented here for reading; `issuebody.render_block` writes one top-level key per line,
+each value compact JSON, since it counts toward GitHub's limit on the issue body (65,536 characters,
+which `feature.save` refuses to pass):
 
 ```json
 {
-  "schema": 2,
+  "schema": 3,
   "branch": "feat-add-oauth",
   "base": "feat-user-model",
   "pr": 123,
@@ -63,10 +69,6 @@ git config (per branch, local wiring):
   "review_budget": null,
   "review_budget_run": null,
   "review_runs": 2,
-  "review_history": [
-    {"run": 1, "sha": "9fe0011", "new_blocking": 2, "new_low": 3, "regressions": 0},
-    {"run": 2, "sha": "abc1234", "new_blocking": 0, "new_low": 1, "regressions": 0}
-  ],
   "last_prompt": "Add PKCE support to the OAuth flow",
   "last_review": {
     "run": 2,
@@ -76,10 +78,41 @@ git config (per branch, local wiring):
     "regressions": 0,
     "summary": "No new blocking issues; one naming nit filed. Token-refresh race from run 1 is fixed."
   },
-  "fixes": {"5e1f00d…": [46], "c0ffee1…": [47]},
+  "records": 7391,
   "updated": "2026-07-13T10:22:00Z"
 }
 ```
+
+and the feature's records, the parts of its state that grow with every round and problem
+(`review_history`, `redesigns`, `fixes`, `unlinked`), as comments on the issue that the block points
+to (`records`, the newest one's id). Each holds what one write added to them, after a line for
+people, and names the comment before it (`prev`):
+
+```
+🔍 Review run 2 (abc1234): 0 new high/med, 1 new low, 0 regression(s). …
+
+<!--ship-record
+{"prev":7380,"review_history":[{"run":2,"sha":"abc1234","new_blocking":0,…}],"fixes":{"5e1f00d…":[46]}}
+-->
+```
+
+So the body stays the same size however long the feature runs: GitHub refuses a body over 65,536
+characters, and a feature in its 14th round with 71 problems unlinked at the sub-issue limit had
+grown its block to 61,000 of them. `records.chain` walks back from the block's comment to the first
+and `records.fold` adds each up, oldest first: rounds and redesigns are appended, a fix commit gains
+problems, an unlinked problem's record replaces the one before it or is dropped (`relinked`). Only
+the chain counts. A comment a write posted before its body edit failed, or one posted by a command on
+another machine whose write the conflict check then refused, is off it, so counts for nothing, and
+the retry posts its own. A record's comment deleted, or edited to hold no record, stops every command
+reading the feature, as a mangled block does. The record is out of sight in an HTML comment, with
+each `>` in it escaped so no text it holds can end that comment early. Each round's record is the
+round's own comment, which `review record` posts; a write with no comment of its own (a fix, an
+unlink) posts one saying what it records (`records.describe`).
+
+A schema-2 block holds its records itself. It is read ON PURPOSE: the feature issues of PRs in
+flight hold one, and so do the closed ones the review stats read, which no command writes again. Its
+next write moves its records into one comment (`state.load` reads it as a state whose records are in
+no comment yet, so `feature.save` posts them all), and `feature migrate` does just that.
 
 `status` ∈ `planning | in-progress | in-review | needs-decision | ready | merged | abandoned`
 (the last two are terminal: the PR merged, or it was closed without ever merging).
@@ -96,7 +129,11 @@ whitespace) is refused as malformed, as is a second block or section, since eith
 ship's part or a damaged one: quote a marker by indenting it. A body with no marker line has no
 block (`NoStateBlock`, and `has_block` says so: such an issue is no feature's record, however
 it is labelled); one with a rounds section and no block is malformed (`MalformedBody`). Both
-are `UnreadableBody`, a `Refusal`, so the CLI says it in one line.
+are `UnreadableBody`, a `Refusal`, so the CLI says it in one line. `parse` reads the state's records
+from the issue's comments too (`feature.read` passes them), when the block points to some, since the
+rounds table is checked against the state's rounds: a broken chain of them is `LostRecords`, another
+`UnreadableBody`. `feature reconcile`, which reads every feature issue's block at once, reads only the
+block of each (`issuebody.block`), and the whole state of the few it goes on with.
 
 Every reader takes the body from GitHub with its line ends made `\n` (`github._issue`: GitHub's web
 editor saves `\r\n`), and every command reads and checks the whole body when it reads the feature
@@ -116,11 +153,7 @@ convergence trend from; `feature sync` appends an `{"event": "base-advanced", �
 when its merge resolved code by hand, and everything before the newest marker is excluded from both
 the trend and the budget count. `last_review` is only the *currently valid* clean-pass
 evidence, and is nulled on invalidation, which is why it duplicates the last history entry. It
-alone keeps a round's `summary`: each round's comment on the feature issue carries it, so recording
-a round drops it from the rounds before (`state.record_review`). The block is written one top-level
-key per line, each value compact JSON (`issuebody.render_block`), since it counts toward GitHub's limit
-on the issue body (65,536 characters, which `feature.save` refuses to pass). The example above is
-indented for reading.
+alone keeps a round's `summary`: the round's comment carries it (rounds recorded before keep theirs).
 `fixes` maps each commit `feature problem resolve --commit` recorded (full sha) to the problems it
 fixed; a block from before `fixes` has none. Each round written since `repeats` existed keeps, under
 that key, the finds it filed as the same kind of bug as a fixed problem, each with that problem
@@ -134,13 +167,19 @@ write after the issue was filed, and a failed one lost the link for good.
 Old schema-1 blocks are refused with a pointer to `feature migrate` (a one-way upgrade) rather
 than read with guessed-at defaults.
 
+The rounds table above the block still grows with each round, by a line of a few hundred
+characters, the one part of the body that does.
+
 **Writes.** GitHub replaces an issue or PR body whole and has no conditional write, so a command that
 read the block, spent a few network calls, and wrote it back would undo whatever another command wrote
 in between. Every command that changes a feature runs inside `feature.changing` (or `feature.locked`,
 for one that changes only problems and the PR's block): this machine's lock on the feature, held from
 its read to its last write, so two sessions here take turns. Its write (`feature.save`) re-reads the
 issue, keeps the prose around the block as it is now, and refuses if the block changed since the
-read, which is a command on another machine or a hand edit: writing back would undo it. A command that
+read, which is a command on another machine or a hand edit: writing back would undo it. It compares
+the whole state, its records read back from their comments with it, so it sees a hand edit of an
+older record's comment too. The write posts the records' comment first, then
+the body pointing to it, and checks both against GitHub's limit before either goes out. A command that
 publishes something before that write (a comment, the PR's block, the issue's close) checks the same
 way first (`feature.check`), after it has rendered what it publishes (the PR's block reads the
 problems and the diff), so a conflict already there stops it before anything goes out; one that

@@ -1,9 +1,10 @@
 import sqlite3
+import subprocess
 from contextlib import closing
 
 import pytest
 
-from ship import hold, roots
+from ship import github, hold, roots
 
 
 @pytest.fixture(autouse=True)
@@ -13,6 +14,21 @@ def _no_real_holds(monkeypatch, tmp_path_factory):
     and the Stop hook then failed on it."""
     monkeypatch.delenv(hold.SESSION_ENV, raising=False)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("state")))
+
+
+@pytest.fixture(autouse=True)
+def _no_real_github(monkeypatch):
+    """No test reaches GitHub: one whose fakes miss a `gh` call fails on it, rather than writing to the repo of the
+    checkout the suite runs in. A test faking `gh` itself patches `github.run` over this, or `subprocess.run` under
+    it, which this lets through to."""
+    real, process = github.run, subprocess.run
+
+    def refuse(cmd, **kwargs):
+        if subprocess.run is process:
+            raise AssertionError(f"a test ran a real `gh` call: {cmd}")
+        return real(cmd, **kwargs)
+
+    monkeypatch.setattr(github, "run", refuse)
 
 
 # The tables and columns of T3's state database that `roots.py` reads, as T3 makes them.

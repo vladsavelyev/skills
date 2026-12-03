@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
-from . import budget, gate, github, issuebody, problems
+from . import budget, gate, github, issuebody, problems, records
 from .errors import Refusal
 from .gitwiring import (
     auto_merge_tree,
@@ -28,7 +28,7 @@ from .gitwiring import (
     remote_ref,
     sensitive_patterns,
 )
-from .state import budget_run, fixes, redesigns, require_schema, unlinked
+from .state import SCHEMA, budget_run, fixes, redesigns, require_schema, unlinked
 from .statedir import ship_state_dir
 
 # GitHub refuses an issue body longer than this many characters.
@@ -46,8 +46,9 @@ def resolve_issue(branch: str) -> int:
 
 
 def read(issue: int) -> issuebody.Body:
-    """Feature `issue`'s body, both of ship's parts read and checked (`issuebody.parse`) before a command acts on it."""
-    return issuebody.parse(github.get_issue_body(issue))
+    """Feature `issue`'s body, both of ship's parts read and checked (`issuebody.parse`) before a command acts on it,
+    its state with the records in the issue's comments."""
+    return issuebody.parse(github.get_issue_body(issue), lambda: github.issue_comments(issue))
 
 
 def issue_state(issue: int, *, raw: bool = False) -> dict:
@@ -131,9 +132,19 @@ class Draft:
     issue: int
     state: dict
     baseline_json: str = field(init=False)
+    # The records as the comments the state points to hold them (`records`), apart from the state the command changes:
+    # what its write adds to them goes out as the next comment.
+    recorded: dict = field(init=False)
 
     def __post_init__(self) -> None:
+        self._read_back()
+
+    def _read_back(self) -> None:
+        """Take the state as it now is in the issue, read or just written."""
         self.baseline_json = _canonical(self.state)
+        # A schema-1 block, read for `migrate`, has no `records` key, and a schema-2 one points to no comment: their
+        # records are in none yet.
+        self.recorded = records.empty() if self.state.get("records") is None else records.logged(self.state)
 
     def snapshot(self) -> Snapshot:
         return Snapshot(self.issue, self.state, problems_of(self.issue, self.state))
@@ -195,9 +206,8 @@ def _sized(change: Draft, body: issuebody.Body, *, written: str) -> str:
         around = len(body.above) + len(body.below)
         raise Refusal(
             f"#{change.issue}'s body would be {len(text)} characters, past GitHub's limit of {ISSUE_BODY_LIMIT}, so "
-            f"{written}. Its state block is {block} of them, holding {len(body.state['review_history'])} review "
-            f"rounds and {len(unlinked(body.state))} problems unlinked at the sub-issue limit; its rounds table "
-            f"{len(text) - block - around}, a row per round shown; and the text around them {around}."
+            f"{written}. Its state block is {block} of them; its rounds table {len(text) - block - around}, a row per "
+            f"round shown; and the text around them {around}."
         )
     return text
 
@@ -206,35 +216,81 @@ def _with(current: issuebody.Body, state: dict, rounds: list[str] | None) -> iss
     return replace(current, state=state, rounds=current.rounds if rounds is None else tuple(rounds))
 
 
+# Longer than any comment id GitHub gives, for sizing a body before the comment it points to exists.
+_LONGEST_ID = 2**63 - 1
+
+
+def _planned(
+    change: Draft, current: issuebody.Body, rounds: list[str] | None, *, note: str | None, written: str
+) -> str | None:
+    """The comment that records what `change` adds to its records (`records.delta`), `note` for people above it (else
+    a line saying what it records), or None if it adds nothing. Refused past GitHub's limit, as the body that will
+    point to it is (`_sized`): GitHub would refuse either after the command had done the rest."""
+    record = records.delta(change.recorded, records.logged(change.state))
+    if note is not None and record is None:
+        raise ValueError("a note to record with a write that records nothing")
+    head = change.state["records"] if record is None else _LONGEST_ID
+    _sized(change, _with(current, change.state | {"schema": SCHEMA, "records": head}, rounds), written=written)
+    if record is None:
+        return None
+    text = records.comment(note or records.describe(record), {"prev": change.state["records"]} | record)
+    if len(text) > ISSUE_BODY_LIMIT:
+        raise Refusal(
+            f"#{change.issue}'s record comment would be {len(text)} characters, past GitHub's limit of "
+            f"{ISSUE_BODY_LIMIT}, so {written}."
+        )
+    return text
+
+
+def _write(change: Draft, current: issuebody.Body, rounds: list[str] | None, *, note: str | None, written: str) -> None:
+    """Write `change`'s state over `current`: what it adds to its records as one comment (`_planned`), then the body,
+    its block in this CLI's schema and pointing to that comment. The comment goes first, so a body write that fails
+    leaves it off the chain (`records`), counting for nothing, and the retry posts it again."""
+    comment = _planned(change, current, rounds, note=note, written=written)
+    change.state["schema"] = SCHEMA
+    if comment is not None:
+        change.state["records"] = github.add_comment(change.issue, comment)
+    github.set_issue_body(change.issue, _with(current, change.state, rounds).render())
+    change._read_back()
+
+
 def check(change: Draft, *, rounds: list[str] | None = None, done: str | None = None) -> None:
     """Refuse, as `save` with the same `rounds` would, before a command publishes something: the body changed since
-    the read, or it would be past GitHub's limit. `done` names what the command did before, for the refusal to say."""
+    the read, or it or the comment recording the state's records would be past GitHub's limit. `done` names what the
+    command did before, for the refusal to say."""
     written = _unwritten(done)
-    _sized(change, _with(_unchanged_body(change, written=written), change.state, rounds), written=written)
+    _planned(change, _unchanged_body(change, written=written), rounds, note=None, written=written)
 
 
-def save(change: Draft, *, updated: str, rounds: list[str] | None = None, published: str | None = None) -> None:
-    """Write `change`'s state into its issue's body as it is now, so an edit to the prose around the block is kept,
-    and, when given, the issue's `rounds` table (`issuebody`, from `assess.issue_rounds`) with it, in the one write:
-    no body holds the new table beside the old state. Refuses if the block changed since the read: a command on
-    another machine, which the lock doesn't reach, or a hand edit. Writing it back would undo that change. Refuses
-    too a body past GitHub's limit, which GitHub would refuse after the command had done the rest. `published` names
-    what the command published before, for the refusal to say."""
+def save(
+    change: Draft,
+    *,
+    updated: str,
+    rounds: list[str] | None = None,
+    published: str | None = None,
+    note: str | None = None,
+) -> None:
+    """Write `change`'s state into its issue as it is now (`_write`): what it adds to its records as a comment, with
+    `note` for people, then the body, so an edit to the prose around the block is kept, and, when given, the issue's
+    `rounds` table (`issuebody`, from `assess.issue_rounds`) with it, in the one write: no body holds the new table
+    beside the old state. Refuses if the state changed since the read: a command on another machine, which the lock
+    doesn't reach, or a hand edit. Writing it back would undo that change. Refuses too a comment or body past
+    GitHub's limit. `published` names what the command published before, for the refusal to say."""
     written = "nothing was written" if published is None else f"the state wasn't written, though {published} went out"
     current = _unchanged_body(change, written=written)
     change.state["updated"] = updated
-    github.set_issue_body(change.issue, _sized(change, _with(current, change.state, rounds), written=written))
-    change.baseline_json = _canonical(change.state)
+    _write(change, current, rounds, note=note, written=written)
 
 
 def save_rounds(change: Draft, table: list[str], *, published: str) -> None:
     """Write the issue's rounds table, for a command that left the state as it read it, if that changes the body.
-    Refuses as `save` does. `published` names what the command published before, for the refusal to say."""
+    Refuses as `save` does. `published` names what the command published before, for the refusal to say. A schema-2
+    state goes out in schema 3 with it, its records in a comment, as any write takes it (`_write`)."""
     written = f"the issue's rounds table wasn't written, though {published} went out"
     current = _unchanged_body(change, written=written)
     if current.rounds == tuple(table):
         return
-    github.set_issue_body(change.issue, _sized(change, replace(current, rounds=tuple(table)), written=written))
+    _write(change, current, table, note=None, written=written)
 
 
 def resolve_budget(state: dict) -> tuple[int, bool, list[str]]:
