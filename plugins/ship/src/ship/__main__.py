@@ -1739,6 +1739,10 @@ def _run_args(c: argparse.ArgumentParser) -> None:
     c.add_argument("--branch", required=True, help="The PR's head branch")
 
 
+def _inside_arg(c: argparse.ArgumentParser, help: str) -> None:
+    c.add_argument("--inside", required=True, type=placement.thread_checkout, help=help)
+
+
 def _the_run(args: argparse.Namespace) -> placement.Run:
     return placement.Run(args.repo, args.branch)
 
@@ -1821,7 +1825,7 @@ def build_parser() -> argparse.ArgumentParser:
         "changing nothing, one that isn't on disk inside the thread's checkout or a checkout of another repo",
     )
     _run_args(c)
-    c.add_argument("--inside", required=True, help="This thread's checkout, where every reviewer starts")
+    _inside_arg(c, "This thread's checkout, where every reviewer starts")
     c.set_defaults(func=cmd_worktree)
 
     c = sub.add_parser(
@@ -1830,7 +1834,7 @@ def build_parser() -> argparse.ArgumentParser:
         "checkout that can hold the PR, when this thread's can't; refuse when none can",
     )
     _run_args(c)
-    c.add_argument("--inside", required=True, help="This thread's checkout, which can't hold the PR")
+    _inside_arg(c, "This thread's checkout, which can't hold the PR")
     c.add_argument(
         "--projects-file",
         required=True,
@@ -1979,7 +1983,7 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser("round", help="Hold the branch for this session, and name the round of its ship run it starts")
     c.add_argument("kind", choices=hold.ROUND_KINDS, help="The round: a review or a batch of fixes")
     _run_args(c)
-    c.add_argument("--inside", required=True, help="This thread's checkout, where every reviewer starts")
+    _inside_arg(c, "This thread's checkout, where every reviewer starts")
     c.set_defaults(func=cmd_round)
 
     c = sub.add_parser("release", help="Let this session end its turn with the gate still shut, on the record")

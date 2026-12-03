@@ -1513,8 +1513,24 @@ def test_worktree_reads_a_remote_ssh_cant_resolve_as_no_github_instead_of_crashi
 
 
 def test_worktree_refuses_a_thread_checkout_that_isnt_on_disk(project, tmp_path):
-    with pytest.raises(placement.CantHold, match=r"checkout \S+/gone isn't on disk, so it can't hold"):
+    with pytest.raises(placement.CantHold, match=r"checkout \S+/gone isn't a folder, so it can't hold"):
         _worktree("feat", tmp_path / "gone")
+
+
+def test_worktree_refuses_a_thread_checkout_that_is_a_file_as_no_folder(project):
+    with pytest.raises(placement.CantHold, match=r"checkout \S+/init.txt isn't a folder, so it can't hold"):
+        _worktree("feat", project / "init.txt")
+
+
+@pytest.mark.parametrize("command", ["worktree", "handover", "round"])
+def test_an_empty_thread_checkout_is_a_usage_error_not_the_working_directory(command, project, monkeypatch, capsys):
+    monkeypatch.chdir(project)
+    run_args = ["--repo", "vladsavelyev/skills", "--branch", "feat", "--inside", ""]
+    args = {"worktree": ["worktree"], "handover": ["handover", "--projects-file", "-"], "round": ["round", "review"]}
+    with pytest.raises(SystemExit) as stopped:
+        cli.main([*args[command], *run_args])
+    assert stopped.value.code == 2
+    assert "argument --inside: an empty path names no checkout: pass this thread's own" in capsys.readouterr().err
 
 
 def test_worktree_refuses_the_branch_while_its_worktree_is_registered_but_gone(project, tmp_path):
@@ -1752,9 +1768,17 @@ def test_a_handover_passes_over_a_project_whose_worktree_of_the_branch_is_gone(p
 def test_a_handover_with_no_project_of_the_repo_says_to_open_one(project, tmp_path):
     navari = _navari(tmp_path)
     with pytest.raises(
-        Refusal, match=r"\n  \S+/gone: not on disk\nOpen a checkout of vladsavelyev/skills as a T3 project"
+        Refusal, match=r"\n  \S+/gone: not a folder\nOpen a checkout of vladsavelyev/skills as a T3 project"
     ):
         _handover(navari, _project_list(navari, tmp_path / "gone"))
+
+
+def test_a_handover_names_a_project_with_no_workspace_root_and_passes_over_it(project, tmp_path, monkeypatch):
+    monkeypatch.chdir(project)
+    navari = _navari(tmp_path)
+    with pytest.raises(Refusal, match=r"\n  project p0: no workspace root\nOpen a checkout of vladsavelyev/skills"):
+        _handover(navari, _project_list(""))
+    assert _handover(navari, _project_list("", project))["projectId"] == "p1"
 
 
 def test_a_handover_finds_the_project_however_t3_spells_its_root(project, tmp_path):
