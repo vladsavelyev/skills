@@ -727,8 +727,8 @@ def test_escalate_asks_on_each_named_problem_then_releases_the_session(monkeypat
     posted = _stub_escalate(monkeypatch, tmp_path, cli.gate.Verdict.REVIEW_AGAIN, [problem(5400, "sev:med")])
     cli.cmd_escalate(_run(reason="keep v1 or drop it?", problem=[5400]))
     assert posted[0] == (5400, "⏸ Waiting on the user's call: keep v1 or drop it?")
-    assert posted[1] == (7, "saved needs-decision")
-    assert "Needs the user's call: #5400" in posted[2][1]
+    assert "Needs the user's call: #5400" in posted[1][1]
+    assert posted[2] == (7, "saved needs-decision")
     assert hold.held("s1") == []
 
 

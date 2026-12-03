@@ -5,15 +5,16 @@ from dataclasses import replace
 import pytest
 
 from ship import __main__ as cli
-from ship import feature, github, issuebody, stats
+from ship import feature, github, issuebody, outcomes, stats
+from ship.errors import Refusal
 from ship.issuebody import render_block
-from ship.state import new_state
+from ship.state import new_state, record_review
 from ship.stats import Escalation, Escape, Split
 from ship.tests.factories import problem
 from ship.tests.test_stats import PR, _round
 
 
-def _record(state_extra: dict, *, history=None, status="in-review", issues=None) -> stats.Feature:
+def _record(state_extra: dict, *, history=None, status="in-review", issues=None, prs=None) -> stats.Feature:
     state = {
         **new_state(branch="b", base="main", updated="t"),
         "pr": 12,
@@ -21,12 +22,14 @@ def _record(state_extra: dict, *, history=None, status="in-review", issues=None)
         "review_history": history or [_round(1), _round(2), _round(3)],
         **state_extra,
     }
+    prs = {12: PR} if prs is None else prs
     return stats.feature_record(
         repo=stats.Repo("R_1", "o/r"),
         issue=7,
         title="T",
         state=state,
-        pr=PR,
+        pr=prs.get(state["pr"]),
+        prs=prs,
         issues=issues or {},
         reproposed=False,
     )
@@ -36,8 +39,8 @@ def test_a_round_says_each_of_a_redesign_an_escalation_and_a_split_that_answered
     record = _record(
         {
             "escalations": [
-                {"run": 1, "reason": "e", "problems": [], "at": "t"},
-                {"run": 3, "reason": "e3", "problems": [], "at": "t"},
+                {"run": 1, "pr": 12, "reason": "e", "problems": [], "at": "t"},
+                {"run": 3, "pr": 12, "reason": "e3", "problems": [], "at": "t"},
             ],
             "redesigns": [{"run": 3, "chains": [5], "reason": "r"}],
             "splits": [{"run": 3, "pr": 12, "into": [20, 21], "reason": "s", "at": "t"}],
@@ -59,16 +62,60 @@ def test_a_feature_from_before_escalations_and_splits_were_recorded_has_none():
     assert [(r.escalated, r.split) for r in record.rounds] == [(False, False)] * 3
 
 
-def test_a_bug_that_got_past_the_prs_review_is_counted_against_its_feature_at_the_severity_it_was_recorded_at():
+def test_a_recorded_outcome_that_isnt_one_is_refused():
+    with pytest.raises(ValueError, match="recorded split's into can't be read"):
+        _record({"splits": [{"run": 3, "pr": 12, "into": ["20"], "reason": "s", "at": "t"}]})
+
+
+def test_a_bug_that_got_past_the_prs_review_is_counted_against_that_pr_at_the_severity_it_was_recorded_at():
     recorded = [
-        {"issue": 31, "sev": "low", "reason": "r", "at": "t"},
-        {"issue": 30, "sev": "low", "reason": "r", "at": "t"},
-        {"issue": 32, "sev": "med", "reason": "r", "at": "t"},
+        {"issue": 31, "pr": 12, "sev": "low", "reason": "r", "at": "t"},
+        {"issue": 30, "pr": 12, "sev": "low", "reason": "r", "at": "t"},
+        {"issue": 32, "pr": 12, "sev": "med", "reason": "r", "at": "t"},
     ]
     issues = {31: problem(31, "sev:low", closed="fixed"), 30: problem(30, "sev:high"), 32: None}
     record = _record({"escapes": recorded}, issues=issues)
-    assert record.escapes == (Escape(31, "low", "fixed"), Escape(30, "low", "open"), Escape(32, "med", "unknown"))
+    assert record.escapes == (
+        Escape(31, 12, "low", "fixed"),
+        Escape(30, 12, "low", "open"),
+        Escape(32, 12, "med", "unknown"),
+    )
     assert stats.loads(stats.dumps(record)) == record
+
+
+def test_a_split_and_an_escape_keep_the_pr_they_name_and_its_facts_once_the_feature_links_another():
+    """#1062, #1069: the feature relinked from #12 to #21 after its records."""
+    relinked = replace(PR, number=21, state="OPEN")
+    history = [_round(1, pr=12), _round(2, pr=12), _round(3, pr=21)]
+    record = _record(
+        {
+            "pr": 21,
+            "splits": [{"run": 2, "pr": 12, "into": [20, 21], "reason": "s", "at": "t"}],
+            "escapes": [{"issue": 40, "pr": 12, "sev": "high", "reason": "r", "at": "t"}],
+        },
+        history=history,
+        issues={40: problem(40)},
+        prs={12: PR, 21: relinked},
+    )
+    assert (record.pr, record.reviewed) == (relinked, (PR, relinked))
+    assert [r.pr for r in record.rounds] == [12, 12, 21]
+    assert (record.splits[0].pr, record.escapes[0].pr) == (12, 12)
+
+
+def test_a_round_recorded_before_rounds_named_their_pr_reviewed_the_one_the_feature_links():
+    record = _record({}, history=[_round(1)])
+    assert ([r.pr for r in record.rounds], record.reviewed) == ([12], (PR,))
+
+
+def test_a_round_records_the_pr_it_reviewed():
+    state = {**new_state(branch="b", base="main", updated="t"), "pr": 12}
+    record_review(state, sha="s", new_blocking=0, new_low=0, regressions=0, summary="…")
+    assert state["review_history"][-1]["pr"] == 12
+
+
+def test_a_split_or_an_escape_of_a_pr_no_round_reviewed_is_refused():
+    with pytest.raises(Refusal, match="escaped bug of PR #13, which none of its rounds reviewed"):
+        _record({"escapes": [{"issue": 40, "pr": 13, "sev": "high", "reason": "r", "at": "t"}]}, issues={40: None})
 
 
 def _fails(*args) -> None:
@@ -84,12 +131,21 @@ def _stub_feature(monkeypatch, state: dict) -> dict:
     return stored
 
 
-def _stub_split(monkeypatch, *, splits=()) -> tuple[dict, list[str]]:
-    state = {**new_state(branch="b", base="main", updated="t"), "pr": 12, "review_runs": 2, "splits": list(splits)}
+def _stub_split(monkeypatch, *, splits=(), pr_state="OPEN") -> tuple[dict, list[str]]:
+    state = {
+        **new_state(branch="b", base="main", updated="t"),
+        "pr": 12,
+        "review_runs": 2,
+        "review_history": [_round(1, pr=12), _round(2, pr=12)],
+        "splits": list(splits),
+    }
     stored = _stub_feature(monkeypatch, state)
     said: list[str] = []
+    states = {12: pr_state}
     monkeypatch.setattr(
-        github, "pr_facts", lambda numbers: {n: None if n == 99 else replace(PR, number=n) for n in numbers}
+        github,
+        "pr_facts",
+        lambda numbers: {n: None if n == 99 else replace(PR, number=n, state=states.get(n, "OPEN")) for n in numbers},
     )
     monkeypatch.setattr(github, "comment", lambda n, text: said.append(text))
     return stored, said
@@ -120,29 +176,35 @@ def test_split_retried_after_its_comment_failed_records_it_once(monkeypatch):
     assert _splits(stored) == [(2, 12, [20, 21])] and len(said) == 1
 
 
+def test_split_run_again_once_recorded_records_and_posts_nothing_more(monkeypatch, capsys):
+    stored, said = _stub_split(monkeypatch, splits=[{"run": 2, "pr": 12, "into": [20, 21], "reason": "r", "at": "t"}])
+    _split(21, 20)
+    assert _splits(stored) == [(2, 12, [20, 21])] and said == []
+    assert "records the split of PR #12 into #20, #21 after run 2 already" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
-    ("into", "refusal"),
+    ("into", "pr_state", "refusal"),
     [
-        ((12,), "PR #12 is the one split"),
-        ((20, 99), "this repo has no PR #99"),
-        ((21, 20), "it records the split of PR #12 into #20, #21 after run 2 already"),
+        ((12,), "OPEN", "PR #12 is the one split"),
+        ((20, 99), "OPEN", "this repo has no PR #99"),
+        ((20,), "MERGED", "PR #12 merged, so it went in whole"),
     ],
 )
-def test_split_refuses_the_pr_itself_a_pr_that_isnt_there_and_a_split_it_records(monkeypatch, into, refusal):
-    stored, said = _stub_split(monkeypatch, splits=[{"run": 2, "pr": 12, "into": [20, 21], "reason": "r", "at": "t"}])
+def test_split_refuses_the_pr_itself_a_pr_that_isnt_there_and_a_pr_that_merged(monkeypatch, into, pr_state, refusal):
+    stored, said = _stub_split(monkeypatch, pr_state=pr_state)
     with pytest.raises(SystemExit, match=refusal):
         _split(*into)
-    assert _splits(stored) == [(2, 12, [20, 21])] and said == []
+    assert _splits(stored) == [] and said == []
 
 
-class _Repo:
-    """Feature issues, PR #12 and bug #40, as `feature escaped` reads and writes them."""
-
+class _EscapeRepo:
     def __init__(self, monkeypatch, features: dict[int, dict], *, bug: dict | None = None, pr_state="MERGED"):
         self.bodies = {n: render_block(state) for n, state in features.items()}
         self.said: list[tuple[int, str]] = []
         self.written: list[int] = []
-        prs = {12: replace(PR, state=pr_state)}
+        self.subs: dict[int, list[dict]] = {}
+        prs = {12: replace(PR, state=pr_state), 13: replace(PR, number=13)}
         bug = problem(40, labels=()) if bug is None else bug
         monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: prs.get(n) for n in numbers})
         monkeypatch.setattr(
@@ -152,6 +214,7 @@ class _Repo:
         monkeypatch.setattr(github, "get_issue", self.issue)
         monkeypatch.setattr(github, "get_issue_body", lambda n: self.bodies[n])
         monkeypatch.setattr(github, "set_issue_body", self.write)
+        monkeypatch.setattr(github, "sub_issues", lambda n: self.subs.get(n, []))
         monkeypatch.setattr(github, "comment", lambda n, text: self.said.append((n, text)))
 
     def issue(self, number: int) -> dict:
@@ -162,101 +225,205 @@ class _Repo:
         self.bodies[number] = body
 
     def escapes(self, number: int) -> list[tuple]:
-        return [(e["issue"], e["sev"], e["reason"]) for e in issuebody.parse(self.bodies[number]).state["escapes"]]
+        recorded = issuebody.parse(self.bodies[number]).state.get("escapes", [])
+        return [(e["issue"], e["pr"], e["sev"], e["reason"]) for e in recorded]
 
 
-def _merged(pr: int = 12, **more) -> dict:
-    return {**new_state(branch="b", base="main", updated="t"), "pr": pr, "status": "merged", **more}
+def _merged(pr: int = 12, *, reviewed: tuple[int, ...] | None = None, **more) -> dict:
+    rounds = [_round(run, pr=n) for run, n in enumerate((pr,) if reviewed is None else reviewed, start=1)]
+    return {
+        **new_state(branch=f"b{pr}", base="main", updated="t"),
+        "pr": pr,
+        "status": "merged",
+        "review_runs": len(rounds),
+        "review_history": rounds,
+        **more,
+    }
 
 
 def _escaped(sev: str = "low", *, issue: int = 40, pr: int = 12) -> None:
     cli.main(["escaped", str(issue), "--pr", str(pr), "--sev", sev, "--reason", "abc123 added the refresh unlocked"])
 
 
-def test_escaped_records_the_bug_on_the_merged_prs_feature_at_the_severity_given_and_leaves_the_bug_as_it_is(
+def _withdraw(*, issue: int = 40, pr: int = 12) -> None:
+    cli.main(["escaped", str(issue), "--pr", str(pr), "--withdraw", "--reason", "it came in with #13"])
+
+
+_REASON = "abc123 added the refresh unlocked"
+
+
+def test_escaped_records_the_bug_and_the_pr_on_the_feature_whose_rounds_reviewed_it_and_leaves_the_bug_as_it_is(
     monkeypatch,
 ):
-    repo = _Repo(monkeypatch, {9: _merged(), 10: _merged(pr=13)}, bug=problem(40, "sev:high"))
+    repo = _EscapeRepo(monkeypatch, {9: _merged(), 10: _merged(pr=13)}, bug=problem(40, "sev:high"))
     _escaped("low")
-    assert repo.escapes(9) == [(40, "low", "abc123 added the refresh unlocked")]
+    assert repo.escapes(9) == [(40, 12, "low", _REASON)]
     assert repo.written == [9]
-    assert repo.said == [(40, "🕳️ Got past the review of #12 (feature #9): abc123 added the refresh unlocked")]
+    assert repo.said == [(40, f"🕳️ Got past the review of #12 (feature #9): {_REASON}")]
+
+
+def test_escaped_finds_the_feature_that_reviewed_the_pr_after_it_relinked_to_another(monkeypatch):
+    repo = _EscapeRepo(monkeypatch, {9: _merged(pr=21, reviewed=(12, 21))})
+    _escaped()
+    assert repo.escapes(9) == [(40, 12, "low", _REASON)]
 
 
 def test_escaped_retried_after_its_comment_failed_records_the_bug_once(monkeypatch):
-    repo = _Repo(monkeypatch, {9: _merged()})
+    repo = _EscapeRepo(monkeypatch, {9: _merged()})
     monkeypatch.setattr(github, "comment", _fails)
     with pytest.raises(RuntimeError, match="503"):
         _escaped()
     assert repo.written == []
     monkeypatch.setattr(github, "comment", lambda n, text: repo.said.append((n, text)))
     _escaped()
-    assert repo.escapes(9) == [(40, "low", "abc123 added the refresh unlocked")] and len(repo.said) == 1
+    _escaped()
+    assert repo.escapes(9) == [(40, 12, "low", _REASON)] and len(repo.said) == 1
+
+
+_RECORDED = {"issue": 40, "pr": 13, "sev": "low", "reason": "r", "at": "t"}
 
 
 @pytest.mark.parametrize(
     ("features", "bug", "pr_state", "refusal"),
     [
         ({9: _merged()}, None, "OPEN", "the PR is open, and a bug only gets past a merged PR's review"),
-        ({9: _merged(pr=13)}, None, "MERGED", "no feature issue links it"),
+        ({9: _merged(pr=13)}, None, "MERGED", "no feature's rounds reviewed it"),
+        ({9: _merged(), 10: _merged()}, None, "MERGED", "the rounds of feature issues #9, #10 each reviewed it"),
         (
-            {9: _merged(), 10: _merged()},
+            {9: _merged(), 10: _merged(pr=13, escapes=[_RECORDED])},
             None,
             "MERGED",
-            r"#9 \(merged, branch 'b', issue closed\), #10 .* each link it",
-        ),
-        (
-            {9: _merged(), 10: _merged(pr=13, escapes=[{"issue": 40, "sev": "low", "reason": "r", "at": "t"}])},
-            None,
-            "MERGED",
-            "feature issue #10 records it already",
+            r"feature issue #10 records it as escaping the review of PR #13, at low\. If that's wrong, withdraw it",
         ),
         ({9: _merged()}, problem(40, labels=("feature",)), "MERGED", "it is a feature's tracking issue, not a bug"),
+        (
+            {9: _merged(review_history=[_round(1, pr=12, found={"low": [40]})])},
+            None,
+            "MERGED",
+            "it is a problem of feature #9, so its review found it",
+        ),
     ],
 )
 def test_escaped_refuses_a_bug_no_one_merged_review_let_through(monkeypatch, features, bug, pr_state, refusal):
-    repo = _Repo(monkeypatch, features, bug=bug, pr_state=pr_state)
+    repo = _EscapeRepo(monkeypatch, features, bug=bug, pr_state=pr_state)
     with pytest.raises(SystemExit, match=refusal):
         _escaped()
     assert (repo.written, repo.said) == ([], [])
 
 
+def test_escaped_refuses_a_sub_issue_of_the_feature(monkeypatch):
+    repo = _EscapeRepo(monkeypatch, {9: _merged()})
+    repo.subs[9] = [problem(40, "sev:low")]
+    with pytest.raises(SystemExit, match="it is a problem of feature #9, so its review found it"):
+        _escaped()
+    assert repo.written == []
+
+
 def test_escaped_refuses_a_pr_or_an_issue_the_repo_has_none_of(monkeypatch):
-    _Repo(monkeypatch, {9: _merged()})
-    with pytest.raises(SystemExit, match="this repo has no PR #13"):
-        _escaped(pr=13)
+    _EscapeRepo(monkeypatch, {9: _merged()})
+    with pytest.raises(SystemExit, match="this repo has no PR #14"):
+        _escaped(pr=14)
     with pytest.raises(SystemExit, match="this repo has no issue #41"):
         _escaped(issue=41)
 
 
-def test_export_reads_each_escaped_bug_of_a_feature_by_its_number(monkeypatch, tmp_path):
-    tracked = _merged(escapes=[{"issue": 40, "sev": "high", "reason": "r", "at": "t"}])
+def test_a_withdrawn_escape_leaves_the_bug_free_to_record_against_the_pr_that_brought_it_in(monkeypatch):
+    repo = _EscapeRepo(monkeypatch, {9: _merged(), 10: _merged(pr=13, escapes=[_RECORDED])})
+    _withdraw(pr=13)
+    assert repo.escapes(10) == [] and repo.said == [
+        (40, "↩️ Withdrawn as getting past the review of #13 (feature #10): it came in with #13")
+    ]
+    _escaped()
+    assert repo.escapes(9) == [(40, 12, "low", _REASON)]
+    with pytest.raises(SystemExit, match="no feature issue records it"):
+        _withdraw(pr=13)
+
+
+def _export(monkeypatch, tmp_path, features: dict[int, dict], issues: dict) -> list[stats.Feature]:
     monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_1", "o", "r"))
     monkeypatch.setattr(
-        github, "feature_issues", lambda: [{"number": 9, "title": "T", "state": "OPEN", "body": render_block(tracked)}]
+        github,
+        "feature_issues",
+        lambda: [{"number": n, "title": "T", "state": "OPEN", "body": render_block(s)} for n, s in features.items()],
     )
-    monkeypatch.setattr(github, "pr_facts", lambda numbers: {12: PR})
-    asked: list[list[int]] = []
-    monkeypatch.setattr(
-        github, "problems_by_number", lambda numbers: asked.append(numbers) or {40: problem(40, closed="fixed")}
-    )
+    monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: replace(PR, number=n) for n in numbers})
+    monkeypatch.setattr(github, "problems_by_number", lambda numbers: {n: issues[n] for n in numbers})
     out = tmp_path / "x.jsonl"
     cli.main(["stats", "export", "--out", str(out)])
-    (record,) = stats.read([str(out)])
-    assert record.escapes == (Escape(40, "high", "fixed"),) and asked == [[40]]
+    return stats.read([str(out)])
 
 
-def test_escalate_records_the_escalation_after_the_last_round(monkeypatch):
-    state = {**new_state(branch="b", base="main", updated="t"), "pr": 12, "review_runs": 3}
+def test_export_reads_each_escaped_bug_of_a_feature_by_its_number(monkeypatch, tmp_path):
+    tracked = _merged(escapes=[{"issue": 40, "pr": 12, "sev": "high", "reason": "r", "at": "t"}])
+    (record,) = _export(monkeypatch, tmp_path, {9: tracked}, {40: problem(40, closed="fixed")})
+    assert record.escapes == (Escape(40, 12, "high", "fixed"),)
+
+
+def test_export_refuses_a_bug_two_features_record_naming_both(monkeypatch, tmp_path):
+    """#1071: two `feature escaped` runs raced, each under its own feature's lock."""
+    features = {
+        9: _merged(escapes=[{"issue": 40, "pr": 12, "sev": "high", "reason": "r", "at": "t"}]),
+        10: _merged(pr=13, escapes=[_RECORDED]),
+    }
+    with pytest.raises(SystemExit):
+        _export(monkeypatch, tmp_path, features, {40: problem(40)})
+    assert not (tmp_path / "x.jsonl").exists()
+
+
+def test_reading_exports_refuses_a_bug_two_features_record_naming_both():
+    first = _record({"escapes": [{"issue": 40, "pr": 12, "sev": "high", "reason": "r", "at": "t"}]}, issues={40: None})
+    second = replace(first, issue=8, escapes=(Escape(40, 13, "low", "open"),))
+    with pytest.raises(Refusal, match=r"o/r#40 .* PR #12 by feature #7, and of PR #13 by feature #8"):
+        stats.escaped_once([first, second])
+
+
+def _stub_escalate(monkeypatch, state: dict) -> tuple[feature.Draft, list[tuple[int, str]]]:
     decision = cli.gate.GateDecision(cli.gate.Verdict.NEEDS_DECISION, ["spent"], "decide", 3, 3)
+    said: list[tuple[int, str]] = []
     monkeypatch.setattr(feature, "judge", lambda branch, issue, state: ([], decision))
     monkeypatch.setattr(feature, "check", lambda change: None)
     monkeypatch.setattr(cli, "_save", lambda change, published=None: None)
-    monkeypatch.setattr(github, "comment", lambda n, text: None)
-    change = feature.Draft(7, state)
+    monkeypatch.setattr(github, "comment", lambda n, text: said.append((n, text)))
+    return feature.Draft(7, state), said
+
+
+def _escalate(change: feature.Draft) -> None:
     cli._escalate(cli.argparse.Namespace(reason="budget spent; split or ship?", problem=[]), "b", change)
-    (escalation,) = change.state["escalations"]
-    assert (escalation["run"], escalation["reason"], escalation["problems"]) == (3, "budget spent; split or ship?", [])
+
+
+def test_escalate_records_the_escalation_after_the_last_round_of_the_pr(monkeypatch):
+    change, said = _stub_escalate(
+        monkeypatch, {**new_state(branch="b", base="main", updated="t"), "pr": 12, "review_runs": 3}
+    )
+    _escalate(change)
+    (escalation,) = outcomes.read(change.state, outcomes.Escalation)
+    assert (escalation.run, escalation.pr, escalation.reason, escalation.problems) == (
+        3,
+        12,
+        "budget spent; split or ship?",
+        (),
+    )
+    assert [n for n, _ in said] == [7]
+
+
+def test_escalate_retried_after_it_was_recorded_records_and_posts_it_once(monkeypatch):
+    """#1064: the first run's hold release failed after its write, so the run is still held and the caller retries."""
+    change, said = _stub_escalate(
+        monkeypatch, {**new_state(branch="b", base="main", updated="t"), "pr": 12, "review_runs": 3}
+    )
+    _escalate(change)
+    _escalate(change)
+    assert len(outcomes.read(change.state, outcomes.Escalation)) == 1 and len(said) == 1
+
+
+def test_escalate_posts_every_comment_before_it_writes_the_record(monkeypatch):
+    change, said = _stub_escalate(
+        monkeypatch, {**new_state(branch="b", base="main", updated="t"), "pr": 12, "review_runs": 3}
+    )
+    saved: list[int] = []
+    monkeypatch.setattr(cli, "_save", lambda change, published=None: saved.append(len(said)))
+    _escalate(change)
+    assert saved == [1]
 
 
 @pytest.mark.parametrize("next_step", [cli.gate._NEXT_DECISION, cli.gate._NEXT_REDESIGN_FAILED])

@@ -83,11 +83,17 @@ class _Judged:
     with_finds: tuple[_RoundWithFinds, ...]
 
 
-def _verdict(feature: Feature, problem: stats.Problem) -> _Verdict | None:
-    if problem.closed_as in (stats.OPEN, problems.UNKNOWN_CLOSE):
+def _judged_as(closed_as: str) -> _Verdict | None:
+    """How an issue that closed as `closed_as` judges what it reported: fixed is confirmed, closed without a fix
+    (wontfix, not planned, a duplicate) dismissed, and one still open or gone is not judged."""
+    if closed_as in (stats.OPEN, problems.UNKNOWN_CLOSE):
         return None
-    if problem.closed_as == problems.FIXED:
-        return _Verdict.CONFIRMED
+    return _Verdict.CONFIRMED if closed_as == problems.FIXED else _Verdict.DISMISSED
+
+
+def _verdict(feature: Feature, problem: stats.Problem) -> _Verdict | None:
+    if (verdict := _judged_as(problem.closed_as)) != _Verdict.DISMISSED:
+        return verdict
     if (
         feature.outcome == Outcome.CLOSE
         and problem.closed_as == problems.WONTFIX
@@ -118,13 +124,44 @@ def _judged(feature: Feature) -> _Judged:
     return _Judged(feature, with_finds)
 
 
+@dataclass(frozen=True)
+class _ReviewedPR:
+    """A PR review rounds reviewed, of one feature or several that linked it, graded by the last of them that graded
+    it, with whether it was split and the bugs that got past its review, those whose issue didn't close dismissing
+    them."""
+
+    pr: PullRequest
+    grade: stats.Grade | None
+    split: bool
+    escapes: tuple[stats.Escape, ...]
+
+
+def _reviewed_prs(features: list[Feature]) -> list[_ReviewedPR]:
+    by: dict[tuple[str, int], _ReviewedPR] = {}
+    for f in sorted(features, key=lambda f: (f.repo.id, f.issue)):
+        for pr in f.reviewed:
+            known = by.get((f.repo.id, pr.number), _ReviewedPR(pr, None, False, ()))
+            grades = [r.grade for r in _recorded(f.rounds) if r.pr == pr.number and r.grade is not None]
+            by[f.repo.id, pr.number] = _ReviewedPR(
+                pr,
+                grades[-1] if grades else known.grade,
+                known.split or any(s.pr == pr.number for s in f.splits),
+                (
+                    *known.escapes,
+                    *(e for e in f.escapes if e.pr == pr.number and _judged_as(e.closed_as) != _Verdict.DISMISSED),
+                ),
+            )
+    return list(by.values())
+
+
 def tables(features: list[Feature]) -> list[Table]:
     judged = [_judged(f) for f in features]
     rounds = [r for f in judged for r in f.feature.rounds]
     with_finds = [r for f in judged for r in f.with_finds]
     credited = _credited(with_finds)
+    reviewed = _reviewed_prs(features)
     return [
-        _overview(judged, rounds, with_finds, credited),
+        _overview(judged, rounds, with_finds, credited, reviewed),
         _reviewers(credited),
         _agreement(credited),
         *_reviewer_sets(credited),
@@ -134,6 +171,7 @@ def tables(features: list[Feature]) -> list[Table]:
         _by_round_size(with_finds),
         _by_change_since(with_finds),
         *(_by_grade(judged, graded) for graded in _GRADED),
+        _by_reviewed_pr(reviewed),
     ]
 
 
@@ -166,8 +204,10 @@ def _overview(
     rounds: list[Round | Unrecorded],
     with_finds: list[_RoundWithFinds],
     credited: list[_RoundWithFinds],
+    reviewed: list[_ReviewedPR],
 ) -> Table:
     found = _problems(with_finds)
+    escapes = [e for p in reviewed for e in p.escapes]
     closes = Counter(p.closed_as for p in found)
     rows = [
         ("Features", len(features)),
@@ -179,19 +219,15 @@ def _overview(
         ("Problems found, low", sum(not p.serious for p in found)),
         *((_CLOSE_LABELS.get(how, f"Problems closed as {how}"), count) for how, count in closes.most_common()),
         ("Problems confirmed (fixed, of those judged)", _confirmed(found)),
-        (
-            "Bugs that got past a merged PR's review, high/med",
-            sum(e.serious for f in features for e in f.feature.escapes),
-        ),
-        (
-            "Bugs that got past a merged PR's review, low",
-            sum(not e.serious for f in features for e in f.feature.escapes),
-        ),
-        ("PRs split", len({(f.feature.repo.id, s.pr) for f in features for s in f.feature.splits})),
+        ("Reviewed PRs", len(reviewed)),
+        ("Reviewed PRs split", sum(p.split for p in reviewed)),
+        ("Bugs that got past a merged PR's review, high/med", sum(e.serious for e in escapes)),
+        ("Bugs that got past a merged PR's review, low", sum(not e.serious for e in escapes)),
     ]
     note = (
         "Every repo in the exports together. A feature is merged when its PR merged, or `feature merge --force` "
-        "recorded it merged. A problem found again in a later round counts once."
+        "recorded it merged. A problem found again in a later round counts once. A bug that got past a review "
+        "counts unless its issue closed without a fix (wontfix, not planned, a duplicate)."
     )
     return Table("Overview", note, ("", "Count"), rows)
 
@@ -366,7 +402,6 @@ def _size(pr: PullRequest) -> str:
 
 def _outcome_row(label: str, features: list[_Judged]) -> tuple:
     with_finds = [r for f in features for r in f.with_finds]
-    merged = [f.feature for f in features if f.feature.pr is not None and f.feature.pr.state == "MERGED"]
     return (
         label,
         len(features),
@@ -375,15 +410,9 @@ def _outcome_row(label: str, features: list[_Judged]) -> tuple:
         Mean(sum(_serious(r) for r in with_finds), len(with_finds)),
         Median(tuple(d for f in features if (d := _serious_per_1000_lines(f)) is not None)),
         Share(sum(bool(f.feature.redesigns) for f in features), len(features)),
-        Share(sum(_split(f.feature) for f in features), len(features)),
         Share(sum(f.feature.outcome == Outcome.ESCALATE for f in features), len(features)),
         Share(sum(f.feature.outcome == Outcome.MERGE for f in features), len(features)),
-        Mean(sum(e.serious for f in merged for e in f.escapes), len(merged)),
     )
-
-
-def _split(feature: Feature) -> bool:
-    return feature.pr is not None and any(s.pr == feature.pr.number for s in feature.splits)
 
 
 def _serious_per_1000_lines(feature: _Judged) -> float | None:
@@ -400,10 +429,8 @@ _OUTCOME_COLUMNS = (
     "High/med per round",
     "Median high/med per 1000 lines",
     "Redesigned",
-    "Split",
     "Waiting on a decision",
     "Merged",
-    "High/med bugs escaped per merged PR",
 )
 
 
@@ -579,6 +606,40 @@ def _by_grade[T: (Level, Door)](features: list[_Judged], graded: _Graded[T]) -> 
         f"Graded features by the {graded.name} their last round graded.",
         (graded.name.capitalize(), *_OUTCOME_COLUMNS),
         [_outcome_row(value, groups[value]) for value in graded.values if groups[value]],
+    )
+
+
+def _reviewed_row(label: str, reviewed: list[_ReviewedPR]) -> tuple:
+    merged = [p for p in reviewed if p.pr.state == "MERGED"]
+    return (
+        label,
+        len(reviewed),
+        Share(sum(p.split for p in reviewed), len(reviewed)),
+        Share(len(merged), len(reviewed)),
+        Mean(sum(e.serious for p in merged for e in p.escapes), len(merged)),
+    )
+
+
+def _by_reviewed_pr(reviewed: list[_ReviewedPR]) -> Table:
+    groups: dict[str, list[_ReviewedPR]] = defaultdict(list)
+    for p in reviewed:
+        groups[f"Size {_size(p.pr)}"].append(p)
+        for graded in _GRADED:
+            if p.grade is not None and (value := graded.of(p.grade)) is not None:
+                groups[f"{graded.name.capitalize()} {value}"].append(p)
+    labels = [
+        *(f"Size {size}" for size in assess.SIZES),
+        *(f"{graded.name.capitalize()} {value}" for graded in _GRADED for value in graded.values),
+    ]
+    return Table(
+        "By reviewed PR",
+        "Each PR review rounds reviewed, once however many features linked it, and whichever a feature links now: "
+        f"by its size now (for a merged PR, what merged), bucketed as the PR body's size label is ({_buckets()}), "
+        "and by each of the grades the last round that graded it gave. Split: the share split into other PRs "
+        "(`feature split`). Bugs escaped: those recorded as getting past its review (`feature escaped`), unless "
+        "their issue closed without a fix, per merged PR.",
+        ("PRs", "Reviewed PRs", "Split", "Merged", "High/med bugs escaped per merged PR"),
+        [_reviewed_row(label, groups[label]) for label in labels if groups[label]],
     )
 
 

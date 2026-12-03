@@ -109,6 +109,7 @@ def test_only_the_last_review_keeps_its_summary():
         "new_blocking": 0,
         "new_low": 1,
         "regressions": 0,
+        "pr": None,
         "found": {"low": [9]},
     }
     assert last == state["last_review"] == state["review_history"][-1] | {"summary": "new prose"}

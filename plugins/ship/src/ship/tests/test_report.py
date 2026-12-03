@@ -10,6 +10,8 @@ from ship.github import PullRequest
 from ship.measure import Measured, RoundSize, Size, Unmeasured
 from ship.stats import Credited, Escape, Feature, Find, Grade, Problem, Redesign, Repo, Roster, Round, Split
 
+RISKY = Grade(Level.HIGH, Level.LOW, "w", Door.TWO_WAY, "b")
+
 SOL, OPUS, GEMINI = Reviewer("sol", False), Reviewer("opus", True), Reviewer("gemini", False)
 CLOSED_AT = "2026-11-20T00:00:00Z"
 
@@ -29,6 +31,7 @@ def _round_and_problems(
     run: int,
     finds: list[tuple[Problem, tuple[Reviewer, ...]]] | None,
     *,
+    pr: int = 1,
     reviewers=(SOL, OPUS),
     after="merge",
     redesigned=False,
@@ -47,6 +50,7 @@ def _round_and_problems(
     )
     round_ = Round(
         run=run,
+        pr=pr,
         sha="s",
         filed=filed if finds is None else len(finds),
         grade=grade,
@@ -71,26 +75,33 @@ def _feature(
     splits=(),
     escapes=(),
     pr_state="MERGED",
+    issue=1,
+    reviewed: tuple[PullRequest, ...] | None = None,
 ) -> Feature:
-    pr = PullRequest(
-        1, pr_state, lines, 0, files, created_at="2026-11-01T00:00:00Z", merged_at=CLOSED_AT, closed_at=CLOSED_AT
-    )
+    pr = _pr(1, pr_state, files=files, lines=lines)
     judged = {p.number: p for _, found in rounds for p in found}
     return Feature(
         Repo("R_1", "o/r"),
-        1,
+        issue,
         "t",
         "b",
         "main",
         "in-review",
         outcome,
         pr,
+        ((pr,) if rounds else ()) if reviewed is None else reviewed,
         tuple(redesigns),
         (),
         tuple(splits),
         tuple(escapes),
         tuple(judged[n] for n in sorted(judged)),
         tuple(r for r, _ in rounds),
+    )
+
+
+def _pr(number: int, state: str = "MERGED", *, files: int = 3, lines: int = 50) -> PullRequest:
+    return PullRequest(
+        number, state, lines, 0, files, created_at="2026-11-01T00:00:00Z", merged_at=CLOSED_AT, closed_at=CLOSED_AT
     )
 
 
@@ -193,27 +204,41 @@ def test_by_size_buckets_features_as_the_pr_bodys_size_label_does():
         Median((0.0,)),
         Share(0, 1),
         Share(0, 1),
-        Share(0, 1),
         Share(1, 1),
-        Mean(0, 1),
     )
     assert rows[1][:6] == ("L", 1, Median((1000,), digits=0), Mean(2, 1), Mean(2, 2), Median((2.0,)))
     assert rows[1][6] == Share(1, 1)
 
 
-def test_bugs_escaped_per_merged_pr_divide_by_the_features_whose_pr_merged():
-    escaped = _feature([_round_and_problems(1, [])], escapes=[Escape(40, "high", "open"), Escape(41, "low", "open")])
-    forced = _feature([_round_and_problems(1, [])], pr_state="CLOSED")
-    (row,) = _table([escaped, forced], "By PR size").rows
-    assert row[-1] == Mean(1, 1)
+def _reviewed(features: list[Feature]) -> dict[str, tuple]:
+    return {row[0]: row[1:] for row in _table(features, "By reviewed PR").rows}
 
 
-def test_a_split_counts_for_the_pr_it_split_not_the_one_its_feature_links_now():
-    relinked = _feature([_round_and_problems(1, [])], splits=[Split(1, 12, (20, 21), "s")])
-    split = _feature([_round_and_problems(1, [])], splits=[Split(1, 1, (30,), "s"), Split(2, 1, (31,), "s")])
-    (row,) = _table([relinked, split], "By PR size").rows
-    assert row[7] == Share(1, 2)
-    assert ("PRs split", 2) in _table([relinked, split], "Overview").rows
+def test_bugs_escaped_per_merged_pr_divide_by_the_reviewed_prs_that_merged_each_counted_once():
+    escaped = _feature(
+        [_round_and_problems(1, [])], escapes=[Escape(40, 1, "high", "open"), Escape(41, 1, "low", "open")]
+    )
+    again = _feature([_round_and_problems(1, [])], issue=2)
+    unmerged = _feature([_round_and_problems(1, [], pr=3)], issue=3, reviewed=(_pr(3, "CLOSED"),))
+    assert _reviewed([escaped, again, unmerged])["Size S"] == (2, Share(0, 2), Share(1, 2), Mean(1, 1))
+
+
+def test_an_escaped_bug_whose_issue_closed_without_a_fix_isnt_counted():
+    escapes = [Escape(40, 1, "high", "fixed"), Escape(41, 1, "high", "not planned"), Escape(42, 1, "med", "duplicate")]
+    feature = _feature([_round_and_problems(1, [])], escapes=escapes)
+    assert _reviewed([feature])["Size S"][-1] == Mean(1, 1)
+    assert ("Bugs that got past a merged PR's review, high/med", 1) in _table([feature], "Overview").rows
+
+
+def test_a_split_and_an_escape_count_for_the_pr_they_name_by_its_size_and_grade_after_the_feature_relinked():
+    split_one = _pr(12, "CLOSED", files=20, lines=1000)
+    rounds = [_round_and_problems(1, [], pr=12, grade=RISKY, after="review again"), _round_and_problems(2, [])]
+    relinked = _feature(rounds, reviewed=(_pr(1), split_one), splits=[Split(1, 12, (20, 21), "s")])
+    reviewed = _reviewed([relinked])
+    assert reviewed["Size L"] == (1, Share(1, 1), Share(0, 1), Mean(0, 0))
+    assert reviewed["Size S"] == (1, Share(0, 1), Share(1, 1), Mean(0, 1))
+    assert reviewed["Risk high"] == (1, Share(1, 1), Share(0, 1), Mean(0, 0))
+    assert ("Reviewed PRs split", 1) in _table([relinked], "Overview").rows
 
 
 def test_a_feature_with_a_round_that_kept_no_finds_has_no_density():
@@ -266,7 +291,7 @@ def test_the_overview_and_the_outcome_tables_count_the_features_outcome():
     features = [_feature([_round_and_problems(1, [])], outcome=o) for o in ("merge", "escalate", "pending", "close")]
     assert ("Features merged", 1) in _table(features, "Overview").rows
     (row,) = _table(features, "By PR size").rows
-    assert row[8:10] == (Share(1, 4), Share(1, 4))
+    assert row[7:] == (Share(1, 4), Share(1, 4))
 
 
 def test_a_feature_closed_unmerged_keeps_its_fixed_finds_confirmed_and_its_wontfix_ones_unjudged():

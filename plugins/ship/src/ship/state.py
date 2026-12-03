@@ -99,41 +99,6 @@ def record_redesign(state: dict, *, rounds: int, chains: list[int], reason: str)
     state["redesigns"] = [*redesigns(state), entry]
 
 
-def escalations(state: dict) -> list[dict]:
-    """The escalations the run made (`feature escalate`), oldest first, each the run it came after. A block
-    without the key recorded none: kept ON PURPOSE, as blocks from before `escalations` are in the feature
-    issues."""
-    return state.get("escalations", [])
-
-
-def record_escalation(state: dict, *, reason: str, problems: list[int], at: str) -> None:
-    entry = {"run": state["review_runs"], "reason": reason, "problems": sorted(problems), "at": at}
-    state["escalations"] = [*escalations(state), entry]
-
-
-def splits(state: dict) -> list[dict]:
-    """The splits of this feature's PRs (`feature split`), oldest first, each the run it came after, the PR it split
-    (the feature's link then, which a relink moves on) and the PRs it was split into. A block without the key was
-    never split: kept ON PURPOSE, as blocks from before `splits` are in the feature issues."""
-    return state.get("splits", [])
-
-
-def record_split(state: dict, *, into: list[int], reason: str, at: str) -> None:
-    entry = {"run": state["review_runs"], "pr": state["pr"], "into": sorted(into), "reason": reason, "at": at}
-    state["splits"] = [*splits(state), entry]
-
-
-def escapes(state: dict) -> list[dict]:
-    """The bugs that got past the review of this feature's merged PR (`feature escaped`), oldest first, each its
-    issue, the severity a review would have filed it at, and how the PR brought it in. A block without the key has
-    none: kept ON PURPOSE, as blocks from before `escapes` are in the feature issues."""
-    return state.get("escapes", [])
-
-
-def record_escape(state: dict, *, issue: int, sev: str, reason: str, at: str) -> None:
-    state["escapes"] = [*escapes(state), {"issue": issue, "sev": sev, "reason": reason, "at": at}]
-
-
 def fixes(state: dict) -> dict[str, list[int]]:
     """The recorded fix commits, each with the problems it fixed. A block without the key has none:
     kept ON PURPOSE, as blocks from before `fixes` are in the feature issues of PRs in flight."""
@@ -215,6 +180,19 @@ def repeats(entry: dict) -> dict[int, int]:
     return {int(problem): repeated for problem, repeated in entry.get("repeats", {}).items()}
 
 
+def reviewed(entry: dict, state: dict) -> int | None:
+    """The PR review round `entry` of feature `state` reviewed. A round recorded before rounds named their PR is
+    taken as reviewing the PR the feature links now, as the stats took every round before: kept ON PURPOSE, as those
+    rounds are in the feature issues, and nothing else tells which PR they reviewed."""
+    return entry.get("pr", state["pr"])
+
+
+def reviewed_prs(state: dict) -> set[int]:
+    """Every PR a review round of feature `state` reviewed (`reviewed`)."""
+    rounds = [e for e in state["review_history"] if "event" not in e]
+    return {n for e in rounds if (n := reviewed(e, state)) is not None}
+
+
 def review_entry(*, run: int, sha: str, new_blocking: int, new_low: int, regressions: int) -> dict:
     """One review run's record, as stored in `review_history` (`last_review` adds the round's summary).
 
@@ -256,13 +234,17 @@ def record_review(
     sha are legitimate (`problem wontfix` makes progress without committing), so it silently rewrote a
     real round's counts and never spent budget, which made the review loop unbounded again.
     """
-    entry = review_entry(
-        run=state["review_runs"] + 1,
-        sha=sha,
-        new_blocking=new_blocking,
-        new_low=new_low,
-        regressions=regressions,
-    ) | (details or {})
+    entry = (
+        review_entry(
+            run=state["review_runs"] + 1,
+            sha=sha,
+            new_blocking=new_blocking,
+            new_low=new_low,
+            regressions=regressions,
+        )
+        | {"pr": state["pr"]}
+        | (details or {})
+    )
     for earlier in state["review_history"]:
         earlier.pop("summary", None)
     state["review_runs"] = entry["run"]
