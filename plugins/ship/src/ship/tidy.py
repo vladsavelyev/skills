@@ -359,7 +359,7 @@ class InUse:
     def left_running(self) -> bool:
         """Whether a process or container holds it, which the user ends, where a session ends and a thread is
         archived on their own."""
-        return any(held.stop is not None for held in self.held)
+        return any(isinstance(held, roots.LeftRunning) for held in self.held)
 
 
 @dataclass(frozen=True)

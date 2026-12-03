@@ -649,17 +649,31 @@ def live() -> Everyone:
 
 
 @dataclass(frozen=True)
-class Held:
-    """Someone rooted in a checkout, as a refusal names them: `who`, in `folders` inside it, and `stop`, how the user
-    ends them, None for a session, a thread or this command, which end on their own."""
+class Passing:
+    """Someone rooted in a checkout who ends on their own, as a refusal names them: a session ends, a thread is
+    archived, and this command and the shell that ran it end with it. `who`, in `folders` inside it."""
 
     who: str
     folders: tuple[str, ...]
-    stop: str | None = None
 
     def __str__(self) -> str:
-        here = f"{self.who} (in {', '.join(self.folders)})"
-        return f"{here}: {self.stop}" if self.stop else here
+        return f"{self.who} (in {', '.join(self.folders)})"
+
+
+@dataclass(frozen=True)
+class LeftRunning:
+    """A process or container rooted in a checkout, which runs until the user ends it, as a refusal names it: `who`,
+    in `folders` inside it, and `stop`, how the user ends it."""
+
+    who: str
+    folders: tuple[str, ...]
+    stop: str
+
+    def __str__(self) -> str:
+        return f"{self.who} (in {', '.join(self.folders)}): {self.stop}"
+
+
+type Held = Passing | LeftRunning
 
 
 def rooted_in(checkout: str, everyone: Everyone) -> list[Held]:
@@ -702,36 +716,36 @@ def rooted_in(checkout: str, everyone: Everyone) -> list[Held]:
                 found.append(_process(holder, started.get(holder, []), folders(holder, *started.get(holder, []))))
             case Thread(threads=n):
                 its = f"{n} of its threads (it, or its subagents) are" if n > 1 else "it, or a subagent of it, is"
-                found.append(Held(f"{holder}, until it's archived: {its} here", folders(holder)))
+                found.append(Passing(f"{holder}, until it's archived: {its} here", folders(holder)))
             case Container(project=None):
                 stop = f"`docker rm -f {holder.name}` removes it"
-                found.append(Held(f"the Docker container {holder}", folders(holder), stop))
+                found.append(LeftRunning(f"the Docker container {holder}", folders(holder), stop))
             case Container(project=Project() as project) if projects[project][0] == holder:
                 found.append(_project(project, projects[project], folders(*projects[project])))
             case ThisCommand() | CommandParent():
-                found.append(Held(str(holder), folders(holder)))
+                found.append(Passing(str(holder), folders(holder)))
     return found
 
 
 def _process(lead: Session | Running, started: list[Running], folders: tuple[str, ...]) -> Held:
     who = f"{lead}, with the processes it started: {', '.join(map(str, started))}" if started else str(lead)
     if isinstance(lead, Session):
-        return Held(who, folders)
+        return Passing(who, folders)
     pids = " ".join(str(proc.pid) for proc in (lead, *started))
-    return Held(who, folders, f"`kill {pids}` stops {'them' if started else 'it'}")
+    return LeftRunning(who, folders, f"`kill {pids}` stops {'them' if started else 'it'}")
 
 
 def _project(project: Project, here: list[Container], folders: tuple[str, ...]) -> Held:
     names = [container.name for container in here]
     if project.containers == set(names):
         orphans = " --remove-orphans" if project.oneoff else ""
-        return Held(
+        return LeftRunning(
             f"the Docker Compose project {project.name} ({', '.join(map(str, here))})",
             folders,
             f"`docker compose -p {project.name} down{orphans}` removes its containers and networks (`--volumes` its "
             "volumes too)",
         )
-    return Held(
+    return LeftRunning(
         f"the Docker Compose project {project.name}'s containers {', '.join(map(str, here))}, and not its others "
         f"({', '.join(sorted(project.containers - set(names)))}), which aren't from here",
         folders,
