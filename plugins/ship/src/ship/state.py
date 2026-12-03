@@ -112,14 +112,14 @@ def record_escalation(state: dict, *, reason: str, problems: list[int], at: str)
 
 
 def splits(state: dict) -> list[dict]:
-    """The PRs this feature's PR was split into (`feature split`), oldest first, each the run it came after. A
-    block without the key was never split: kept ON PURPOSE, as blocks from before `splits` are in the feature
-    issues."""
+    """The splits of this feature's PRs (`feature split`), oldest first, each the run it came after, the PR it split
+    (the feature's link then, which a relink moves on) and the PRs it was split into. A block without the key was
+    never split: kept ON PURPOSE, as blocks from before `splits` are in the feature issues."""
     return state.get("splits", [])
 
 
 def record_split(state: dict, *, into: list[int], reason: str, at: str) -> None:
-    entry = {"run": state["review_runs"], "into": sorted(into), "reason": reason, "at": at}
+    entry = {"run": state["review_runs"], "pr": state["pr"], "into": sorted(into), "reason": reason, "at": at}
     state["splits"] = [*splits(state), entry]
 
 

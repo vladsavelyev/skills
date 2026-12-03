@@ -174,6 +174,7 @@ class Escalation:
 @dataclass(frozen=True)
 class Split:
     run: int
+    pr: int
     into: tuple[int, ...]
     reason: str
 
@@ -252,7 +253,7 @@ def feature_record(
         pr=pr,
         redesigns=tuple(Redesign(r["run"], r["reason"]) for r in redesigns(state)),
         escalations=tuple(Escalation(e["run"], e["reason"]) for e in escalations(state)),
-        splits=tuple(Split(s["run"], tuple(s["into"]), s["reason"]) for s in splits(state)),
+        splits=tuple(Split(s["run"], s["pr"], tuple(s["into"]), s["reason"]) for s in splits(state)),
         escapes=tuple(Escape(e["issue"], e["sev"], _closed_as(issues[e["issue"]])) for e in escapes(state)),
         problems=tuple(_problem(n, sev, subs[n], records) for n, sev in sorted((filed_at | unfiled_at).items())),
         rounds=tuple(

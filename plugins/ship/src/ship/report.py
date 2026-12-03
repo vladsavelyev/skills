@@ -187,7 +187,7 @@ def _overview(
             "Bugs that got past a merged PR's review, low",
             sum(not e.serious for f in features for e in f.feature.escapes),
         ),
-        ("PRs split", sum(bool(f.feature.splits) for f in features)),
+        ("PRs split", len({(f.feature.repo.id, s.pr) for f in features for s in f.feature.splits})),
     ]
     note = (
         "Every repo in the exports together. A feature is merged when its PR merged, or `feature merge --force` "
@@ -375,11 +375,15 @@ def _outcome_row(label: str, features: list[_Judged]) -> tuple:
         Mean(sum(_serious(r) for r in with_finds), len(with_finds)),
         Median(tuple(d for f in features if (d := _serious_per_1000_lines(f)) is not None)),
         Share(sum(bool(f.feature.redesigns) for f in features), len(features)),
-        Share(sum(bool(f.feature.splits) for f in features), len(features)),
+        Share(sum(_split(f.feature) for f in features), len(features)),
         Share(sum(f.feature.outcome == Outcome.ESCALATE for f in features), len(features)),
         Share(sum(f.feature.outcome == Outcome.MERGE for f in features), len(features)),
         Mean(sum(e.serious for f in merged for e in f.escapes), len(merged)),
     )
+
+
+def _split(feature: Feature) -> bool:
+    return feature.pr is not None and any(s.pr == feature.pr.number for s in feature.splits)
 
 
 def _serious_per_1000_lines(feature: _Judged) -> float | None:

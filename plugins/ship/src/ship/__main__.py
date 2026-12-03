@@ -84,6 +84,7 @@ from .state import (
     set_budget,
     unlinked,
     set_status,
+    splits,
 )
 
 SEV_LABELS = {"high": "sev:high", "med": "sev:med", "low": "sev:low"}
@@ -1014,22 +1015,26 @@ def _escalate(args: argparse.Namespace, branch: str, change: feature.Draft) -> N
 
 
 def cmd_split(args: argparse.Namespace) -> None:
-    """Record that parts of the feature's PR moved to the PRs `--into`, so the review stats count the split as
-    what came after its last round. The PR itself goes on (smaller) or closes; this changes neither, nor the gate."""
     branch = args.branch or current_branch()
     with feature.changing(branch) as change:
         issue, state = change.issue, change.state
-        if state["pr"] is None:
-            sys.exit(f"Refusing to record a split of #{issue}: no PR is linked, so nothing was split.")
+        refusal = f"Refusing to record a split of #{issue}"
+        if (pr := state["pr"]) is None:
+            sys.exit(f"{refusal}: no PR is linked, so nothing was split.")
         into = sorted(set(args.into))
-        if state["pr"] in into:
-            sys.exit(f"Refusing to record a split of #{issue}: PR #{state['pr']} is the one split, not a part of it.")
-        github.pr_states(into)  # fails on a number that is no PR
+        if pr in into:
+            sys.exit(f"{refusal}: PR #{pr} is the one split, not a part of it.")
+        if missing := [n for n, part in github.pr_facts(into).items() if part is None]:
+            sys.exit(f"{refusal}: this repo has no PR {', '.join(f'#{n}' for n in missing)}.")
+        parts = ", ".join(f"#{n}" for n in into)
+        run = state["review_runs"]
+        if any((s["run"], s["pr"], s["into"]) == (run, pr, into) for s in splits(state)):
+            sys.exit(f"{refusal}: it records the split of PR #{pr} into {parts} after run {run} already.")
         record_split(state, into=into, reason=args.reason, at=_now())
-        _save(change)
-    parts = ", ".join(f"#{n}" for n in into)
-    github.comment(issue, f"✂️ **Split** after run {state['review_runs']} into {parts}. {args.reason}")
-    print(f"Recorded the split of PR #{state['pr']} into {parts} on #{issue}")
+        feature.check(change)
+        github.comment(issue, f"✂️ **Split** of PR #{pr} after run {run} into {parts}. {args.reason}")
+        _save(change, published="the comment saying so")
+    print(f"Recorded the split of PR #{pr} into {parts} on #{issue}")
 
 
 def cmd_escaped(args: argparse.Namespace) -> None:

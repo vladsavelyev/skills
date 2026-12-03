@@ -8,7 +8,7 @@ from ship.report import Mean, Median, Share
 from ship.gate import Verdict
 from ship.github import PullRequest
 from ship.measure import Measured, RoundSize, Size, Unmeasured
-from ship.stats import Credited, Escape, Feature, Find, Grade, Problem, Redesign, Repo, Roster, Round
+from ship.stats import Credited, Escape, Feature, Find, Grade, Problem, Redesign, Repo, Roster, Round, Split
 
 SOL, OPUS, GEMINI = Reviewer("sol", False), Reviewer("opus", True), Reviewer("gemini", False)
 CLOSED_AT = "2026-11-20T00:00:00Z"
@@ -206,6 +206,14 @@ def test_bugs_escaped_per_merged_pr_divide_by_the_features_whose_pr_merged():
     forced = _feature([_round_and_problems(1, [])], pr_state="CLOSED")
     (row,) = _table([escaped, forced], "By PR size").rows
     assert row[-1] == Mean(1, 1)
+
+
+def test_a_split_counts_for_the_pr_it_split_not_the_one_its_feature_links_now():
+    relinked = _feature([_round_and_problems(1, [])], splits=[Split(1, 12, (20, 21), "s")])
+    split = _feature([_round_and_problems(1, [])], splits=[Split(1, 1, (30,), "s"), Split(2, 1, (31,), "s")])
+    (row,) = _table([relinked, split], "By PR size").rows
+    assert row[7] == Share(1, 2)
+    assert ("PRs split", 2) in _table([relinked, split], "Overview").rows
 
 
 def test_a_feature_with_a_round_that_kept_no_finds_has_no_density():

@@ -41,7 +41,7 @@ def test_a_round_says_each_of_a_redesign_an_escalation_and_a_split_that_answered
                 {"run": 3, "reason": "e3", "problems": [], "at": "t"},
             ],
             "redesigns": [{"run": 3, "chains": [5], "reason": "r"}],
-            "splits": [{"run": 3, "into": [20, 21], "reason": "s", "at": "t"}],
+            "splits": [{"run": 3, "pr": 12, "into": [20, 21], "reason": "s", "at": "t"}],
         },
         status="merged",
     )
@@ -50,7 +50,7 @@ def test_a_round_says_each_of_a_redesign_an_escalation_and_a_split_that_answered
         ("review again", False, False, False),
         ("merge", True, True, True),
     ]
-    assert record.splits == (Split(3, (20, 21), "s"),)
+    assert record.splits == (Split(3, 12, (20, 21), "s"),)
     assert record.escalations == (Escalation(1, "e"), Escalation(3, "e3"))
 
 
@@ -72,6 +72,10 @@ def test_a_bug_that_got_past_the_prs_review_is_counted_against_its_feature_at_th
     assert stats.loads(stats.dumps(record)) == record
 
 
+def _fails(*args) -> None:
+    raise RuntimeError("503")
+
+
 def _stub_feature(monkeypatch, state: dict) -> dict:
     stored = {"body": render_block(state)}
     monkeypatch.setattr(cli, "current_branch", lambda: "b")
@@ -81,23 +85,55 @@ def _stub_feature(monkeypatch, state: dict) -> dict:
     return stored
 
 
-def test_split_records_the_prs_the_feature_was_split_into_after_its_last_round(monkeypatch):
-    state = {**new_state(branch="b", base="main", updated="t"), "pr": 12, "review_runs": 2}
+def _stub_split(monkeypatch, *, splits=()) -> tuple[dict, list[str]]:
+    state = {**new_state(branch="b", base="main", updated="t"), "pr": 12, "review_runs": 2, "splits": list(splits)}
     stored = _stub_feature(monkeypatch, state)
-    asked: list[list[int]] = []
     said: list[str] = []
-    monkeypatch.setattr(github, "pr_states", lambda numbers: asked.append(numbers) or dict.fromkeys(numbers, "OPEN"))
+    monkeypatch.setattr(
+        github, "pr_facts", lambda numbers: {n: None if n == 99 else replace(PR, number=n) for n in numbers}
+    )
     monkeypatch.setattr(github, "comment", lambda n, text: said.append(text))
-    cli.main(["split", "--into", "21", "20", "21", "--reason", "the API half and the UI half"])
-    (split,) = issuebody.parse(stored["body"]).state["splits"]
-    assert (split["run"], split["into"], split["reason"]) == (2, [20, 21], "the API half and the UI half")
-    assert asked == [[20, 21]] and said == ["✂️ **Split** after run 2 into #20, #21. the API half and the UI half"]
+    return stored, said
 
 
-def test_split_refuses_the_feature_pr_as_a_part_of_itself(monkeypatch):
-    _stub_feature(monkeypatch, {**new_state(branch="b", base="main", updated="t"), "pr": 12})
-    with pytest.raises(SystemExit, match="PR #12 is the one split"):
-        cli.main(["split", "--into", "12", "--reason", "r"])
+def _split(*into: int) -> None:
+    cli.main(["split", "--into", *map(str, into), "--reason", "the API half and the UI half"])
+
+
+def _splits(stored: dict) -> list[tuple]:
+    return [(s["run"], s["pr"], s["into"]) for s in issuebody.parse(stored["body"]).state["splits"]]
+
+
+def test_split_records_the_pr_it_split_and_the_prs_it_was_split_into_after_its_last_round(monkeypatch):
+    stored, said = _stub_split(monkeypatch)
+    _split(21, 20, 21)
+    assert _splits(stored) == [(2, 12, [20, 21])]
+    assert said == ["✂️ **Split** of PR #12 after run 2 into #20, #21. the API half and the UI half"]
+
+
+def test_split_retried_after_its_comment_failed_records_it_once(monkeypatch):
+    stored, said = _stub_split(monkeypatch)
+    monkeypatch.setattr(github, "comment", _fails)
+    with pytest.raises(RuntimeError, match="503"):
+        _split(20, 21)
+    monkeypatch.setattr(github, "comment", lambda n, text: said.append(text))
+    _split(20, 21)
+    assert _splits(stored) == [(2, 12, [20, 21])] and len(said) == 1
+
+
+@pytest.mark.parametrize(
+    ("into", "refusal"),
+    [
+        ((12,), "PR #12 is the one split"),
+        ((20, 99), "this repo has no PR #99"),
+        ((21, 20), "it records the split of PR #12 into #20, #21 after run 2 already"),
+    ],
+)
+def test_split_refuses_the_pr_itself_a_pr_that_isnt_there_and_a_split_it_records(monkeypatch, into, refusal):
+    stored, said = _stub_split(monkeypatch, splits=[{"run": 2, "pr": 12, "into": [20, 21], "reason": "r", "at": "t"}])
+    with pytest.raises(SystemExit, match=refusal):
+        _split(*into)
+    assert _splits(stored) == [(2, 12, [20, 21])] and said == []
 
 
 class _Repo:
@@ -146,10 +182,6 @@ def test_escaped_records_the_bug_on_the_merged_prs_feature_at_the_severity_given
     assert repo.escapes(9) == [(40, "low", "abc123 added the refresh unlocked")]
     assert repo.written == [9]
     assert repo.said == [(40, "🕳️ Got past the review of #12 (feature #9): abc123 added the refresh unlocked")]
-
-
-def _fails(*args) -> None:
-    raise RuntimeError("503")
 
 
 def test_escaped_retried_after_its_comment_failed_records_the_bug_once(monkeypatch):
