@@ -31,7 +31,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .gitwiring import feature_issue
+from .gitwiring import feature_issue, probe
 from .placement import Repo, Run, checkout_repo
 from .statedir import ship_state_dir
 
@@ -126,6 +126,15 @@ def _with(holds: list[Hold], new: Hold) -> list[Hold]:
     return [*(h for h in holds if h.run != new.run), new]
 
 
+def _legacy_checkout_repo(checkout: str) -> Repo | None:
+    """The repository of `checkout`, a hold's from before #630, or None when it is no work tree's top level: a hold
+    was by its repository's main checkout, so a folder inside another checkout now isn't the one it named."""
+    repo = checkout_repo(checkout)
+    if repo is None or probe(["git", "rev-parse", "--show-toplevel"], cwd=checkout) != os.path.realpath(checkout):
+        return None
+    return repo
+
+
 def _migrated(entries: list, path: Path) -> tuple[list[Hold], list[str]]:
     holds: list[Hold] = []
     dropped: list[str] = []
@@ -135,7 +144,7 @@ def _migrated(entries: list, path: Path) -> tuple[list[Hold], list[str]]:
             holds = _with(holds, _decode(entry, path))
             continue
         branch, checkout = entry["branch"], entry["checkout"]
-        repo = checkout_repo(checkout)
+        repo = _legacy_checkout_repo(checkout)
         if repo is None:
             why = "is gone" if not Path(checkout).is_dir() else "isn't a checkout of a GitHub repository"
             dropped.append(f"ship: stopped holding `{branch}`: its checkout {checkout} {why}.")
