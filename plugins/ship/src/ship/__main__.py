@@ -1132,8 +1132,8 @@ def _tidy_merged(main: str) -> None:
                 failed.append(tree.path)
     if in_use:
         print(
-            f"Skipped {in_use} checkout(s) a live session, a T3 thread or this command is rooted in, without asking "
-            "whether their PRs merged."
+            f"Skipped {in_use} checkout(s) a live session, a T3 thread, a process, a Docker container or this command is "
+            "rooted in, without asking whether their PRs merged."
         )
     if still_open:
         print(f"Left {still_open} checkout(s) of features whose PRs haven't merged.")
@@ -1714,7 +1714,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument(
         "--merged",
         action="store_true",
-        help="Every linked worktree of the repo whose feature merged and that no live session or T3 thread is rooted in",
+        help="Every linked worktree of the repo whose feature merged and that no live session, T3 thread, process or Docker "
+        "container is rooted in",
     )
     c.set_defaults(func=cmd_tidy)
 

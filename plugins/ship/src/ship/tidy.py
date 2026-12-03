@@ -16,7 +16,9 @@ blocks. A worktree some repository registered, the feature's or any other, can't
 would leave that repository a registration to prune and a branch marked checked out, so git removes it.
 
 A checkout that is a live session's or a T3 thread's folder stays too, however clean: removing it takes the folder
-from under them, and T3 can't open such a thread's next turn (`roots.py`).
+from under them, and T3 can't open such a thread's next turn. So does one a process still runs from, or a Docker
+container's Compose project or bind mount is in: a server would go on serving from a deleted folder, and the
+project's containers, network and volumes would be left for no one to take down (`roots.py`).
 
 Every folder must also be one we can empty: a container that ran as root leaves root-owned files on a Linux host,
 and `git worktree remove` unregisters the checkout before it fails on them, leaving the rest on disk. Those are
@@ -93,8 +95,8 @@ class Check:
         lines = [line for line in (self.listing, self.switched, self.head_mismatch) if line]
         for title, paths in (
             (
-                "the folder of a live session, a T3 thread or this command, which would lose it: it stays until they end, and "
-                "`feature tidy --merged` removes it then",
+                "the folder of a live session, a T3 thread, a process or a Docker container, or this command, which would "
+                "lose it: it stays until they end, and `feature tidy --merged` removes it then",
                 self.rooted,
             ),
             ("modified or untracked (commit and push them, or delete them)", self.changed),

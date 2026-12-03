@@ -1,5 +1,5 @@
-"""Who has a checkout as their folder: live agent sessions and T3 threads, and this command, which lose it if the
-checkout goes.
+"""Who has a checkout as their folder: live agent sessions and T3 threads, the processes and Docker containers that
+run from it, and this command, which lose it if the checkout goes.
 
 - An agent session is a process of this user named for its agent (`AGENTS`): on Linux by its kernel name or its
   first argument, on macOS by its executable, where Claude Code's native installer runs it as
@@ -14,18 +14,31 @@ checkout goes.
   else its own `T3CODE_HOME`, else `~/.t3`, a relative one from its cwd), and `$T3CODE_HOME` here, which T3 reads too,
   an empty one being unset. Else it is `~/.t3`; without one, and outside a T3 thread, the machine has no threads. A
   home without the database fails, naming where it looked, rather than reading as no threads.
+- Any other process of this user is rooted in its cwd: a server started from the checkout (`nstack rio up`'s
+  uvicorn) would go on serving from a deleted folder. A process that another one rooted in the same checkout started
+  (by its line of parent processes) is named with it: a session's with the session, a server's workers with the
+  server. This command's own processes, its parents and what it runs, are this command's root, below.
+- A Docker container is rooted in the folder of its Compose project (its `com.docker.compose.project.working_dir`
+  label: the folder Compose ran from) and in each folder it bind-mounts, running or stopped: removing the checkout
+  would leave the project's containers, network and volumes for no one to take down. Without `docker` installed
+  there are none; a `docker` that fails, its daemon down say, fails the read.
 - This command is rooted in its own cwd: removing it would leave the command, and the shell that ran it, nowhere.
 
 This user's processes are listed once per read, from `/proc` on Linux and on macOS with `ps`, and each one's folder
 and arguments read from there, or with `lsof` and the kernel's `KERN_PROCARGS2`. One that ended since it was listed has
-no folder; one still running whose folder can't be read fails. Any failure to read who is rooted where is `Unknown`,
-which stops whatever was deciding on checkouts rather than freeing them all.
+no folder, and neither has one the kernel keeps its folder from (one that made itself undumpable, as `sshd` and
+`ssh-agent` do: Linux gives its `/proc` entries to root); one still running whose folder can't be read otherwise
+fails. Any failure to read who is rooted where is `Unknown`, which stops whatever was deciding on checkouts rather
+than freeing them all.
 """
 
 import ctypes
+import dataclasses
 import json
 import os
 import pwd
+import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -53,22 +66,30 @@ AGENTS = {"claude": Agent("Claude"), "codex": Agent("Codex", ("-C", "--cd"))}
 
 @dataclass(frozen=True)
 class Root:
-    """`folder` is the folder of `who`, a live session or thread."""
+    """`folder` is the folder of `who`, someone live there, and `stop` how to end them, where that is the user's to do
+    rather than a session's or a thread's own. One that is a process is `pid`, with `parents` its line of parents."""
 
     folder: str
     who: str
+    stop: str | None = None
+    pid: int | None = None
+    parents: tuple[int, ...] = ()
 
     def __str__(self) -> str:
-        return f"{self.who} (in {self.folder})"
+        here = f"{self.who} (in {self.folder})"
+        return f"{here}: {self.stop}" if self.stop else here
 
 
 @dataclass(frozen=True)
 class Process:
     """A process of this user's, by the names it runs as: on Linux its kernel name and its first argument's (T3's
-    server is named for its main thread), on macOS its executable's."""
+    server is named for its main thread), on macOS its executable's. `command` is its command line, to name it to
+    people."""
 
     pid: int
     names: frozenset[str]
+    ppid: int
+    command: str
 
 
 @dataclass(frozen=True)
@@ -106,19 +127,29 @@ class _Linux:
     def mine(cls) -> list[Process]:
         me = os.getuid()
 
-        def names(proc: Path) -> frozenset[str] | None:
+        def process(proc: Path) -> Process | None:
             if proc.stat().st_uid != me:
                 return None
-            argv0 = (proc / "cmdline").read_bytes().partition(b"\0")[0]
-            comm = (proc / "comm").read_bytes().rstrip(b"\n")
-            return frozenset(os.fsdecode(name) for name in (comm, os.path.basename(argv0)) if name)
+            argv = [os.fsdecode(arg) for arg in (proc / "cmdline").read_bytes().split(b"\0")]
+            comm = os.fsdecode((proc / "comm").read_bytes().rstrip(b"\n"))
+            stat = (proc / "stat").read_bytes()
+            ppid = int(stat[stat.rindex(b")") + 2 :].split()[1])
+            names = frozenset(name for name in (comm, os.path.basename(argv[0])) if name)
+            return Process(int(proc.name), names, ppid, " ".join(arg for arg in argv if arg) or f"[{comm}]")
 
-        pids = [int(proc.name) for proc in Path("/proc").iterdir() if proc.name.isdigit()]
-        return [Process(pid, found) for pid in pids if (found := cls._read(pid, names)) is not None]
+        listed = [proc for proc in Path("/proc").iterdir() if proc.name.isdigit()]
+        return [found for proc in listed if (found := cls._read(int(proc.name), process)) is not None]
 
     @classmethod
     def cwds(cls, pids: list[int]) -> dict[int, str]:
-        return {pid: cwd for pid in pids if (cwd := cls._read(pid, lambda p: os.readlink(p / "cwd"))) is not None}
+        me = os.getuid()
+
+        def cwd(proc: Path) -> str | None:
+            link = proc / "cwd"
+            # An undumpable process's entries are root's: the kernel won't say where it is.
+            return os.readlink(link) if os.lstat(link).st_uid == me else None
+
+        return {pid: folder for pid in pids if (folder := cls._read(pid, cwd)) is not None}
 
     @classmethod
     def args(cls, pid: int) -> Args | None:
@@ -156,10 +187,13 @@ class _MacOS:
 
     @classmethod
     def mine(cls) -> list[Process]:
-        out = run(["ps", "-ww", "-x", "-U", str(os.getuid()), "-o", "pid=,comm="])
+        ps = ["ps", "-ww", "-x", "-U", str(os.getuid()), "-o", "pid="]
+        commands = dict(line.split(None, 1) for line in run([*ps, "-o", "command="]).splitlines())
+        listed = (line.split(None, 2) for line in run([*ps, "-o", "ppid=", "-o", "comm="]).splitlines())
         return [
-            Process(int(pid), frozenset({cls.name(executable)}))
-            for pid, executable in (line.split(None, 1) for line in out.splitlines())
+            Process(int(pid), frozenset({cls.name(executable)}), int(ppid), commands[pid])
+            for pid, ppid, executable in listed
+            if pid in commands  # else it ended between the two listings
         ]
 
     @classmethod
@@ -255,7 +289,74 @@ def agent_sessions(processes: Processes) -> list[Root]:
         for flag in agent.folder_flags:
             if (folder := _option(args.argv, flag)) is not None:
                 folders.append(os.path.normpath(os.path.join(cwd, folder)))
-        roots += [Root(folder, f"the {agent.title} session of process {pid}") for folder in dict.fromkeys(folders)]
+        who = f"the {agent.title} session of process {pid}"
+        roots += [Root(folder, who, pid=pid) for folder in dict.fromkeys(folders)]
+    return roots
+
+
+def _parents(pid: int, parent: Mapping[int, int]) -> tuple[int, ...]:
+    """The line of parent processes of `pid`, nearest first, as far up as they are this user's."""
+    line: list[int] = []
+    while (pid := parent.get(pid, 0)) and pid not in line:
+        line.append(pid)
+    return tuple(line)
+
+
+def running_processes(processes: Processes, sessions: list[Root]) -> list[Root]:
+    """Every other process of this user's, rooted in its cwd: not the agent `sessions`, nor this command and its
+    parents (the shell that ran it), which its own root stands for. What it runs while it reads is `ps` alone, on
+    macOS, which has ended by the time its folder is read."""
+    parent = {proc.pid: proc.ppid for proc in processes.mine}
+    lines = {proc.pid: _parents(proc.pid, parent) for proc in processes.mine}
+    me = os.getpid()
+    skipped = {me, *lines.get(me, ()), *(root.pid for root in sessions)}
+    others = [proc for proc in processes.mine if proc.pid not in skipped]
+    cwds = processes.system.cwds([proc.pid for proc in others])
+    return [
+        Root(cwd, f"process {proc.pid} (`{proc.command}`)", f"`kill {proc.pid}` stops it", proc.pid, lines[proc.pid])
+        for proc in others
+        if (cwd := cwds.get(proc.pid)) is not None
+    ]
+
+
+_COMPOSE_PROJECT, _COMPOSE_FOLDER = "com.docker.compose.project", "com.docker.compose.project.working_dir"
+
+
+def _inspect(ids: list[str]) -> list[dict]:
+    """What Docker says of each container of `ids` that still exists: one removed since it was listed is left out."""
+    cmd = ["docker", "container", "inspect", *ids]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        removed = re.compile(rf"(?i).*no such (container|object): ({'|'.join(map(re.escape, ids))})")
+        if not all(removed.fullmatch(line) for line in result.stderr.strip().splitlines()):
+            raise CommandFailed(result.returncode, cmd, result.stdout, result.stderr)
+    return json.loads(result.stdout or "[]")
+
+
+def containers() -> list[Root]:
+    """Each Docker container's folders (see the module docstring), a Compose project's containers named as one."""
+    if shutil.which("docker") is None:
+        return []
+    ids = run(["docker", "ps", "--all", "--quiet", "--no-trunc"]).split()
+    if not ids:
+        return []
+    projects: dict[str, tuple[list[str], list[str]]] = {}
+    roots = []
+    for container in _inspect(ids):
+        name, state = container["Name"].removeprefix("/"), container["State"]["Status"]
+        labels = container["Config"]["Labels"] or {}
+        folders = [mount["Source"] for mount in container["Mounts"] if mount["Type"] == "bind"]
+        if (project := labels.get(_COMPOSE_PROJECT)) is None:
+            who, stop = f"the Docker container {name} ({state})", f"`docker rm -f {name}` removes it"
+            roots += [Root(folder, who, stop) for folder in dict.fromkeys(folders)]
+            continue
+        names, project_folders = projects.setdefault(project, ([], []))
+        names.append(f"{name} {state}")
+        project_folders += [folder for folder in (labels.get(_COMPOSE_FOLDER), *folders) if folder]
+    for project, (names, folders) in projects.items():
+        who = f"the Docker Compose project {project} ({', '.join(names)})"
+        stop = f"`docker compose -p {project} down` removes its containers and networks (`--volumes` its volumes too)"
+        roots += [Root(folder, who, stop) for folder in dict.fromkeys(folders)]
     return roots
 
 
@@ -381,11 +482,34 @@ def live() -> list[Root]:
     `rooted_in` of this. Any failure to read it is `Unknown`."""
     try:
         processes = Processes.read()
-        return [*agent_sessions(processes), *t3_threads(processes), Root(os.getcwd(), "this `feature` command")]
+        sessions = agent_sessions(processes)
+        return [
+            *sessions,
+            *running_processes(processes, sessions),
+            *t3_threads(processes),
+            *containers(),
+            Root(os.getcwd(), "this `feature` command"),
+        ]
     except Exception as error:
         raise Unknown(f"Couldn't read who is rooted where, so no checkout can be taken as free: {error}") from error
 
 
 def rooted_in(checkout: str, everyone: list[Root]) -> list[Root]:
-    """Those of `everyone` whose folder is `checkout` or a folder inside it."""
-    return [root for root in everyone if within(root.folder, checkout)]
+    """Those of `everyone` whose folder is `checkout` or a folder inside it, each once. A process another one rooted
+    there started is named with it: a session's is the session's, and a process's is stopped with it."""
+    here = [root for root in everyone if within(root.folder, checkout)]
+    pids = {root.pid for root in here if root.pid is not None}
+    found: dict[str, Root] = {}
+    for root in here:
+        if root.who in found or pids.intersection(root.parents):
+            continue
+        children = {other.pid for other in here if other.pid is not None and root.pid in other.parents}
+        started = [str(pid) for pid in sorted(children)]
+        if started and root.stop is not None:
+            root = dataclasses.replace(
+                root,
+                who=f"{root.who}, with the processes it started ({', '.join(started)})",
+                stop=f"`kill {root.pid} {' '.join(started)}` stops them",
+            )
+        found[root.who] = root
+    return list(found.values())

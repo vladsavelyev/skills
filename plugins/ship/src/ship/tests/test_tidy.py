@@ -20,6 +20,7 @@ from ship.tests.conftest import t3_home
 
 LOAD_STATE = feature.load_state
 T3_SERVER_HOMES = roots._t3_server_homes
+CONTAINERS = roots.containers
 
 
 def _git(*args: str, cwd: Path) -> str:
@@ -634,14 +635,15 @@ def test_the_command_line_and_environment_macos_gives_keep_each_argument_whole()
 
 def test_on_macos_a_claude_session_of_the_native_installer_is_found_by_its_executable(monkeypatch):
     versions = Path.home() / ".local" / "share" / "claude" / "versions"
-    ps = f"  101 {versions}/2.1.332\n  102 /opt/homebrew/bin/codex\n  103 /Applications/T3 Code.app/Contents/Resources/t3\n"
-    ps += "  104 /bin/zsh\n"
-    monkeypatch.setattr(roots, "run", lambda cmd: ps)
+    ps = f"  101 1 {versions}/2.1.332\n  102 1 /opt/homebrew/bin/codex\n"
+    ps += "  103 1 /Applications/T3 Code.app/Contents/Resources/t3\n  104 103 /bin/zsh\n  105 104 /bin/sleep\n"
+    commands = "  101 claude --resume\n  102 codex -C /work\n  103 t3 serve\n  104 -zsh\n"  # 105 ended meanwhile
+    monkeypatch.setattr(roots, "run", lambda cmd: commands if cmd[-1] == "command=" else ps)
     assert roots._MacOS.mine() == [
-        roots.Process(101, frozenset({"claude"})),
-        roots.Process(102, frozenset({"codex"})),
-        roots.Process(103, frozenset({"t3"})),
-        roots.Process(104, frozenset({"zsh"})),
+        roots.Process(101, frozenset({"claude"}), 1, "claude --resume"),
+        roots.Process(102, frozenset({"codex"}), 1, "codex -C /work"),
+        roots.Process(103, frozenset({"t3"}), 1, "t3 serve"),
+        roots.Process(104, frozenset({"zsh"}), 103, "-zsh"),
     ]
 
 
@@ -782,6 +784,177 @@ def test_keeps_the_checkout_this_command_runs_in(repo, monkeypatch):
     _kept(main, checkout)
 
 
+@pytest.fixture
+def running(tmp_path):
+    """Start a Python `script` in `cwd`, waiting on its stdin, and give it and the pids it prints."""
+    started: list[subprocess.Popen] = []
+
+    def start(script: str, cwd: Path, *, prints: int = 0, binary: str = sys.executable) -> tuple[int, list[int]]:
+        proc = subprocess.Popen(
+            [binary, "-c", script], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+        )
+        started.append(proc)
+        return proc.pid, [int(proc.stdout.readline()) for _ in range(prints)]
+
+    yield start
+    for proc in started:
+        proc.kill()
+        proc.wait()
+
+
+WAIT = "import sys; sys.stdin.read()"
+START_A_CHILD = "import subprocess, sys; print(subprocess.Popen(['sleep', '600']).pid, flush=True); sys.stdin.read()"
+
+
+def test_keeps_a_checkout_a_process_still_runs_from_until_it_ends(repo, running):
+    """`nstack rio up` in a worktree, the PR closed out without `nstack rio down`: the server would go on serving
+    from a deleted folder."""
+    main, checkout = repo
+    server, _ = running(WAIT, checkout / "logs")
+    refused = _refused()
+    assert (
+        f"process {server} (`{sys.executable} -c {WAIT}`) (in {checkout / 'logs'}): `kill {server}` stops it" in refused
+    )
+    _kept(main, checkout)
+    os.kill(server, 9)
+    os.waitpid(server, 0)
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
+def test_names_the_processes_a_process_started_with_it(repo, running):
+    """A server's reloader and its workers are one thing to stop, named once."""
+    main, checkout = repo
+    server, [worker] = running(START_A_CHILD, checkout, prints=1)
+    refused = _refused()
+    assert (
+        f"process {server} (`{sys.executable} -c {START_A_CHILD}`), with the processes it started ({worker})" in refused
+    )
+    assert f"`kill {server} {worker}` stops them" in refused and f"process {worker} (`" not in refused
+    os.kill(worker, 9)
+    _kept(main, checkout)
+
+
+def test_names_the_processes_a_session_started_with_the_session(repo, running, tmp_path):
+    main, checkout = repo
+    claude = tmp_path / "claude"
+    claude.symlink_to(sys.executable)
+    session, [child] = running(START_A_CHILD, checkout, prints=1, binary=str(claude))
+    refused = _refused()
+    assert f"the Claude session of process {session} (in {checkout})" in refused and f"process {child}" not in refused
+    os.kill(child, 9)
+    _kept(main, checkout)
+
+
+def test_this_command_and_the_shell_that_ran_it_are_its_own_root_not_processes(repo):
+    """In another checkout, they keep nothing here; in this one, this command's root keeps it."""
+    processes = roots.Processes.read()
+    pids = {root.pid for root in roots.running_processes(processes, roots.agent_sessions(processes))}
+    assert os.getpid() not in pids and os.getppid() not in pids
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux keeps an undumpable process's folder from its user")
+def test_a_process_that_made_itself_undumpable_has_no_folder_rather_than_failing_the_read(repo, running):
+    """`sshd` and `ssh-agent` do: Linux gives their `/proc` entries to root, so their cwd can't be read."""
+    _, checkout = repo
+    undumpable, _ = running(
+        "import ctypes, sys; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); print(0, flush=True); sys.stdin.read()",
+        checkout,
+        prints=1,
+    )
+    assert roots._Linux.cwds([undumpable]) == {}
+
+
+def _docker(*args: str) -> str:
+    return subprocess.run(["docker", *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def docker_container(monkeypatch):
+    """Create containers (never started) that Docker removes after the test, reading the machine's real ones."""
+    monkeypatch.setattr(roots, "containers", CONTAINERS)
+    made: list[str] = []
+
+    def create(*args: str) -> str:
+        made.append(_docker("create", *args, "alpine", "true"))
+        return _docker("inspect", "--format", "{{.Name}}", made[-1]).removeprefix("/")
+
+    yield create
+    if made:
+        subprocess.run(["docker", "rm", "-f", *made], check=True, capture_output=True)
+
+
+@docker
+def test_keeps_a_checkout_a_docker_compose_project_runs_from_until_it_is_down(repo, docker_container):
+    """Compose labels each container with the folder it ran from; removing that would orphan the project's
+    containers, network and volumes, even stopped."""
+    main, checkout = repo
+    project = f"tidy-test-{os.getpid()}"
+    name = docker_container(
+        "--label",
+        f"com.docker.compose.project={project}",
+        "--label",
+        f"com.docker.compose.project.working_dir={checkout / 'logs'}",
+    )
+    refused = _refused()
+    assert f"the Docker Compose project {project} ({name} created) (in {checkout / 'logs'})" in refused
+    assert f"`docker compose -p {project} down` removes its containers and networks" in refused
+    _kept(main, checkout)
+    _docker("rm", name)
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
+@docker
+def test_keeps_a_checkout_a_docker_container_bind_mounts(repo, docker_container):
+    main, checkout = repo
+    name = docker_container("-v", f"{checkout / 'logs'}:/d")
+    assert (
+        f"the Docker container {name} (created) (in {checkout / 'logs'}): `docker rm -f {name}` removes it"
+        in _refused()
+    )
+    _kept(main, checkout)
+
+
+def _fake_docker(tmp_path, monkeypatch, script: str) -> None:
+    binaries = tmp_path / "fake-docker"
+    binaries.mkdir()
+    (binaries / "docker").write_text(f"#!/bin/sh\n{script}\n")
+    (binaries / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{binaries}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(roots, "containers", CONTAINERS)
+
+
+def test_without_docker_installed_there_are_no_containers(monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(roots, "containers", CONTAINERS)
+    assert roots.containers() == []
+
+
+def test_a_docker_that_fails_stops_tidy_rather_than_reading_as_no_containers(repo, tmp_path, monkeypatch):
+    main, checkout = repo
+    _fake_docker(tmp_path, monkeypatch, "echo 'Cannot connect to the Docker daemon' >&2; exit 1")
+    with pytest.raises(roots.Unknown, match="Cannot connect to the Docker daemon"):
+        cli.main(["tidy", "--branch", "feat"])
+    _kept(main, checkout)
+
+
+def test_a_container_removed_after_docker_listed_it_is_left_out(tmp_path, monkeypatch):
+    found = {"Name": "/kept", "State": {"Status": "running"}, "Config": {"Labels": None}}
+    found["Mounts"] = [{"Type": "bind", "Source": "/work"}, {"Type": "volume", "Source": "/var/lib/docker/v"}]
+    _fake_docker(
+        tmp_path,
+        monkeypatch,
+        f"""case "$1" in
+    ps) printf 'aaa\\nbbb\\n' ;;
+    container) echo '{json.dumps([found])}'; echo 'Error response from daemon: No such container: bbb' >&2; exit 1 ;;
+esac""",
+    )
+    assert roots.containers() == [
+        roots.Root("/work", "the Docker container kept (running)", "`docker rm -f kept` removes it")
+    ]
+
+
 def test_reads_who_is_rooted_in_the_checkout_after_its_slow_scan(repo, monkeypatch):
     main, checkout = repo
     scanned = tidy.scan
@@ -834,7 +1007,10 @@ def test_the_merged_sweep_removes_what_no_one_is_rooted_in_and_keeps_the_rest(fe
     assert f"Keeping {checkouts['free']} and the branch free:" in out and "notes.md" in out
     assert checkouts["free"].exists() and checkouts["feat"].exists() and checkouts["open"].exists()
     assert "feat" in _branches(main)
-    assert "Skipped 1 checkout(s) a live session, a T3 thread or this command is rooted in" in out
+    assert (
+        "Skipped 1 checkout(s) a live session, a T3 thread, a process, a Docker container or this command is rooted in"
+        in out
+    )
     assert "Left 1 checkout(s) of features whose PRs haven't merged." in out
     assert str(checkouts["feat"]) not in out and str(checkouts["open"]) not in out
     assert sorted(judged) == ["free", "open"]
@@ -997,7 +1173,10 @@ def test_the_merged_sweep_keeps_the_worktree_it_is_run_from_and_goes_on(features
     main, checkouts, _ = features
     monkeypatch.chdir(checkouts["feat"])
     cli.main(["tidy", "--merged"])
-    assert "Skipped 1 checkout(s) a live session, a T3 thread or this command is rooted in" in capsys.readouterr().out
+    assert (
+        "Skipped 1 checkout(s) a live session, a T3 thread, a process, a Docker container or this command is rooted in"
+        in capsys.readouterr().out
+    )
     assert checkouts["feat"].exists() and not checkouts["free"].exists()
 
 

@@ -478,6 +478,24 @@ so corrupt lineage can't read as no thread). A fork is a thread of its own: arch
 leaves it working, so only its own archiving frees its folder. The command itself is rooted in its
 cwd, which a shell, or a session's Bash, has as its folder too.
 
+What a checkout runs is rooted there too. `nstack rio up` starts a server from the worktree, in a
+session of its own so it outlives the shell, and a Compose project whose folder is in the worktree;
+navari#8885 then marked RIO's data folder a run artifact, which tidy removes, so a worktree whose PR
+closed with its RIO still up was removed under it: the server went on serving from a deleted folder,
+and the project's containers, network and volume were left with no checkout to `down` them from
+(leftover projects already exhaust Docker's address pools here). Before, the unmarked data folder
+kept the worktree only by accident. So any other process of the user's is rooted in its cwd, and a
+Docker container in its Compose project's folder (the `com.docker.compose.project.working_dir` label)
+and in each folder it bind-mounts, stopped or running, since a stopped project holds its network and
+volumes as much as a running one. Nothing in it is about RIO: any server, watcher or container a
+checkout runs keeps it. A refusal names each with how to end it (`kill <pid>`, `docker compose -p
+<project> down`), and a process started by another rooted in the same checkout, by its line of
+parents, is named with it: a session's with the session, a server's workers with the server. The
+command's own parents are its root, not processes, or the shell that ran it would keep every folder
+it ran in. Without `docker` installed there are no containers; a `docker` that fails, its daemon
+down, fails the read rather than reading as none. A process that made itself undumpable (`sshd`,
+`ssh-agent`) has no folder the kernel lets its user read, so it counts as none.
+
 T3's state database is `userdata/statev2.sqlite` in T3's home: the home of each running `t3 serve`
 (T3 doesn't pass its home to its agents), as the server takes it: its `--base-dir`, else the
 `T3CODE_HOME` of its own environment, else `~/.t3`, a relative one from the server's cwd. A

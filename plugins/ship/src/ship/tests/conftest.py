@@ -33,6 +33,13 @@ def _no_real_t3_threads(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(roots, "_t3_server_homes", lambda processes: [])
 
 
+@pytest.fixture(autouse=True)
+def _no_real_containers(monkeypatch):
+    """Read no Docker containers unless a test makes some: the machine's own would keep whatever checkout a test's
+    container pretends to be rooted in, or not, and a test without Docker needs no daemon."""
+    monkeypatch.setattr(roots, "containers", lambda: [])
+
+
 def t3_home(home):
     """`home` as T3 makes it, with a state database of no threads."""
     db = roots.t3_database(home)
