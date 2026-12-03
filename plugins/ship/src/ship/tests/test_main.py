@@ -2568,6 +2568,30 @@ def test_reconcile_reports_each_issue_it_cannot_reconcile_and_goes_on_to_the_res
     assert "  #1: The SHIP-ROUNDS section is malformed" in out and "  #2: #2's state changed since" in out
 
 
+def test_reconcile_reports_a_block_whose_json_number_python_refuses_and_goes_on_to_the_rest(monkeypatch, capsys):
+    bodies = {
+        1: render_block(_merged_state() | {"branch": "huge", "pr": 101}).replace('"pr": 101', '"pr": ' + "9" * 4301),
+        2: render_block(_merged_state() | {"branch": "merged", "pr": 102}),
+    }
+    closed: list[int] = []
+
+    def issue(number):
+        return {"number": number, "title": f"F{number}", "state": "OPEN", "body": bodies[number]}
+
+    monkeypatch.setattr(account, "use_origin", lambda: None)
+    monkeypatch.setattr(github, "feature_issues", lambda: [issue(n) for n in bodies])
+    monkeypatch.setattr(github, "get_issue", issue)
+    monkeypatch.setattr(github, "get_issue_body", lambda number: bodies[number])
+    monkeypatch.setattr(github, "set_issue_body", bodies.__setitem__)
+    monkeypatch.setattr(github, "pr_states", lambda numbers: {102: "MERGED"})
+    monkeypatch.setattr(github, "sub_issues", lambda number: [])
+    monkeypatch.setattr(github, "close_issue", lambda number, note, not_planned=False: closed.append(number))
+    with pytest.raises(SystemExit, match="Fix each as it says"):
+        cli.main(["reconcile"])
+    out = capsys.readouterr().out
+    assert closed == [2] and "  #1: FEATURE-STATE block is malformed: its JSON doesn't parse" in out
+
+
 def test_reconcile_refuses_to_repair_the_block_over_a_change_made_while_it_renders_it(monkeypatch, capsys):
     repo = _Repo(monkeypatch, _merged_state(), {123: "OPEN"})
     monkeypatch.setattr(github, "sub_issues", lambda number: repo.change(pr=124) or [])

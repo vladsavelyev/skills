@@ -120,7 +120,8 @@ def parse(text: str) -> Body:
         raise MalformedBody(_STATE_MALFORMED)
     try:
         state = json.loads("\n".join(inner))
-    except json.JSONDecodeError as exc:
+    # Not only a JSONDecodeError: an integer past Python's digit limit is a plain ValueError.
+    except ValueError as exc:
         raise MalformedBody(f"FEATURE-STATE block is malformed: its JSON doesn't parse ({exc})") from exc
     if not isinstance(state, dict):
         raise MalformedBody("FEATURE-STATE block is malformed: its JSON is not an object")

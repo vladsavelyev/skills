@@ -148,7 +148,7 @@ def test_a_block_out_of_shape_is_malformed_not_absent(body, below):
         parse(f"intro\n\n{body}{below}")
 
 
-@pytest.mark.parametrize("json_text", ['{"schema": 2,}', "[2]"])
+@pytest.mark.parametrize("json_text", ['{"schema": 2,}', "[2]", '{"pr": ' + "9" * 4301 + "}"])
 def test_a_block_whose_json_is_not_an_object_is_malformed(json_text):
     with pytest.raises(MalformedBody, match="FEATURE-STATE block is malformed: its JSON"):
         parse(f"{STATE_BEGIN}\n```json\n{json_text}\n```\n{STATE_END}\n")
