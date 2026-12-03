@@ -186,15 +186,20 @@ def _unchanged_body(change: Draft, *, written: str) -> issuebody.Body:
     return current
 
 
-def _sized(change: Draft, body: str, *, written: str) -> str:
-    if len(body) > ISSUE_BODY_LIMIT:
+def _sized(change: Draft, body: issuebody.Body, *, written: str) -> str:
+    """`body` rendered, refused past GitHub's limit with the size of each of its parts, so the refusal points at the
+    part that tipped it over."""
+    text = body.render()
+    if len(text) > ISSUE_BODY_LIMIT:
+        block = len(issuebody.render_block(body.state))
+        around = len(body.above) + len(body.below)
         raise Refusal(
-            f"#{change.issue}'s body would be {len(body)} characters, past GitHub's limit of {ISSUE_BODY_LIMIT}, so "
-            f"{written}. Its state block is {len(issuebody.render_block(change.state))} of them, holding "
-            f"{len(change.state['review_history'])} review rounds and {len(unlinked(change.state))} problems "
-            f"unlinked at the sub-issue limit."
+            f"#{change.issue}'s body would be {len(text)} characters, past GitHub's limit of {ISSUE_BODY_LIMIT}, so "
+            f"{written}. Its state block is {block} of them, holding {len(body.state['review_history'])} review "
+            f"rounds and {len(unlinked(body.state))} problems unlinked at the sub-issue limit; its rounds table "
+            f"{len(text) - block - around}, a row per round shown; and the text around them {around}."
         )
-    return body
+    return text
 
 
 def _with(current: issuebody.Body, state: dict, rounds: list[str] | None) -> issuebody.Body:
@@ -205,7 +210,7 @@ def check(change: Draft, *, rounds: list[str] | None = None, done: str | None = 
     """Refuse, as `save` with the same `rounds` would, before a command publishes something: the body changed since
     the read, or it would be past GitHub's limit. `done` names what the command did before, for the refusal to say."""
     written = _unwritten(done)
-    _sized(change, _with(_unchanged_body(change, written=written), change.state, rounds).render(), written=written)
+    _sized(change, _with(_unchanged_body(change, written=written), change.state, rounds), written=written)
 
 
 def save(change: Draft, *, updated: str, rounds: list[str] | None = None, published: str | None = None) -> None:
@@ -218,7 +223,7 @@ def save(change: Draft, *, updated: str, rounds: list[str] | None = None, publis
     written = "nothing was written" if published is None else f"the state wasn't written, though {published} went out"
     current = _unchanged_body(change, written=written)
     change.state["updated"] = updated
-    github.set_issue_body(change.issue, _sized(change, _with(current, change.state, rounds).render(), written=written))
+    github.set_issue_body(change.issue, _sized(change, _with(current, change.state, rounds), written=written))
     change.baseline_json = _canonical(change.state)
 
 
@@ -229,7 +234,7 @@ def save_rounds(change: Draft, table: list[str], *, published: str) -> None:
     current = _unchanged_body(change, written=written)
     if current.rounds == tuple(table):
         return
-    github.set_issue_body(change.issue, _sized(change, replace(current, rounds=tuple(table)).render(), written=written))
+    github.set_issue_body(change.issue, _sized(change, replace(current, rounds=tuple(table)), written=written))
 
 
 def resolve_budget(state: dict) -> tuple[int, bool, list[str]]:

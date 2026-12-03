@@ -2381,7 +2381,8 @@ def test_an_unlink_that_would_take_the_body_past_githubs_limit_is_refused_before
     with pytest.raises(
         Refusal,
         match=r"^#7's body would be 65\d\d\d characters, past GitHub's limit of 65536, so nothing was written\. "
-        r"Its state block is \d+ of them, holding 0 review rounds and 1 problems unlinked at the sub-issue limit\.$",
+        r"Its state block is \d+ of them, holding 0 review rounds and 1 problems unlinked at the sub-issue limit; "
+        r"its rounds table 0, a row per round shown; and the text around them 65\d\d\d\.$",
     ):
         cli._add_problem(_draft("add-oauth"), "t", "low", "d")
     assert calls == []
@@ -2653,9 +2654,11 @@ def test_the_issues_table_is_refused_past_githubs_limit(monkeypatch):
     stored = _stub_issue(monkeypatch, _merged_state())
     change = feature.Draft(7, _merged_state())
     monkeypatch.setattr(feature, "ISSUE_BODY_LIMIT", len(stored["body"]) + 10)
-    with pytest.raises(Refusal, match="rounds table wasn't written, though PR #123's ship block went out"):
+    with pytest.raises(Refusal, match="rounds table wasn't written, though PR #123's ship block went out") as exc:
         feature.save_rounds(change, list(_A_TABLE), published="PR #123's ship block")
     assert stored["body"] == render_block(_merged_state())
+    section = "\n".join([ROUNDS_BEGIN, "", *_A_TABLE, "", ROUNDS_END, ""])
+    assert f"its rounds table {len(section) + 1}, a row per round shown; and the text around them 0." in str(exc.value)
 
 
 def test_describe_refuses_to_publish_over_a_change_made_while_it_renders_the_block(monkeypatch, tmp_path):
