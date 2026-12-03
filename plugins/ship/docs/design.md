@@ -55,8 +55,9 @@ git config (per branch, local wiring):
 
 ### Feature-state JSON (in the issue body, and its records in comments)
 
-The block, indented here for reading; `state.render_block` writes one top-level key per line, each
-value compact JSON:
+The block, indented here for reading; `issuebody.render_block` writes one top-level key per line,
+each value compact JSON, since it counts toward GitHub's limit on the issue body (65,536 characters,
+which `feature.save` refuses to pass):
 
 ```json
 {
@@ -114,9 +115,33 @@ next write moves its records into one comment (`state.load` reads it as a state 
 no comment yet, so `feature.save` posts them all), and `feature migrate` does just that.
 
 `status` ∈ `planning | in-progress | in-review | needs-decision | ready | merged | abandoned`
-(the last two are terminal: the PR merged, or it was closed without ever merging). The block is
-delimited by `<!--FEATURE-STATE:BEGIN-->` / `<!--FEATURE-STATE:END-->` so it can be replaced
-idempotently no matter what humans add around it. Never blind-string-replace.
+(the last two are terminal: the PR merged, or it was closed without ever merging).
+
+**The issue body.** One codec, `issuebody.py`, owns ship's two parts of a feature issue's body, the
+rounds table and the state block, and reads the body with them (`parse`) from the same frames it
+writes them from (`Body.render`): `<!--FEATURE-STATE:BEGIN-->`, a ```` ```json ```` fence, the JSON (any
+JSON object: the indented form ship wrote before the compact one below is read on purpose), a
+closing ```` ``` ```` fence and `<!--FEATURE-STATE:END-->`, each on a line of its own at column 0,
+with the rounds section, if any, right above it (below). The block may sit anywhere in the body, and a
+write keeps the text above and below ship's parts as it was. No Markdown is parsed: a marker inline
+in a sentence or in indented code is text. Any other line that holds just a marker (even with trailing
+whitespace) is refused as malformed, as is a second block or section, since either could be
+ship's part or a damaged one: quote a marker by indenting it. A body with no marker line has no
+block (`NoStateBlock`, and `has_block` says so: such an issue is no feature's record, however
+it is labelled); one with a rounds section and no block is malformed (`MalformedBody`). Both
+are `UnreadableBody`, a `Refusal`, so the CLI says it in one line. `parse` reads the state's records
+from the issue's comments too (`feature.read` passes them), when the block points to some, since the
+rounds table is checked against the state's rounds: a broken chain of them is `LostRecords`, another
+`UnreadableBody`. `feature reconcile`, which reads every feature issue's block at once, reads only the
+block of each (`issuebody.block`), and the whole state of the few it goes on with.
+
+Every reader takes the body from GitHub with its line ends made `\n` (`github._issue`: GitHub's web
+editor saves `\r\n`), and every command reads and checks the whole body when it reads the feature
+(`feature.read`), before it writes anything, so a body ship can't read stops it with nothing written,
+and the status, the gate and the merge guard refuse it too. Each write re-reads the body (`_unchanged_body`)
+and refuses, naming what already went out, if it changed meanwhile: its state, or into a body ship
+can't read. Before a command publishes the PR's block it checks the body it will write, with the new
+state and table, against GitHub's size limit (`feature.check`).
 
 `review_budget` is `null` for "auto-size from the PR diff at query time" (so a growing branch earns
 its extra round without anyone re-running a command) or an integer a human pinned with
@@ -151,9 +176,9 @@ in between. Every command that changes a feature runs inside `feature.changing` 
 for one that changes only problems and the PR's block): this machine's lock on the feature, held from
 its read to its last write, so two sessions here take turns. Its write (`feature.save`) re-reads the
 issue, keeps the prose around the block as it is now, and refuses if the block changed since the
-read, which is a command on another machine or a hand edit: writing back would undo it. Any change
-to the records changes the block too, as it points to their newest comment; a hand edit of an older
-record's comment is the one change it doesn't see. The write posts the records' comment first, then
+read, which is a command on another machine or a hand edit: writing back would undo it. It compares
+the whole state, its records read back from their comments with it, so it sees a hand edit of an
+older record's comment too. The write posts the records' comment first, then
 the body pointing to it, and checks both against GitHub's limit before either goes out. A command that
 publishes something before that write (a comment, the PR's block, the issue's close) checks the same
 way first (`feature.check`), after it has rendered what it publishes (the PR's block reads the
@@ -292,10 +317,24 @@ The feature issue's body carries the same table, between `<!--SHIP-ROUNDS:BEGIN-
 `<!--SHIP-ROUNDS:END-->` right above the state block, with every problem numbered, low ones too
 (`assess.issue_rounds`, `issuebody.py`): the PR's table is the brief one, the issue's the full record.
 It is rendered from the same read of the feature as the PR's block, and written with it by every
-command that writes the block (`_publish_block`; `describe` too), so the two show the same rounds.
-The write re-reads the body and refuses as `feature.save` does, on a state block changed since the
-command read it or a body past GitHub's limit, and it leaves the rest of the body as it is. The
-section is absent while the PR's block has no table.
+command that writes the block (`_publish_block`; `describe` too), so the two show the same rounds:
+in the same write as the state, when the command changed the state (`feature.save`), so no body ever
+holds the new table beside the old state, else alone (`feature.save_rounds`).
+The section is `<!--SHIP-ROUNDS:BEGIN-->`, a blank line, the table, a blank line and
+`<!--SHIP-ROUNDS:END-->`, with only blank lines between it and the state block, which the codec
+writes as one. The table is read as the one `assess.issue_rounds` would render for some of the
+state's rounds, in their order (`assess.is_issue_rounds`): how each problem closed is on GitHub, not
+in the state, so it is read off the rows' problems cells, and the table rendered from those rounds and
+those closes must be the section's lines exactly. So a note typed between the markers is refused
+however like a row it looks, a round's number and the table's width included, and never written over.
+How the table renders is then part of what the issue stores: a change to it would leave the sections
+already written unreadable until each is deleted, so the codec reads the old rendering too, as it reads
+the one from before the reviewers' cells counted their unique finds (#539). Anything else between
+the markers, a section cut short, a note between it and the block, a second section or one below the
+block is refused as malformed, and the refusal says to delete the section, which ship writes again
+from the state. Ship refuses to write
+a table it wouldn't read back. The write leaves the rest of the body as it is, and the section is
+absent while the PR's block has no table.
 
 ## Lifecycle
 
@@ -467,6 +506,8 @@ and worktrees are long gone, and any git-dependent path (including `feature migr
 its issue through `branch.<name>.feature-issue`) can no longer reach them. For the same reason it
 reads `pr`/`status` out of the state block without the usual schema check, and migrates a schema-1
 block itself on the way to closing it out — the alternative is a permanently unreachable orphan.
+An issue it can't reconcile (a body ship can't read, a state changed meanwhile, a body past GitHub's
+limit) is listed with why, and the sweep goes on to the rest, then exits non-zero.
 
 A PR **closed without merging** is the same orphan from the other side: an open tracking issue for
 work that will never land. Those close too, at `status: abandoned` — a second terminal status, added
@@ -640,7 +681,7 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature migrate [--branch <b>]` | The upgrade path for a repo onboarded on an older CLI: (re-)creates the workflow labels (`wontfix` is newer than the original set, and `gh issue edit --add-label` hard-fails on a label the repo lacks) and upgrades the state block one-way. |
 | `feature gate [--branch <b>]` | Print the verdict and the next step. Exit 0 = `OPEN`, 10 = `REVIEW_AGAIN`, 20 = `NEEDS_DECISION`, 30 = `MERGED` (1 and 2 stay "the command itself failed"). |
 | `feature merge [--branch <b>] [--force]` | Final transition: verify **that the PR actually merged**, record what the gate still had outstanding, set status `merged`, close the feature issue (or just comment, if the PR's `Closes` reference already closed it). Does not merge the PR itself; `--force` records a feature that shipped without its PR merging. |
-| `feature tidy [--branch <b>] [--accept <path> …]` | Once the feature is closed out (its PR merged and `feature merge` recorded it), remove the feature's checkout and local branch, if they hold nothing the PR doesn't: no modified or untracked file, no commit the PR lacks, no repository inside it and no ignored path that neither the main checkout has nor a cache explains (unless `--accept`ed), and no folder you can't empty (checked before anything is removed). Keeps a checkout that is the folder of a live session, an unarchived T3 thread or the command itself, and its branch. Keeps a branch another is stacked on. |
+| `feature tidy [--branch <b>] [--accept <path> …]` | Once the feature is closed out (its PR merged and `feature merge` recorded it), remove the feature's checkout and local branch, if they hold nothing the PR doesn't: no modified or untracked file, no commit the PR lacks, no repository inside it and no ignored path that neither the main checkout has, nor a cache explains, nor the `.gitattributes` on the PR's base branch (fetched) marks `run-artifact`, on itself or the nearest folder above it a rule speaks of, where any rule saying otherwise (`-run-artifact`, `!run-artifact`, a value) keeps it and no mark counts while git drops a rule naming the mark or once origin has deleted the base (unless `--accept`ed), no folder you can't empty and no `git worktree lock` (checked before anything is removed). Deletes only what it checked: what is written into the checkout meanwhile stays, and so does the checkout, with its tracked files put back. Keeps a checkout that is the folder of a live session, an unarchived T3 thread or the command itself, and its branch. Keeps a branch another is stacked on. |
 | `feature tidy --merged` | Tidy every linked worktree of the repo whose feature was closed out and that no live session or unarchived T3 thread is rooted in, with the same refusals; counts those in use and those still open, prints each other it kept and why (work in it, a folder git can't follow, a lock, merged but not closed out) or couldn't judge, goes on, and fails at the end if any failed; stops before going further when who is rooted where or the repository's account can't be read. |
 | `feature reconcile [--branch <b>] [--dry-run]` | Repo-wide sweep for features the close-out never reached: closes out every feature whose PR merged, closes as `abandoned` those whose PR was closed unmerged (unless the branch has open PRs no other feature issue's state block links, which it lists instead, for `feature pr` with the one that carries the feature on), and repairs ship's block on still-open PRs (a stale reference, or duplicate blocks merged into one). GitHub-only (no git), so it reaches features whose branch is long deleted. |
 | `feature sync [--branch <b>] [--stack]` | Sync the branch with its base via `git town sync` (recursive over ancestors; `--stack` for the whole stack). If a merge of the base since the last review resolved code by hand (rerun it after resolving a conflict it stopped at), invalidates that review so the gate reopens and a fresh review + `review record` is required. Delegates to git-town; does not auto-resolve conflicts. |

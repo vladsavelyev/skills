@@ -1,23 +1,16 @@
-"""The feature's state: the JSON block embedded in its feature issue's body, and its records (`records`), which grow
-with every round and problem and so live in comments on the issue that the block points to.
-
-The block is delimited by HTML-comment markers so it can be located and replaced
-idempotently regardless of what humans write around it. We never blind-string-replace.
-"""
-
-import json
-import re
+"""The feature state: the dict a feature issue's state block holds (`issuebody`), with the records of its rounds and
+problems, which grow with each and so live in comments on the issue that the block points to (`records`), and what
+changes it."""
 
 from . import problems
-from .records import LOGGED, fold
+from .records import fold
 
-BEGIN = "<!--FEATURE-STATE:BEGIN-->"
-END = "<!--FEATURE-STATE:END-->"
 SCHEMA = 3
 # Schema 2 kept the records in the block itself. Read ON PURPOSE: the feature issues of PRs in flight hold it, and so do
-# the closed ones the review stats read, which no command writes again. A write of one moves its records into comments
-# (`load`).
-_INLINE = 2
+# the closed ones the review stats read, which no command writes again. Its next write moves its records into a comment
+# (`feature.save`).
+INLINE = 2
+READ = frozenset({SCHEMA, INLINE})
 
 # `abandoned` is the other terminal status: the PR was closed without ever merging, so the work
 # never landed. It exists because the alternative for those features was staying `in-review`
@@ -35,55 +28,12 @@ class StaleSchema(ValueError):
     that wouldn't fix it."""
 
 
-# Non-greedy match of everything between the markers, across newlines.
-_BLOCK_RE = re.compile(re.escape(BEGIN) + r"(.*?)" + re.escape(END), re.DOTALL)
-_JSON_RE = re.compile(r"```json\s*(\{.*?\})\s*```", re.DOTALL)
-
-
-def render_block(state: dict) -> str:
-    """Render the full marker-delimited block for a state: everything but its records, which are in the comments the
-    block points to (`records`). One top-level key per line, each value compact: the block counts toward GitHub's
-    limit on the issue body (`feature.save`), and a line per key still lets a human find the status or the PR at a
-    glance."""
-    lines = ",\n".join(
-        f"{json.dumps(key)}: {json.dumps(value, ensure_ascii=False, separators=(',', ':'))}"
-        for key, value in state.items()
-        if key not in LOGGED
-    )
-    return f"{BEGIN}\n```json\n{{\n{lines}\n}}\n```\n{END}"
-
-
-def has_block(issue_body: str) -> bool:
-    """Whether `issue_body` holds a state block at all, readable or not: an issue without one is no feature's
-    record, however it is labelled."""
-    return BEGIN in issue_body or END in issue_body
-
-
-def parse_block_raw(state_body: str) -> dict:
-    """Extract and parse the state dict *without* checking its schema version.
-
-    Only the migration path should use this — everything else wants `parse_block`, which refuses
-    to operate on a state block it doesn't understand.
-    """
-    block_match = _BLOCK_RE.search(state_body)
-    if not block_match:
-        raise ValueError("No FEATURE-STATE block found in issue body")
-    json_match = _JSON_RE.search(block_match.group(1))
-    if not json_match:
-        raise ValueError("FEATURE-STATE block present but contains no ```json fence")
-    return json.loads(json_match.group(1))
-
-
-def parse_block(issue_body: str) -> dict:
-    """Extract and parse the state dict from an issue body. Aborts if absent/malformed/stale.
-
-    A version mismatch aborts with the fix rather than limping along on missing keys: reading a
-    schema-1 block as schema 2 would mean guessing at review counts the old block never recorded.
-    The block is what the body holds; `load` adds the records to it.
-    """
-    state = parse_block_raw(issue_body)
+def require_schema(state: dict) -> dict:
+    """`state`, refused unless it is of the schema this CLI speaks. A version mismatch aborts with the fix rather
+    than limping along on missing keys: reading a schema-1 block as schema 2 would mean guessing at review counts the
+    old block never recorded."""
     version = state.get("schema")
-    if version not in (SCHEMA, _INLINE):
+    if version not in READ:
         raise StaleSchema(
             f"Feature state is schema {version}, but this CLI speaks schema {SCHEMA}. "
             f"Run `feature migrate` to upgrade this feature issue's state block."
@@ -92,29 +42,20 @@ def parse_block(issue_body: str) -> dict:
 
 
 def load(block: dict, records: list[dict]) -> dict:
-    """The feature's state: its `block` (`parse_block`, or `migrate`d) and the `records` of the chain it points to
-    (`records.chain`, empty when it points to none). A schema-2 block holds its records itself; it loads as a state
-    whose records are in no comment yet, so its next write (`feature.save`) posts them all."""
-    if block["schema"] == SCHEMA:
+    """The feature's state, from its state `block` and the `records` of the comments it points to (`records.chain`,
+    empty when it points to none). A schema-2 block holds its records itself, and loads as one whose records are in no
+    comment yet, so its next write posts them all (`feature.save`). So does a schema-1 one, for `feature reconcile`
+    and `migrate`, which every other reader refuses (`require_schema`), as it does a block of a schema this CLI never
+    wrote, which loads as it is."""
+    if block.get("schema") == SCHEMA:
         return block | fold(records)
     if records:
-        raise ValueError("a schema-2 state block points to no record comments")
+        raise ValueError(f"a schema-{block.get('schema')} state block points to no record comments")
+    if block.get("schema") not in (INLINE, 1):
+        return block
     # Blocks from before `redesigns`, `fixes` and `unlinked` existed have none of them: kept ON PURPOSE, as they are
     # in the feature issues of PRs in flight.
-    inline = {"redesigns": [], "fixes": {}, "unlinked": []} | {k: block[k] for k in LOGGED if k in block}
-    return {k: v for k, v in block.items() if k not in LOGGED} | {"schema": SCHEMA, "records": None} | inline
-
-
-def replace_block(issue_body: str, state: dict) -> str:
-    """Return `issue_body` with its state block replaced by the rendered `state`.
-
-    If no block exists yet, append one. Idempotent w.r.t. surrounding human-written text.
-    """
-    new_block = render_block(state)
-    if _BLOCK_RE.search(issue_body):
-        return _BLOCK_RE.sub(lambda _m: new_block, issue_body, count=1)
-    sep = "" if issue_body.endswith("\n") else "\n"
-    return f"{issue_body}{sep}\n{new_block}\n"
+    return {"redesigns": [], "fixes": {}, "unlinked": []} | block | {"records": None}
 
 
 def set_status(state: dict, status: str) -> None:
@@ -305,13 +246,13 @@ _INVALIDATED = {"event": "base-advanced-before-upgrade"}
 
 
 def migrate(state: dict) -> dict:
-    """Upgrade a schema-1 block to schema 2, which `load` reads (and the block's next write takes to schema 3).
+    """Upgrade a schema-1 block to schema 2, as `load` reads one (and the block's next write takes it to schema 3).
 
     Delete this once no schema-1 feature issues remain in flight; it exists so the severity-aware
     gate could land without bricking features mid-review, not as a permanent compatibility layer.
     """
     version = state.get("schema")
-    if version in (SCHEMA, _INLINE):
+    if version in READ:
         return state
     if version != 1:
         raise ValueError(f"Cannot migrate feature state from schema {version} to {SCHEMA}")
@@ -319,7 +260,7 @@ def migrate(state: dict) -> dict:
     if "last_review" not in state:
         raise ValueError("Schema-1 state block is missing `last_review`; it cannot be migrated safely")
     old = state.pop("last_review")
-    state["schema"] = _INLINE
+    state["schema"] = INLINE
     state["review_budget"] = None
     # Schema 1 had a single `new_problems` count with no severity split. Treat every one of them
     # as blocking: that keeps a gate that was closed still closed, where the reverse guess could
@@ -332,7 +273,7 @@ def migrate(state: dict) -> dict:
     if old is None:
         state["review_history"] = [*_placeholder_rounds(state["review_runs"]), _INVALIDATED]
         state["last_review"] = None
-        return state
+        return load(state, [])
 
     entry = review_entry(run=old["run"], sha=old["sha"], new_blocking=old["new_problems"], new_low=0, regressions=0)
     # Rounds already spent must survive the upgrade. The gate counts rounds by walking
@@ -347,4 +288,4 @@ def migrate(state: dict) -> dict:
     # where under-counting would silently hand out free review rounds.
     state["review_history"] = [*_placeholder_rounds(state["review_runs"] - 1), entry]
     state["last_review"] = entry | {"summary": old["summary"]}
-    return state
+    return load(state, [])

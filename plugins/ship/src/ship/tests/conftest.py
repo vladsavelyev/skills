@@ -1,4 +1,5 @@
 import sqlite3
+import subprocess
 from contextlib import closing
 
 import pytest
@@ -18,10 +19,14 @@ def _no_real_holds(monkeypatch, tmp_path_factory):
 @pytest.fixture(autouse=True)
 def _no_real_github(monkeypatch):
     """No test reaches GitHub: one whose fakes miss a `gh` call fails on it, rather than writing to the repo of the
-    checkout the suite runs in. A test faking `gh` itself patches `github.run` over this."""
+    checkout the suite runs in. A test faking `gh` itself patches `github.run` over this, or `subprocess.run` under
+    it, which this lets through to."""
+    real, process = github.run, subprocess.run
 
     def refuse(cmd, **kwargs):
-        raise AssertionError(f"a test ran a real `gh` call: {cmd}")
+        if subprocess.run is process:
+            raise AssertionError(f"a test ran a real `gh` call: {cmd}")
+        return real(cmd, **kwargs)
 
     monkeypatch.setattr(github, "run", refuse)
 

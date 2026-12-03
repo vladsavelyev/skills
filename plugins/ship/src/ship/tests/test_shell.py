@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from ship.shell import CommandFailed, run, try_run
+from ship.shell import CommandFailed, nul_fields, run, run_raw_with_stderr, try_run
 
 
 def test_run_returns_stripped_stdout():
@@ -20,6 +20,16 @@ def test_failure_message_includes_stderr():
     assert exc.value.returncode == 1
 
 
+def test_nul_fields_reads_each_terminated_field():
+    assert nul_fields(b"a\0 b\0") == ["a", " b"]
+    assert nul_fields(b"") == []
+
+
+def test_nul_fields_refuses_an_unterminated_last_field():
+    with pytest.raises(ValueError, match="b'b'"):
+        nul_fields(b"a\0b")
+
+
 def test_try_run_reports_exit_1_as_absent():
     assert try_run(["sh", "-c", "exit 1"]) is None
 
@@ -27,3 +37,7 @@ def test_try_run_reports_exit_1_as_absent():
 def test_try_run_still_raises_on_other_failures():
     with pytest.raises(CommandFailed):
         try_run(["sh", "-c", "echo bad >&2; exit 2"])
+
+
+def test_run_raw_with_stderr_returns_a_successful_command_s_warning():
+    assert run_raw_with_stderr(["sh", "-c", "printf 'a\\0'; echo careful >&2"]) == (b"a\0", "careful\n")

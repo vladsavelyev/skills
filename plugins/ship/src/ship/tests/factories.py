@@ -1,3 +1,5 @@
+import itertools
+
 from ship.problems import LEGACY_WONTFIX, WONTFIX
 
 _CLOSES = {
@@ -21,52 +23,49 @@ def problem(number: int, sev: str = "sev:high", *, closed: str | None = None, la
     }
 
 
-class Issues:
-    """Feature issues as GitHub holds them, for the tests: each one's body and comments. `install` points ship's
-    reads and writes of them here."""
+class Comments:
+    """The comments on feature issues as GitHub holds them, for the tests: `install` points ship's reads and writes of
+    them here. Ids are unique across issues, as GitHub's are."""
 
     def __init__(self) -> None:
-        self.bodies: dict[int, str] = {}
-        self.comments: dict[int, list[dict]] = {}
-        self._next_id = 1000
+        self.on: dict[int, list[dict]] = {}
+        self._ids = itertools.count(1001)
 
-    def install(self, monkeypatch) -> "Issues":
+    def install(self, monkeypatch) -> "Comments":
         from ship import github
 
-        monkeypatch.setattr(github, "get_issue_body", lambda number: self.bodies.get(number, ""))
-        monkeypatch.setattr(github, "set_issue_body", lambda number, body: self.bodies.__setitem__(number, body))
-        monkeypatch.setattr(github, "add_comment", self.add_comment)
-        monkeypatch.setattr(github, "issue_comments", lambda number: list(self.comments.get(number, [])))
+        monkeypatch.setattr(github, "add_comment", self.add)
+        monkeypatch.setattr(github, "issue_comments", lambda number: list(self.on.get(number, [])))
         return self
 
-    def add_comment(self, number: int, text: str) -> int:
-        self._next_id += 1
-        self.comments.setdefault(number, []).append({"id": self._next_id, "body": text})
-        return self._next_id
+    def add(self, number: int, text: str) -> int:
+        self.on.setdefault(number, []).append({"id": next(self._ids), "body": text})
+        return self.on[number][-1]["id"]
 
-    def seed(self, number: int, state: dict) -> str:
-        """Hold `state` in issue `number` as `feature.save` writes it, its records in one comment; return the body."""
-        self.bodies[number] = stored_body(state, self, number)
-        return self.bodies[number]
-
-    def state(self, number: int) -> dict:
-        """Issue `number`'s state as ship reads it (`feature.read`), records and all."""
-        from ship import feature
-
-        return feature.read(number, self.bodies[number])
+    def everywhere(self) -> list[dict]:
+        return [c for comments in self.on.values() for c in comments]
 
     def notes(self, number: int) -> list[str]:
         """The text for people of each comment on issue `number`, without the record it holds."""
-        return [c["body"].split("\n\n<!--ship-record", 1)[0] for c in self.comments.get(number, [])]
+        return [c["body"].split("\n\n<!--ship-record", 1)[0] for c in self.on.get(number, [])]
 
+    def posted(self, state: dict, number: int) -> dict:
+        """`state` as `feature.save` writes it into issue `number`, pointing to its records, in one comment there (the
+        one already there if an earlier call posted it), if it has any."""
+        from ship import records
 
-def stored_body(state: dict, issues: "Issues", number: int) -> str:
-    """The body of issue `number` holding `state` as `feature.save` writes it, its records posted to `issues` as one
-    comment (none if it has none)."""
-    from ship import records
-    from ship.state import render_block
+        record = records.delta(records.empty(), records.logged(state))
+        if record is None:
+            return state | {"records": None}
+        text = records.comment("seed", {"prev": None} | record)
+        found = next((c["id"] for c in self.on.get(number, []) if c["body"] == text), None)
+        return state | {"records": found or self.add(number, text)}
 
-    record = records.delta(records.empty(), records.logged(state))
-    head = None if record is None else issues.add_comment(number, records.comment("seed", {"prev": None} | record))
-    state["records"] = head
-    return render_block(state)
+    def block(self, state: dict, number: int) -> str:
+        """`state`'s block as `feature.save` writes it into issue `number` (`posted`)."""
+        from ship import issuebody, records
+
+        if not set(records.LOGGED) <= state.keys():
+            # A block a test writes by hand, of an older schema or a few keys.
+            return issuebody.render_block(state)
+        return issuebody.render_block(self.posted(state, number))

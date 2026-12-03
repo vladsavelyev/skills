@@ -1,43 +1,43 @@
-"""Tests for the feature-state block parser/replacer — the deterministic core."""
-
-import json
-
 import pytest
 
 from ship.gate import rounds_since_invalidation
 from ship.problems import closed_as, severity
 from ship.state import (
-    BEGIN,
-    END,
+    INLINE,
     SCHEMA,
+    StaleSchema,
     fixes,
     found_in,
     load,
     migrate,
     new_state,
-    parse_block,
     record_fix,
     record_review,
     record_unlinked,
-    render_block,
-    replace_block,
+    require_schema,
     set_status,
     unlinked,
 )
 
-from ship.records import LOGGED
-
 from .factories import problem
 
 
-def test_round_trip():
-    """The block holds the state but its records, which `load` takes from the chain the block points to."""
-    state = new_state(branch="feat-x", base="main", updated="2026-07-13T00:00:00Z")
-    body = f"## Title\n\nblurb\n\n{render_block(state)}\n"
-    assert load(parse_block(body), []) == state
+def test_a_stale_schema_is_refused_with_the_fix():
+    """Schema 2 is read: its next write takes it to schema 3 (`feature.save`)."""
+    assert require_schema(new_state(branch="feat-x", base="main", updated="t0"))["schema"] == SCHEMA
+    assert require_schema({"schema": INLINE})
+    with pytest.raises(StaleSchema, match="feature migrate"):
+        require_schema({"schema": 1, "branch": "feat-x"})
+
+
+def test_a_block_loads_with_the_records_of_the_chain_it_points_to():
+    state = new_state(branch="feat-x", base="main", updated="t0")
+    assert load(dict(state), []) == state
     _recorded(state, "aaa", 1)
-    head = {"prev": None, "review_history": state["review_history"]}
-    assert load(parse_block(render_block(state | {"records": 5})), [head]) == state | {"records": 5}
+    record_fix(state, 4, ["aaa"])
+    block = {k: v for k, v in state.items() if k not in ("review_history", "fixes")} | {"records": 9}
+    chain = [{"prev": None, "review_history": state["review_history"]}, {"prev": 8, "fixes": {"aaa": [4]}}]
+    assert load(block, chain) == state | {"records": 9}
 
 
 def test_a_schema_2_block_loads_with_its_records_in_no_comment_yet():
@@ -46,60 +46,14 @@ def test_a_schema_2_block_loads_with_its_records_in_no_comment_yet():
     state = new_state(branch="feat-x", base="main", updated="t0")
     _recorded(state, "aaa", 1)
     record_fix(state, 4, ["aaa"])
-    inline = {k: v for k, v in state.items() if k != "records"} | {"schema": 2}
-    body = f"{BEGIN}\n```json\n{json.dumps(inline, indent=2)}\n```\n{END}"
-    assert load(parse_block(body), []) == state
+    inline = {k: v for k, v in state.items() if k != "records"} | {"schema": INLINE}
+    assert load(inline, []) == state | {"schema": INLINE}
     older = {k: v for k, v in inline.items() if k not in ("fixes", "unlinked", "redesigns")}
-    assert load(older, []) == state | {"fixes": {}}
-
-
-def test_replace_is_idempotent_and_preserves_human_text():
-    state = new_state(branch="feat-x", base="main", updated="t0")
-    body = f"## Title\n\nHuman notes here.\n\n{render_block(state)}\n\nMore human text.\n"
-
-    state["status"] = "in-review"
-    state["pr"] = 123
-    updated = replace_block(body, state)
-
-    # Human text on both sides survives.
-    assert "Human notes here." in updated
-    assert "More human text." in updated
-    # Exactly one block remains.
-    assert updated.count(BEGIN) == 1
-    assert updated.count(END) == 1
-    # New values are parsed back.
-    parsed = parse_block(updated)
-    assert parsed["status"] == "in-review"
-    assert parsed["pr"] == 123
-
-    # Replacing again yields the same result (idempotent).
-    assert replace_block(updated, state) == updated
-
-
-def test_replace_appends_when_no_block_present():
-    state = new_state(branch="feat-x", base="main", updated="t0")
-    body = "## Just a human issue\n\nNo machine block yet.\n"
-    updated = replace_block(body, state)
-    assert "No machine block yet." in updated
-    assert parse_block(updated)["branch"] == "feat-x"
-
-
-def test_parse_missing_block_aborts():
-    with pytest.raises(ValueError, match="No FEATURE-STATE block"):
-        parse_block("## Title\n\njust prose, no block\n")
-
-
-def test_parse_block_without_json_fence_aborts():
-    body = f"{BEGIN}\nno json here\n{END}"
-    with pytest.raises(ValueError, match="no ```json fence"):
-        parse_block(body)
-
-
-def test_parse_rejects_a_stale_schema_with_the_fix():
-    stale = {"schema": 1, "branch": "feat-x"}
-    body = render_block(stale)
-    with pytest.raises(ValueError, match="feature migrate"):
-        parse_block(body)
+    assert load(older, []) == state | {"schema": INLINE, "fixes": {}}
+    with pytest.raises(ValueError, match="points to no record comments"):
+        load(inline, [{"prev": None}])
+    assert load(SCHEMA_1_STATE, []) == SCHEMA_1_STATE | {"redesigns": [], "fixes": {}, "unlinked": [], "records": None}
+    assert load({"schema": 99}, []) == {"schema": 99}
 
 
 def test_set_status_rejects_an_unknown_status():
@@ -126,7 +80,7 @@ SCHEMA_1_STATE = {
 def test_migrate_treats_old_findings_as_blocking():
     """Schema 1 had no severity split; assuming blocking keeps a closed gate closed."""
     migrated = migrate(dict(SCHEMA_1_STATE))
-    assert migrated["schema"] == 2
+    assert migrated["schema"] == INLINE
     assert migrated["last_review"]["new_blocking"] == 3
     assert migrated["last_review"]["regressions"] == 0
     assert migrated["review_history"][-1] | {"summary": "found three"} == migrated["last_review"]
@@ -134,7 +88,8 @@ def test_migrate_treats_old_findings_as_blocking():
     # Untouched fields survive.
     assert migrated["pr"] == 123
     assert migrated["last_prompt"] == "do the thing"
-    assert load(migrated, [])["schema"] == SCHEMA
+    assert require_schema(migrated) == migrated
+    assert (migrated["fixes"], migrated["unlinked"], migrated["records"]) == ({}, [], None)
 
 
 def test_migrate_preserves_rounds_already_spent():
@@ -167,7 +122,8 @@ def _recorded(state: dict, sha: str, blocking: int) -> dict:
 
 
 def test_only_the_last_review_keeps_its_summary():
-    """Each round's summary is in its comment on the feature issue, its record. Rounds recorded with one keep it."""
+    """Each round's summary is in its comment on the feature issue, its record. Rounds recorded with one keep it:
+    a record is never rewritten (`records.delta`)."""
     state = new_state(branch="feat-x", base="main", updated="t0")
     state["review_history"] = [
         {"run": 1, "sha": "aaa", "new_blocking": 1, "new_low": 0, "regressions": 0, "summary": "old prose"}
@@ -186,22 +142,6 @@ def test_only_the_last_review_keeps_its_summary():
         "found": {"low": [9]},
     }
     assert last == state["last_review"] == state["review_history"][-1] | {"summary": "new prose"}
-
-
-def test_the_block_is_one_compact_line_per_key_and_holds_no_records():
-    """The block counts toward GitHub's body limit: the records live in comments (`records`), and the rest is compact."""
-    state = new_state(branch="feat-x", base="main", updated="t0")
-    _recorded(state, "aaa", 2)
-    record_unlinked(state, problem(7, "sev:low", closed="fixed") | {"title": "Naïve “quotes”"}, linked=set())
-    block = render_block(state)
-    lines = block.splitlines()
-    assert lines[:3] == [BEGIN, "```json", "{"]
-    assert lines[-3:] == ["}", "```", END]
-    assert [line.split(":", 1)[0] for line in lines[3:-3]] == [f'"{key}"' for key in state if key not in LOGGED]
-    assert (
-        '"last_review": {"run":1,"sha":"aaa","new_blocking":2,"new_low":0,"regressions":0,"summary":"at aaa"},' in lines
-    )
-    assert "Naïve" not in block and "review_history" not in block
 
 
 def test_record_review_spends_one_round_per_call():

@@ -13,9 +13,7 @@ The records are `review_history`, `redesigns`, `fixes` and `unlinked`. Each writ
 and points the state block at it (`records`, the comment's id). Each delta names the one before it (`prev`), so the
 records are the chain from the block's comment back to the first, folded oldest first. A comment off the chain counts
 for nothing: one posted by a write whose body edit then failed, or by a command another machine ran at the same time
-that the block's conflict check refused (`feature.save`). The chain lives only through the block, so a hand edit of
-an old record's comment changes the records without the conflict check seeing it, as a hand edit of the body's JSON
-always could.
+that the block's conflict check refused (`feature.save`).
 """
 
 import copy
