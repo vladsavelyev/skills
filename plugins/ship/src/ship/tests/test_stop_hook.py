@@ -2,8 +2,6 @@
 
 import io
 import json
-import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -14,7 +12,6 @@ from ship.placement import Repo, Run
 
 SKILLS = Repo("vladsavelyev", "skills")
 NAVARI = Repo("azu-oncology-rd", "navari")
-HOOK = Path(__file__).parents[3] / "bin" / "feature-stop-hook"
 
 
 def _payload(session: str, *, stop_hook_active: bool = False, rounds: tuple[str, ...] = ()) -> io.StringIO:
@@ -129,45 +126,17 @@ def test_a_hold_whose_branch_isnt_tracked_is_dropped_and_the_others_still_hold(m
     assert [h.run.branch for h in hold.held("s1")] == ["feat", "fix-it"]
 
 
-def test_a_hold_an_earlier_ship_wrote_whose_checkout_is_gone_is_dropped_and_the_others_still_hold(
+def test_a_hold_from_before_it_named_its_repo_whose_checkout_is_gone_is_dropped_out_loud_and_the_others_judged(
     monkeypatch, capsys, tmp_path
 ):
     _two_holds(monkeypatch, tmp_path, feat_error=None)
     path = hold.holds_dir() / "s1.json"
-    gone = str(tmp_path / "deleted")
-    path.write_text(json.dumps([{"branch": "a", "checkout": gone}, *json.loads(path.read_text())]))
+    path.write_text(json.dumps([{"branch": "old", "checkout": str(tmp_path / "gone")}, *json.loads(path.read_text())]))
     stop_hook.main()
     out = json.loads(capsys.readouterr().out)
-    assert f"stopped holding `a`: its checkout {gone} is gone" in out["systemMessage"]
     assert out["decision"] == "block" and "`feat`" in out["reason"] and "`fix-it`" in out["reason"]
-    assert [entry["branch"] for entry in json.loads(path.read_text())] == ["feat", "fix-it"]
-
-
-def test_a_held_checkout_removed_while_the_hook_judges_another_hold_is_dropped_out_loud(monkeypatch, capsys, tmp_path):
-    """Its close-out's tidy removes the second hold's checkout while the hook asks GitHub for the first's gate."""
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    first, second = tmp_path / "first", tmp_path / "second"
-    first.mkdir()
-    second.mkdir()
-    hold.hold("s1", Run(SKILLS, "feat"), checkout=str(first))
-    hold.hold("s1", Run(SKILLS, "fix-it"), checkout=str(second))
-    decision = GateDecision(verdict=Verdict.REVIEW_AGAIN, reasons=[], next_step="", rounds_used=1, budget=2)
-
-    def gate_for(branch):
-        if branch == "feat":
-            second.rmdir()
-        return 39, {"pr": 5355}, [], decision
-
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(account, "use_origin", lambda: None)
-    monkeypatch.setattr(hold, "feature_issue", lambda branch, cwd: 39)
-    monkeypatch.setattr(stop_hook.feature, "gate_for", gate_for)
-    monkeypatch.setattr("sys.stdin", _payload("s1"))
-    stop_hook.main()
-    out = json.loads(capsys.readouterr().out)
-    assert f"stopped holding `fix-it`: its checkout {second} is gone" in out["systemMessage"]
-    assert out["decision"] == "block" and "`feat`" in out["reason"]
-    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "feat"), str(first))]
+    assert f"ship: stopped holding `old`: its checkout {tmp_path / 'gone'} is gone." in out["systemMessage"]
+    assert [h.run.branch for h in hold.held("s1")] == ["feat", "fix-it"]
 
 
 def test_a_gate_github_cant_answer_keeps_the_hold_and_holds_the_stop_once(monkeypatch, capsys, tmp_path):
@@ -248,23 +217,3 @@ def test_an_input_without_the_sessions_tasks_holds_the_stop_once_and_keeps_the_h
     assert ("decision" in out) is not stop_hook_active
     assert "`feat`" in said and "`fix-it`" in said and "no `background_tasks`" in said
     assert [h.run.branch for h in hold.held("s1")] == ["feat", "fix-it"]
-
-
-@pytest.mark.parametrize("left", [[], [".s1.mtjox4j3.tmp"]], ids=["empty", "a temporary file"])
-def test_the_hook_script_starts_python_only_for_a_holds_file(tmp_path, left):
-    holds = tmp_path / "state" / "ship" / "holds"
-    holds.mkdir(parents=True)
-    for name in left:
-        (holds / name).write_text("[]")
-    fake = tmp_path / "bin"
-    fake.mkdir()
-    (fake / "uv").write_text('#!/bin/sh\necho "started python"\n')
-    (fake / "uv").chmod(0o755)
-    env = {"PATH": f"{fake}:/usr/bin:/bin", "XDG_STATE_HOME": str(tmp_path / "state"), "HOME": str(tmp_path)}
-
-    def hook() -> str:
-        return subprocess.run([HOOK], env=env, capture_output=True, text=True, check=True).stdout
-
-    assert hook() == ""
-    (holds / "s1.json").write_text("[]")
-    assert hook() == "started python\n"

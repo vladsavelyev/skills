@@ -12,6 +12,7 @@ problems, review again, or leave on the record (`feature escalate`, `feature rel
 import json
 import os
 import sys
+from pathlib import Path
 
 from . import account, feature, hold, problems
 from .placement import Run
@@ -29,19 +30,19 @@ def _why(run: Run, issue: int, state: dict, blocking: list[dict], decision) -> s
     )
 
 
-def _dropped_gone(session: str) -> list[str]:
-    return [f"ship: stopped holding `{g.branch}`: its checkout {g.checkout} is gone." for g in hold.drop_gone(session)]
-
-
 def main() -> None:
     payload = json.load(sys.stdin)
     session = payload["session_id"]
-    gone = _dropped_gone(session)
+    holds, gone = hold.held_and_dropped(session)
     blocks: list[str] = []
     failed: list[str] = []
     own_token = "GH_TOKEN" in os.environ
-    for held in hold.held(session):
+    for held in holds:
         branch, checkout = held.run.branch, held.checkout
+        if not Path(checkout).is_dir():
+            hold.release(session, held.run)
+            gone.append(f"ship: stopped holding `{branch}`: its checkout {checkout} is gone.")
+            continue
         if "background_tasks" not in payload:
             failed.append(
                 f"ship can't tell whether a round of `{branch}`, which this session holds, runs: this Claude Code's "
@@ -51,11 +52,7 @@ def main() -> None:
             continue
         if held.round_running(payload["background_tasks"]):
             continue
-        try:
-            os.chdir(checkout)
-        except FileNotFoundError:  # removed since the holds were read, as its close-out's tidy does
-            gone += _dropped_gone(session)
-            continue
+        os.chdir(checkout)
         if not own_token:
             # Holds may be in repos of different accounts; each picks its own (`use_origin`).
             os.environ.pop("GH_TOKEN", None)

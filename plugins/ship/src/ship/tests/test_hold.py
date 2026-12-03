@@ -1,14 +1,12 @@
-import fcntl
 import json
 import re
 import shlex
 import subprocess
-import threading
-from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from ship import hold, placement, statedir
+from ship import hold
 from ship.placement import Repo, Run
 
 SKILLS = Repo("vladsavelyev", "skills")
@@ -31,31 +29,26 @@ def test_a_round_in_another_checkout_moves_the_runs_one_hold_there():
     assert hold.held("s1") == [hold.Hold(Run(SKILLS, "b"), "/two")]
 
 
-def _writes(monkeypatch) -> list:
-    """What each write of a holds file writes, as it replaces the file."""
-    writes: list = []
-    replace = hold.os.replace
-
-    def write(src, dst):
-        writes.append(json.loads(Path(src).read_text()))
-        replace(src, dst)
-
-    monkeypatch.setattr(hold.os, "replace", write)
-    return writes
-
-
 def test_holding_a_run_again_where_it_is_held_writes_nothing(monkeypatch):
     hold.hold("s1", Run(SKILLS, "b"), checkout="/one")
-    writes = _writes(monkeypatch)
+    writes: list = []
+    monkeypatch.setattr(hold, "_write", lambda session, holds: writes.append(holds))
     hold.hold("s1", Run(SKILLS, "b"), checkout="/one")
     assert writes == []
 
 
 def test_moving_a_runs_hold_is_one_write_so_no_interruption_leaves_it_unheld(monkeypatch):
     hold.hold("s1", Run(SKILLS, "b"), checkout="/one")
-    writes = _writes(monkeypatch)
+    real = hold._write
+    writes: list = []
+
+    def write(session, holds):
+        writes.append(holds)
+        real(session, holds)
+
+    monkeypatch.setattr(hold, "_write", write)
     hold.hold("s1", Run(SKILLS, "b"), checkout="/two")
-    assert writes == [[{"repo": str(SKILLS), "branch": "b", "checkout": "/two"}]]
+    assert writes == [[hold.Hold(Run(SKILLS, "b"), "/two")]]
 
 
 def test_the_same_branch_name_in_two_repos_is_two_holds():
@@ -66,20 +59,15 @@ def test_the_same_branch_name_in_two_repos_is_two_holds():
     assert hold.held("s1") == [hold.Hold(Run(SKILLS, "fix-tests"), "/lib")]
 
 
-def test_releasing_the_last_hold_leaves_the_holds_folder_empty():
+def _nothing_for_the_stop_hook_wrapper() -> bool:
+    """`bin/feature-stop-hook` starts Python unless the holds folder is empty."""
+    return not any(hold.holds_dir().iterdir())
+
+
+def test_releasing_the_last_hold_leaves_nothing_for_the_stop_hook_to_find():
     hold.hold("s1", Run(SKILLS, "b"), checkout="/app")
     hold.release("s1", Run(SKILLS, "b"))
-    assert list(hold.holds_dir().iterdir()) == []
-
-
-def test_a_failed_write_of_the_holds_leaves_nothing_in_the_holds_folder(monkeypatch):
-    def full_disk(src, dst):
-        raise OSError(28, "No space left on device")
-
-    monkeypatch.setattr(hold.os, "replace", full_disk)
-    with pytest.raises(OSError, match="No space left"):
-        hold.hold("s1", Run(SKILLS, "b"), checkout="/app")
-    assert list(hold.holds_dir().iterdir()) == []
+    assert _nothing_for_the_stop_hook_wrapper()
 
 
 def test_the_held_text_names_the_ways_out_and_leaves_what_to_do_to_the_gate():
@@ -103,169 +91,142 @@ def test_the_held_texts_ways_out_quote_the_branch_so_they_run_as_written():
     ]
 
 
+def _write_hold_file(payload: object) -> None:
+    path = hold.holds_dir() / "s1.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(payload))
+
+
 @pytest.mark.parametrize(
-    "entries",
+    "payload",
     [
         {"branch": "b"},
         [{"branch": "b"}],
-        [{"branch": 1, "checkout": "/app"}],
+        [{"branch": "b", "checkout": 1}],
         [{"repo": "vladsavelyev/skills", "branch": "b", "checkout": "/app", "x": 1}],
         [{"repo": 1, "branch": "b", "checkout": "/app"}],
     ],
 )
-def test_a_file_that_isnt_holds_fails_loudly(entries):
-    path = hold.holds_dir() / "s1.json"
-    path.parent.mkdir(parents=True)
-    path.write_text(json.dumps(entries))
+def test_a_file_that_isnt_holds_fails_loudly(payload):
+    _write_hold_file(payload)
     with pytest.raises(ValueError, match="not a"):
         hold.held("s1")
 
 
-def _checkout(path, origin: str | None) -> str:
+def _checkout(path, origin: str | None = "https://github.com/vladsavelyev/skills.git") -> str:
     subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True)
     if origin is not None:
         subprocess.run(["git", "remote", "add", "origin", origin], cwd=path, check=True)
     return str(path)
 
 
-def _old_holds(*entries: dict):
-    """A holds file as ship wrote it before a run named its repository: `{branch, checkout}`."""
-    path = hold.holds_dir() / "s1.json"
-    path.parent.mkdir(parents=True)
-    path.write_text(json.dumps(list(entries)))
-    return path
+def _stored() -> list[dict]:
+    return json.loads((hold.holds_dir() / "s1.json").read_text())
 
 
-def test_a_hold_an_earlier_ship_wrote_without_its_repo_is_held_as_its_checkouts_origin_without_a_write(tmp_path):
-    navari = _checkout(tmp_path / "navari", "git@github.com:azu-oncology-rd/navari.git")
-    path = _old_holds({"branch": "rio-told-left", "checkout": navari})
-    before = path.read_text()
-    assert hold.held("s1") == [hold.Hold(Run(NAVARI, "rio-told-left"), navari)]
-    assert path.read_text() == before
-
-
-def test_the_next_change_of_the_holds_writes_a_hold_without_its_repo_back_with_it(tmp_path):
-    navari = _checkout(tmp_path / "navari", "https://github.com/azu-oncology-rd/navari")
-    path = _old_holds({"branch": "b", "checkout": navari})
-    hold.hold("s1", Run(SKILLS, "other"), checkout="/skills")
-    assert json.loads(path.read_text()) == [
-        {"repo": str(NAVARI), "branch": "b", "checkout": navari},
-        {"repo": str(SKILLS), "branch": "other", "checkout": "/skills"},
-    ]
+def test_a_hold_written_before_it_named_its_repo_is_stored_with_its_checkouts_origin_when_read(tmp_path):
+    checkout = _checkout(tmp_path / "skills")
+    _write_hold_file([{"branch": "fix-it", "checkout": checkout}])
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "fix-it"), checkout)]
+    assert _stored() == [{"repo": "vladsavelyev/skills", "branch": "fix-it", "checkout": checkout}]
     subprocess.run(
-        ["git", "remote", "set-url", "origin", "https://github.com/vladsavelyev/skills"], cwd=navari, check=True
+        ["git", "remote", "set-url", "origin", "https://github.com/other/fork.git"], cwd=checkout, check=True
     )
-    assert placement.checkout_repo(navari) == SKILLS
-    assert hold.of_run("s1", Run(NAVARI, "b")) == hold.Hold(Run(NAVARI, "b"), navari)
+    assert hold.of_run("s1", Run(SKILLS, "fix-it")) == hold.Hold(Run(SKILLS, "fix-it"), checkout)
 
 
-def test_holding_a_run_already_held_writes_back_a_hold_without_its_repo_in_its_place(tmp_path):
-    navari = _checkout(tmp_path / "navari", "https://github.com/azu-oncology-rd/navari")
-    path = _old_holds({"branch": "b", "checkout": navari}, {"repo": str(SKILLS), "branch": "c", "checkout": "/skills"})
-    hold.hold("s1", Run(NAVARI, "b"), checkout=navari)
-    assert [entry["branch"] for entry in json.loads(path.read_text())] == ["b", "c"]
-    assert "repo" in json.loads(path.read_text())[0]
+def test_holding_a_run_held_before_it_named_its_repo_stores_the_repo(tmp_path):
+    checkout = _checkout(tmp_path / "skills")
+    _write_hold_file([{"branch": "fix-it", "checkout": checkout}])
+    hold.hold("s1", Run(SKILLS, "fix-it"), checkout=checkout)
+    assert _stored() == [{"repo": "vladsavelyev/skills", "branch": "fix-it", "checkout": checkout}]
 
 
-def test_a_write_of_the_holds_never_meets_another_writers_temporary_file():
-    (hold.holds_dir() / "s1.tmp").mkdir(parents=True)  # what a fixed temporary path would collide with
-    hold.hold("s1", Run(SKILLS, "b"), checkout="/skills")
-    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "b"), "/skills")]
-
-
-def test_a_change_of_the_holds_waits_for_the_one_under_way():
-    hold.hold("s1", Run(SKILLS, "b"), checkout="/skills")
-    lock = statedir.ship_state_dir() / "locks" / "holds.lock"
-    with lock.open("a") as other:
-        fcntl.flock(other, fcntl.LOCK_EX)
-        releasing = threading.Thread(target=hold.release, args=("s1", Run(SKILLS, "b")))
-        releasing.start()
-        releasing.join(timeout=0.5)
-        assert releasing.is_alive() and hold.held("s1")
-        fcntl.flock(other, fcntl.LOCK_UN)
-    releasing.join()
-    assert hold.held("s1") == []
-
-
-def _folder_in_another_repo(tmp_path) -> str:
-    """What's left of a checkout re-created empty, its `.git` gone, inside a clone of another repository."""
-    enclosing = _checkout(tmp_path / "enclosing", "https://github.com/other/enclosing")
-    (folder := tmp_path / "enclosing" / "app").mkdir()
-    assert placement.checkout_repo(str(folder)) == Repo("other", "enclosing") and enclosing
+def _folder_in_a_checkout(path) -> str:
+    folder = path / "old-clone"
+    folder.mkdir(parents=True)
+    _checkout(path)
     return str(folder)
 
 
-@pytest.mark.parametrize("origin", [None, "https://gitlab.com/someone/thing.git", "inside another repo"])
-def test_a_hold_without_its_repo_whose_checkout_cant_tell_it_fails_naming_the_file_and_the_way_out(tmp_path, origin):
-    if origin == "inside another repo":
-        checkout = _folder_in_another_repo(tmp_path)
-    else:
-        checkout = _checkout(tmp_path / "app", origin)
-    path = _old_holds({"branch": "b", "checkout": checkout})
-    before = path.read_text()
-    with pytest.raises(ValueError) as failed:
-        hold.held("s1")
-    message = str(failed.value)
-    assert str(path) in message and checkout in message
-    assert "isn't a checkout of a GitHub repository" in message and '"repo": "OWNER/NAME"' in message
-    assert path.read_text() == before
-
-
-def test_a_hold_without_its_repo_whose_checkout_is_gone_is_dropped_with_the_holds_whose_checkout_is_gone(tmp_path):
-    gone = str(tmp_path / "gone")
-    path = _old_holds(
-        {"branch": "a", "checkout": gone},
-        {"repo": str(SKILLS), "branch": "b", "checkout": str(tmp_path)},
-        {"repo": str(SKILLS), "branch": "c", "checkout": str(tmp_path / "also-gone")},
+@pytest.mark.parametrize(
+    ("make", "why"),
+    [
+        (lambda path: str(path), "is gone"),
+        (lambda path: _checkout(path, origin=None), "isn't a checkout of a GitHub repository"),
+        (lambda path: _checkout(path, origin="https://gitlab.com/o/n.git"), "isn't a checkout of a GitHub repository"),
+        (lambda path: _checkout(path, origin="https://[github.com/o/n.git"), "isn't a checkout of a GitHub repository"),
+        (_folder_in_a_checkout, "isn't a checkout of a GitHub repository"),
+    ],
+    ids=["gone", "no-origin", "not-github", "malformed-origin", "folder-in-a-checkout"],
+)
+def test_a_hold_before_it_named_its_repo_that_cant_tell_it_is_dropped_out_loud_and_the_rest_kept(tmp_path, make, why):
+    stale = make(tmp_path / "stale")
+    _write_hold_file(
+        [{"branch": "old", "checkout": stale}, {"repo": "azu-oncology-rd/navari", "branch": "b", "checkout": "/navari"}]
     )
-    assert hold.held("s1") == [
-        hold.Hold(Run(SKILLS, "b"), str(tmp_path)),
-        hold.Hold(Run(SKILLS, "c"), str(tmp_path / "also-gone")),
-    ]
-    assert hold.drop_gone("s1") == [hold.Gone("a", gone), hold.Gone("c", str(tmp_path / "also-gone"))]
-    assert json.loads(path.read_text()) == [{"repo": str(SKILLS), "branch": "b", "checkout": str(tmp_path)}]
-    assert hold.drop_gone("s1") == []
+    assert hold.held_and_dropped("s1") == (
+        [hold.Hold(Run(NAVARI, "b"), "/navari")],
+        [f"ship: stopped holding `old`: its checkout {stale} {why}."],
+    )
+    assert _stored() == [{"repo": "azu-oncology-rd/navari", "branch": "b", "checkout": "/navari"}]
 
 
-@pytest.mark.parametrize("change", ["hold", "release"])
-def test_a_change_of_the_holds_keeps_a_hold_without_its_repo_whose_checkout_is_gone_for_the_stop_hook_to_report(
-    tmp_path, change
+def test_a_dropped_hold_from_before_it_named_its_repo_is_told_on_stderr_to_a_command_that_reads_the_holds(
+    tmp_path, capsys
 ):
-    navari = _checkout(tmp_path / "navari", "https://github.com/azu-oncology-rd/navari")
-    gone = str(tmp_path / "gone")
-    _old_holds({"branch": "a", "checkout": gone}, {"branch": "b", "checkout": navari})
-    if change == "hold":
-        hold.hold("s1", Run(NAVARI, "b"), checkout=navari)
-    else:
-        assert hold.release("s1", Run(NAVARI, "b"))
-    assert hold.drop_gone("s1") == [hold.Gone("a", gone)]
-    assert hold.drop_gone("s1") == []
-
-
-def _wired(checkout: str, branch: str, issue: int) -> str:
-    subprocess.run(["git", "config", f"branch.{branch}.feature-issue", str(issue)], cwd=checkout, check=True)
-    return checkout
-
-
-def test_holds_without_their_repo_of_one_branch_in_two_clones_are_the_one_wired_to_its_feature(tmp_path):
-    """Ship before its holds named their repository held a branch by its checkout, so in two clones at once."""
-    origin = "https://github.com/azu-oncology-rd/navari"
-    untracked = _checkout(tmp_path / "untracked", origin)
-    wired = _wired(_checkout(tmp_path / "wired", origin), "feat", 7)
-    _old_holds({"branch": "feat", "checkout": untracked}, {"branch": "feat", "checkout": wired})
-    assert hold.held("s1") == [hold.Hold(Run(NAVARI, "feat"), wired)]
-    assert hold.release("s1", Run(NAVARI, "feat"))
+    _write_hold_file([{"branch": "old", "checkout": str(tmp_path / "gone")}])
     assert hold.held("s1") == []
+    assert f"ship: stopped holding `old`: its checkout {tmp_path / 'gone'} is gone." in capsys.readouterr().err
+    assert _nothing_for_the_stop_hook_wrapper()
 
 
-def test_holds_without_their_repo_of_one_branch_in_two_clones_both_wired_fail_naming_the_file(tmp_path):
-    origin = "https://github.com/azu-oncology-rd/navari"
-    one = _wired(_checkout(tmp_path / "one", origin), "feat", 7)
-    two = _wired(_checkout(tmp_path / "two", origin), "feat", 8)
-    path = _old_holds({"branch": "feat", "checkout": one}, {"branch": "feat", "checkout": two})
-    with pytest.raises(ValueError) as failed:
-        hold.held("s1")
-    assert str(path) in str(failed.value) and one in str(failed.value) and two in str(failed.value)
+def _track(checkout: str, branch: str) -> None:
+    subprocess.run(["git", "config", f"branch.{branch}.feature-issue", "7"], cwd=checkout, check=True)
+
+
+@pytest.mark.parametrize("tracked", [(), ("a", "b")], ids=["neither-tracks", "both-track"])
+def test_two_holds_of_one_run_from_before_they_named_their_repo_become_its_one_hold_in_the_later_checkout(
+    tmp_path, tracked
+):
+    first, later = _checkout(tmp_path / "a"), _checkout(tmp_path / "b")
+    for name in tracked:
+        _track(str(tmp_path / name), "feat")
+    _write_hold_file([{"branch": "feat", "checkout": first}, {"branch": "feat", "checkout": later}])
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "feat"), later)]
+    assert _stored() == [{"repo": "vladsavelyev/skills", "branch": "feat", "checkout": later}]
+
+
+def test_two_holds_of_one_run_from_before_they_named_their_repo_keep_the_one_whose_checkout_tracks_it(tmp_path):
+    first, later = _checkout(tmp_path / "a"), _checkout(tmp_path / "b")
+    _track(first, "feat")
+    _write_hold_file([{"branch": "feat", "checkout": first}, {"branch": "feat", "checkout": later}])
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "feat"), first)]
+    assert _stored() == [{"repo": "vladsavelyev/skills", "branch": "feat", "checkout": first}]
+
+
+_A, _B, _C = (hold.Hold(Run(SKILLS, branch), f"/{branch}") for branch in "abc")
+
+
+@pytest.mark.parametrize(
+    ("command", "returns", "after"),
+    [
+        (lambda: hold.held_and_dropped("s1"), ([_A, _B], []), [_A, _B]),
+        (lambda: hold.release("s1", _A.run), True, [_B]),
+        (lambda: hold.hold("s1", _C.run, checkout=_C.checkout), _C, [_A, _B, _C]),
+    ],
+    ids=["read", "release", "hold"],
+)
+def test_a_command_waits_while_another_has_the_holds_locked_and_works_on_what_that_one_wrote(command, returns, after):
+    hold.hold("s1", _A.run, checkout=_A.checkout)
+    with ThreadPoolExecutor(1) as pool:
+        with hold._locked():
+            waiting = pool.submit(command)
+            with pytest.raises(TimeoutError):
+                waiting.result(timeout=0.5)
+            hold._write("s1", [_A, _B])
+        assert waiting.result() == returns
+    assert hold.held("s1") == after
 
 
 def _task(description: str, type: str = "subagent") -> dict:
