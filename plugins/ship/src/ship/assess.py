@@ -256,7 +256,7 @@ def _rounds_table(shown: list[dict], closes: Mapping[int, str | None], unlinked:
             rows.append([str(entry["run"]), _problems_cell(entry, closes, unlinked), *cells, _NOT_RECORDED])
             continue
         round_finds = _RoundFinds.of(credited)
-        show = partial(_tally, entry["found"], closes=closes, unlinked=unlinked)
+        show = partial(_tally, found(entry), closes=closes, unlinked=unlinked)
         cells = [_reviewer_cell(round_finds.by_reviewer.get(c), show) for c in columns]
         found_by = show(round_finds.found_by_several)
         rows.append([str(entry["run"]), _problems_cell(entry, closes, unlinked), *cells, found_by])

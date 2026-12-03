@@ -215,7 +215,15 @@ def found(entry: dict) -> dict[str, list[int]] | None:
     """The problems review round `entry` found, by severity, or None for a round recorded before `found` existed,
     which kept only their counts (and for a placeholder or a marker, which keep none): kept ON PURPOSE, as those
     are in the feature issues of PRs in flight."""
-    return entry.get("found")
+    if "found" not in entry:
+        return None
+    by_severity = entry["found"]
+    if not (
+        isinstance(by_severity, dict)
+        and all(isinstance(numbers, list) and all(type(n) is int for n in numbers) for numbers in by_severity.values())
+    ):
+        raise ValueError(f"Run {entry.get('run')}'s `found` is not its finds by severity: {by_severity!r}")
+    return by_severity
 
 
 def found_in(history: list[dict]) -> set[int]:
