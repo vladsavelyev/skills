@@ -64,8 +64,8 @@ git config (per branch, local wiring):
   "review_budget_run": null,
   "review_runs": 2,
   "review_history": [
-    {"run": 1, "sha": "9fe0011", "new_blocking": 2, "new_low": 3, "regressions": 0, "summary": "…"},
-    {"run": 2, "sha": "abc1234", "new_blocking": 0, "new_low": 1, "regressions": 0, "summary": "…"}
+    {"run": 1, "sha": "9fe0011", "new_blocking": 2, "new_low": 3, "regressions": 0},
+    {"run": 2, "sha": "abc1234", "new_blocking": 0, "new_low": 1, "regressions": 0}
   ],
   "last_prompt": "Add PKCE support to the OAuth flow",
   "last_review": {
@@ -95,7 +95,12 @@ never redesigned. `review_history` is the append-only audit log the gate reads t
 convergence trend from; `feature sync` appends an `{"event": "base-advanced", …}` marker to it
 when its merge resolved code by hand, and everything before the newest marker is excluded from both
 the trend and the budget count. `last_review` is only the *currently valid* clean-pass
-evidence, and is nulled on invalidation, which is why it duplicates the last history entry.
+evidence, and is nulled on invalidation, which is why it duplicates the last history entry. It
+alone keeps a round's `summary`: each round's comment on the feature issue carries it, so recording
+a round drops it from the rounds before (`state.record_review`). The block is written one top-level
+key per line, each value compact JSON (`state.render_block`), since it counts toward GitHub's limit
+on the issue body (65,536 characters, which `feature.save` refuses to pass). The example above is
+indented for reading.
 `fixes` maps each commit `feature problem resolve --commit` recorded (full sha) to the problems it
 fixed; a block from before `fixes` has none. Each round written since `repeats` existed keeps, under
 that key, the finds it filed as the same kind of bug as a fixed problem, each with that problem
