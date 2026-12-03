@@ -399,7 +399,7 @@ def _by_size(features: list[_Judged]) -> Table:
 
 def _drops(credited: list[_RoundWithFinds]) -> Table:
     ran: Counter[Reviewer] = Counter()
-    filed: Counter[Reviewer] = Counter()
+    filed: dict[Reviewer, Counter[_Verdict | None]] = defaultdict(Counter)
     dropped: dict[Reviewer, Counter[DropReason]] = defaultdict(Counter)
     for round_ in credited:
         credits = round_.round.attribution.credits
@@ -407,27 +407,29 @@ def _drops(credited: list[_RoundWithFinds]) -> Table:
             continue
         for c in credits:
             ran[c.reviewer] += 1
-            filed[c.reviewer] += sum(c.reviewer in f.found_by for f in round_.finds)
+            filed[c.reviewer].update(f.problem.verdict for f in round_.finds if c.reviewer in f.found_by)
             dropped[c.reviewer].update(c.dropped)
     rows = []
     for reviewer in sorted(ran, key=lambda r: -ran[r]):
-        drops = dropped[reviewer]
-        reported = filed[reviewer] + drops.total()
+        verdicts, drops = filed[reviewer], dropped[reviewer]
+        held_drops = drops.total() - drops[DropReason.UNCONFIRMED] - drops[DropReason.WONTFIX]
+        judged = verdicts[_Verdict.CONFIRMED] + verdicts[_Verdict.DISMISSED] + drops.total()
         rows.append(
             (
                 reviewer.heading,
                 ran[reviewer],
-                reported,
-                filed[reviewer],
+                verdicts.total() + drops.total(),
+                verdicts.total(),
                 *(drops[reason] for reason in DropReason),
-                Share(reported - drops[DropReason.UNCONFIRMED] - drops[DropReason.WONTFIX], reported),
+                Share(verdicts[_Verdict.CONFIRMED] + held_drops, judged),
             )
         )
     return Table(
         "Findings dropped before filing",
         "Rounds that count each reviewer's dropped findings. Reported: its findings in the round, filed or "
-        f"dropped. {' '.join(f'{r.capitalize()}: {r.meaning}.' for r in DropReason)} Held up: of what it reported, the "
-        "share that wasn't unconfirmed or a wontfix again.",
+        f"dropped. {' '.join(f'{r.capitalize()}: {r.meaning}.' for r in DropReason)} Held up: of what it reported, "
+        "leaving out a filed finding not judged yet (its problem still open), the share filed and confirmed, or "
+        "dropped for another reason than unconfirmed or a wontfix again.",
         ("Reviewer", "Rounds", "Reported", "Filed", *(r.capitalize() for r in DropReason), "Held up"),
         rows,
     )

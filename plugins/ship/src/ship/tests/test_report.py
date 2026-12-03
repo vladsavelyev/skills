@@ -317,6 +317,13 @@ def test_a_reviewers_findings_held_up_unless_dropped_as_unconfirmed_or_a_wontfix
     ]
 
 
+def test_a_filed_finding_holds_up_by_how_its_problem_closed_and_an_open_one_isnt_judged_yet():
+    finds = [_find(1, closed="wontfix"), _find(2, closed="open"), _find(3)]
+    round_ = _round(1, finds, reviewers=(SOL,), dropped={SOL: _drops(pre_existing=1)})
+    rows = _table([_feature([round_])], "Findings dropped").rows
+    assert rows == [("sol", 1, 4, 3, 0, 0, 0, 1, Share(2, 3))]
+
+
 def test_a_round_from_before_drops_were_counted_is_left_out_of_the_drops():
     assert _table([_feature([_round(1, [_find(1)])])], "Findings dropped").rows == []
 
