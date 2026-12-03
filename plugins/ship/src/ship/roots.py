@@ -19,11 +19,11 @@ run from it, and this command, which lose it if the checkout goes.
   (by its line of parent processes) is named with the nearest such one: a session's with the session, a server's
   workers with the server. This command's own processes, its parents and what it runs, are this command's, below.
 - A Docker container is rooted in the folder of its Compose project (its `com.docker.compose.project.working_dir`
-  label: the folder Compose ran from) and in each folder it bind-mounts, running or stopped: removing the checkout
-  would leave the project's containers, network and volumes for no one to take down. A project is taken down whole
-  only when all its containers are the checkout's, its one-off ones (`docker compose run`'s) with it. Without
-  `docker` installed there are none; a `docker` that fails, its daemon down or not answering, or one set to read
-  another machine's daemon, fails the read.
+  label: the folder Compose ran from) and in each folder it bind-mounts, or mounts as a local volume that binds it,
+  running or stopped: removing the checkout would leave the project's containers, network and volumes for no one to
+  take down. A project is taken down whole only when all its containers are the checkout's, its one-off ones
+  (`docker compose run`'s) with it. Without `docker` installed there are none; a `docker` that fails, its daemon
+  down or not answering, or one set to read another machine's daemon, fails the read.
 - This command is rooted in its own cwd, and each of its parents (the shell that ran it) in its own: removing it
   would leave them nowhere.
 
@@ -462,6 +462,25 @@ def _inspect(ids: list[str]) -> list[dict]:
     return found
 
 
+def _local_volume(mount: dict) -> bool:
+    return mount["Type"] == "volume" and mount["Driver"] == "local"
+
+
+def _bound_volumes(names: list[str]) -> dict[str, str]:
+    """The host folder each local volume of `names` binds, if it binds one: one made with `--opt o=bind --opt
+    device=<folder>` (Compose's `driver_opts` for a host folder), whose mount Docker reports as a volume's, in its own
+    folder under `/var/lib/docker/volumes`."""
+    if not names:
+        return {}
+    volumes = json.loads(run(["docker", "volume", "inspect", *dict.fromkeys(names)], timeout=_DOCKER_TIMEOUT))
+    options = {volume["Name"]: volume["Options"] or {} for volume in volumes}
+    return {
+        name: their["device"]
+        for name, their in options.items()
+        if {"bind", "rbind"} & set(their.get("o", "").split(","))
+    }
+
+
 def containers() -> list[Root]:
     """Each Docker container's folders (see the module docstring), read from this machine's daemon, which must
     answer: a remote one's bind mounts are of another machine's folders."""
@@ -490,9 +509,16 @@ def containers() -> list[Root]:
         return []
     found = []
     members: dict[str, list[tuple[str, bool]]] = {}
-    for container in _inspect(ids):
+    inspected = _inspect(ids)
+    local = [mount["Name"] for c in inspected for mount in c["Mounts"] if _local_volume(mount)]
+    bound = _bound_volumes(local)
+    for container in inspected:
         name, labels = container["Name"].removeprefix("/"), container["Config"]["Labels"] or {}
-        folders = [mount["Source"] for mount in container["Mounts"] if mount["Type"] == "bind"]
+        folders = [
+            mount["Source"] if mount["Type"] == "bind" else bound.get(mount["Name"])
+            for mount in container["Mounts"]
+            if mount["Type"] == "bind" or _local_volume(mount)
+        ]
         if (project := labels.get(_COMPOSE_PROJECT)) is not None:
             members.setdefault(project, []).append((name, labels.get(_COMPOSE_ONEOFF) == "True"))
             folders.insert(0, labels.get(_COMPOSE_FOLDER))

@@ -1081,6 +1081,30 @@ def test_keeps_a_checkout_a_docker_container_bind_mounts(repo, docker_container)
     _kept(main, checkout)
 
 
+@docker
+def test_keeps_a_checkout_a_named_volume_of_a_container_binds(repo, docker_container):
+    """Compose's `driver_opts` for a host folder (`type: none`, `o: bind`, `device: <folder>`): Docker reports the
+    mount as the volume's, in its own folder under /var/lib/docker/volumes."""
+    main, checkout = repo
+    volume = f"tidy-test-{os.getpid()}"
+    _docker("volume", "create", "--opt", "type=none", "--opt", "o=bind", "--opt", f"device={checkout / 'logs'}", volume)
+    try:
+        name = docker_container("-v", f"{volume}:/d")
+        try:
+            refused = _refused()
+        finally:
+            _docker("rm", "-f", name)
+    finally:
+        _docker("volume", "rm", volume)
+    assert (
+        f"the Docker container {name} (stopped: created) (in {checkout / 'logs'}): `docker rm -f {name}` removes it"
+        in refused
+    )
+    _kept(main, checkout)
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
 def _fake_docker(tmp_path, monkeypatch, script: str, host: str = "unix:///var/run/docker.sock") -> None:
     """A `docker` that runs `script`, but for `docker context inspect`, which names `host` as its daemon's."""
     binaries = tmp_path / "fake-docker"
@@ -1146,13 +1170,17 @@ def test_docker_host_names_the_daemon_containers_are_read_from(monkeypatch):
 
 def test_a_container_removed_after_docker_listed_it_is_left_out(tmp_path, monkeypatch):
     found = {"Id": "aaa", "Name": "/kept", "State": {"Status": "running"}, "Config": {"Labels": None}}
-    found["Mounts"] = [{"Type": "bind", "Source": "/work"}, {"Type": "volume", "Source": "/var/lib/docker/v"}]
+    found["Mounts"] = [
+        {"Type": "bind", "Source": "/work"},
+        {"Type": "volume", "Name": "v", "Source": "/var/lib/docker/volumes/v/_data", "Driver": "local"},
+    ]
     _fake_docker(
         tmp_path,
         monkeypatch,
         f"""case "$1" in
     ps) printf 'aaa\\nbbb\\n' ;;
     container) echo '{json.dumps([found])}'; echo 'Error response from daemon: No such container: bbb' >&2; exit 1 ;;
+    volume) echo '[{{"Name": "v", "Driver": "local", "Options": null}}]' ;;
 esac""",
     )
     assert roots.containers() == [roots.Root("/work", roots.Container("kept", "running", None))]
