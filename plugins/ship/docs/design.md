@@ -498,7 +498,9 @@ checkout runs keeps it. A refusal names each with how to end it (`kill <pid>`, `
 one (a terminal's, a tmux pane's, the most common process to find in a worktree) ignores the SIGTERM
 of a plain `kill`. A process started by another rooted in the same checkout, by its line of
 parents, is named with the nearest such one: a session's with the session, a server's workers with
-the server. A session is named on its own, never as a shell's to kill. A Compose project's name can
+the server. A process's stop also names what else it started, in the checkout or anywhere else,
+which ending it may end too: a tmux server started in the checkout keeps that folder, and killing
+it ends its panes in every other folder. A session is named on its own, never as a shell's to kill. A Compose project's name can
 be pinned (navari's stack is), so containers other worktrees made can be the same project's: a
 refusal names only the checkout's own, with `docker rm -f` for them, and offers `down` only when
 the whole project is the checkout's (with `--remove-orphans` when `docker compose run` left

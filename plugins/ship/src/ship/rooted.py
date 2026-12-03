@@ -42,7 +42,9 @@ def rooted_in(checkout: str, everyone: Everyone) -> list[Held]:
 
     A process is named with the nearest of its parents rooted there too, and so with whatever started that one, up to
     a session or a process nothing rooted there started: a session's are named as the session's, and a process's are
-    stopped with it. A session is named on its own, whoever started it. A Compose project's containers are named
+    stopped with it, which may end what else it started too, in the checkout or elsewhere (a tmux server started in
+    the checkout and its panes in other folders): those are named with the stop, but for what one of them started in
+    turn. A session is named on its own, whoever started it. A Compose project's containers are named
     together, and taken down as a project only when all of them are rooted there: a project's name can be pinned, so
     containers another checkout made can be the project's too.
     """
@@ -56,7 +58,7 @@ def rooted_in(checkout: str, everyone: Everyone) -> list[Held]:
 
     def lead(holder: Holder) -> Holder:
         while isinstance(holder, Running) and (
-            up := next((processes[p] for p in holder.parents if p in processes), None)
+            up := next((processes[p] for p in everyone.parents.get(holder.pid, ()) if p in processes), None)
         ):
             holder = up
         return holder
@@ -76,7 +78,8 @@ def rooted_in(checkout: str, everyone: Everyone) -> list[Held]:
     for holder in here:
         match holder:
             case Session() | Running() if lead(holder) == holder:
-                found.append(_process(holder, started.get(holder, []), folders(holder, *started.get(holder, []))))
+                its = started.get(holder, [])
+                found.append(_process(holder, its, folders(holder, *its), _ended_too(everyone, holder, its)))
             case Thread():
                 n = threads[holder]
                 its = f"{n} of its threads (it, or its subagents) are" if n > 1 else "it, or a subagent of it, is"
@@ -92,11 +95,25 @@ def rooted_in(checkout: str, everyone: Everyone) -> list[Held]:
     return found
 
 
-def _process(lead: Session | Running, started: list[Running], folders: tuple[str, ...]) -> Held:
+def _ended_too(everyone: Everyone, lead: Session | Running, started: list[Running]) -> list[str]:
+    """What else, anywhere, the process `lead` started, besides `started`: the processes its stop may end too, with
+    their folders, but for those one of them started in turn, which end with it."""
+    if isinstance(lead, Session):
+        return []
+    others = {holder: folders for holder, folders in everyone.started_by(lead.pid).items() if holder not in started}
+    pids = {holder.pid for holder in others}
+    return [
+        f"{holder} (in {', '.join(folders)})"
+        for holder, folders in others.items()
+        if not pids & set(everyone.parents.get(holder.pid, ()))
+    ]
+
+
+def _process(lead: Session | Running, started: list[Running], folders: tuple[str, ...], ended_too: list[str]) -> Held:
     who = f"{lead}, with the processes it started: {', '.join(map(str, started))}" if started else str(lead)
     if isinstance(lead, Session):
         return Passing(who, folders)
-    return LeftRunning(who, folders, stops.kill([lead, *started]))
+    return LeftRunning(who, folders, stops.kill([lead, *started], ended_too))
 
 
 def _project(project: Project, here: list[Container], folders: tuple[str, ...]) -> Held:

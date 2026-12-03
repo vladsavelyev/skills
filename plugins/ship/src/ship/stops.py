@@ -11,7 +11,8 @@ from .roots import Running
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "tcsh", "csh"})
 
 
-def kill(procs: list[Running]) -> str:
+def kill(procs: list[Running], ended_too: list[str]) -> str:
+    """How the user ends `procs`, and `ended_too`, what else the first started, which ending it may end too."""
     others, shells = [p for p in procs if p.name not in _SHELLS], [p for p in procs if p.name in _SHELLS]
     kills = [
         f"`{shlex.join(['kill', *signal, *(str(proc.pid) for proc in them)])}`"
@@ -19,7 +20,12 @@ def kill(procs: list[Running]) -> str:
         if them
     ]
     stop = f"{' and '.join(kills)} {'stops' if len(kills) == 1 else 'stop'} {'them' if len(procs) > 1 else 'it'}"
-    return f"{stop}, or `cd` out of the checkout in it" if shells and len(procs) == 1 else stop
+    if shells and len(procs) == 1:
+        stop += ", or `cd` out of the checkout in it"
+    if ended_too:
+        stop += f"; {'the kill' if len(kills) == 1 else 'the kills'} may end what else it started too: "
+        stop += ", ".join(ended_too)
+    return stop
 
 
 def remove(containers: list[str]) -> str:

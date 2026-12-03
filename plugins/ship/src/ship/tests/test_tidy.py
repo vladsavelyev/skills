@@ -496,7 +496,7 @@ def test_a_thread_whose_threads_are_in_two_folders_of_a_checkout_is_named_once_w
         for i in range(n - (folder == "/w")):
             _t3_thread(f"T:{folder}:{i}", Path(folder), parent="T", relationship="subagent")
     found = t3.threads(procs.Processes.read())
-    everyone = roots.Everyone([roots.ThreadRoot(folder, thread, n) for folder, thread, n in found])
+    everyone = roots.Everyone([roots.ThreadRoot(folder, thread, n) for folder, thread, n in found], {})
     assert [str(held) for held in rooted.rooted_in("/w", everyone)] == [
         f'the T3 thread "Ship T" (T), until it\'s archived: {sum(counts)} of its threads (it, or its subagents) are '
         "here (in /w, /w/sub)"
@@ -1221,21 +1221,43 @@ def test_names_the_processes_a_session_started_with_the_session(repo, running, t
 
 def test_a_process_is_named_with_the_nearest_of_its_parents_rooted_there_and_a_session_on_its_own():
     """A shell in the checkout started a session, which started a server there with its worker, and the shell a job
-    of its own: the session's are the session's, not the shell's to kill, and the shell's job is the shell's."""
-    shell = roots.Running(10, "bash", (1,))
+    of its own: the session's are the session's, not the shell's to kill, and the shell's job is the shell's. Its
+    hangup may end the session too, and its job elsewhere, which its stop says."""
+    shell = roots.Running(10, "bash")
     session = roots.Session(11, roots.AGENTS["claude"])
-    server = roots.Running(12, "node", (11, 10, 1))
-    job = roots.Running(13, "sleep", (10, 1))
-    worker = roots.Running(14, "node", (12, 11, 10, 1))
-    elsewhere = roots.Running(15, "vim", (10, 1))
+    server = roots.Running(12, "node")
+    job = roots.Running(13, "sleep")
+    worker = roots.Running(14, "node")
+    elsewhere = roots.Running(15, "vim")
+    parents = {10: (1,), 11: (10, 1), 12: (11, 10, 1), 13: (10, 1), 14: (12, 11, 10, 1), 15: (10, 1)}
     everyone = [roots.Root("/w", holder) for holder in (shell, session, server, job, worker)]
     everyone.append(roots.Root("/elsewhere", elsewhere))
-    assert [str(held) for held in rooted.rooted_in("/w", roots.Everyone(everyone))] == [
+    assert [str(held) for held in rooted.rooted_in("/w", roots.Everyone(everyone, parents))] == [
         "process 10 (`bash`), with the processes it started: process 13 (`sleep`) (in /w): `kill 13` and "
-        "`kill -HUP 10` stop them",
+        "`kill -HUP 10` stop them; the kills may end what else it started too: the Claude session of process 11 (in "
+        "/w), process 15 (`vim`) (in /elsewhere)",
         "the Claude session of process 11, with the processes it started: process 12 (`node`), process 14 (`node`) "
         "(in /w)",
     ]
+
+
+TMUX = (
+    "import subprocess, sys; panes = [subprocess.Popen(['sleep', '600'], cwd=folder) for folder in sys.argv[1:]]; "
+    "[print(pane.pid, flush=True) for pane in panes]; sys.stdin.read()"
+)
+
+
+def test_the_stop_of_a_server_that_started_in_the_checkout_names_what_it_ends_elsewhere(repo, running, tmp_path):
+    """tmux's server keeps the folder it started in, and its panes are in any: killing it ends them all, in every
+    folder."""
+    main, checkout = repo
+    server, [here, elsewhere] = running(TMUX, checkout, str(checkout), str(tmp_path), prints=2)
+    assert (
+        f"process {server} (`{PYTHON}`), with the processes it started: process {here} (`sleep`) (in {checkout}): "
+        f"`kill {server} {here}` stops them; the kill may end what else it started too: process {elsewhere} "
+        f"(`sleep`) (in {tmp_path})"
+    ) in _refused()
+    _kept(main, checkout)
 
 
 def test_a_process_s_parents_are_only_this_user_s():
@@ -1269,7 +1291,7 @@ def test_the_other_commands_of_this_commands_pipeline_in_its_folder_are_this_com
     main, checkout = repo
     shell, [command, tail, job] = running(PIPELINE, checkout, str(main / "logs"), prints=3)
     processes = procs.Processes.read()
-    everyone = roots.Everyone(roots.running_processes(processes, command, str(checkout)))
+    everyone = roots.Everyone(roots.running_processes(processes, command, str(checkout)), processes.lines)
     assert [str(held) for held in rooted.rooted_in(str(checkout), everyone)] == [
         f"this `feature` command (in {checkout})"
     ]
@@ -1297,7 +1319,7 @@ def test_a_parent_of_this_command_in_another_checkout_keeps_it(repo, running):
     shell, [command] = running(START_A_CHILD.replace("Popen(", f"Popen(cwd={str(main)!r}, args="), checkout, prints=1)
     processes = procs.Processes.read()
     everyone = roots.running_processes(processes, command, str(main))
-    assert [str(held) for held in rooted.rooted_in(str(checkout), roots.Everyone(everyone))] == [
+    assert [str(held) for held in rooted.rooted_in(str(checkout), roots.Everyone(everyone, processes.lines))] == [
         f"process {shell} (`{PYTHON}`), which this `feature` command runs under (in {checkout})"
     ]
 
@@ -1614,7 +1636,7 @@ esac""",
 
 
 def _containers() -> roots.Everyone:
-    return roots.Everyone([roots.Root(folder, container) for folder, container in containers.read()])
+    return roots.Everyone([roots.Root(folder, container) for folder, container in containers.read()], {})
 
 
 def test_names_only_the_containers_of_a_compose_project_that_are_from_the_checkout(tmp_path, monkeypatch):

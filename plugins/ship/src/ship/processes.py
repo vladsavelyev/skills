@@ -366,6 +366,11 @@ class Processes:
         pgid = next(proc.pgid for proc in self.mine if proc.pid == pid)
         return {proc.pid for proc in self.mine if proc.pgid == pgid}
 
+    @cached_property
+    def lines(self) -> dict[int, tuple[int, ...]]:
+        """Each process's line of parent processes (`parents`)."""
+        return {proc.pid: self.parents(proc.pid) for proc in self.mine}
+
     def parents(self, pid: int) -> tuple[int, ...]:
         """The line of parent processes of `pid`, nearest first, as far up as they are this user's."""
         line: list[int] = []

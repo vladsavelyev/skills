@@ -20,6 +20,7 @@ rooted where is `Unknown`, which stops whatever was deciding on checkouts rather
 """
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 
@@ -57,7 +58,6 @@ class Running:
 
     pid: int
     name: str
-    parents: tuple[int, ...]
 
     def __str__(self) -> str:
         return f"process {self.pid} (`{self.name}`)"
@@ -65,6 +65,8 @@ class Running:
 
 @dataclass(frozen=True)
 class ThisCommand:
+    pid: int
+
     def __str__(self) -> str:
         return "this `feature` command"
 
@@ -81,6 +83,7 @@ class CommandParent:
 
 
 type Holder = Session | Running | Thread | Container | ThisCommand | CommandParent
+type ProcessHolder = Session | Running | ThisCommand | CommandParent
 
 
 @dataclass(frozen=True)
@@ -143,7 +146,7 @@ def running_processes(processes: Processes, me: int, here: str) -> list[Root]:
     skipped = {me, *(proc.pid for proc in processes.mine if _agent(proc) is not None)}
     others = [proc for proc in processes.mine if proc.pid not in skipped]
     cwds = processes.system.cwds([proc.pid for proc in others])
-    roots = [Root(here, ThisCommand())]
+    roots = [Root(here, ThisCommand(me))]
     for proc in others:
         if (cwd := cwds.get(proc.pid)) is None:
             continue
@@ -151,7 +154,7 @@ def running_processes(processes: Processes, me: int, here: str) -> list[Root]:
             if cwd != here:
                 roots.append(Root(cwd, CommandParent(proc.pid, proc.name)))
         elif proc.pid not in group or cwd != here:
-            roots.append(Root(cwd, Running(proc.pid, proc.name, processes.parents(proc.pid))))
+            roots.append(Root(cwd, Running(proc.pid, proc.name)))
     return roots
 
 
@@ -163,9 +166,10 @@ class Unknown(Exception):
 @dataclass(frozen=True)
 class Everyone:
     """Everyone rooted anywhere, as one read found them: `roots`, each of whose folders has its symlinks resolved once
-    for every checkout asked about."""
+    for every checkout asked about, and `parents`, the line of parent processes of each process of the read."""
 
     roots: list[Root]
+    parents: Mapping[int, tuple[int, ...]]
 
     @cached_property
     def _resolved(self) -> dict[str, tuple[str, ...]]:
@@ -177,6 +181,22 @@ class Everyone:
         """The roots whose folder is `checkout` or a folder inside it, once both have their symlinks resolved."""
         inside = resolved(checkout).parts
         return [root for root in self.roots if self._resolved[root.folder][: len(inside)] == inside]
+
+    @cached_property
+    def _folders(self) -> dict[Holder, tuple[str, ...]]:
+        found: dict[Holder, list[str]] = {}
+        for root in self.roots:
+            found.setdefault(root.holder, []).append(root.folder)
+        return {holder: tuple(dict.fromkeys(folders)) for holder, folders in found.items()}
+
+    def started_by(self, pid: int) -> dict[ProcessHolder, tuple[str, ...]]:
+        """Each process anywhere that the process `pid` started, by its line of parents, with its folders."""
+        return {
+            holder: folders
+            for holder, folders in self._folders.items()
+            if isinstance(holder, Session | Running | ThisCommand | CommandParent)
+            and pid in self.parents.get(holder.pid, ())
+        }
 
 
 def live() -> Everyone:
@@ -197,7 +217,8 @@ def live() -> Everyone:
                 *running_processes(processes, os.getpid(), os.getcwd()),
                 *threads,
                 *held_by_containers,
-            ]
+            ],
+            processes.lines,
         )
     except Exception as error:
         raise Unknown(f"Couldn't read who is rooted where, so no checkout can be taken as free: {error}") from error
