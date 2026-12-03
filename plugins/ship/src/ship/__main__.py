@@ -1123,9 +1123,6 @@ def _tidy_merged(main: str) -> None:
             case tidy.Tidied(branch_kept=why) | tidy.Kept(why=why):
                 if why is not None:
                     print(why)
-            case tidy.InUse(held=held) as used if used.left_running:
-                print(f"Skipped {tree.path}, the checkout of {tree.branch}, without asking whether its PR merged:")
-                print("\n".join(f"  {each}" for each in held))
             case tidy.InUse():
                 in_use += 1
             case tidy.Open():

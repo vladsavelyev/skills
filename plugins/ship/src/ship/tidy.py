@@ -25,7 +25,7 @@ and `git worktree remove` unregisters the checkout before it fails on them, leav
 found first, and nothing is removed while any remain.
 
 Each feature is one decision (`judge`), whether `feature tidy --branch` asks for it or the sweep (`sweep`) for each
-worktree no one is rooted in: is it closed out, what keeps its checkout, then remove what nothing keeps. It returns an
+worktree no session, thread or this command is rooted in: is it closed out, what keeps its checkout, then remove what nothing keeps. It returns an
 outcome, never raises one; what it raises is what it couldn't judge by, which the sweep turns into that worktree's
 `Failed` and goes on, unless it is who is rooted where (`roots.Unknown`), which no worktree can be judged without.
 """
@@ -351,15 +351,8 @@ class Open:
 
 @dataclass(frozen=True)
 class InUse:
-    """Those the sweep read as rooted in the checkout (`held`) before it asked GitHub about the feature."""
-
-    held: tuple[roots.Held, ...]
-
-    @property
-    def left_running(self) -> bool:
-        """Whether a process or container holds it, which the user ends, where a session ends and a thread is
-        archived on their own."""
-        return any(isinstance(held, roots.LeftRunning) for held in self.held)
+    """A live session, a T3 thread or this command is rooted in the checkout, which the sweep passed over before it
+    asked GitHub about the feature: its PR is most often open, and it ends or is archived on its own."""
 
 
 @dataclass(frozen=True)
@@ -423,12 +416,13 @@ type Outcome = Tidied | Kept | Open | InUse | Failed
 
 
 def _swept(tree: ListedWorktree, main: str, did: Callable[[str], None], everyone: roots.Everyone) -> Outcome | None:
-    """The sweep's outcome for `tree`, None for one of no tracked feature. One in use is passed over before GitHub is
-    asked about it."""
+    """The sweep's outcome for `tree`, None for one of no tracked feature. One a session, a thread or this command is
+    rooted in is passed over before GitHub is asked about it. One only a process or a container holds is judged: its
+    feature's PR may be open, and only a closed-out one's are leftovers the user is told to stop."""
     if tree.path == main or tree.branch is None or feature_issue(tree.branch, cwd=main) is None:
         return None
-    if held := roots.rooted_in(tree.path, everyone):
-        return InUse(tuple(held))
+    if any(isinstance(held, roots.Passing) for held in roots.rooted_in(tree.path, everyone)):
+        return InUse()
     return judge(Target(tree.branch, tree), main, did)
 
 

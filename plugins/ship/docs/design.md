@@ -550,9 +550,12 @@ worktree's and are read before any: who is rooted where, once for the sweep, and
 Either failing stops the sweep, and so does who is rooted where failing when `tidy.check` reads it
 again (`roots.Unknown`): read as nobody, it would free every checkout.
 
-The sweep passes over a worktree someone is rooted in itself, before GitHub is asked about it, and only counts it: most
-of a busy repo's are open PRs that tidy won't remove when their threads end, so naming each with
-removal advice would be false. Those of features still open are counted too. What keeps each other
+The sweep passes over a worktree a live session, a T3 thread or this command is rooted in, before GitHub is asked
+about it, and only counts it: most of a busy repo's are open PRs that tidy won't remove when their threads end, so
+naming each with removal advice would be false. One only processes or containers hold is judged, since only GitHub
+says whose leftovers they are: a closed-out feature's server or Compose project is kept, named with how to end it, and
+one of a feature still open is counted with the open ones, with no `kill` or `down` that would stop another feature's
+dev server. Every other feature still open is counted too. What keeps each other
 one is printed, so running it again removes only what has come free since: work in it, a folder git
 can't follow (`prunable`: `git worktree prune` when the folder is gone, `git worktree repair` when only
 its `.git` link is broken), a lock, or a branch switched in it while the sweep asked GitHub (tidy

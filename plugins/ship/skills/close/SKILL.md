@@ -76,8 +76,9 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
      branch.
    - `feature tidy --merged` then sweeps the worktrees earlier close-outs had to leave: it removes
      each one whose feature was closed out and that no live session, T3 thread, process or
-     container is rooted in any more, with the same refusals. It names each one a process or
-     container keeps, with how to end it, counts the others in use and the ones still open, and
+     container is rooted in any more, with the same refusals. It names each closed-out one a
+     process or container keeps, with how to end it, counts the others in use and the ones still
+     open (a process or container of an open feature among them, with nothing to stop), and
      prints each other one it kept and why, or couldn't judge. Don't act on what it keeps of other
      features: name it in the report (the ones in use or open by their count). When it stops
      because it can't read who is rooted where, it has removed nothing more: report its error.

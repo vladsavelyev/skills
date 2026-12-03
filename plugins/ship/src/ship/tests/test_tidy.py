@@ -1320,13 +1320,22 @@ def test_the_merged_sweep_names_a_process_a_checkout_is_kept_for_and_how_to_end_
     _t3_thread("mcp:ship-free", checkouts["free"])
     cli.main(["tidy", "--merged"])
     out = capsys.readouterr().out
-    assert (
-        f"Skipped {checkouts['feat']}, the checkout of feat, without asking whether its PR merged:\n"
-        f"  process {server} (`{PYTHON}`) (in {checkouts['feat']}): `kill {server}` stops it\n"
-    ) in out
+    assert f"Keeping {checkouts['feat']} and the branch feat:\n" in out
+    assert f"  process {server} (`{PYTHON}`) (in {checkouts['feat']}): `kill {server}` stops it\n" in out
     assert "Skipped 1 checkout(s) a live session, a T3 thread or this command is rooted in" in out
     assert "mcp:ship-free" not in out and checkouts["feat"].exists() and checkouts["free"].exists()
-    assert judged == ["open"]
+    assert sorted(judged) == ["feat", "open"]
+
+
+def test_the_merged_sweep_gives_no_stop_for_a_process_of_a_feature_still_open(features, running, capsys):
+    """Another feature's dev server is its work, not a leftover: an agent following the close skill would stop it."""
+    main, checkouts, judged = features
+    server, _ = running(WAIT, checkouts["open"])
+    cli.main(["tidy", "--merged"])
+    out = capsys.readouterr().out
+    assert str(server) not in out and "kill" not in out and str(checkouts["open"]) not in out
+    assert "Left 1 checkout(s) of features whose PRs haven't merged." in out
+    assert checkouts["open"].exists() and "open" in judged
 
 
 def test_the_merged_sweep_reads_who_is_rooted_where_once_and_again_before_each_removal(features, monkeypatch):
