@@ -94,8 +94,9 @@ def open_pr_for_branch(branch: str) -> int | None:
 
 
 def merged_pr_for_branch(branch: str) -> int | None:
-    """The number of the newest merged PR whose head was this repo's `branch`, or None if there is none."""
-    return next((pr["number"] for pr in _prs_for_branch(branch, "closed") if pr["merged_at"]), None)
+    """The number of the PR whose head was this repo's `branch` that merged last, or None if none has."""
+    merged = [pr for pr in _prs_for_branch(branch, "closed") if pr["merged_at"]]
+    return max(merged, key=lambda pr: pr["merged_at"])["number"] if merged else None
 
 
 def _prs_for_branch(branch: str, state: str) -> list[dict]:

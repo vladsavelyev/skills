@@ -111,6 +111,14 @@ def test_merged_pr_for_branch_finds_this_repo_pr_behind_pages_of_newer_prs(monke
     assert github.merged_pr_for_branch("canary") == 5
 
 
+def test_merged_pr_for_branch_returns_the_pr_that_merged_last_not_the_newest(monkeypatch):
+    _fake_pulls_api(
+        monkeypatch,
+        [{**_pr(20, "me:parent", "merged"), "merged_at": "2026-12-02T00:00:00Z"}, _pr(21, "me:parent", "merged")],
+    )
+    assert github.merged_pr_for_branch("parent") == 20
+
+
 @pytest.mark.parametrize("branch", ["repo-cleanup", "owner-x", "branch-fix"])
 def test_pr_for_branch_finds_no_other_branch_pr_for_a_branch_named_like_a_gh_placeholder(monkeypatch, branch):
     _fake_pulls_api(monkeypatch, [_pr(783, "me:reused-branch", "open"), _pr(772, "me:docs", "merged")])
