@@ -8,7 +8,7 @@ from dataclasses import replace
 import pytest
 
 from ship import __main__ as cli
-from ship import github, stats
+from ship import github, report, stats
 from ship.assess import Door, Level, Reviewer
 from ship.problems import HANDED_OFF
 from ship.state import found_in, migrate, new_state, render_block
@@ -378,11 +378,17 @@ def _a_link_to_a_file(tmp_path, export):
     return real, out
 
 
+def _a_dangling_link(tmp_path, export):
+    out = tmp_path / "link"
+    out.symlink_to(tmp_path / "gone")
+    return export, out
+
+
 def _the_export(tmp_path, export):
     return export, export
 
 
-@pytest.mark.parametrize("existing", [_a_file, _a_link_to_a_file, _the_export])
+@pytest.mark.parametrize("existing", [_a_file, _a_link_to_a_file, _a_dangling_link, _the_export])
 @pytest.mark.parametrize("command", ["export", "report"])
 def test_stats_refuse_an_out_that_exists_and_leave_it_as_it_was(monkeypatch, tmp_path, command, existing):
     export = _export_file(tmp_path)
@@ -392,7 +398,67 @@ def test_stats_refuse_an_out_that_exists_and_leave_it_as_it_was(monkeypatch, tmp
     read = [str(export)] if command == "report" else []
     with pytest.raises(SystemExit, match=f"Refusing to write to {out}: it exists"):
         cli.main(["stats", command, *read, "--out", str(out)])
-    assert (real.read_text(), out.is_symlink()) == (held, existing is _a_link_to_a_file)
+    assert (real.read_text(), out.is_symlink()) == (held, existing in (_a_link_to_a_file, _a_dangling_link))
+
+
+def _while_working(monkeypatch, tmp_path, command: str, work):
+    """Run `command` with `work(out)` called in the middle of its work, before it has its output."""
+    export, out = _export_file(tmp_path), tmp_path / "out"
+    if command == "export":
+        _export_issues(monkeypatch, tmp_path, [])
+
+        def pr_facts(numbers):
+            work(out)
+            return {}
+
+        monkeypatch.setattr(github, "pr_facts", pr_facts)
+        read = []
+    else:
+        render = report.render
+
+        def rendered(features):
+            work(out)
+            return render(features)
+
+        monkeypatch.setattr(report, "render", rendered)
+        read = [str(export)]
+    return out, lambda: cli.main(["stats", command, *read, "--out", str(out)])
+
+
+@pytest.mark.parametrize("command", ["export", "report"])
+def test_stats_make_nothing_at_out_until_its_content_is_whole(monkeypatch, tmp_path, command):
+    seen = []
+    out, run = _while_working(monkeypatch, tmp_path, command, lambda out: seen.append(os.path.lexists(out)))
+    run()
+    assert (seen, out.exists()) == ([False], True)
+
+
+@pytest.mark.parametrize("command", ["export", "report"])
+def test_stats_refuse_an_out_another_writer_made_while_they_worked_and_leave_it_as_it_was(
+    monkeypatch, tmp_path, command
+):
+    out, run = _while_working(monkeypatch, tmp_path, command, lambda out: out.write_text("theirs"))
+    with pytest.raises(SystemExit, match=f"Refusing to write to {out}: it exists"):
+        run()
+    assert out.read_text() == "theirs"
+    assert not [p.name for p in tmp_path.iterdir() if p.name.endswith(".partial")]
+
+
+def test_a_report_whose_out_names_its_missing_export_fails_and_makes_nothing(tmp_path):
+    export = tmp_path / "snap.jsonl"
+    with pytest.raises(FileNotFoundError):
+        cli.main(["stats", "report", str(export), "--out", str(export)])
+    assert not list(tmp_path.iterdir())
+
+
+def test_the_stats_output_gets_the_mode_a_new_file_gets(tmp_path):
+    export, out = _export_file(tmp_path), tmp_path / "r.html"
+    umask = os.umask(0o027)
+    try:
+        cli.main(["stats", "report", str(export), "--out", str(out)])
+    finally:
+        os.umask(umask)
+    assert oct(out.stat().st_mode & 0o777) == oct(0o640)
 
 
 def test_a_report_whose_write_fails_leaves_no_file(tmp_path, monkeypatch):

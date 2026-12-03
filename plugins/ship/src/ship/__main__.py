@@ -19,9 +19,24 @@ from datetime import UTC, datetime
 from enum import Enum, auto
 from pathlib import Path
 from time import monotonic, sleep
-from typing import NamedTuple, TextIO
+from typing import NamedTuple
 
-from . import account, assess, feature, gate, github, handover, hold, placement, problems, report, reviewer, stats, tidy
+from . import (
+    account,
+    assess,
+    feature,
+    gate,
+    github,
+    handover,
+    hold,
+    newfile,
+    placement,
+    problems,
+    report,
+    reviewer,
+    stats,
+    tidy,
+)
 from .errors import Refusal
 from .shell import run, try_run
 from .gitwiring import (
@@ -1181,35 +1196,35 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
     only, so its rounds are the placeholders and the one count it rebuilds. Any other block it can't read
     (malformed, or a schema this CLI doesn't speak) aborts the export and leaves no file: a report on what's
     left would read as the whole repo."""
-    with _new_file(args.out) as out:
-        repo = github.current_repo()
-        tracked: list[_Tracked] = []
-        skipped: list[tuple[int, str]] = []
-        for row in github.feature_issues():
-            with _of_feature_issue(row["number"]):
-                try:
-                    state = migrate(parse_block_raw(row["body"]))
-                except NoStateBlock as exc:
-                    skipped.append((row["number"], str(exc)))
-                    continue
-                tracked.append(_Tracked(row, state, state["pr"], found_in(state["review_history"])))
-        prs = github.pr_facts([t.pr for t in tracked if t.pr is not None])
-        issues = github.problems_by_number([n for t in tracked for n in t.found])
-        records: list[stats.Feature] = []
-        for t in sorted(tracked, key=lambda t: t.row["number"]):
-            with _of_feature_issue(t.row["number"]):
-                pr = None if t.pr is None else prs[t.pr]
-                record = stats.feature_record(
-                    repo=repo,
-                    issue=t.row["number"],
-                    title=t.row["title"],
-                    state=t.state,
-                    pr=pr,
-                    issues=issues,
-                    reproposed=feature.reproposed(t.state, None if pr is None else pr["state"]) is not None,
-                )
-            records.append(record)
-        out.write("".join(f"{stats.dumps(r)}\n" for r in records))
+    newfile.refuse_existing(args.out)
+    repo = github.current_repo()
+    tracked: list[_Tracked] = []
+    skipped: list[tuple[int, str]] = []
+    for row in github.feature_issues():
+        with _of_feature_issue(row["number"]):
+            try:
+                state = migrate(parse_block_raw(row["body"]))
+            except NoStateBlock as exc:
+                skipped.append((row["number"], str(exc)))
+                continue
+            tracked.append(_Tracked(row, state, state["pr"], found_in(state["review_history"])))
+    prs = github.pr_facts([t.pr for t in tracked if t.pr is not None])
+    issues = github.problems_by_number([n for t in tracked for n in t.found])
+    records: list[stats.Feature] = []
+    for t in sorted(tracked, key=lambda t: t.row["number"]):
+        with _of_feature_issue(t.row["number"]):
+            pr = None if t.pr is None else prs[t.pr]
+            record = stats.feature_record(
+                repo=repo,
+                issue=t.row["number"],
+                title=t.row["title"],
+                state=t.state,
+                pr=pr,
+                issues=issues,
+                reproposed=feature.reproposed(t.state, None if pr is None else pr["state"]) is not None,
+            )
+        records.append(record)
+    newfile.publish(args.out, "".join(f"{stats.dumps(r)}\n" for r in records))
     rounds = sum(len(r.rounds) for r in records)
     print(f"Wrote {len(records)} feature(s) of {repo}, {rounds} review round(s), to {args.out}")
     if skipped:
@@ -1235,26 +1250,9 @@ def _of_feature_issue(number: int) -> Iterator[None]:
 
 
 def cmd_stats_report(args: argparse.Namespace) -> None:
-    with _new_file(args.out) as out:
-        features = stats.read(args.exports)
-        out.write(report.render(features))
+    features = stats.read(args.exports)
+    newfile.publish(args.out, report.render(features))
     print(f"Wrote the report on {len(features)} feature(s) to {args.out}")
-
-
-@contextmanager
-def _new_file(path: str) -> Iterator[TextIO]:
-    """`path`, created for the stats to write, and removed if they fail: never a file that was there, which may
-    be a snapshot of GitHub that can't be had again, or one of the exports a report reads."""
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
-    except FileExistsError:
-        raise Refusal(f"Refusing to write to {path}: it exists. Pass a new path, or remove it first.") from None
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            yield f
-    except BaseException:
-        os.unlink(path)
-        raise
 
 
 def cmd_reconcile(args: argparse.Namespace) -> None:
