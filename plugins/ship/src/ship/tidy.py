@@ -123,9 +123,8 @@ RUN_ARTIFACT = "run-artifact"
 
 
 def _files(checkout: str, entry: str) -> list[str] | None:
-    """The files an ignored entry `git status` reported stands for, relative to the checkout's root: a folder's are
-    every file under it, a symlink counting as a file, as git counts it. None when a folder in it can't be read, so the
-    entry stays unexplained (and `scan` reports the folder)."""
+    """A symlink counts as a file, as git counts it. None when a folder in it can't be read, so the entry stays
+    unexplained (and `scan` reports the folder)."""
     if not entry.endswith("/"):
         return [entry]
     files, unreadable = [], []
@@ -136,8 +135,8 @@ def _files(checkout: str, entry: str) -> list[str] | None:
 
 
 def _spellings(path: str) -> list[tuple[str, ...]]:
-    """What to ask about a file to find its mark, nearest first: the file, then each folder above it, in both the
-    spellings a pattern may match it by (`results`, and `results/` for a pattern written with a trailing slash)."""
+    """A folder in both the spellings a pattern may match it by: `results`, and `results/` for a pattern written with
+    a trailing slash."""
     folders = [str(folder) for folder in Path(path).parents if folder != Path(".")]
     return [(path,), *((folder, folder + "/") for folder in folders)]
 

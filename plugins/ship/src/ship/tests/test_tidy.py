@@ -150,7 +150,6 @@ def test_keeps_an_ignored_path_nothing_explains_until_the_user_accepts_it(repo):
 
 
 def _merged(checkout: Path, monkeypatch) -> None:
-    """The PR ends at the checkout's HEAD, and merges into origin's main."""
     head = _git("rev-parse", "HEAD", cwd=checkout)
     monkeypatch.setattr(github, "pr_head_sha", lambda number: head)
     _git("push", "-q", "origin", "HEAD:main", cwd=checkout)
@@ -218,7 +217,7 @@ def test_removes_a_marked_folder_inside_a_folder_git_reports_whole(repo, monkeyp
 
 def test_removes_a_marked_folder_git_reports_as_an_unmarked_parent(repo, monkeypatch):
     main, checkout = repo
-    _ignore(checkout, monkeypatch, "/local/generated/", "/local/generated run-artifact\n")
+    _merge_ignoring_and_marking(checkout, monkeypatch, "/local/generated/", "/local/generated run-artifact\n")
     (checkout / "local" / "generated").mkdir(parents=True)
     (checkout / "local" / "generated" / "db.json").write_text("{}\n")
     cli.main(["tidy", "--branch", "feat"])
@@ -229,7 +228,9 @@ def test_removes_a_marked_folder_git_reports_as_its_files(repo, monkeypatch):
     main, checkout = repo
     (checkout / "mcp" / "rio" / "data").mkdir(parents=True)
     _commit(checkout, "mcp/rio/data/.gitkeep", "")
-    _ignore(checkout, monkeypatch, "mcp/rio/data/*\n!mcp/rio/data/.gitkeep", "/mcp/rio/data run-artifact\n")
+    _merge_ignoring_and_marking(
+        checkout, monkeypatch, "mcp/rio/data/*\n!mcp/rio/data/.gitkeep", "/mcp/rio/data run-artifact\n"
+    )
     (checkout / "mcp" / "rio" / "data" / "db.sqlite").write_text("")
     (checkout / "mcp" / "rio" / "data" / "sub").mkdir()
     (checkout / "mcp" / "rio" / "data" / "sub" / "x").write_text("")
@@ -378,8 +379,7 @@ def test_keeps_an_ignored_path_whose_mark_the_base_revoked_after_the_feature_mer
     _kept(main, checkout)
 
 
-def _ignore(checkout: Path, monkeypatch, pattern: str, attributes: str) -> None:
-    """Have the feature ignore `pattern` too and mark with `attributes`, and merge."""
+def _merge_ignoring_and_marking(checkout: Path, monkeypatch, pattern: str, attributes: str) -> None:
     _commit(checkout, ".gitignore", (checkout / ".gitignore").read_text() + pattern + "\n")
     _commit(checkout, ".gitattributes", attributes)
     _merged(checkout, monkeypatch)
@@ -387,7 +387,7 @@ def _ignore(checkout: Path, monkeypatch, pattern: str, attributes: str) -> None:
 
 def test_classes_a_name_starting_with_a_space_as_itself(repo, monkeypatch):
     main, checkout = repo
-    _ignore(checkout, monkeypatch, "*.log", "*.log run-artifact\n/keep.log -run-artifact\n")
+    _merge_ignoring_and_marking(checkout, monkeypatch, "*.log", "*.log run-artifact\n/keep.log -run-artifact\n")
     (checkout / " keep.log").write_text("made\n")
     (checkout / "keep.log").write_text("the user's\n")
     listed = _refused().splitlines()
@@ -398,7 +398,7 @@ def test_classes_a_name_starting_with_a_space_as_itself(repo, monkeypatch):
 
 def test_classes_a_name_holding_a_carriage_return_as_itself(repo, monkeypatch):
     main, checkout = repo
-    _ignore(checkout, monkeypatch, "*.rep", '"/report\\n.rep" run-artifact\n')
+    _merge_ignoring_and_marking(checkout, monkeypatch, "*.rep", '"/report\\n.rep" run-artifact\n')
     (checkout / "report\r.rep").write_text("the user's\n")
     assert "report\r.rep" in _refused()
     _kept(main, checkout)
@@ -406,7 +406,7 @@ def test_classes_a_name_holding_a_carriage_return_as_itself(repo, monkeypatch):
 
 def test_removes_more_marked_paths_than_one_command_line_holds(repo, monkeypatch):
     main, checkout = repo
-    _ignore(checkout, monkeypatch, "*.rep", "*.rep run-artifact\n")
+    _merge_ignoring_and_marking(checkout, monkeypatch, "*.rep", "*.rep run-artifact\n")
     stem = "r" * 200
     for n in range(os.sysconf("SC_ARG_MAX") // len(stem) + 1):
         (checkout / f"{stem}{n}.rep").write_text("")
