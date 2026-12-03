@@ -35,12 +35,13 @@ def test_round_trip():
 
 def test_replace_is_idempotent_and_preserves_human_text():
     state = new_state(branch="feat-x", base="main", updated="t0")
-    body = f"## Title\n\nHuman notes here.\n\nMore human text.\n\n{render_block(state)}\n"
+    body = f"## Title\n\nHuman notes here.\n\n{render_block(state)}\n\nMore human text.\n"
 
     state["status"] = "in-review"
     state["pr"] = 123
     updated = replace_block(body, state)
 
+    # Human text on both sides survives.
     assert "Human notes here." in updated
     assert "More human text." in updated
     # Exactly one block remains.
@@ -79,8 +80,6 @@ _QUOTES_ABOVE_A_BLOCK = {
     "a line opening with an inline ```json``` span": "Run ```json``` to see it\n",
     "a lone BEGIN in indented code": f"see:\n\n    {BEGIN}\n\nend\n",
     "a BEGIN/END pair in indented code": f"Example:\n\n    {BEGIN}\n    {{}}\n    {END}\n",
-    "a lone BEGIN in a fence": f"```\n{BEGIN}\n```\n",
-    "a BEGIN/END pair with no json fence in a fence": f"```\n{BEGIN}\n{{}}\n{END}\n```\n",
     "a whole block in indented code": "Example:\n\n" + "".join(f"    {line}\n" for line in _EXAMPLE.split("\n")),
 }
 
@@ -96,10 +95,10 @@ def test_text_quoting_the_markers_is_no_block_and_leaves_the_real_block_below_it
     assert replace_block(body, _NEXT) == f"{quote}\n{render_block(_NEXT)}\n"
 
 
-def test_a_whole_example_block_quoted_in_a_fence_above_the_real_one_is_quoted():
-    body = f"It looks like:\n\n````md\n{_EXAMPLE}\n````\n\n{_REAL}\n"
+def test_text_below_the_block_is_read_past_and_kept():
+    body = f"intro\n\n{_REAL}\n\nA maintainer note.\n"
     assert parse_block(body) == _STATE
-    assert replace_block(body, _NEXT).count(_EXAMPLE) == 1
+    assert replace_block(body, _NEXT) == f"intro\n\n{render_block(_NEXT)}\n\nA maintainer note.\n"
 
 
 def test_a_block_saved_by_githubs_editor_reads_and_is_replaced_in_place():
@@ -117,18 +116,21 @@ _DAMAGED = {
     "BEGIN cut": _REAL.replace(BEGIN, ""),
     "its json fence cut": _REAL.replace("```json\n", ""),
     "its closing fence cut": _REAL.replace("\n```\n", "\n"),
-    "text below it": f"{_REAL}\n\nA note typed under it.\n",
+    "an earlier block pasted below it": f"{_REAL}\n\nEarlier snapshot:\n\n{_EXAMPLE}",
+    "a whole example quoted in a fence above it": f"It looks like:\n\n````md\n{_EXAMPLE}\n````\n\n{_REAL}",
+    "a lone BEGIN in a fence above it": f"```\n{BEGIN}\n```\n\n{_REAL}",
+    "a BEGIN/END pair with no json fence in a fence above it": f"```\n{BEGIN}\n{{}}\n{END}\n```\n\n{_REAL}",
     "the markers out of order": f"{END}\n```json\n{{}}\n```\n{BEGIN}",
     "no json in it": f"{BEGIN}\nno json here\n{END}",
-    "a whole example quoted in a fence, with no real block": f"It looks like:\n\n````md\n{_EXAMPLE}\n````\n",
 }
 
 
+@pytest.mark.parametrize("below", ["", "\n\nA note typed under it.\n"], ids=["at the end", "with text below"])
 @pytest.mark.parametrize("body", _DAMAGED.values(), ids=_DAMAGED.keys())
-def test_a_block_out_of_shape_is_malformed_not_absent(body):
+def test_a_block_out_of_shape_is_malformed_not_absent(body, below):
     for read in (parse_block_raw, lambda b: replace_block(b, _STATE)):
         with pytest.raises(ValueError, match="FEATURE-STATE block is malformed") as exc:
-            read(f"intro\n\n{body}")
+            read(f"intro\n\n{body}{below}")
         assert not isinstance(exc.value, NoStateBlock)
 
 

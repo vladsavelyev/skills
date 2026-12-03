@@ -19,6 +19,7 @@ whenever the PR's block is (`feature.save_rounds`), and absent while the PR's bl
 """
 
 from . import state
+from .bodylines import body_lines, marker_lines
 
 BEGIN = "<!--SHIP-ROUNDS:BEGIN-->"
 END = "<!--SHIP-ROUNDS:END-->"
@@ -29,7 +30,7 @@ def with_rounds(body: str, table: list[str]) -> str:
     body always has its state block, which the section goes above."""
     at = state.block_start(body)
     head = body[:at]
-    if (start := _section_start(head)) is not None:
+    if (start := _section_start(body, at)) is not None:
         head = head[:start]
     if not table:
         return f"{head}{body[at:]}"
@@ -39,18 +40,33 @@ def with_rounds(body: str, table: list[str]) -> str:
     return f"{head}{section}\n\n{body[at:]}"
 
 
-def _section_start(head: str) -> int | None:
-    """Where the rounds section of `head`, the body above its state block, starts, None when it has none. Like the
-    state block (`state._block`) it is where `with_rounds` puts it, last in `head`, and starts at the last BEGIN line
-    there; an END line anywhere else would be a section moved off the block, which a rewrite would leave behind."""
-    tail = state.lines(head)
-    ends = [i for i, line in enumerate(tail) if line.text == END]
-    if not ends:
+_MALFORMED = (
+    f"The SHIP-ROUNDS section is malformed: ship reads the one section in the issue body, as it writes it right above "
+    f"the state block: {BEGIN}, a blank line, the table's rows, a blank line and {END}, each on a line of its own, "
+    "with only blank lines between it and the state block, and no other line holding just a marker. Move any text in "
+    "or below it above it, and indent a quote of a marker."
+)
+
+
+def _section_start(body: str, block: int) -> int | None:
+    """Where the rounds section of `body`, whose state block starts at `block`, starts, None when no line holds just
+    a marker."""
+    found = body_lines(body)
+    markers = marker_lines(found, BEGIN, END)
+    if not markers:
         return None
-    begins = [i for i, line in enumerate(tail) if line.text == BEGIN]
-    if ends[-1] != len(tail) - 1 or not begins or begins[-1] > ends[-1]:
-        raise ValueError(
-            f"The SHIP-ROUNDS section is malformed: ship keeps it right above the state block, from {BEGIN} to {END}, "
-            "each on a line of its own. Move any text between it and the state block above it."
-        )
-    return tail[begins[-1]].start
+    texts = [line.text for line in found]
+    below = next(i for i, line in enumerate(found) if line.start == block)
+    if len(markers) == 2:
+        first, last = markers
+        rows = texts[first + 2 : last - 1]
+        if (
+            texts[first : first + 2] == [BEGIN, ""]
+            and texts[last - 1 : last + 1] == ["", END]
+            and rows
+            and all(row.startswith("|") and row.endswith("|") for row in rows)
+            and last < below
+            and not any(texts[last + 1 : below])
+        ):
+            return found[first].start
+    raise ValueError(_MALFORMED)

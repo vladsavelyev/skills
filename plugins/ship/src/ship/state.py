@@ -1,13 +1,15 @@
 """The feature-state JSON block embedded in a feature issue body.
 
-The block is delimited by HTML-comment markers so it can be located and replaced
-idempotently regardless of what humans write above it. We never blind-string-replace.
+Ship finds the block by the lines it writes (`render_block`), wherever it sits in the body, and keeps the text on
+both sides of it when it replaces it. Any other line holding just a marker, or a second block, makes the body
+malformed: it could be the live block or a damaged one. We never blind-string-replace.
 """
 
 import json
 from typing import NamedTuple
 
 from . import problems
+from .bodylines import body_lines, marker_lines
 
 BEGIN = "<!--FEATURE-STATE:BEGIN-->"
 END = "<!--FEATURE-STATE:END-->"
@@ -30,17 +32,16 @@ class StaleSchema(ValueError):
 
 
 class NoStateBlock(ValueError):
-    """The issue body has no state block: it isn't a feature ship tracks."""
+    pass
 
 
-_JSON_FENCE = "```json"
-_FENCE = "```"
+_OPENING = (BEGIN, "```json")
+_CLOSING = ("```", END)
 
 
 def render_block(state: dict) -> str:
     """Render the full marker-delimited block for a state dict."""
-    body = json.dumps(state, indent=2, sort_keys=False)
-    return f"{BEGIN}\n```json\n{body}\n```\n{END}"
+    return "\n".join([*_OPENING, json.dumps(state, indent=2, sort_keys=False), *_CLOSING])
 
 
 class _Block(NamedTuple):
@@ -49,50 +50,30 @@ class _Block(NamedTuple):
     inner: str
 
 
-class Line(NamedTuple):
-    start: int
-    # Where its text ends, before any trailing whitespace (a `\r` of a body GitHub's editor saved included).
-    end: int
-    text: str
-
-
-def lines(body: str) -> list[Line]:
-    """The lines of `body` but the blank ones it ends with."""
-    found, at = [], 0
-    for raw in body.split("\n"):
-        text = raw.rstrip()
-        found.append(Line(at, at + len(text), text))
-        at += len(raw) + 1
-    while found and not found[-1].text:
-        found.pop()
-    return found
-
-
 _MALFORMED = (
-    f"FEATURE-STATE block is malformed: ship keeps it last in the issue body, as it writes it: {BEGIN}, a "
-    f"```json fence and {END}, each on a line of its own. Move any text below it above it, and indent a quote of "
-    "it in a feature request."
+    f"FEATURE-STATE block is malformed: ship reads the one block in the issue body, as it writes it: {BEGIN}, a "
+    f"```json fence, the JSON, a closing ``` fence and {END}, each on a line of its own, and no other line holding "
+    "just a marker. Indent a quote of a marker, and merge or delete a second block."
 )
 
 
 def _block(body: str) -> _Block | None:
-    """The state block of `body`, None when it has none. Ship keeps the block last, its lines as `render_block`
-    writes them, so it starts at the last BEGIN line, and a marker anywhere else is text that quotes it. A last BEGIN
-    line that opens a ```json fence without the whole block ending the body, or a marker line ending it without one,
-    is a block edited out of shape."""
-    tail = lines(body)
-    begins = [i for i, line in enumerate(tail) if line.text == BEGIN]
-    shape = [line.text for line in tail[begins[-1] :]] if begins else []
-    if len(shape) >= 5 and shape[1] == _JSON_FENCE and shape[-2:] == [_FENCE, END]:
-        first = begins[-1]
-        return _Block(tail[first].start, tail[-1].end, body[tail[first + 2].start : tail[-3].end])
-    if shape[1:2] == [_JSON_FENCE] or (tail and tail[-1].text in (BEGIN, END)):
-        raise ValueError(_MALFORMED)
-    return None
+    """The state block of `body`, None when no line holds just a marker."""
+    found = body_lines(body)
+    markers = marker_lines(found, BEGIN, END)
+    if not markers:
+        return None
+    texts = [line.text for line in found]
+    if len(markers) == 2:
+        first, last = markers
+        if tuple(texts[first : first + 2]) == _OPENING and tuple(texts[last - 1 : last + 1]) == _CLOSING:
+            return _Block(
+                found[first].start, found[last].start + len(END), body[found[first + 2].start : found[last - 1].start]
+            )
+    raise ValueError(_MALFORMED)
 
 
 def block_start(body: str) -> int:
-    """Where the state block of `body` starts."""
     if (block := _block(body)) is None:
         raise NoStateBlock("No FEATURE-STATE block found in issue body")
     return block.start
