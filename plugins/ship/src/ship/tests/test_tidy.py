@@ -1139,21 +1139,26 @@ def test_an_empty_t3code_home_is_unset_here_and_for_a_t3_server(repo, monkeypatc
     assert tmp_path / ".t3" in homes and main not in homes and Path.cwd() not in homes
 
 
-def test_the_executable_command_line_and_environment_macos_gives_keep_each_argument_whole():
-    executable = b"/Applications/T3 Code.app/Contents/Resources/t3"
-    argv = [b"t3", b"serve", b"--base-dir", b"/Users/v/Library/T3 Code"]
-    environ = [b"HOME=/Users/v", b"T3CODE_HOME=/Users/v/t3", b"EMPTY="]
-    data = (
+def _procargs2(executable: str, argv: list[str], environ: list[bytes]) -> bytes:
+    """`KERN_PROCARGS2` as macOS gives it, padding and Apple's own strings after the environment."""
+    return (
         len(argv).to_bytes(4, sys.byteorder)
-        + executable
+        + os.fsencode(executable)
         + b"\0\0\0\0"
-        + b"".join(arg + b"\0" for arg in argv)
+        + b"".join(os.fsencode(arg) + b"\0" for arg in argv)
         + b"".join(entry + b"\0" for entry in environ)
-        + b"\0ptr_munge=\0"
+        + b"\0ptr_munge=\0executable_path=/x\0\0\0"
     )
-    args = procs.parse_procargs2(data)
-    assert args.executable == os.fsdecode(executable) and args.argv == tuple(map(os.fsdecode, argv))
-    assert args.environ == {"HOME": "/Users/v", "T3CODE_HOME": "/Users/v/t3", "EMPTY": ""}
+
+
+@pytest.mark.parametrize("environ", [[b"HOME=/Users/v", b"T3CODE_HOME=/Users/v/t3", b"EMPTY="], []])
+def test_the_executable_command_line_and_environment_macos_gives_keep_each_argument_whole(environ):
+    executable = "/Applications/T3 Code.app/Contents/Resources/t3"
+    argv = ["t3", "serve", "--base-dir", "/Users/v/Library/T3 Code"]
+    args = procs.parse_procargs2(_procargs2(executable, argv, environ))
+    assert args.executable == executable and args.argv == tuple(argv)
+    process = procs.Process(1, frozenset({"t3"}), 1, 1, "t3", args.argv, args.environment)
+    assert procs._MacOS.environ(process) == dict(entry.decode().split("=", 1) for entry in environ)
     assert procs.option(args.argv, "--base-dir") == "/Users/v/Library/T3 Code" and t3._serving(args.argv)
 
 
@@ -1333,17 +1338,18 @@ def _fake_macos_ps(monkeypatch, table: list[tuple[int, int, int, int, str, list[
             rows = table
         return "\n".join(" ".join(str(columns[field](row)) for field in fields) for row in rows)
 
-    def row(pid: int) -> tuple[int, int, int, int, str, list[str]]:
-        return next(row for row in table if row[0] == pid)
+    def sysctl(mib: list[int], into: ctypes.Array, size: int) -> int:
+        assert mib[:2] == [procs._CTL_KERN, procs._KERN_PROCARGS2]
+        read.append(pid := mib[2])
+        _, _, _, _, executable, argv = next(row for row in table if row[0] == pid)
+        data = _procargs2(executable, argv, [b"PWD=/work", b"HOME=/Users/v"])
+        ctypes.memmove(into, data, len(data))
+        return len(data)
 
     monkeypatch.setattr(procs, "run", ps)
     read = []
-    monkeypatch.setattr(procs, "_procargs_buffer", lambda: read.append("buffer") or bytearray())
-    monkeypatch.setattr(
-        procs._MacOS,
-        "procargs",
-        lambda pid, buffer: read.append(pid) or procs.Procargs(row(pid)[4], (*row(pid)[5],), {}),
-    )
+    monkeypatch.setattr(procs, "_procargs_buffer", lambda: read.append("buffer") or ctypes.create_string_buffer(4096))
+    monkeypatch.setattr(procs, "_sysctl", sysctl)
     return read
 
 
@@ -1354,6 +1360,22 @@ def test_on_macos_each_process_s_arguments_are_read_once_into_one_buffer(monkeyp
     )
     procs._MacOS.mine()
     assert read == ["buffer", 501, 502]
+
+
+def test_on_macos_only_a_session_s_environment_is_decoded_and_none_is_read_again(monkeypatch):
+    """The listing reads each process's environment with its arguments: decoding it for each process only to drop
+    it, and reading it again for a session, was work for nothing, and could see another process under a reused pid."""
+    me = os.getuid()
+    read = _fake_macos_ps(
+        monkeypatch,
+        [(601, me, me, 1, "/bin/zsh", ["-zsh"]), (602, me, me, 601, "/opt/homebrew/bin/node", ["claude"])],
+    )
+    decoded, environ = [], procs._environ
+    monkeypatch.setattr(procs, "_environ", lambda entries: decoded.append(entries) or environ(entries))
+    monkeypatch.setattr(procs._MacOS, "cwds", lambda pids: dict.fromkeys(pids, "/w"))
+    found = roots.agent_sessions(procs.Processes(procs._MacOS, procs._MacOS.mine()))
+    assert [(root.folder, root.holder.pid) for root in found] == [("/w", 602), ("/work", 602)]
+    assert read == ["buffer", 601, 602] and len(decoded) == 1
 
 
 def test_on_macos_only_what_the_kernel_wrote_of_a_process_s_arguments_is_copied(monkeypatch):
@@ -1627,9 +1649,10 @@ def _wait_for_state(pid: int, state: str) -> None:
 @pytest.mark.skipif(sys.platform != "linux", reason="a process's environment is read from /proc")
 def test_an_agent_turned_zombie_has_no_folder_and_no_environment(agent_process, tmp_path):
     proc = agent_process("claude", cwd=tmp_path, pwd=tmp_path)
+    listed = next(listed for listed in procs._Linux.mine() if listed.pid == proc.pid)
     proc.kill()
     _wait_for_state(proc.pid, "Z")
-    assert procs._Linux.environ(proc.pid) is None and procs._Linux.cwds([proc.pid]) == {}
+    assert procs._Linux.environ(listed) is None and procs._Linux.cwds([proc.pid]) == {}
     assert all(root.holder.pid != proc.pid for root in roots.agent_sessions(procs.Processes.read()))
 
 

@@ -2,7 +2,8 @@
 listed, and its folder and environment when asked for.
 
 They are listed from `/proc` on Linux and on macOS with `ps` and the kernel's `KERN_PROCARGS2`, and each one's folder
-and environment read from `/proc` again, or with `proc_pidinfo` and `KERN_PROCARGS2`. One that ended since it was
+and environment read from `/proc` again, or on macOS its folder with `proc_pidinfo`, its environment decoded from what
+the listing read of `KERN_PROCARGS2`. One that ended since it was
 listed has no folder, nor, on macOS, one whose folder was removed (Linux gives it as `<path> (deleted)`, which is no
 checkout); one still running whose folder can't be read fails, an undumpable one (Linux gives its `/proc` entries to
 root) among them, but for a privileged program and those that run from `/` by design (`sshd`'s for each connection,
@@ -16,7 +17,7 @@ import shutil
 import stat
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache, cached_property
 from pathlib import Path
 
@@ -28,7 +29,9 @@ class Process:
     """A process of this user's, by the `names` it runs as (`_names`). `name` names it to people: its kernel name on
     Linux, which is a script's own rather than its interpreter's (T3's server is named for its main thread), its
     executable's on macOS, where Claude Code's native installer runs it as `~/.local/share/claude/versions/<version>`,
-    named for its version. Its arguments, which can hold a secret (a token, a password), are kept from them."""
+    named for its version. Its arguments, which can hold a secret (a token, a password), are kept from them.
+    `environment` is what macOS's listing read of its environment with its arguments, undecoded, as `/proc` gives
+    one: it is decoded only for the few processes whose environment is asked for. Linux reads it then (None)."""
 
     pid: int
     names: frozenset[str]
@@ -36,6 +39,7 @@ class Process:
     pgid: int
     name: str
     argv: tuple[str, ...]
+    environment: bytes | None = field(default=None, compare=False, repr=False)
 
 
 def _environ(entries: list[bytes]) -> dict[str, str]:
@@ -224,8 +228,8 @@ class _Linux:
         return found
 
     @classmethod
-    def environ(cls, pid: int) -> dict[str, str] | None:
-        return cls._read(pid, lambda task: _environ(_strings((task / "environ").read_bytes())))
+    def environ(cls, proc: Process) -> dict[str, str] | None:
+        return cls._read(proc.pid, lambda task: _environ(_strings((task / "environ").read_bytes())))
 
     @staticmethod
     def _status(pid: int) -> str:
@@ -258,26 +262,24 @@ class _Linux:
 @dataclass(frozen=True)
 class Procargs:
     """What macOS's `KERN_PROCARGS2` gives of a process: the path of its executable as it was run (the kernel's record
-    of its exec, which stays when the file is deleted or replaced), its arguments and its environment."""
+    of its exec, which stays when the file is deleted or replaced), its arguments and its environment, undecoded."""
 
     executable: str
     argv: tuple[str, ...]
-    environ: dict[str, str]
+    environment: bytes
 
 
 def parse_procargs2(data: bytes) -> Procargs:
     """macOS's `KERN_PROCARGS2` of a process: its argc, its executable's path, NUL padding, then its arguments and its
-    environment, each NUL-terminated, the environment ending at an empty string."""
+    environment, each NUL-terminated, the environment ending at an empty string (Apple's own strings follow)."""
     argc = int.from_bytes(data[:4], sys.byteorder)
     executable, _, rest = data[4:].partition(b"\0")
-    strings = iter(rest.lstrip(b"\0").split(b"\0"))
-    argv = tuple(os.fsdecode(next(strings)) for _ in range(argc))
-    environ = []
-    for entry in strings:
-        if not entry:
-            break
-        environ.append(entry)
-    return Procargs(os.fsdecode(executable), argv, _environ(environ))
+    *argv, after = rest.lstrip(b"\0").split(b"\0", argc)
+    if len(argv) != argc:
+        raise ValueError(f"KERN_PROCARGS2 holds {len(argv)} of its {argc} arguments")
+    # No entry is empty, so the first two NULs in a row end the last entry and the environment.
+    environment = b"" if after.startswith(b"\0") else after.partition(b"\0\0")[0] + b"\0"
+    return Procargs(os.fsdecode(executable), tuple(map(os.fsdecode, argv)), environment)
 
 
 class _MacOS:
@@ -308,7 +310,9 @@ class _MacOS:
         ]
         buffer = _procargs_buffer()
         return [
-            Process(pid, _names(name := cls.name(args.executable), args.argv), ppid, pgid, name, args.argv)
+            Process(
+                pid, _names(name := cls.name(args.executable), args.argv), ppid, pgid, name, args.argv, args.environment
+            )
             for pid, ppid, pgid in mine
             if (args := cls.procargs(pid, buffer)) is not None
         ]
@@ -347,9 +351,12 @@ class _MacOS:
             raise
         return parse_procargs2(ctypes.string_at(buffer, size))
 
-    @classmethod
-    def environ(cls, pid: int) -> dict[str, str] | None:
-        return None if (args := cls.procargs(pid, _procargs_buffer())) is None else args.environ
+    @staticmethod
+    def environ(proc: Process) -> dict[str, str]:
+        """Its environment as the listing read it."""
+        if proc.environment is None:
+            raise ValueError(f"process {proc.pid} was listed without its environment")
+        return _environ(_strings(proc.environment))
 
 
 _CTL_KERN, _KERN_ARGMAX, _KERN_PROCARGS2 = 1, 8, 49

@@ -50,7 +50,7 @@ def _home(environ: Mapping[str, str]) -> str | None:
 def _server_homes(processes: Processes) -> list[Path]:
     system, homes = processes.system, []
     for proc in processes.mine:
-        if "t3" not in proc.names or not _serving(proc.argv) or (environ := system.environ(proc.pid)) is None:
+        if "t3" not in proc.names or not _serving(proc.argv) or (environ := system.environ(proc)) is None:
             continue
         home = option(proc.argv, "--base-dir") or _home(environ)
         if home is None:

@@ -117,7 +117,7 @@ def agent_sessions(processes: Processes) -> list[Root]:
     cwds = system.cwds(list(agents))
     roots = []
     for proc, name in agents.values():
-        if (cwd := cwds.get(proc.pid)) is None or (environ := system.environ(proc.pid)) is None:
+        if (cwd := cwds.get(proc.pid)) is None or (environ := system.environ(proc)) is None:
             continue
         agent = AGENTS[name]
         folders = [cwd]
