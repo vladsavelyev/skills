@@ -107,7 +107,7 @@ def test_migrate_treats_old_findings_as_blocking():
     assert migrated["schema"] == SCHEMA
     assert migrated["last_review"]["new_blocking"] == 3
     assert migrated["last_review"]["regressions"] == 0
-    assert migrated["review_history"][-1] == migrated["last_review"]
+    assert migrated["review_history"][-1] | {"summary": "found three"} == migrated["last_review"]
     assert migrated["review_budget"] is None
     # Untouched fields survive.
     assert migrated["pr"] == 123
@@ -142,6 +142,44 @@ def test_migrate_is_idempotent_and_refuses_unknown_versions():
 
 def _recorded(state: dict, sha: str, blocking: int) -> dict:
     return record_review(state, sha=sha, new_blocking=blocking, new_low=0, regressions=0, summary=f"at {sha}")
+
+
+def test_only_the_last_review_keeps_its_summary():
+    """Each round's summary is in its comment on the feature issue; kept in every round it outgrew the rest of the
+    block. A block written before this holds one in each round, and the next round drops them."""
+    state = new_state(branch="feat-x", base="main", updated="t0")
+    state["review_history"] = [
+        {"run": 1, "sha": "aaa", "new_blocking": 1, "new_low": 0, "regressions": 0, "summary": "old prose"}
+    ]
+    state["review_runs"] = 1
+    last = record_review(
+        state, sha="bbb", new_blocking=0, new_low=1, regressions=0, summary="new prose", details={"found": {"low": [9]}}
+    )
+    assert [e.get("summary") for e in state["review_history"]] == [None, None]
+    assert state["review_history"][-1] == {
+        "run": 2,
+        "sha": "bbb",
+        "new_blocking": 0,
+        "new_low": 1,
+        "regressions": 0,
+        "found": {"low": [9]},
+    }
+    assert last == state["last_review"] == state["review_history"][-1] | {"summary": "new prose"}
+    assert parse_block(render_block(state)) == state
+
+
+def test_the_block_is_one_compact_line_per_key():
+    """Indenting every round's and problem's record nearly doubled a block that counts toward GitHub's body limit."""
+    state = new_state(branch="feat-x", base="main", updated="t0")
+    _recorded(state, "aaa", 2)
+    record_unlinked(state, problem(7, "sev:low", closed="fixed") | {"title": "Naïve “quotes”"}, linked=set())
+    block = render_block(state)
+    lines = block.splitlines()
+    assert lines[:3] == [BEGIN, "```json", "{"]
+    assert lines[-3:] == ["}", "```", END]
+    assert [line.split(":", 1)[0] for line in lines[3:-3]] == [f'"{key}"' for key in state]
+    assert '"unlinked": [[7,"sev:low","fixed","Naïve “quotes”"]],' in lines
+    assert parse_block(block) == state
 
 
 def test_record_review_spends_one_round_per_call():

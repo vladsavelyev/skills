@@ -153,7 +153,8 @@ feature gate                                   # exit 0 = safe to merge, 20 = as
 | Command | Does |
 | --- | --- |
 | `feature start <name> --body <motivation> [--base <b>] [--title <t>]` | Branch (off the fetched remote base) + worktree + empty first commit, pushed, + draft PR. No tracking issue. |
-| `feature adopt [--branch <b>] [--base <b>] [--title <t>]` | Wire an existing branch into tracking: tracking issue (named after the open PR, else the branch), linked PR. |
+| `feature adopt [--branch <b>] [--base <b>] [--title <t>]` | Wire an existing branch into tracking: tracking issue (named after the open PR, else the branch), linked PR. When another feature issue links the PR already, wires the branch to it if it's the PR's one live record and tracks this branch, and otherwise refuses, naming every issue that links the PR and every state block it can't read, and `--as <issue>` to settle it. |
+| `feature adopt --as <issue> [--branch <b>]` | Once a human picks which of the feature issues linking the branch's open PR tracks it: unlinks the PR from the others (a live one goes back to `in-progress`), puts the chosen one on this branch, reopened at `in-review` if it's finished, publishes its PR block and wires the branch to it. Each claimant's feature is locked first, and each block is read again under the locks. Refuses while a block can't be read. |
 | `feature describe --body-file <f\|-> [--title <t>] [--attach <file>]…` | Replace the PR's description (and title). Pass it with or without ship's block (e.g. the fetched body, edited); the PR keeps exactly one. Each `--attach` uploads a screencast or screenshot, and `![](./<file>)` in the body becomes it. |
 | `feature worktree --repo <OWNER/NAME> --branch <b> --inside <checkout>` | Print the worktree a review round reads the branch in: the one that has it checked out, else the one to make, flat under the main checkout as `feature start` makes them. Refuses with exit 3, changing nothing, where `<checkout>`, the thread's, where every reviewer starts, can't hold the PR: it isn't a git checkout on disk, its `origin`, where every git and gh call of the run goes, isn't the PR's repository `<OWNER/NAME>` (a GitHub URL of any shape, an SSH `Host` alias for GitHub), the branch's worktree is registered but gone (`git worktree prune` drops it), or the worktree isn't on disk inside it (both through `realpath`, which follows a symlinked `.claude`; whole components, so `~/skills-old/x` isn't in `~/skills`). The refusal names the checkout a thread can ship the PR from, when this clone has one. |
 | `feature handover --repo <OWNER/NAME> --branch <b> --inside <checkout> --projects-file <f\|->` | When the thread's checkout can't hold the PR: from every T3 project (a JSON array of `t3_project_list`'s projects, all pages), print as JSON the `t3_thread_launch` arguments for a thread on a project's checkout that can (`projectId`, `workspaceStrategy`, a `clientRequestId` for retries, `checkout`), never the thread's own: the one whose repo tracks the branch first, its worktree before a root. Refuses when none can. |
@@ -202,8 +203,11 @@ feature reconcile             # close them out, record the outcome, repair open 
 A PR **closed without merging** leaves the same orphan seen from the other side — an open tracking
 issue for work that will never land — so those close too, with status `abandoned` rather than
 `merged`: the record must not claim a merge that never happened. The exception is a branch since
-re-proposed under a new PR; that feature is alive, so the sweep hands it back with the number to
-`feature pr` instead of burying it.
+re-proposed under a new PR; that feature is alive, so the sweep hands it back instead of burying it.
+It checks each open PR on the branch: one that another feature issue links is that feature's, on a
+reused branch name, and doesn't count. The feature closes only when every open PR on its branch is
+another feature's; otherwise the sweep names every unclaimed one, asking for `feature pr <number>`
+with the one that carries the feature on.
 
 `reconcile` reads GitHub only — no git, no branch, no worktree — so it works on features whose
 branch was deleted months ago. `feature status` also flags a merged PR whose feature never closed

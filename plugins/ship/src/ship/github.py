@@ -89,8 +89,13 @@ def create_issue(title: str, body: str, labels: list[str]) -> int:
 
 
 def open_pr_for_branch(branch: str) -> int | None:
-    """The number of the open PR whose head is this repo's `branch`, or None if there is none."""
-    return next((pr["number"] for pr in _prs_for_branch(branch, "open")), None)
+    """The number of the newest open PR whose head is this repo's `branch`, or None if there is none."""
+    return next(iter(open_prs_for_branch(branch)), None)
+
+
+def open_prs_for_branch(branch: str) -> list[int]:
+    """The numbers of every open PR whose head is this repo's `branch`, newest first: one per base it's proposed to."""
+    return [pr["number"] for pr in _prs_for_branch(branch, "open")]
 
 
 def merged_pr_for_branch(branch: str) -> int | None:

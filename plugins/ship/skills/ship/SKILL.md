@@ -25,8 +25,9 @@ them, `unwatch_pull_request` if you watched the PR.
   (**Handover**). What an earlier round of this session held is released, with the new thread's
   link on the tracking issue; a run handed over at its first round held nothing, so nothing goes
   on record.
-- `STOPPED`: a reviewer can't run, no T3 project's checkout can hold the PR, the fix waits on
-  something only the user has, or the user stopped the run; once a `feature round` of this run
+- `STOPPED`: a reviewer can't run, no T3 project's checkout can hold the PR, the user has to settle
+  which feature issue tracks the PR, the fix waits on something only the user has, or the user
+  stopped the run; once a `feature round` of this run
   has held it, released on the record (`feature release --repo <OWNER/NAME> --branch <the PR's
   head branch> --reason "…"`, from wherever you are).
 
@@ -97,6 +98,9 @@ Without T3's tools, end `STOPPED` with the refusal's message.
      --repo <OWNER/NAME> --base <parent>`), and
      review again.
    - `Blocked:` a reviewer unavailable or failed: end `STOPPED` with its error.
+   - `Blocked:` feature ownership: end `STOPPED` with adopt's message. Which feature issue tracks
+     the PR is the user's to pick; another round would only block again. Once they name it, run
+     `feature adopt --as <issue>` in the worktree, then review again.
    - `Blocked:` this thread's checkout can't hold the PR: something moved since `feature round`
      checked it. **Handover**.
    - `Gate: MERGED`: end `MERGED`.
