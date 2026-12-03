@@ -54,11 +54,11 @@ def parse_block_raw(state_body: str) -> dict:
     whatever their schema. Everything else wants `parse_block`, which refuses to operate on a state block
     it doesn't understand.
     """
+    if not {BEGIN, END} & {line.rstrip() for line in state_body.split("\n")}:
+        raise NoStateBlock("No FEATURE-STATE block found in issue body")
     block_match = _BLOCK_RE.search(state_body)
     if not block_match:
-        if {BEGIN, END} & {line.rstrip() for line in state_body.split("\n")}:
-            raise ValueError("FEATURE-STATE block is malformed: the issue body has a marker but no whole block")
-        raise NoStateBlock("No FEATURE-STATE block found in issue body")
+        raise ValueError("FEATURE-STATE block is malformed: the issue body has a marker but no whole block")
     json_match = _JSON_RE.search(block_match.group(1))
     if not json_match:
         raise ValueError("FEATURE-STATE block present but contains no ```json fence")
