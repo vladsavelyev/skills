@@ -969,7 +969,7 @@ def cmd_round(args: argparse.Namespace) -> None:
     if session is None:
         sys.exit("`feature round` holds the Claude session driving the ship run, and this command isn't in one.")
     run = _the_run(args)
-    held = hold.hold(session, run, checkout=placement.hold_here(run, args.inside).root)
+    held = hold.take(session, run, checkout=placement.hold_here(run, args.inside).root)
     print(f"Holding {run}. Start the {args.kind} round as a background subagent with this description:")
     print(f"  {held.round_description(args.kind)}")
     print("While it runs you may end your turn: its completion wakes you.")

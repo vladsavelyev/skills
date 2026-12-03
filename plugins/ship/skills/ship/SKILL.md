@@ -50,7 +50,8 @@ work to `delegate_task`: a child thread per round clutters the user's thread lis
 
 1. **Hold the run.** `feature round review` (or `fix`) `<the run> --inside <this thread's
    checkout>`. It prints the round's description. Exit 3: this thread's checkout can't hold the
-   PR, and it holds nothing: **Handover**.
+   PR, and it holds nothing: **Handover**. Refused because another live session holds the run:
+   start no round, and end `STOPPED` with its message.
 2. **Start it.** `Agent` with `run_in_background: true`, `description` exactly as printed, and
    `prompt: "Run Skill(ship:review) with args: <args>. Reply with only its report, verbatim."`
    (`ship:fix` for a fix round). The Stop hook knows the round runs by that description.

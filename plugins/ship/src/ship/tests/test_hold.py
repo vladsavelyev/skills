@@ -1,11 +1,14 @@
 import json
+import os
 import re
 import shlex
 import subprocess
+import threading
 
 import pytest
 
 from ship import hold
+from ship.errors import Refusal
 from ship.placement import Repo, Run
 
 SKILLS = Repo("vladsavelyev", "skills")
@@ -134,3 +137,126 @@ def test_a_hold_is_untracked_once_its_branch_has_no_tracking_issue_in_its_repo(t
     subprocess.run(["git", "config", "branch.feat.feature-issue", "39"], cwd=tmp_path, check=True)
     assert not hold.Hold(Run(SKILLS, "feat"), str(tmp_path)).untracked()
     assert hold.Hold(Run(SKILLS, "other"), str(tmp_path)).untracked()
+
+
+def _in_process(monkeypatch, session: str, pid: int) -> None:
+    monkeypatch.setenv(hold.SESSION_ENV, session)
+    monkeypatch.setenv(hold.PROCESS_ENV, str(pid))
+
+
+def _ended_process() -> int:
+    """The pid of a process that ran and has ended."""
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    return ended.pid
+
+
+def test_taking_a_run_another_live_session_holds_refuses_naming_it_and_its_checkout(monkeypatch):
+    """PR #740: a second session's round held the run while the first was mid-fix-round, writing to its worktree."""
+    _in_process(monkeypatch, "s1", os.getpid())
+    hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
+    _in_process(monkeypatch, "s2", os.getpid())
+    with pytest.raises(hold.HeldElsewhere, match=r"Claude session s1 holds it, by /skills, .* still runs") as refused:
+        hold.take("s2", Run(SKILLS, "b"), checkout="/clone")
+    assert refused.value.holder == hold.Holder("s1", hold.Process.current(), hold.Hold(Run(SKILLS, "b"), "/skills"))
+    assert hold.held("s2") == []
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "b"), "/skills")]
+
+
+def test_another_live_sessions_hold_of_another_run_is_no_refusal(monkeypatch):
+    _in_process(monkeypatch, "s1", os.getpid())
+    hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
+    hold.take("s1", Run(NAVARI, "a"), checkout="/navari")
+    _in_process(monkeypatch, "s2", os.getpid())
+    hold.take("s2", Run(NAVARI, "b"), checkout="/navari")
+    assert hold.held("s2") == [hold.Hold(Run(NAVARI, "b"), "/navari")]
+
+
+def test_a_hold_whose_sessions_process_ended_stops_nobody_and_stays(monkeypatch):
+    """A crashed or closed session can't release its hold; it must not refuse the run for ever."""
+    gone = subprocess.Popen(["sleep", "60"])
+    _in_process(monkeypatch, "s1", gone.pid)
+    hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
+    gone.kill()
+    gone.wait()
+    _in_process(monkeypatch, "s2", os.getpid())
+    hold.take("s2", Run(SKILLS, "b"), checkout="/skills")
+    assert hold.held("s2") == [hold.Hold(Run(SKILLS, "b"), "/skills")]
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "b"), "/skills")]
+
+
+def test_a_pid_another_process_took_since_isnt_the_holders(monkeypatch):
+    _in_process(monkeypatch, "s1", os.getpid())
+    hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
+    recorded = hold.ship_state_dir() / "sessions" / "s1.json"
+    recorded.write_text(json.dumps({"pid": os.getpid(), "started": "Thu Jan  1 00:00:00 1970"}))
+    _in_process(monkeypatch, "s2", os.getpid())
+    hold.take("s2", Run(SKILLS, "b"), checkout="/skills")
+    assert hold.held("s2") == [hold.Hold(Run(SKILLS, "b"), "/skills")]
+
+
+def test_a_hold_with_no_recorded_process_stops_nobody_and_isnt_read(monkeypatch):
+    """Holds written before rounds recorded their process; some of those files are in a shape no longer read."""
+    hold.holds_dir().mkdir(parents=True)
+    (hold.holds_dir() / "s0.json").write_text(json.dumps([{"branch": "b", "checkout": "/skills"}]))
+    _in_process(monkeypatch, "s2", os.getpid())
+    hold.take("s2", Run(SKILLS, "b"), checkout="/skills")
+    assert hold.held("s2") == [hold.Hold(Run(SKILLS, "b"), "/skills")]
+
+
+def test_a_session_taking_its_own_run_again_from_a_new_process_records_that_one(monkeypatch):
+    """A resumed session runs in a new process: its own hold is no refusal, and its next round records the process."""
+    _in_process(monkeypatch, "s1", _ended_process())
+    with pytest.raises(Refusal, match="no process"):
+        hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
+    gone = subprocess.Popen(["sleep", "60"])
+    _in_process(monkeypatch, "s1", gone.pid)
+    hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
+    gone.kill()
+    gone.wait()
+    _in_process(monkeypatch, "s1", os.getpid())
+    hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
+    _in_process(monkeypatch, "s2", os.getpid())
+    with pytest.raises(hold.HeldElsewhere):
+        hold.take("s2", Run(SKILLS, "b"), checkout="/skills")
+
+
+def test_taking_a_run_without_the_claude_code_process_refuses(monkeypatch):
+    monkeypatch.setenv(hold.SESSION_ENV, "s1")
+    with pytest.raises(Refusal, match=r"without \$CLAUDE_PID"):
+        hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
+    assert hold.held("s1") == []
+
+
+def test_releasing_a_sessions_last_hold_drops_its_recorded_process(monkeypatch):
+    _in_process(monkeypatch, "s1", os.getpid())
+    hold.take("s1", Run(SKILLS, "a"), checkout="/skills")
+    hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
+    recorded = hold.ship_state_dir() / "sessions" / "s1.json"
+    hold.release("s1", Run(SKILLS, "a"))
+    assert recorded.exists()
+    hold.release("s1", Run(SKILLS, "b"))
+    assert not recorded.exists()
+
+
+def test_two_sessions_taking_a_run_at_once_cant_both_find_it_free(monkeypatch):
+    """The check and the hold are one step under the run's lock: a session waiting on it finds the run held."""
+    _in_process(monkeypatch, "s2", os.getpid())
+    outcome: list = []
+
+    def take() -> None:
+        try:
+            hold.take("s2", Run(SKILLS, "b"), checkout="/skills")
+            outcome.append("held")
+        except hold.HeldElsewhere:
+            outcome.append("refused")
+
+    with hold.locked("b"):
+        waiting = threading.Thread(target=take)
+        waiting.start()
+        waiting.join(0.3)
+        assert outcome == []
+        hold._record("s1", hold.Process.current())
+        hold.hold("s1", Run(SKILLS, "b"), checkout="/skills")
+    waiting.join()
+    assert outcome == ["refused"] and hold.held("s2") == []

@@ -19,6 +19,14 @@ branch, so parallel sessions on other features in the same repo never inherit ea
 kept outside the repo, so the Stop hook finds it from whatever directory the session ends in, with
 one file check when nothing is held.
 `bin/feature-stop-hook` reads the same directory before it starts Python.
+
+A run has one holder at a time. On PR #740 two sessions shipped it at once: one was mid-fix-round,
+writing to the worktree, when the other's `feature round review` held the run a second time. So
+`feature round` refuses a run another live session holds (`take`). A session is live while the
+Claude Code process that last held a run for it still runs: each round records it (`Process`, beside
+the holds, under `sessions/`), and a session's rounds run in that process, so one whose process is
+gone writes nothing more. A crashed or closed session's hold then stops counting, without anyone dropping
+it, and the same session resumed records its new process at its next round.
 """
 
 import json
@@ -27,13 +35,18 @@ import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
+from .errors import Refusal
+from .feature import locked
 from .gitwiring import feature_issue
 from .placement import Repo, Run
+from .shell import try_run
 from .statedir import ship_state_dir
 
 # The id Claude Code gives every Bash command of a session, subagents and forked skills included;
 # the Stop hook's input names the session the same way.
 SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
+# The pid of the Claude Code process running the session, which Claude Code gives its commands beside the session id.
+PROCESS_ENV = "CLAUDE_PID"
 
 ROUND_KINDS = ("review", "fix")
 
@@ -50,6 +63,62 @@ def current_session() -> str | None:
 
 def _path(session: str) -> Path:
     return holds_dir() / f"{session}.json"
+
+
+def _process_path(session: str) -> Path:
+    return ship_state_dir() / "sessions" / f"{session}.json"
+
+
+@dataclass(frozen=True)
+class Process:
+    """A Claude Code process, by its pid and its start time, so a pid the system gave another process since
+    never reads as it."""
+
+    pid: int
+    started: str
+
+    @classmethod
+    def current(cls) -> "Process":
+        """The Claude Code process running this command."""
+        pid = os.environ.get(PROCESS_ENV)
+        if pid is None:
+            raise Refusal(
+                f"This command runs in Claude session {current_session()}, but without ${PROCESS_ENV}, the pid of its "
+                "Claude Code process, which tells another session whether this one still runs: update Claude Code."
+            )
+        started = _started(int(pid))
+        if started is None:
+            raise Refusal(f"${PROCESS_ENV} is {pid}, but no process {pid} runs.")
+        return cls(int(pid), started)
+
+    def running(self) -> bool:
+        return _started(self.pid) == self.started
+
+
+def _started(pid: int) -> str | None:
+    """When process `pid` started, or None when none runs. `ps -o lstart` has it on Linux and macOS alike, in the C
+    locale's format whatever the session's."""
+    return try_run(["env", "LC_ALL=C", "ps", "-o", "lstart=", "-p", str(pid)])
+
+
+def _record(session: str, process: Process) -> None:
+    path = _process_path(session)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"pid": process.pid, "started": process.started}) + "\n")
+    tmp.replace(path)
+
+
+def _recorded(path: Path) -> Process:
+    entry = json.loads(path.read_text())
+    if not (
+        isinstance(entry, dict)
+        and entry.keys() == {"pid", "started"}
+        and isinstance(entry["pid"], int)
+        and isinstance(entry["started"], str)
+    ):
+        raise ValueError(f"{path} holds {entry!r}, not a process: {{pid, started}}")
+    return Process(entry["pid"], entry["started"])
 
 
 @dataclass(frozen=True)
@@ -122,6 +191,53 @@ def hold(session: str, run: Run, checkout: str) -> Hold:
     return new
 
 
+@dataclass(frozen=True)
+class Holder:
+    """Another live session holding a run."""
+
+    session: str
+    process: Process
+    hold: Hold
+
+
+class HeldElsewhere(Refusal):
+    """Another live session holds the run: two sessions working one run write over each other's worktree."""
+
+    def __init__(self, run: Run, holder: Holder):
+        flags = shlex.join(["--repo", str(run.repo), "--branch", run.branch])
+        super().__init__(
+            f"Refusing to hold {run}: Claude session {holder.session} holds it, by {holder.hold.checkout}, and its "
+            f"Claude Code process ({holder.process.pid}) still runs. Two sessions working one run write over each "
+            f"other's worktree, so start no round of it here. Let that session finish its run, or stop it there "
+            f"(`feature release {flags} --reason <…>` in that session, or end the session), then run this `feature round` again."
+        )
+        self.holder = holder
+
+
+def holders(run: Run, *, besides: str) -> list[Holder]:
+    """The live sessions other than `besides` that hold `run`. A session with no recorded process (it last held a
+    run before rounds recorded one) is not live: its holds are never read."""
+    found = []
+    for path in sorted(_process_path(besides).parent.glob("*.json")):
+        session = path.stem
+        if session == besides or not (process := _recorded(path)).running():
+            continue
+        if (h := of_run(session, run)) is not None:
+            found.append(Holder(session, process, h))
+    return found
+
+
+def take(session: str, run: Run, checkout: str) -> Hold:
+    """`hold` `run` for `session`, run by this command's Claude Code process, unless another live session holds it
+    (`HeldElsewhere`). Under the run's lock, so two sessions taking it at once can't both find it free."""
+    process = Process.current()
+    with locked(run.branch):
+        if found := holders(run, besides=session):
+            raise HeldElsewhere(run, found[0])
+        _record(session, process)
+        return hold(session, run, checkout)
+
+
 def of_run(session: str, run: Run) -> Hold | None:
     """`session`'s hold of `run`: one at most, since `hold` replaces the run's hold before."""
     return next((h for h in held(session) if h.run == run), None)
@@ -132,6 +248,8 @@ def release(session: str, run: Run) -> bool:
     before = held(session)
     kept = [h for h in before if h.run != run]
     _write(session, kept)
+    if not kept:
+        _process_path(session).unlink(missing_ok=True)
     return len(kept) != len(before)
 
 
