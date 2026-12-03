@@ -69,11 +69,10 @@ AGENTS = {"claude": Agent("Claude"), "codex": Agent("Codex", ("-C", "--cd"))}
 
 @dataclass(frozen=True)
 class Session:
-    """A live session of `agent`: the process `pid`, with `parents` its line of parent processes."""
+    """A live session of `agent`: the process `pid`."""
 
     pid: int
     agent: Agent
-    parents: tuple[int, ...]
 
     def __str__(self) -> str:
         return f"the {self.agent.title} session of process {self.pid}"
@@ -410,7 +409,7 @@ def agent_sessions(processes: Processes) -> list[Root]:
         for flag in agent.folder_flags:
             if (folder := _option(args.argv, flag)) is not None:
                 folders.append(os.path.normpath(os.path.join(cwd, folder)))
-        session = Session(pid, agent, processes.parents(pid))
+        session = Session(pid, agent)
         roots += [Root(folder, session) for folder in dict.fromkeys(folders)]
     return roots
 

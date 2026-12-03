@@ -922,7 +922,7 @@ def test_a_process_is_named_with_the_nearest_of_its_parents_rooted_there_and_a_s
     """A shell in the checkout started a session, which started a server there with its worker, and the shell a job
     of its own: the session's are the session's, not the shell's to kill, and the shell's job is the shell's."""
     shell = roots.Running(10, "bash", (1,))
-    session = roots.Session(11, roots.AGENTS["claude"], (10, 1))
+    session = roots.Session(11, roots.AGENTS["claude"])
     server = roots.Running(12, "node", (11, 10, 1))
     job = roots.Running(13, "sleep", (10, 1))
     worker = roots.Running(14, "node", (12, 11, 10, 1))
