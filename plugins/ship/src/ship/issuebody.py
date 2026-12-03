@@ -24,7 +24,9 @@ without their numbers, so a reader of the PR finds what was serious, and the num
 whenever the PR's block is (`feature.save`, `feature.save_rounds`), and absent while the PR's block has no table.
 
 `parse` reads a body as `Body.render` writes it, from the same frames, and refuses any other line that holds just a
-marker: it could be ship's part or a damaged one. A marker inline in a sentence or indented is text.
+marker: it could be ship's part or a damaged one. A marker inline in a sentence or indented is text. The rounds
+table has to be one ship renders from the state's rounds (`assess.is_issue_rounds`), so nothing typed into it is
+read as ship's and written over.
 """
 
 import json
@@ -51,9 +53,9 @@ _STATE_MALFORMED = (
 )
 _ROUNDS_MALFORMED = (
     f"The SHIP-ROUNDS section is malformed: ship writes it right above the state block, as {ROUNDS_BEGIN}, a blank "
-    f"line, the rounds table as ship renders it, a blank line and {ROUNDS_END}, each on a line of its own. Ship writes "
-    f"it again from the state: delete it, from {ROUNDS_BEGIN} to {ROUNDS_END}, keeping a note of yours above it, and "
-    "indent a quote of a marker."
+    f"line, the rounds table ship renders from the state's rounds, a blank line and {ROUNDS_END}, each on a line of its "
+    f"own, and reads nothing else there. Ship writes it again from the state: delete it, from {ROUNDS_BEGIN} to "
+    f"{ROUNDS_END}, keeping a note of yours above it, and indent a quote of a marker."
 )
 
 
@@ -77,7 +79,7 @@ class Body:
     below: str
 
     def __post_init__(self) -> None:
-        if self.rounds and not assess.is_rounds_table(self.rounds):
+        if self.rounds and not _is_ship_s(self.rounds, self.state):
             raise ValueError(f"Ship would write a rounds table it can't read back: {self.rounds}")
 
     def render(self) -> str:
@@ -103,6 +105,12 @@ def _unframed(frame: _Frame, lines: list[str], first: int, last: int) -> list[st
 
 def _block_lines(state: dict) -> list[str]:
     return _framed(_BLOCK, json.dumps(state, indent=2).split("\n"))
+
+
+def _is_ship_s(table: Sequence[str], state: dict) -> bool:
+    """Whether `table` is one ship renders from `state`'s rounds (`assess.is_issue_rounds`). A state with no review
+    history has no table."""
+    return "review_history" in state and assess.is_issue_rounds(table, state["review_history"])
 
 
 def render_block(state: dict) -> str:
@@ -138,7 +146,7 @@ def parse(text: str) -> Body:
     if section:
         start, last = section
         table = _unframed(_SECTION, lines, start, last)
-        if table is None or any(line.strip() for line in lines[last + 1 : begin]) or not assess.is_rounds_table(table):
+        if table is None or any(line.strip() for line in lines[last + 1 : begin]) or not _is_ship_s(table, state):
             raise MalformedBody(_ROUNDS_MALFORMED)
         rounds = tuple(table)
     above = "\n".join(lines[:start]) + "\n" if start else ""

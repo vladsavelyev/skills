@@ -276,11 +276,17 @@ in the same write as the state, when the command changed the state (`feature.sav
 holds the new table beside the old state, else alone (`feature.save_rounds`).
 The section is `<!--SHIP-ROUNDS:BEGIN-->`, a blank line, the table, a blank line and
 `<!--SHIP-ROUNDS:END-->`, with only blank lines between it and the state block, which the codec
-writes as one. Its rows are read as `assess._rounds_table` renders them (`assess.is_rounds_table`):
-its header, its separator, a numbered row per round, each as wide as the header, and each line as
-`_row` writes it, `\|` escaped. Anything else between the markers, a section cut short, a note
-between it and the block, a second section or one below the block is refused as malformed, and the
-refusal says to delete the section, which ship writes again from the state. Ship refuses to write
+writes as one. The table is read as the one `assess.issue_rounds` would render for some of the
+state's rounds, in their order (`assess.is_issue_rounds`): how each problem closed is on GitHub, not
+in the state, so it is read off the rows' problems cells, and the table rendered from those rounds and
+those closes must be the section's lines exactly. So a note typed between the markers is refused
+however like a row it looks, a round's number and the table's width included, and never written over.
+How the table renders is then part of what the issue stores: a change to it would leave the sections
+already written unreadable until each is deleted, so the codec reads the old rendering too, as it reads
+the one from before the reviewers' cells counted their unique finds (#539). Anything else between
+the markers, a section cut short, a note between it and the block, a second section or one below the
+block is refused as malformed, and the refusal says to delete the section, which ship writes again
+from the state. Ship refuses to write
 a table it wouldn't read back. The write leaves the rest of the body as it is, and the section is
 absent while the PR's block has no table.
 

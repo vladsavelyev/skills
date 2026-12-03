@@ -18,7 +18,14 @@ from ship.issuebody import (
 )
 from ship.state import new_state
 
-_STATE = new_state(branch="feat-x", base="main", updated="t0")
+
+def _round(run: int, found: dict[str, list[int]], reviewers: list[dict]) -> dict:
+    return {"run": run, "found": found, "new_blocking": 0, "new_low": 1, "regressions": 0, "reviewers": reviewers}
+
+
+_STATE = new_state(branch="feat-x", base="main", updated="t0") | {
+    "review_history": [_round(1, {"low": [40]}, []), _round(2, {}, [])]
+}
 _NEXT = {**_STATE, "status": "in-review"}
 _REAL = render_block(_STATE)
 _EXAMPLE = render_block({"schema": 2, "branch": "example"})
@@ -34,6 +41,19 @@ _WRITTEN = (
     "| 1 | 2 low (#781, #782) | 2 low (#781, #782); *unique: none* | 1 low (#781); *unique: none* | 2 low (#781, #782); "
     "*unique: none* | 2 low (#781, #782) |",
 )
+_WRITTEN_STATE = _STATE | {
+    "review_history": [
+        _round(
+            1,
+            {"low": [781, 782]},
+            [
+                {"model": "gpt-6.2-sol", "code_review": False, "found": [781, 782]},
+                {"model": "Gemini 4 Neon", "code_review": False, "found": [781]},
+                {"model": "Claude Opus 5.5", "code_review": True, "found": [781, 782]},
+            ],
+        )
+    ]
+}
 
 
 def _with_rounds(body: str, table) -> str:
@@ -43,7 +63,7 @@ def _with_rounds(body: str, table) -> str:
 def test_a_body_reads_back_as_it_was_written():
     for body in (_BODY, f"{_BODY}\n\nA maintainer note.\n", _REAL, f"{_REAL}\n", _with_rounds(_BODY, _TABLE)):
         assert parse(body).render() == body
-    written = Body(_INTRO, _WRITTEN, _STATE, "\n\nbelow\n")
+    written = Body(_INTRO, _WRITTEN, _WRITTEN_STATE, "\n\nbelow\n")
     assert parse(written.render()) == written
 
 
@@ -64,7 +84,7 @@ def test_a_new_state_replaces_the_block_and_keeps_the_text_and_the_rounds_around
 
 
 def test_a_section_ship_wrote_reads_and_every_table_ship_renders_is_one_it_reads():
-    assert parse(_with_rounds(_BODY, _WRITTEN)).rounds == _WRITTEN
+    assert parse(_with_rounds(new_body(_INTRO, _WRITTEN_STATE), _WRITTEN)).rounds == _WRITTEN
     found = {"low": [7], "med": [8]}
     reviewers = [{"model": "a|b", "code_review": False, "found": [7]}, {"model": "c", "code_review": True, "found": []}]
     histories = [
@@ -81,10 +101,30 @@ def test_a_section_ship_wrote_reads_and_every_table_ship_renders_is_one_it_reads
         ],
         [{"run": 1, "found": found, "new_blocking": 1, "new_low": 1, "regressions": 0, "reviewers": reviewers}],
     ]
+    every_close = {7: "fixed", 8: "wontfix"}, {7: "not planned"}, {8: "fixed"}
     for history in histories:
-        review = assess.Review({"risk": "low", "why": "w", "complexity": "low"}, "S", 1, 1, history, {7: "fixed"})
-        table = assess.issue_rounds(review)
-        assert table and parse(_with_rounds(_BODY, table)).rounds == tuple(table)
+        for closes in every_close:
+            review = assess.Review({"risk": "low", "why": "w", "complexity": "low"}, "S", 1, 1, history, closes)
+            table = assess.issue_rounds(review)
+            body = new_body(_INTRO, _STATE | {"review_history": history})
+            assert table and parse(_with_rounds(body, table)).rounds == tuple(table)
+
+
+def test_a_section_ship_wrote_before_it_counted_unique_finds_reads():
+    # As ship wrote it into vladsavelyev/skills#550, before #539.
+    written = (
+        "| # | Problems (fixed/reported) | gpt-6.2-sol | Gemini 4 Neon | Claude Opus 5.5 /code-review | Found by ≥2 |",
+        "| --- | --- | --- | --- | --- | --- |",
+        "| 1 | 3 low (#559, #560, #561) | 3 low (#559, #560, #561) | 2 low (#560, #561) | 1 low (#559) | "
+        "3 low (#559, #560, #561) |",
+    )
+    reviewers = [
+        {"model": "gpt-6.2-sol", "code_review": False, "found": [559, 560, 561]},
+        {"model": "Gemini 4 Neon", "code_review": False, "found": [560, 561]},
+        {"model": "Claude Opus 5.5", "code_review": True, "found": [559]},
+    ]
+    state = _STATE | {"review_history": [_round(1, {"low": [559, 560, 561]}, reviewers)]}
+    assert parse(_with_rounds(new_body(_INTRO, state), written)).rounds == written
 
 
 def test_parse_reads_by_the_frames_render_writes_from_whatever_their_size(monkeypatch):
@@ -185,6 +225,16 @@ _DAMAGED_SECTIONS = {
     "no separator": _table_with(_TABLE[0], _TABLE[2]),
     "a separator of another width": _table_with(_TABLE[0], "| --- | --- |", _TABLE[2]),
     "an unnumbered row": _table_with(*_TABLE[:2], "| one | none | none |"),
+    "a note shaped as the row of a round the state has": _table_with(
+        *_TABLE, "| 2 | Manual notes: keep this rollout checklist | none |"
+    ),
+    "a note shaped as the row of a round the state hasn't": _table_with(*_TABLE, "| 3 | Manual notes | none |"),
+    "a round's row twice": _table_with(*_TABLE, _TABLE[2]),
+    "rounds out of their order": _table_with(*_TABLE[:2], "| 2 | none | none |", _TABLE[2]),
+    "a row that numbers a problem its round didn't find": _table_with(*_TABLE[:2], "| 1 | 1 low (#41) | none |"),
+    "a row whose problems cell ship would write another way": _table_with(
+        *_TABLE[:2], "| 1 | 1/1 low (1 fixed: #40) | none |"
+    ),
     "a row of another width": _table_with(*_TABLE[:2], "| 1 | none |"),
     "a cell with a bare pipe": _table_with(*_TABLE[:2], "| 1 | a|b | none |"),
     "a row with no space inside its pipes": _table_with(*_TABLE[:2], "|1 | none | none|"),

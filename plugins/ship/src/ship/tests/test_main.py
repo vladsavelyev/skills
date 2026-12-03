@@ -736,8 +736,23 @@ _EVERY_WRITING_COMMAND = {
     "merge": ["merge", "--force"],
     "sync": ["sync"],
 }
+_A_NOTE_AS_A_ROUNDS_ROW = "\n".join(
+    [
+        ROUNDS_BEGIN,
+        "",
+        "| # | Problems (fixed/reported) | Found by ≥2 |",
+        "| --- | --- | --- |",
+        "| 1 | 1 med (#8) | not recorded |",
+        "| 2 | Manual notes: keep this rollout checklist | none |",
+        "",
+        ROUNDS_END,
+        "",
+        "",
+    ]
+)
 _DAMAGED_BODIES = {
     "a note in the rounds section": (_A_NOTE_IN_THE_ROUNDS_MARKERS, "The SHIP-ROUNDS section is malformed"),
+    "a note shaped as a round's row": (_A_NOTE_AS_A_ROUNDS_ROW, "The SHIP-ROUNDS section is malformed"),
     "a second state block": (render_block({"schema": 2}) + "\n\n", "FEATURE-STATE block is malformed"),
 }
 
@@ -747,7 +762,8 @@ _DAMAGED_BODIES = {
 def test_a_command_refuses_an_issue_body_it_cannot_read_in_one_line_before_it_writes_anything(
     monkeypatch, argv, damage, refusal
 ):
-    stored = _stub_issue(monkeypatch, _graded_state() | {"review_history": [{"run": 1, "found": {"med": [8]}}]})
+    found_8 = {"run": 1, "found": {"med": [8]}, "new_blocking": 1, "new_low": 0, "regressions": 0}
+    stored = _stub_issue(monkeypatch, _graded_state() | {"review_history": [found_8]})
     stored["body"] = damage + stored["body"]
     before = stored["body"]
     wrote: list[str] = []
@@ -2146,7 +2162,7 @@ def test_reopening_a_rounds_problem_takes_its_row_down(monkeypatch):
     subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med", closed="fixed")]
     subs.append(problem(38, "sev:low", closed="fixed"))
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
-    table = ("| # | Problems (fixed/reported) | Found by ≥2 |", "| --- | --- | --- |", "| 1 | … | … |", "| 2 | … | … |")
+    table = (*_A_TABLE, "| 2 | 1 med (#36), 1 low (#38) | not recorded |")
     github.set_issue_body(7, replace(issuebody.parse(github.get_issue_body(7)), rounds=table).render())
     cli.main(["problem", "block", "36", "--reason", "back again", "--branch", "add-oauth"])
     assert "| 2 |" not in blocks[-1] and "| 1 |" in blocks[-1]
@@ -2682,16 +2698,20 @@ def test_describe_writes_the_issues_table_with_the_block(monkeypatch, tmp_path):
     assert "| 2 | 1 med (#36), 1 low (#38) |" in stored["body"]
 
 
-_A_TABLE = ("| # | Problems (fixed/reported) | Found by ≥2 |", "| --- | --- | --- |", "| 1 | none | none |")
+_A_TABLE = (
+    "| # | Problems (fixed/reported) | Found by ≥2 |",
+    "| --- | --- | --- |",
+    "| 1 | 1 med (#30) | not recorded |",
+)
 
 
 def test_the_issues_table_is_refused_past_githubs_limit(monkeypatch):
-    stored = _stub_issue(monkeypatch, _merged_state())
-    change = feature.Draft(7, _merged_state())
+    stored = _stub_issue(monkeypatch, _graded_state())
+    change = feature.Draft(7, _graded_state())
     monkeypatch.setattr(feature, "ISSUE_BODY_LIMIT", len(stored["body"]) + 10)
     with pytest.raises(Refusal, match="rounds table wasn't written, though PR #123's ship block went out") as exc:
         feature.save_rounds(change, list(_A_TABLE), published="PR #123's ship block")
-    assert stored["body"] == render_block(_merged_state())
+    assert stored["body"] == render_block(_graded_state())
     section = "\n".join([ROUNDS_BEGIN, "", *_A_TABLE, "", ROUNDS_END, ""])
     assert f"its rounds table {len(section) + 1}, a row per round shown; and the text around them 0." in str(exc.value)
 
