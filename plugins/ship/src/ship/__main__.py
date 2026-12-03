@@ -1223,12 +1223,12 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
     tally: Counter[Outcome] = Counter()
     for row, swept in pending:
         pr_state = states[swept["pr"]]
-        if args.dry_run:
-            decision = _decide(row, swept, pr_state)
-            print(decision.line)
-            tally[decision.outcome] += 1
-            continue
         try:
+            if args.dry_run:
+                decision = _decide(row, swept, pr_state)
+                print(decision.line)
+                tally[decision.outcome] += 1
+                continue
             outcome = _reconcile_one(row, swept, pr_state, unreadable)
         except Refusal as refusal:
             unreadable.append((row["number"], str(refusal)))

@@ -15,7 +15,20 @@ from types import SimpleNamespace
 import pytest
 
 from ship import __main__ as cli
-from ship import account, feature, github, gitwiring, handover, hold, issuebody, placement, problems, reviewer, state
+from ship import (
+    account,
+    feature,
+    github,
+    gitwiring,
+    handover,
+    hold,
+    issuebody,
+    placement,
+    prbody,
+    problems,
+    reviewer,
+    state,
+)
 from ship.errors import Refusal
 from ship.placement import Repo, Run
 from ship.reviewer import Reviewer
@@ -2509,6 +2522,16 @@ def test_reconcile_repairs_the_block_of_a_feature_whose_pr_is_open(monkeypatch):
     repo = _Repo(monkeypatch, _merged_state(), {123: "OPEN"})
     cli.main(["reconcile"])
     assert repo.blocks == [123] and repo.state["status"] == "in-review" and repo.notes == []
+
+
+def test_reconcile_reports_a_pr_body_whose_ship_tags_dont_pair_up_and_goes_on(monkeypatch, capsys):
+    repo = _Repo(monkeypatch, _merged_state(), {123: "OPEN"})
+    unpaired = "Why.\n\n<!-- ship -->\nhalf an example"
+    monkeypatch.setattr(github, "set_pr_block", lambda pr, content, issue: prbody.with_block(unpaired, content, issue))
+    with pytest.raises(SystemExit, match="Fix each as it says"):
+        cli.main(["reconcile"])
+    assert "  #7: Refusing to rewrite a PR body whose ship tags don't pair up" in capsys.readouterr().out
+    assert repo.state["status"] == "in-review"
 
 
 def test_reconcile_leaves_an_open_prs_block_that_needs_no_repair_uncounted(monkeypatch, capsys):
