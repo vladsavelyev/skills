@@ -156,8 +156,6 @@ def _adopt(args: argparse.Namespace, name: str) -> None:
     # the tracking issue sits at pr:null until someone remembers `feature pr`, and the PR has
     # no visible connection back to the feature. Mirror cmd_pr's state transition here.
     pr = github.open_pr_for_branch(name)
-    # The branch's PR may be tracked already, by an issue adopted from another checkout (whose git
-    # config this one doesn't share): a second issue linking it would be two records of one feature.
     if pr is not None and (owner := _claimant(pr)) is not None:
         sys.exit(
             f"PR #{pr} is already linked to feature issue #{owner}. Wire this branch to it "
@@ -1319,9 +1317,7 @@ def _decide(row: dict, state: dict, pr_state: str) -> _Decision:
         # Closed unmerged: the work never landed, so this ends as `abandoned`, never `merged`.
         # First rule out the one case where the feature is alive anyway — the branch was
         # re-proposed under a new PR the state block doesn't know about. Closing that feature
-        # would bury work in flight, so hand it back with the number to link instead. An open PR
-        # on the branch is that only if no other feature links it: a branch name gets reused, and
-        # a later feature's PR on it is that feature's, not this one's come back.
+        # would bury work in flight, so hand it back with the number to link instead.
         successor = github.open_pr_for_branch(state["branch"])
         if successor is not None:
             try:

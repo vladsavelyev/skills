@@ -127,7 +127,7 @@ def test_abandoned_note_never_claims_a_merge():
 
 def _stub_adopt(monkeypatch, *, parent: str | None, pr: int | None, pr_base: str | None) -> dict:
     """Stub everything cmd_adopt touches; return what it did."""
-    did: dict = {"parent": [], "issue": None, "title": None, "others": []}
+    did: dict = {"parent": [], "issue": None, "title": None, "other_features": []}
     monkeypatch.setattr(cli, "feature_issue", lambda name: None)
     monkeypatch.setattr(cli, "parent_branch", lambda name: parent)
     monkeypatch.setattr(cli, "set_parent_branch", lambda name, base: did["parent"].append(base))
@@ -147,7 +147,7 @@ def _stub_adopt(monkeypatch, *, parent: str | None, pr: int | None, pr_base: str
     monkeypatch.setattr(github, "set_pr_block", lambda number, quote, issue: True)
     monkeypatch.setattr(github, "comment", lambda issue, text: None)
     monkeypatch.setattr(github, "init_labels", lambda: None)
-    monkeypatch.setattr(github, "feature_issues", lambda: did["others"])
+    monkeypatch.setattr(github, "feature_issues", lambda: did["other_features"])
     return did
 
 
@@ -184,11 +184,9 @@ def test_adopt_refuses_a_pr_that_targets_another_branch_before_opening_an_issue(
 
 
 def test_adopt_refuses_a_pr_another_feature_issue_already_links(monkeypatch):
-    # The branch's PR is tracked by #9 already (adopted from another checkout): a second issue
-    # linking it would be a second record of the same feature.
     did = _stub_adopt(monkeypatch, parent="main", pr=25, pr_base="main")
     state = new_state(branch="child", base="main", updated="t") | {"pr": 25}
-    did["others"].append({"number": 9, "title": "Child", "state": "OPEN", "body": render_block(state)})
+    did["other_features"].append({"number": 9, "title": "Child", "state": "OPEN", "body": render_block(state)})
     with pytest.raises(SystemExit, match=r"^PR #25 is already linked to feature issue #9\. .*feature-issue 9"):
         cli.cmd_adopt(_adopt_args())
     assert did["issue"] is None
@@ -196,7 +194,7 @@ def test_adopt_refuses_a_pr_another_feature_issue_already_links(monkeypatch):
 
 def test_adopt_refuses_while_another_feature_issues_block_cannot_say_whose_the_pr_is(monkeypatch):
     did = _stub_adopt(monkeypatch, parent="main", pr=25, pr_base="main")
-    did["others"].append({"number": 9, "title": "Child", "state": "OPEN", "body": "The block was deleted by hand."})
+    did["other_features"].append({"number": 9, "title": "Child", "state": "OPEN", "body": "The block was deleted by hand."})
     with pytest.raises(SystemExit, match=r"^Can't tell whether PR #25 is another feature's, .*#9: No FEATURE-STATE"):
         cli.main(["adopt", "--branch", "child"])
     assert did["issue"] is None
@@ -2308,11 +2306,11 @@ class _Repo:
         self.issue = {"number": 7, "title": "A feature", "state": "OPEN", "body": render_block(state)}
         self.prs = prs
         self.successor: int | None = None
-        self.others: list[dict] = []  # the repo's other feature issues
+        self.other_features: list[dict] = []
         self.notes: list[str] = []
         self.blocks: list[int] = []
         monkeypatch.setattr(account, "use_origin", lambda: None)
-        monkeypatch.setattr(github, "feature_issues", lambda: [dict(row) for row in (self.issue, *self.others)])
+        monkeypatch.setattr(github, "feature_issues", lambda: [dict(row) for row in (self.issue, *self.other_features)])
         monkeypatch.setattr(github, "get_issue", lambda number: dict(self._row(number)))
         monkeypatch.setattr(github, "get_issue_body", lambda number: self._row(number)["body"])
         monkeypatch.setattr(github, "set_issue_body", lambda number, body: self._row(number).update(body=body))
@@ -2325,7 +2323,7 @@ class _Repo:
         monkeypatch.setattr(github, "set_pr_block", lambda pr, content, issue: self.blocks.append(pr) or True)
 
     def _row(self, number: int) -> dict:
-        return next(row for row in (self.issue, *self.others) if row["number"] == number)
+        return next(row for row in (self.issue, *self.other_features) if row["number"] == number)
 
     def _close(self, number, note, not_planned=False):
         self.notes.append(note)
@@ -2395,14 +2393,12 @@ def _another_feature(number: int, body: str) -> dict:
 
 
 def test_reconcile_closes_a_feature_as_abandoned_when_another_feature_reuses_its_branch_name(monkeypatch, capsys):
-    # #7's PR #123 closed unmerged long ago; #9 now uses the same branch name for its own PR #130.
-    # #130 is #9's PR, not #7's re-proposal: #7 closes as abandoned and #9 keeps its PR.
     repo = _Repo(monkeypatch, _merged_state(), {123: "CLOSED", 130: "OPEN"})
     repo.successor = 130
-    repo.others = [_another_feature(9, render_block(_merged_state() | {"pr": 130}))]
+    repo.other_features = [_another_feature(9, render_block(_merged_state() | {"pr": 130}))]
     cli.main(["reconcile"])
     assert (repo.state["status"], repo.issue["state"]) == ("abandoned", "CLOSED")
-    assert parse_block(repo.others[0]["body"])["pr"] == 130
+    assert parse_block(repo.other_features[0]["body"])["pr"] == 130
     out = capsys.readouterr().out
     assert "#7 (A feature): closed as abandoned — PR #123 never merged\n" in out and "feature pr 130" not in out
 
@@ -2410,7 +2406,7 @@ def test_reconcile_closes_a_feature_as_abandoned_when_another_feature_reuses_its
 def test_reconcile_hands_back_a_feature_when_another_features_block_cannot_say_whose_the_new_pr_is(monkeypatch, capsys):
     repo = _Repo(monkeypatch, _merged_state(), {123: "CLOSED"})
     repo.successor = 130
-    repo.others = [_another_feature(9, "The block was deleted by hand.")]
+    repo.other_features = [_another_feature(9, "The block was deleted by hand.")]
     with pytest.raises(SystemExit, match="Fix those by hand"):
         cli.main(["reconcile"])
     assert (repo.state["status"], repo.issue["state"], repo.notes) == ("in-review", "OPEN", [])
