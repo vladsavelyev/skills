@@ -2307,7 +2307,7 @@ class _Repo:
     def __init__(self, monkeypatch, state: dict, prs: dict[int, str]):
         self.issue = {"number": 7, "title": "A feature", "state": "OPEN", "body": render_block(state)}
         self.prs = prs
-        self.successor: int | None = None
+        self.open_prs: list[int] = []
         self.other_features: list[dict] = []
         self.notes: list[str] = []
         self.blocks: list[int] = []
@@ -2319,7 +2319,7 @@ class _Repo:
         monkeypatch.setattr(github, "pr_states", lambda numbers: {n: self.prs[n] for n in numbers})
         monkeypatch.setattr(github, "pr_state", lambda number: self.prs[number])
         monkeypatch.setattr(github, "sub_issues", lambda number: [])
-        monkeypatch.setattr(github, "open_pr_for_branch", lambda branch: self.successor)
+        monkeypatch.setattr(github, "open_prs_for_branch", lambda branch: self.open_prs)
         monkeypatch.setattr(github, "comment", lambda number, note: self.notes.append(note))
         monkeypatch.setattr(github, "close_issue", self._close)
         monkeypatch.setattr(github, "set_pr_block", lambda pr, content, issue: self.blocks.append(pr) or True)
@@ -2381,7 +2381,7 @@ def test_reconcile_leaves_an_open_prs_block_that_needs_no_repair_uncounted(monke
 
 def test_reconcile_hands_back_a_feature_whose_branch_has_a_new_pr(monkeypatch, capsys):
     repo = _Repo(monkeypatch, _merged_state(), {123: "CLOSED"})
-    repo.successor = 130
+    repo.open_prs = [130]
     cli.main(["reconcile"])
     assert (repo.state["status"], repo.issue["state"], repo.notes) == ("in-review", "OPEN", [])
     assert capsys.readouterr().out == (
@@ -2396,7 +2396,7 @@ def _another_feature(number: int, body: str) -> dict:
 
 def test_reconcile_closes_a_feature_as_abandoned_when_another_feature_reuses_its_branch_name(monkeypatch, capsys):
     repo = _Repo(monkeypatch, _merged_state(), {123: "CLOSED", 130: "OPEN"})
-    repo.successor = 130
+    repo.open_prs = [130]
     repo.other_features = [_another_feature(9, render_block(_merged_state() | {"pr": 130}))]
     cli.main(["reconcile"])
     assert (repo.state["status"], repo.issue["state"]) == ("abandoned", "CLOSED")
@@ -2407,7 +2407,7 @@ def test_reconcile_closes_a_feature_as_abandoned_when_another_feature_reuses_its
 
 def test_reconcile_hands_back_a_feature_when_another_features_block_cannot_say_whose_the_new_pr_is(monkeypatch, capsys):
     repo = _Repo(monkeypatch, _merged_state(), {123: "CLOSED"})
-    repo.successor = 130
+    repo.open_prs = [130]
     repo.other_features = [_another_feature(9, "The block was deleted by hand.")]
     with pytest.raises(SystemExit, match="Fix those by hand"):
         cli.main(["reconcile"])
@@ -2419,10 +2419,33 @@ def test_reconcile_hands_back_a_feature_when_another_features_block_cannot_say_w
     ) in capsys.readouterr().out
 
 
+def test_reconcile_hands_back_a_feature_whose_branch_has_a_new_pr_beside_another_features(monkeypatch, capsys):
+    repo = _Repo(monkeypatch, _merged_state(), {123: "CLOSED", 130: "OPEN"})
+    repo.open_prs = [130, 128]
+    repo.other_features = [_another_feature(9, render_block(_merged_state() | {"pr": 130}))]
+    cli.main(["reconcile"])
+    assert (repo.state["status"], repo.issue["state"], repo.notes) == ("in-review", "OPEN", [])
+    assert capsys.readouterr().out.startswith(
+        "#7 (A feature): PR #123 was closed unmerged, but branch 'add-oauth' has open PR #128 — run `feature pr 128`\n"
+    )
+
+
+def test_reconcile_hands_back_a_feature_whose_branch_has_several_new_prs_to_pick_from(monkeypatch, capsys):
+    repo = _Repo(monkeypatch, _merged_state(), {123: "CLOSED", 130: "OPEN"})
+    repo.open_prs = [131, 130, 128]
+    repo.other_features = [_another_feature(9, render_block(_merged_state() | {"pr": 130}))]
+    cli.main(["reconcile"])
+    assert repo.state["status"] == "in-review"
+    assert capsys.readouterr().out.startswith(
+        "#7 (A feature): PR #123 was closed unmerged, but branch 'add-oauth' has open PRs #131, #128 — run "
+        "`feature pr <number>` with the one that carries this feature on\n"
+    )
+
+
 @pytest.mark.parametrize("dry_run", [[], ["--dry-run"]])
 def test_reconcile_reads_the_feature_issues_once_however_many_new_prs_it_checks(monkeypatch, capsys, dry_run):
     repo = _Repo(monkeypatch, _merged_state(), {123: "CLOSED", 124: "CLOSED"})
-    repo.successor = 130
+    repo.open_prs = [130]
     repo.other_features = [_another_feature(8, render_block(_merged_state() | {"pr": 124, "branch": "add-sso"}))]
     reads: list[int] = []
     every = github.feature_issues

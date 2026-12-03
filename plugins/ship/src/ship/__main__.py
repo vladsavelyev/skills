@@ -1344,21 +1344,21 @@ def _decide(row: dict, state: dict, pr_state: str, claims: _Claims) -> _Decision
         # First rule out the one case where the feature is alive anyway — the branch was
         # re-proposed under a new PR the state block doesn't know about. Closing that feature
         # would bury work in flight, so hand it back with the number to link instead.
-        successor = github.open_pr_for_branch(state["branch"])
-        if successor is not None:
+        if open_prs := github.open_prs_for_branch(state["branch"]):
+            branch = f"branch '{state['branch']}'"
             try:
-                owners = claims.on(successor, other_than=row["number"])
+                unclaimed = [n for n in open_prs if not claims.on(n, other_than=row["number"])]
             except Refusal as unknown:
                 return _Decision(
                     Outcome.HUMAN,
-                    f"{subject}: PR #{pr} was closed unmerged, and branch '{state['branch']}' has open PR "
-                    f"#{successor}. {unknown}",
+                    f"{subject}: PR #{pr} was closed unmerged, and {branch} has open {_prs(open_prs)}. {unknown}",
                 )
-            if not owners:
+            if unclaimed:
+                pick = "`feature pr <number>` with the one that carries this feature on"
+                link = f"`feature pr {unclaimed[0]}`" if len(unclaimed) == 1 else pick
                 return _Decision(
                     Outcome.HUMAN,
-                    f"{subject}: PR #{pr} was closed unmerged, but branch '{state['branch']}' has open PR "
-                    f"#{successor} — run `feature pr {successor}`",
+                    f"{subject}: PR #{pr} was closed unmerged, but {branch} has open {_prs(unclaimed)} — run {link}",
                 )
     blocking = _blocking(row["number"], state)
     # Every open problem needs a decision first, merged or abandoned alike: once the feature is
@@ -1376,6 +1376,10 @@ def _decide(row: dict, state: dict, pr_state: str, claims: _Claims) -> _Decision
         f"{subject}: PR #{pr} {pr_state}, status '{state['status']}' → {would}{_upgrade(state)}",
         blocking,
     )
+
+
+def _prs(numbers: list[int]) -> str:
+    return f"PR #{numbers[0]}" if len(numbers) == 1 else "PRs " + ", ".join(f"#{n}" for n in numbers)
 
 
 def _stale(state: dict) -> str:
