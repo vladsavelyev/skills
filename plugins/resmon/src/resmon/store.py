@@ -125,6 +125,9 @@ class Store:
                     GROUP BY b, name""",
                 (since, bucket, since, until),
             ).fetchall()
+            (interval,) = db.execute(
+                "SELECT MAX(interval) FROM samples WHERE ts BETWEEN ? AND ?", (since, until)
+            ).fetchone()
         index = {row[0]: i for i, row in enumerate(system_rows)}
         n = len(system_rows)
         series: dict[str, dict[str, list[float]]] = {}
@@ -134,7 +137,12 @@ class Store:
             entry["anon"][i], entry["swap"][i], entry["cpu"][i] = anon, swap, cpu / system_rows[i][9]
         return {
             "by": by,
+            "since": since,
+            "until": until,
             "bucket_seconds": bucket,
+            # Consecutive points further apart than this have no samples between them (the service or the machine
+            # was down), so a chart shows a gap there rather than a line across it.
+            "gap_seconds": 3 * max(bucket, interval or 0),
             "ts": [row[1] for row in system_rows],
             "system": {
                 "cpu_busy": [row[2] for row in system_rows],

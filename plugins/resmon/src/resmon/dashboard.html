@@ -114,12 +114,13 @@ function niceMax(v, unit) {
 }
 
 // A stacked area chart: bands[i] = {name, color, values[]}; ceiling = a reference line (RAM, cores).
-function stacked(el, ts, bands, ceiling, unit, fmt) {
+// x is time over [since, until]; a gap longer than `gap` seconds between points breaks the bands.
+function stacked(el, {ts, since, until, gap}, bands, ceiling, unit, fmt) {
   el.querySelectorAll("svg, .legend, .tip, details").forEach(n => n.remove());
   const W = el.clientWidth - 28, H = 260, L = 56, R = 12, T = 10, B = 24;
   const sums = ts.map((_, i) => bands.reduce((s, b) => s + b.values[i], 0));
   const ymax = niceMax(Math.max(ceiling * 1.05, ...sums), unit);
-  const x = i => L + (ts.length < 2 ? 0 : i / (ts.length - 1)) * (W - L - R);
+  const xt = t => L + (t - since) / (until - since) * (W - L - R), x = i => xt(ts[i]);
   const y = v => T + (1 - v / ymax) * (H - T - B);
   let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(el.querySelector("h2").textContent)}">`;
   for (let k = 0; k <= 4; k++) {
@@ -127,19 +128,22 @@ function stacked(el, ts, bands, ceiling, unit, fmt) {
     svg += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${k ? css("--grid") : css("--axis")}" stroke-width="1"/>`;
     svg += `<text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="${css("--text-secondary")}">${fmt(v)}</text>`;
   }
-  const ticks = Math.min(6, ts.length);
-  for (let k = 0; k < ticks; k++) {
-    const i = Math.round(k * (ts.length - 1) / Math.max(ticks - 1, 1));
-    svg += `<text x="${x(i)}" y="${H - 6}" text-anchor="${k === 0 ? "start" : k === ticks - 1 ? "end" : "middle"}" font-size="11" fill="${css("--text-secondary")}">${time(ts[i])}</text>`;
+  for (let k = 0; k <= 4; k++) {
+    const t = since + (until - since) * k / 4;
+    svg += `<text x="${xt(t)}" y="${H - 6}" text-anchor="${k === 0 ? "start" : k === 4 ? "end" : "middle"}" font-size="11" fill="${css("--text-secondary")}">${time(t)}</text>`;
   }
+  const runs = [];  // index ranges with no gap inside
+  ts.forEach((t, i) => { if (i === 0 || t - ts[i - 1] > gap) runs.push([]); runs[runs.length - 1].push(i); });
   const base = ts.map(() => 0);
   for (const b of bands) {
     const top = base.map((v, i) => v + b.values[i]);
-    const upper = ts.map((_, i) => `${x(i)},${y(top[i])}`);
-    const lower = ts.map((_, i) => `${x(i)},${y(base[i])}`).reverse();
-    svg += `<polygon points="${upper.concat(lower).join(" ")}" fill="${b.color}" fill-opacity="0.22"/>`;
-    svg += `<polyline points="${upper.join(" ")}" fill="none" stroke="${css("--surface-1")}" stroke-width="4" stroke-linejoin="round"/>`;
-    svg += `<polyline points="${upper.join(" ")}" fill="none" stroke="${b.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    for (const run of runs) {
+      const upper = run.map(i => `${x(i)},${y(top[i])}`);
+      const lower = run.map(i => `${x(i)},${y(base[i])}`).reverse();
+      svg += `<polygon points="${upper.concat(lower).join(" ")}" fill="${b.color}" fill-opacity="0.22"/>`;
+      svg += `<polyline points="${upper.join(" ")}" fill="none" stroke="${css("--surface-1")}" stroke-width="4" stroke-linejoin="round"/>`;
+      svg += `<polyline points="${upper.join(" ")}" fill="none" stroke="${b.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    }
     top.forEach((v, i) => base[i] = v);
   }
   svg += `<line x1="${L}" x2="${W - R}" y1="${y(ceiling)}" y2="${y(ceiling)}" stroke="${css("--text-secondary")}" stroke-width="1"/>`;
@@ -152,7 +156,9 @@ function stacked(el, ts, bands, ceiling, unit, fmt) {
   const svgEl = el.querySelector("svg"), cross = svgEl.querySelector(".cross");
   svgEl.onmousemove = ev => {
     const r = svgEl.getBoundingClientRect(), px = (ev.clientX - r.left) * W / r.width;
-    const i = Math.max(0, Math.min(ts.length - 1, Math.round((px - L) / (W - L - R) * (ts.length - 1))));
+    if (!ts.length) return;
+    const t = since + (px - L) / (W - L - R) * (until - since);
+    const i = ts.reduce((best, u, j) => Math.abs(u - t) < Math.abs(ts[best] - t) ? j : best, 0);
     cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
     const rows = bands.slice().reverse().filter(b => b.values[i] > 0).map(b =>
       `<tr><td class="k" style="--c:${b.color}">${esc(b.name)}</td><td class="n">${fmt(b.values[i])}</td></tr>`).join("");
@@ -182,8 +188,9 @@ async function refreshHistory() {
   const points = Math.max(60, Math.min(600, Math.round(document.getElementById("mem").clientWidth / 3)));
   const h = await getJson(`api/history?by=kind&hours=${hours}&points=${points}`);
   const n = h.ts.length;
-  stacked(document.getElementById("mem"), h.ts, bandsFrom(h.series, n, s => s.anon.map((a, i) => a + s.swap[i])), h.system.mem_total, 2 ** 30, v => `${+(v / 2 ** 30).toFixed(1)}G`);
-  stacked(document.getElementById("cpu"), h.ts, bandsFrom(h.series, n, s => s.cpu), h.system.ncpu, 1, v => `${+v.toFixed(1)}`);
+  const axis = {ts: h.ts, since: h.since, until: h.until, gap: h.gap_seconds};
+  stacked(document.getElementById("mem"), axis, bandsFrom(h.series, n, s => s.anon.map((a, i) => a + s.swap[i])), h.system.mem_total, 2 ** 30, v => `${+(v / 2 ** 30).toFixed(1)}G`);
+  stacked(document.getElementById("cpu"), axis, bandsFrom(h.series, n, s => s.cpu), h.system.ncpu, 1, v => `${+v.toFixed(1)}`);
   const big = await getJson(`api/procs?hours=${hours}`);
   document.getElementById("bigtitle").textContent = `Big processes in the last ${RANGES.find(r => r[1] === hours)?.[0] || hours + "h"}`;
   document.getElementById("big").innerHTML = `<tr><th class="n">peak memory</th><th class="n">peak swap</th><th class="n">peak cores</th><th class="n">pid</th><th>seen</th><th>owner</th><th>kind</th><th>command</th></tr>` +

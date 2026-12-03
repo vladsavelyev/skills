@@ -32,6 +32,8 @@ def test_history_keeps_memory_peaks_and_averages_cpu_over_every_sample(tmp_path:
     assert h["series"]["pytest"] == {"anon": [5 << 30], "swap": [1 << 30], "cpu": [pytest.approx(2.0)]}
     assert h["series"]["system"]["cpu"] == [pytest.approx(0.1)]
     assert h["system"]["ncpu"] == 8
+    # one 45 s bucket over 15 s samples: only a stretch three buckets long without samples is a gap
+    assert (h["since"], h["until"], h["gap_seconds"]) == (1000, 1045, 135)
 
 
 def test_history_by_owner_sums_its_kinds(tmp_path: Path) -> None:
