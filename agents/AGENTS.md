@@ -85,7 +85,16 @@ To ask a colleague of mine at AstraZeneca to review a PR, take their GitHub logi
 
 In every project, Matt Pocock's engineering skills track work in the GitHub Issues of the project's own repo, with its triage labels, following `~/.claude/plugins/marketplaces/vlad-skills/agents/issue-tracker.md`: the `mattpocock-skills:wayfinder` skill (Claude Code only: its plugin's only copy is the version Claude Code installs, which Codex can't keep a link to), the `mattpocock-skills:to-tickets` skill (Claude Code only: the same plugin), the `mattpocock-skills:to-spec` skill (Claude Code only: the same plugin) and the `mattpocock-skills:triage` skill (Claude Code only: the same plugin). No per-repo `/setup-matt-pocock-skills` is needed. A project whose `CLAUDE.md` or `AGENTS.md` has its own `## Agent skills` block follows that block instead.
 
-An issue you file in any project, with these skills or without, carries the labels listed under **Labels on an issue you file** in `issue-tracker.md`.
+**Label every issue you file**, in any project, with these skills or without. Take the labels from the repo's own (`gh label list`), and create one only when none fits. A project's own rules may name its labels; they win over this list.
+
+- **One type**: the repo's label for a bug, an enhancement, tech debt, UX, security or performance. Never `feature`: that is ship's tracking issue.
+- **One triage role**: `needs-triage`, unless the issue is specified well enough for an agent to pick up as written (`ready-for-agent`). `ready-for-human` waits on a human decision, `needs-info` on information from outside the team, and `wontfix` closes an issue as not relevant, with the reason.
+- **Its area**: the component, toolkit or app label its PRs carry, where the repo has one.
+- **Scores only when measured**: an impact, frequency or effort score follows the repo's scale (often in the label's description); leave it off rather than guess.
+- **No priority label.** A milestone says when an issue is due, and triage ranks the rest; a priority label beside them says the same thing twice and drifts.
+- **`in-progress` goes with the assignee**, where the repo has the label: add both when an open PR or a running agent works on the issue, and take both off when the work stops.
+
+Tools own their labels, and only they set or remove them: ship's `feature`, `problem`, `sev:*`, `ship` and `handed-off` (and its older `deferred`, `follow-up`, `rejected`), wayfinder's `wayfinder:*`. An issue labelled `ship` is ship's bookkeeping for an open PR: leave it out of triage, milestones and ranking.
 
 ### Fleet of machines
 
