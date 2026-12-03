@@ -180,6 +180,7 @@ class Process:
     pid: int
     names: frozenset[str]
     ppid: int
+    pgid: int
     name: str
 
 
@@ -265,10 +266,10 @@ class _Linux:
         def process(pid: int, task: Path) -> Process:
             argv = [os.fsdecode(arg) for arg in (task / "cmdline").read_bytes().split(b"\0")]
             stat = (task / "stat").read_bytes()
-            ppid = int(stat[stat.rindex(b")") + 2 :].split()[1])
+            _, ppid, pgid = stat[stat.rindex(b")") + 2 :].split()[:3]
             comm = cls._comm(pid)
             names = frozenset(name for name in (comm, os.path.basename(argv[0])) if name)
-            return Process(pid, names, ppid, comm)
+            return Process(pid, names, int(ppid), int(pgid), comm)
 
         found = []
         for proc in Path("/proc").iterdir():
@@ -359,14 +360,16 @@ class _MacOS:
     def mine(cls) -> list[Process]:
         # The user's by effective uid (`uid`): `ps -U` selects by real uid, which a setuid process the user started
         # (Terminal's `login`, `sudo`) keeps as theirs while it runs as root, whose folder lsof then can't read.
-        ps = ["ps", "-A", "-o", "pid=", "-o", "uid=", "-o", "ppid="]
+        ps = ["ps", "-A", "-o", "pid=", "-o", "uid=", "-o", "ppid=", "-o", "pgid="]
         me = str(os.getuid())
         mine = [
-            (int(pid), int(ppid)) for pid, uid, ppid in (line.split() for line in run(ps).splitlines()) if uid == me
+            (int(pid), int(ppid), int(pgid))
+            for pid, uid, ppid, pgid in (line.split() for line in run(ps).splitlines())
+            if uid == me
         ]
         return [
-            Process(pid, frozenset({name := cls.name(executable)}), ppid, name)
-            for pid, ppid in mine
+            Process(pid, frozenset({name := cls.name(executable)}), ppid, pgid, name)
+            for pid, ppid, pgid in mine
             if (executable := cls.executable(pid)) is not None
         ]
 
@@ -452,6 +455,12 @@ class Processes:
     def _parent(self) -> dict[int, int]:
         return {proc.pid: proc.ppid for proc in self.mine}
 
+    def group(self, pid: int) -> set[int]:
+        """The processes of `pid`'s process group, `pid` among them: the command line a shell runs it in, the other
+        commands of its pipeline and what they all started."""
+        pgid = next(proc.pgid for proc in self.mine if proc.pid == pid)
+        return {proc.pid for proc in self.mine if proc.pgid == pgid}
+
     def parents(self, pid: int) -> tuple[int, ...]:
         """The line of parent processes of `pid`, nearest first, as far up as they are this user's."""
         line: list[int] = []
@@ -482,10 +491,12 @@ def agent_sessions(processes: Processes) -> list[Root]:
 
 def running_processes(processes: Processes, sessions: list[Root], me: int, here: str) -> list[Root]:
     """This command, the process `me` in the folder `here`, and every other process of this user's but the agent
-    `sessions`, rooted in its cwd. This command's parents (the shell that ran it) are this command's: its own root
-    stands for those in its folder, and one in another is rooted there as a parent of it, not the user's to kill.
-    What it runs while it reads is `ps` alone, on macOS, which has ended by the time its folder is read."""
-    parents = set(processes.parents(me))
+    `sessions`, rooted in its cwd. This command's parents (the shell that ran it) and the processes of its process
+    group (its pipeline's other commands: `tail` in `feature tidy | tail`) are this command's: its own root stands for
+    those in its folder, and a parent in another is rooted there as a parent of it, not the user's to kill. One of its
+    group in another folder is rooted there as any other process: its command line can start a server there in the
+    background, which runs on after it."""
+    parents, group = set(processes.parents(me)), processes.group(me)
     skipped = {me, *(root.holder.pid for root in sessions if isinstance(root.holder, Session))}
     others = [proc for proc in processes.mine if proc.pid not in skipped]
     cwds = processes.system.cwds([proc.pid for proc in others])
@@ -493,10 +504,11 @@ def running_processes(processes: Processes, sessions: list[Root], me: int, here:
     for proc in others:
         if (cwd := cwds.get(proc.pid)) is None:
             continue
-        if proc.pid not in parents:
+        if proc.pid in parents:
+            if cwd != here:
+                roots.append(Root(cwd, CommandParent(proc.pid, proc.name)))
+        elif proc.pid not in group or cwd != here:
             roots.append(Root(cwd, Running(proc.pid, proc.name, processes.parents(proc.pid))))
-        elif cwd != here:
-            roots.append(Root(cwd, CommandParent(proc.pid, proc.name)))
     return roots
 
 

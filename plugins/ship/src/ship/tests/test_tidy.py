@@ -679,17 +679,18 @@ def test_on_macos_a_process_is_named_by_its_executable_not_its_first_argument(mo
         ],
     )
     assert roots._MacOS.mine() == [
-        roots.Process(101, frozenset({"claude"}), 1, "claude"),
-        roots.Process(102, frozenset({"codex"}), 1, "codex"),
-        roots.Process(103, frozenset({"t3"}), 1, "t3"),
-        roots.Process(104, frozenset({"zsh"}), 103, "zsh"),
+        roots.Process(101, frozenset({"claude"}), 1, 101, "claude"),
+        roots.Process(102, frozenset({"codex"}), 1, 102, "codex"),
+        roots.Process(103, frozenset({"t3"}), 1, 103, "t3"),
+        roots.Process(104, frozenset({"zsh"}), 103, 104, "zsh"),
     ]
 
 
 def _fake_macos_ps(monkeypatch, table: list[tuple[int, int, int, int, str, str]]) -> None:
     """`ps` and `proc_pidpath` as macOS runs them over `table`'s processes, each (pid, real uid, effective uid, parent
-    pid, executable, first argument), and Apple's `ps -o comm` prints the first argument."""
-    columns = {"pid": 0, "ruid": 1, "uid": 2, "ppid": 3, "comm": 5}
+    pid, executable, first argument), each the leader of its own process group, and Apple's `ps -o comm` prints the
+    first argument."""
+    columns = {"pid": 0, "ruid": 1, "uid": 2, "ppid": 3, "pgid": 0, "comm": 5}
 
     def ps(cmd: list[str]) -> str:
         fields = [cmd[i + 1].removesuffix("=") for i, arg in enumerate(cmd) if arg == "-o"]
@@ -724,7 +725,7 @@ def test_on_macos_a_setuid_process_the_user_started_isnt_theirs(monkeypatch):
             (1, 0, 0, 0, "/sbin/launchd", "/sbin/launchd"),
         ],
     )
-    assert roots._MacOS.mine() == [roots.Process(201, frozenset({"zsh"}), 202, "zsh")]
+    assert roots._MacOS.mine() == [roots.Process(201, frozenset({"zsh"}), 202, 201, "zsh")]
 
 
 @pytest.fixture
@@ -1060,7 +1061,10 @@ def test_a_process_is_named_with_the_nearest_of_its_parents_rooted_there_and_a_s
 
 def test_a_process_s_parents_are_only_this_user_s():
     """The line stops below the first parent that isn't this user's: root's `sshd`, or pid 1."""
-    mine = [roots.Process(30, frozenset({"bash"}), 20, "bash"), roots.Process(40, frozenset({"vim"}), 30, "vim")]
+    mine = [
+        roots.Process(30, frozenset({"bash"}), 20, 30, "bash"),
+        roots.Process(40, frozenset({"vim"}), 30, 40, "vim"),
+    ]
     assert roots.Processes(roots._system(), mine).parents(40) == (30,)
 
 
@@ -1070,6 +1074,29 @@ def test_this_command_and_the_shell_that_ran_it_are_its_own_root_not_processes(r
     found = roots.running_processes(processes, roots.agent_sessions(processes), os.getpid(), os.getcwd())
     pids = {root.holder.pid for root in found if isinstance(root.holder, roots.Running)}
     assert os.getpid() not in pids and os.getppid() not in pids
+
+
+PIPELINE = (
+    "import subprocess, sys; command = subprocess.Popen(['sleep', '600'], stdout=subprocess.PIPE); "
+    "tail = subprocess.Popen(['cat'], stdin=command.stdout); "
+    "job = subprocess.Popen(['sleep', '600'], cwd=sys.argv[1]); "
+    "[print(proc.pid, flush=True) for proc in (command, tail, job)]; sys.stdin.read()"
+)
+
+
+def test_the_other_commands_of_this_commands_pipeline_in_its_folder_are_this_command(repo, running):
+    """An agent runs `feature tidy --branch feat | tail` in the checkout: `tail`, beside it in its command line's
+    process group, is no process for it to kill. A job of that command line in another folder is named there."""
+    main, checkout = repo
+    shell, [command, tail, job] = running(PIPELINE, checkout, str(main / "logs"), prints=3)
+    processes = roots.Processes.read()
+    everyone = roots.Everyone(roots.running_processes(processes, [], command, str(checkout)))
+    assert [str(held) for held in roots.rooted_in(str(checkout), everyone)] == [
+        f"this `feature` command (in {checkout})"
+    ]
+    assert [str(held) for held in roots.rooted_in(str(main / "logs"), everyone)] == [
+        f"process {job} (`sleep`) (in {main / 'logs'}): `kill {job}` stops it"
+    ]
 
 
 def test_a_parent_of_this_command_in_another_checkout_keeps_it(repo, running):
