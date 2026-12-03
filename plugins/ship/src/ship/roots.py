@@ -83,23 +83,22 @@ def _environ(entries: list[bytes]) -> dict[str, str]:
 
 class _Linux:
     @staticmethod
-    def _ended(pid: int) -> bool:
+    def _unless_gone[T](pid: int, read: Callable[[Path], T]) -> T | None:
+        """`read` of the process's `/proc` folder, None once the process is gone from it."""
         try:
-            stat = Path(f"/proc/{pid}/stat").read_bytes()
-        except FileNotFoundError:
-            return True
-        return stat[stat.rindex(b")") + 2 :][:1] in (b"Z", b"X")
+            return read(Path(f"/proc/{pid}"))
+        except (FileNotFoundError, ProcessLookupError):
+            return None
 
     @classmethod
     def _read[T](cls, pid: int, read: Callable[[Path], T]) -> T | None:
         """`read` of the process's `/proc` folder, None once it has ended: a zombie's memory, and so its
         environment, is gone (EACCES)."""
         try:
-            return read(Path(f"/proc/{pid}"))
-        except (FileNotFoundError, ProcessLookupError):
-            return None
+            return cls._unless_gone(pid, read)
         except PermissionError:
-            if cls._ended(pid):
+            stat = cls._unless_gone(pid, lambda proc: (proc / "stat").read_bytes())
+            if stat is None or stat[stat.rindex(b")") + 2 :][:1] in (b"Z", b"X"):
                 return None
             raise
 

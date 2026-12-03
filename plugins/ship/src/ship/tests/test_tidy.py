@@ -729,6 +729,23 @@ def test_an_agent_turned_zombie_has_no_folder_and_no_environment(agent_process, 
     assert all(not root.who.endswith(f" {proc.pid}") for root in roots.agent_sessions(roots.Processes.read()))
 
 
+def test_on_linux_an_agent_reaped_while_its_end_is_read_has_no_folder(monkeypatch):
+    """Its environment refused as a zombie's is (EACCES), then its `stat` gone as its parent reaps it (ESRCH)."""
+
+    def refused(proc):
+        raise PermissionError(13, "Permission denied", str(proc / "environ"))
+
+    read_bytes = Path.read_bytes
+
+    def reaped(path):
+        if path.name == "stat":
+            raise ProcessLookupError(3, "No such process", str(path))
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", reaped)
+    assert roots._Linux._read(os.getpid(), refused) is None
+
+
 def test_keeps_the_checkout_this_command_runs_in(repo, monkeypatch):
     main, checkout = repo
     monkeypatch.chdir(checkout / "logs")
