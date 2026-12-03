@@ -59,10 +59,15 @@ def test_the_same_branch_name_in_two_repos_is_two_holds():
     assert hold.held("s1") == [hold.Hold(Run(SKILLS, "fix-tests"), "/lib")]
 
 
-def test_releasing_the_last_hold_leaves_no_file_for_the_stop_hook_to_find():
+def _nothing_for_the_stop_hook_wrapper() -> bool:
+    """`bin/feature-stop-hook` starts Python unless the holds folder is empty."""
+    return not any(hold.holds_dir().iterdir())
+
+
+def test_releasing_the_last_hold_leaves_nothing_for_the_stop_hook_to_find():
     hold.hold("s1", Run(SKILLS, "b"), checkout="/app")
     hold.release("s1", Run(SKILLS, "b"))
-    assert not hold.holds_dir().joinpath("s1.json").exists()
+    assert _nothing_for_the_stop_hook_wrapper()
 
 
 def test_the_held_text_names_the_ways_out_and_leaves_what_to_do_to_the_gate():
@@ -165,7 +170,7 @@ def test_a_dropped_hold_from_before_it_named_its_repo_is_told_on_stderr_to_a_com
     _write_hold_file([{"branch": "old", "checkout": str(tmp_path / "gone")}])
     assert hold.held("s1") == []
     assert f"ship: stopped holding `old`: its checkout {tmp_path / 'gone'} is gone." in capsys.readouterr().err
-    assert not (hold.holds_dir() / "s1.json").exists()
+    assert _nothing_for_the_stop_hook_wrapper()
 
 
 def test_two_holds_of_one_run_from_before_they_named_their_repo_become_its_one_hold_in_the_later_checkout(tmp_path):

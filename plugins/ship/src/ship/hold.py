@@ -114,7 +114,6 @@ def _is_legacy(entry: object) -> bool:
 
 @contextmanager
 def _locked() -> Iterator[None]:
-    """Kept outside the holds folder, which the Stop hook's wrapper expects empty when nothing is held."""
     path = ship_state_dir() / "locks" / "holds.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as lock:
