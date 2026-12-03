@@ -29,6 +29,10 @@ def repo(tmp_path, monkeypatch):
     (main / ".gitignore").write_text(".claude/\n.env\n.venv/\nnode_modules/\nlogs/\nresults/\n")
     _git("add", ".gitignore", cwd=main)
     _git("commit", "-q", "-m", "init", cwd=main)
+    origin = tmp_path / "origin.git"
+    _git("init", "-q", "--bare", "-b", "main", str(origin), cwd=tmp_path)
+    _git("remote", "add", "origin", str(origin), cwd=main)
+    _git("push", "-q", "origin", "main", cwd=main)
     (main / ".env").write_text("A=1\n")
     (main / "logs").mkdir()
     checkout = main / ".claude" / "worktrees" / "feat"
@@ -50,6 +54,7 @@ def repo(tmp_path, monkeypatch):
     decision = cli.gate.GateDecision(verdict=cli.gate.Verdict.MERGED, reasons=[], next_step="", rounds_used=1, budget=2)
     monkeypatch.setattr(feature, "gate_for", lambda branch: (7, state, [], decision))
     monkeypatch.setattr(github, "pr_head_sha", lambda number: head)
+    monkeypatch.setattr(github, "pr_base_branch", lambda number: "main")
     monkeypatch.setattr(account, "use_origin", lambda: None)
     monkeypatch.chdir(main)
     return main, checkout
@@ -144,6 +149,13 @@ def test_keeps_an_ignored_path_nothing_explains_until_the_user_accepts_it(repo):
     assert not checkout.exists()
 
 
+def _merged(checkout: Path, monkeypatch) -> None:
+    """The PR ends at the checkout's HEAD, and merges into origin's main."""
+    head = _git("rev-parse", "HEAD", cwd=checkout)
+    monkeypatch.setattr(github, "pr_head_sha", lambda number: head)
+    _git("push", "-q", "origin", "HEAD:main", cwd=checkout)
+
+
 def _commit(where: Path, name: str, text: str) -> str:
     (where / name).write_text(text)
     _git("add", name, cwd=where)
@@ -153,17 +165,18 @@ def _commit(where: Path, name: str, text: str) -> str:
 
 def test_removes_ignored_paths_the_repository_marks_as_made_by_running_it(repo, monkeypatch):
     main, checkout = repo
-    head = _commit(checkout, ".gitattributes", "results run-artifact\n")
-    monkeypatch.setattr(github, "pr_head_sha", lambda number: head)
+    _commit(checkout, ".gitattributes", "results run-artifact\n")
+    _merged(checkout, monkeypatch)
     (checkout / "results" / "app").mkdir(parents=True)
     (checkout / "results" / "app" / "db.json").write_text("{}\n")
     cli.main(["tidy", "--branch", "feat"])
     assert not checkout.exists()
 
 
-def test_removes_ignored_paths_the_main_checkout_marks_after_the_feature_merged(repo):
+def test_removes_ignored_paths_the_base_marks_after_the_feature_merged(repo):
     main, checkout = repo
     _commit(main, ".gitattributes", "results run-artifact\n")
+    _git("push", "-q", "origin", "main", cwd=main)
     (checkout / "results" / "app").mkdir(parents=True)
     (checkout / "results" / "app" / "db.json").write_text("{}\n")
     cli.main(["tidy", "--branch", "feat"])
@@ -172,19 +185,67 @@ def test_removes_ignored_paths_the_main_checkout_marks_after_the_feature_merged(
 
 def test_keeps_an_ignored_path_beside_one_the_repository_marks(repo, monkeypatch):
     main, checkout = repo
-    head = _commit(checkout, ".gitattributes", "results/app run-artifact\n")
-    monkeypatch.setattr(github, "pr_head_sha", lambda number: head)
+    _commit(checkout, ".gitattributes", "results/app run-artifact\n")
+    _merged(checkout, monkeypatch)
     (checkout / "results" / "app").mkdir(parents=True)
     (checkout / "results" / "run1.json").write_text("{}\n")
     assert "results/" in _refused()
     _kept(main, checkout)
 
 
+def _results(checkout: Path) -> None:
+    (checkout / "results").mkdir()
+    (checkout / "results" / "run1.json").write_text("{}\n")
+
+
+def test_keeps_an_ignored_path_only_the_main_checkout_s_working_tree_marks(repo):
+    main, checkout = repo
+    (main / ".gitattributes").write_text("results run-artifact\n")
+    _results(checkout)
+    assert "results/" in _refused()
+    _kept(main, checkout)
+
+
+def test_keeps_an_ignored_path_only_a_commit_the_base_lacks_marks(repo):
+    main, checkout = repo
+    _git("switch", "-q", "-c", "other", cwd=main)
+    _commit(main, ".gitattributes", "results run-artifact\n")
+    _results(checkout)
+    assert "results/" in _refused()
+    _kept(main, checkout)
+
+
+@pytest.mark.parametrize("where", ["info/attributes", "core.attributesFile"])
+def test_keeps_an_ignored_path_only_an_attributes_file_outside_the_repository_marks(repo, where):
+    main, checkout = repo
+    if where == "info/attributes":
+        (main / ".git" / "info").mkdir(exist_ok=True)
+        (main / ".git" / "info" / "attributes").write_text("results run-artifact\n")
+    else:
+        (main.parent / "attributes").write_text("results run-artifact\n")
+        _git("config", "core.attributesFile", str(main.parent / "attributes"), cwd=main)
+    _results(checkout)
+    assert "results/" in _refused()
+    _kept(main, checkout)
+
+
+def test_keeps_an_ignored_path_whose_mark_the_base_revoked_after_the_feature_merged(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", "results run-artifact\n")
+    _merged(checkout, monkeypatch)
+    _git("pull", "-q", "--ff-only", "origin", "main", cwd=main)
+    _commit(main, ".gitattributes", "results -run-artifact\n")
+    _git("push", "-q", "origin", "main", cwd=main)
+    _results(checkout)
+    assert "results/" in _refused()
+    _kept(main, checkout)
+
+
 def _ignore(checkout: Path, monkeypatch, pattern: str, attributes: str) -> None:
-    """Have the feature ignore `pattern` too and mark with `attributes`, and the PR end there."""
+    """Have the feature ignore `pattern` too and mark with `attributes`, and merge."""
     _commit(checkout, ".gitignore", (checkout / ".gitignore").read_text() + pattern + "\n")
-    head = _commit(checkout, ".gitattributes", attributes)
-    monkeypatch.setattr(github, "pr_head_sha", lambda number: head)
+    _commit(checkout, ".gitattributes", attributes)
+    _merged(checkout, monkeypatch)
 
 
 def test_classes_a_name_starting_with_a_space_as_itself(repo, monkeypatch):

@@ -4,11 +4,13 @@ What a checkout holds beyond its commits is either work, which removing it would
 running the project made there. Work blocks the removal: a modified or untracked file, a commit the PR doesn't have,
 a file hidden from `status` by assume-unchanged or skip-worktree, a repository inside it. An ignored path is what the project made when the main checkout has it too (`.env`, a local config, logs: every
 checkout that runs the project carries them), when it is a cache any checkout rebuilds (`.venv`, `node_modules`,
-`__pycache__`), or when the repository says running it makes that path: the `.gitattributes` of the feature or of
-the main checkout gives the path the `run-artifact` attribute (`mcp/rio/data run-artifact`), for what only some
-checkouts make, such as an app one runs in the feature's worktree alone, so the main checkout never has it. The main
-checkout's counts too, so a mark the repository took after the feature merged still speaks for it. Any other ignored path, eval results say, may be
-the user's, so it blocks until they accept it.
+`__pycache__`), or when the repository says running it makes that path: the `.gitattributes` committed on the branch
+the PR merged into, as origin has it now, gives the path the `run-artifact` attribute (`mcp/rio/data run-artifact`),
+for what only some checkouts make, such as an app one runs in the feature's worktree alone, so the main checkout
+never has it. That tree holds the feature's own marks, merged, and any the repository took or revoked since. A mark
+it doesn't hold (in a working tree, on an unmerged branch, in `info/attributes` or the user's own attributes file)
+deletes nothing: no one reviewed it as the repository's word. Any other ignored path, eval results say, may be the
+user's, so it blocks until they accept it.
 
 A repository inside the checkout (a clone, a worktree, a submodule, a bare repo) blocks wherever it sits, whatever
 state it is in, until the user accepts it: its work is its own (an uncommitted edit, a stash, a commit a reflog
@@ -27,6 +29,7 @@ found first, and nothing is removed while any remain.
 import os
 import pwd
 import stat
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -112,21 +115,44 @@ def rebuildable(path: str) -> bool:
 RUN_ARTIFACT = "run-artifact"
 
 
-def run_artifacts(checkout: str, paths: list[str]) -> set[str]:
-    """Those of `paths` (relative to the checkout's root) the `.gitattributes` of `checkout` marks as made by running
-    the project. A folder is marked by its own path (`mcp/rio/data`): a gitattributes pattern never matches a folder
-    by a trailing slash."""
+def run_artifacts(main: str, marks: str, paths: list[str]) -> set[str]:
+    """Those of `paths` (relative to a checkout's root) that the `.gitattributes` committed in `marks`, a commit of
+    the repository `main` checks out, mark as made by running the project. A folder is marked by its own path
+    (`mcp/rio/data`): a gitattributes pattern never matches a folder by a trailing slash.
+
+    `check-attr --source` reads that commit's tree in place of a working tree and index, but still adds the
+    repository's `info/attributes` and the user's and system's attribute files, which no one reviewed as the
+    repository's word. So it runs in an empty repository of its own, borrowing the objects of `main`'s.
+    """
     if not paths:
         return set()
     names = [path.rstrip("/") for path in paths]
     asked = b"".join(os.fsencode(name) + b"\0" for name in names)
-    out = run_raw(["git", "-C", checkout, "check-attr", "--stdin", "-z", RUN_ARTIFACT], input_bytes=asked)
+    objects = run(["git", "-C", main, "rev-parse", "--path-format=absolute", "--git-path", "objects"])
+    with tempfile.TemporaryDirectory(prefix="ship-marks.") as bare:
+        run(["git", "init", "--quiet", "--bare", bare])
+        (Path(bare) / "objects" / "info" / "alternates").write_text(objects + "\n")
+        out = run_raw(
+            [
+                "git",
+                f"--git-dir={bare}",
+                "-c",
+                "core.attributesFile=/dev/null",
+                "check-attr",
+                f"--source={marks}",
+                "--stdin",
+                "-z",
+                RUN_ARTIFACT,
+            ],
+            input_bytes=asked,
+            env={**os.environ, "GIT_ATTR_NOSYSTEM": "1"},
+        )
     fields = nul_fields(out)
     marked = {path for path, value in zip(fields[0::3], fields[2::3]) if value == "set"}
     return {path for path, name in zip(paths, names) if name in marked}
 
 
-def unexpected_ignored(checkout: str, main: str, accepted: set[str]) -> list[str]:
+def unexpected_ignored(checkout: str, main: str, marks: str, accepted: set[str]) -> list[str]:
     """Ignored paths that running the project doesn't explain: not in the main checkout, not a rebuildable cache, not
     marked a run artifact, not one of the `accepted` paths (as `check` normalises them)."""
     # `normal`, not `all`: an ignored folder is one entry, so `logs/` is matched as a whole against the main checkout.
@@ -137,7 +163,7 @@ def unexpected_ignored(checkout: str, main: str, accepted: set[str]) -> list[str
         for path in ignored
         if not rebuildable(path) and not (Path(main) / path).exists() and path.rstrip("/") not in accepted
     ]
-    made = run_artifacts(checkout, unexplained) | run_artifacts(main, unexplained)
+    made = run_artifacts(main, marks, unexplained)
     return [path for path in unexplained if path not in made]
 
 
@@ -230,8 +256,9 @@ def scan(checkout: str) -> tuple[list[str], list[str], list[str]]:
     return stuck, nested, worktrees
 
 
-def check(checkout: str, main: str, head: str, accepted: set[str]) -> Check:
-    """What `checkout` holds that removing it would lose, or that would stop the removal halfway."""
+def check(checkout: str, main: str, head: str, marks: str, accepted: set[str]) -> Check:
+    """What `checkout` holds that removing it would lose, or that would stop the removal halfway. `marks` is the
+    commit whose `.gitattributes` say what running the project makes: the tip of the branch the PR merged into."""
     found = Check()
     # Git prints an ignored folder as `results/`; take it with or without the slash, but only that path, not what's under.
     accepted = {path.rstrip("/") for path in accepted}
@@ -246,7 +273,7 @@ def check(checkout: str, main: str, head: str, accepted: set[str]) -> Check:
         for line in run(["git", "-C", checkout, "ls-files", "-v"]).splitlines()
         if line[:1].islower() or line[:1] == "S"
     ]
-    found.unexpected = unexpected_ignored(checkout, main, accepted)
+    found.unexpected = unexpected_ignored(checkout, main, marks, accepted)
     found.undeletable, nested, worktrees = scan(checkout)
     # The feature's repository names its worktrees under this one even where the scan can't read them.
     registered = [
