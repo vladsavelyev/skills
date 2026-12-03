@@ -865,6 +865,34 @@ def test_a_process_whose_main_thread_exited_runs_on_in_its_folder(repo, running)
     _kept(main, checkout)
 
 
+MAIN_THREAD_EXITS_ON_A_LINE = (
+    "import ctypes, sys, threading; threading.Thread(target=threading.Event().wait).start(); print(0, flush=True); "
+    "sys.stdin.readline(); ctypes.CDLL(None).pthread_exit(None)"
+)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="a process's threads are read from /proc")
+def test_a_process_whose_main_thread_exits_while_it_is_read_runs_on_in_its_folder(repo, running, monkeypatch):
+    """Its threads are chosen while its main thread runs, which then exits before its folder is read."""
+    _, checkout = repo
+    pid, _ = running(MAIN_THREAD_EXITS_ON_A_LINE, checkout, prints=1)
+    tasks = roots._Linux._tasks
+    exited = []
+
+    def then_its_main_thread_exits(cls, of: int) -> list[Path]:
+        found = tasks(of)
+        if of == pid and not exited:
+            running.started[pid].stdin.write("\n")
+            running.started[pid].stdin.flush()
+            _wait_for_state(pid, "Z")
+            exited.append(found)
+        return found
+
+    monkeypatch.setattr(roots._Linux, "_tasks", classmethod(then_its_main_thread_exits))
+    assert roots._Linux.cwds([pid]) == {pid: str(checkout)}
+    assert exited == [[Path(f"/proc/{pid}")]]
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="a process's threads are read from /proc")
 def test_on_linux_an_agent_reaped_while_its_end_is_read_has_no_folder(monkeypatch):
     """Its environment refused as a zombie's is (EACCES), then its `stat` gone as its parent reaps it (ESRCH)."""

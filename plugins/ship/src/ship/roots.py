@@ -232,15 +232,19 @@ class _Linux:
     @classmethod
     def _read[T](cls, pid: int, read: Callable[[Path], T]) -> T | None:
         """`read` of the `/proc` folder of a running thread of the process, None once it has ended. A running thread's
-        entries refused (PermissionError) are an undumpable process's, which `read` raises."""
-        for task in cls._tasks(pid):
+        entries refused (PermissionError) are an undumpable process's, which `read` raises. A thread that ended, or
+        began to, while it was read leaves the others: they are listed again, since its main thread's exit can leave
+        the process running in threads a listing made while it ran didn't name."""
+        tried: set[Path] = set()
+        while task := next((task for task in cls._tasks(pid) if task not in tried), None):
             try:
                 return read(task)
             except (FileNotFoundError, ProcessLookupError):
-                continue  # the thread ended since
+                pass
             except PermissionError:
                 if cls._running(task):
                     raise
+            tried.add(task)
         return None
 
     @staticmethod
