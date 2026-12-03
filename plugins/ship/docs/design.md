@@ -544,7 +544,7 @@ itself, since the user asked for the PR to be shipped, not for a pointer to wher
 releases its hold on the record with `feature release --handed-over`), or a run released on the
 record (`feature release --reason`: the user stopped it, or the reviewer can't run). The caller drives the loop and the forks do the heavy work, so the caller's
 thread keeps their reports, not their reading. The finders, the triager and the fixer are separate
-agents: the reviewers (three by default, two when the user names one), and any the user adds for the run, start each round, each in a new thread with the PR, a fresh fork merges,
+agents: the reviewers, and any the user adds for the run, start each round, each in a new thread with the PR, a fresh fork merges,
 dedups and files their findings with no memory of the fixes, and another fork fixes them. The fixer starts with
 none of the caller's conversation, so the caller hands it what the code and the issues don't say
 (what the user asked of the change, a constraint they set, a fix they turned down). Why the fixes
@@ -697,7 +697,7 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
       worktree is at the head with no tracked changes, then the base's tip fetched (a shallow clone
       deepened first), and prints the provider, model id and names of each default, that worktree, the head to
       record and the range `<base sha>...<head sha>` all review
-      (the brief reviewers: the ones the user named, else the default, Sol; the
+      (the brief reviewers: the ones the user named, else the defaults, `reviewer.BRIEF`; the
       `/code-review` reviewer: Claude)
       orchestrator_capabilities ─▶ each one's model, by its id (a named one: the pin it is a name of, else its family's newest), and that model's options
       ─▶ that model's effort option (whatever the listing names it) set to high
@@ -781,8 +781,8 @@ lags its catalog, and kept offering gpt-6.1-sol, alone, once gpt-6.2-sol was in 
 for "sol" returned 6.1 too. So a release is a one-line change to `reviewer.py`, and a pinned id T3
 doesn't list fails a round that runs it rather than falling back to an older model; a default the
 user's name replaced isn't looked up, so it can't fail the round. A reviewer the user names
-is a name, not an id: one of a pin's names (`Reviewer.names`, which `feature reviewer` prints) takes that pin, so "review with Sol" runs the same model as
-the default and adding Sol is that default reviewer; any other name is a family with no pin, and
+is a name, not an id: one of a pin's names (`Reviewer.names`, which `feature reviewer` prints) takes that pin, so naming a default runs the same model as
+that default and adding one is that default reviewer; any other name is a family with no pin, and
 takes its newest model, from the short list and a search for the name both. T3 lists each model's options, and models differ in
 what they call their effort (`reasoningEffort`, `effort`, `variant`) and how far it runs, so the
 round sets `high` on the option the model's own listing gives for its effort. A table of each
@@ -795,7 +795,7 @@ when more than one could be, and it passes that option alone, since a child inhe
 it isn't passed from the thread that starts it when both are of one provider.
 
 **Why several reviewers.** One reviewer finds what one model finds. So every round runs, by
-default, a model on ship's brief, Sol, and Claude Code's `/code-review`
+default, the models of `reviewer.BRIEF` on ship's brief and Claude Code's `/code-review`
 (`reviewer.CODE_REVIEW`) in its own Claude thread beside them, and the fork merges what all found
 before it verifies and files anything. They differ in more than the model. The brief reviewers work
 from ship's brief, which asks for spec gaps, design smells, comments and
@@ -805,10 +805,10 @@ it, `/code-review` reports only up to its level's limit, or up to the limit the 
 their own sessions, so a round would drop findings past it. A Claude child returns the findings as text: run
 on PR #264, it ran read-only and listed its three findings, each with file, failure scenario and fix.
 A round needs them all: if any reviewer fails, the round records no review, because a round
-recorded on some of its finders would read as the full sweep. Each round costs about three times as
-much as with one reviewer, which was the trade chosen. A reviewer the user names replaces both
-brief defaults, not one of them: which one it would replace is no rule, so a run with a named
-reviewer runs two, the named one and `/code-review`. The user can add more reviewers for a run
+recorded on some of its finders would read as the full sweep. Each round costs a review per
+reviewer, which was the trade chosen. A reviewer the user names replaces every brief default,
+never `/code-review`: which one of several it would replace is no rule, so a run with a named
+reviewer runs the named one and `/code-review`. The user can add more reviewers for a run
 ("also review with Grok"): each runs ship's brief beside the defaults, every round of the run, and
 is needed like them, so the rounds table can compare what each model finds.
 
