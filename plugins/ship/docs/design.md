@@ -459,7 +459,9 @@ workspace folder no longer exists"). So tidy keeps a checkout that is the folder
 an unarchived T3 thread or the command itself, listed with what else keeps a checkout, and the branch stays with it. Close
 goes on: the feature is closed out before tidy runs, and the report says what stayed and why.
 
-Who is rooted where (`roots.py`) is read, not tracked. A `claude` or `codex` process of the user's
+Who is rooted where (`roots.py`, from the readers of the user's processes, `processes.py`, Docker's
+containers, `containers.py`, and T3's threads, `t3.py`; `rooted.py` groups them for one checkout and
+`stops.py` words how to end each) is read, not tracked. A `claude` or `codex` process of the user's
 is a live agent session, rooted in the folder it started in (`PWD` in its environment, when it is an
 absolute path; Claude Code's `CLAUDE_PROJECT_DIR`), in its cwd, and in the folder its command line
 names for it to work in (Codex's `-C`/`--cd`, which leaves its cwd where it was started). Linux names it in `/proc`; macOS

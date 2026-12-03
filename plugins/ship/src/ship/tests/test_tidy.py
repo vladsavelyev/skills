@@ -14,15 +14,16 @@ from pathlib import Path
 import pytest
 
 from ship import __main__ as cli
-from ship import account, feature, github, roots, tidy
+from ship import account, containers, feature, github, rooted, roots, t3, tidy
+from ship import processes as procs
 from ship.errors import Refusal
 from ship.shell import CommandFailed, run
 from ship.state import new_state, render_block
 from ship.tests.conftest import t3_home
 
 LOAD_STATE = feature.load_state
-T3_SERVER_HOMES = roots._t3_server_homes
-CONTAINERS = roots.containers
+T3_SERVER_HOMES = t3._server_homes
+CONTAINERS = containers.read
 
 
 def _git(*args: str, cwd: Path) -> str:
@@ -398,7 +399,7 @@ def test_a_submodule_goes_once_the_user_accepts_it(repo, tmp_path, monkeypatch):
 
 
 def _t3_db(home: Path | None = None) -> Path:
-    return roots.t3_database(home or Path(os.environ["T3CODE_HOME"]))
+    return t3.database(home or Path(os.environ["T3CODE_HOME"]))
 
 
 def _t3_project(project: str, root: Path | str, *, deleted: bool = False) -> None:
@@ -419,7 +420,7 @@ def _t3_thread(
     archived: bool = False,
     home: Path | None = None,
 ) -> None:
-    """A thread as T3 records it in its state database: the columns and payload fields `roots.py` reads. A thread
+    """A thread as T3 records it in its state database: the columns and payload fields `t3.py` reads. A thread
     with no `folder` works in its project's."""
     payload = {
         "id": thread,
@@ -479,10 +480,10 @@ def test_the_threads_one_thread_owns_in_one_folder_are_one_root_counting_them(re
     for n in range(50):
         _t3_thread(f"review:{n}", checkout, parent="mcp:ship-feat", relationship="subagent")
     _t3_thread("review:main", main, parent="mcp:ship-feat", relationship="subagent")
-    found = roots.t3_threads(roots.Processes.read())
-    assert sorted(found, key=lambda root: root.folder) == [
-        roots.ThreadRoot(str(main), roots.Thread("mcp:ship-feat", "Ship mcp:ship-feat"), 1),
-        roots.ThreadRoot(str(checkout), roots.Thread("mcp:ship-feat", "Ship mcp:ship-feat"), 51),
+    found = t3.threads(procs.Processes.read())
+    assert sorted(found, key=lambda row: row[0]) == [
+        (str(main), t3.Thread("mcp:ship-feat", "Ship mcp:ship-feat"), 1),
+        (str(checkout), t3.Thread("mcp:ship-feat", "Ship mcp:ship-feat"), 51),
     ]
     assert "until it's archived: 51 of its threads (it, or its subagents) are here" in _refused()
 
@@ -493,8 +494,9 @@ def test_a_thread_whose_threads_are_in_two_folders_of_a_checkout_is_named_once_w
     for folder, n in zip(("/w", "/w/sub"), counts):
         for i in range(n - (folder == "/w")):
             _t3_thread(f"T:{folder}:{i}", Path(folder), parent="T", relationship="subagent")
-    everyone = roots.Everyone(roots.t3_threads(roots.Processes.read()))
-    assert [str(held) for held in roots.rooted_in("/w", everyone)] == [
+    found = t3.threads(procs.Processes.read())
+    everyone = roots.Everyone([roots.ThreadRoot(folder, thread, n) for folder, thread, n in found])
+    assert [str(held) for held in rooted.rooted_in("/w", everyone)] == [
         f'the T3 thread "Ship T" (T), until it\'s archived: {sum(counts)} of its threads (it, or its subagents) are '
         "here (in /w, /w/sub)"
     ]
@@ -571,7 +573,7 @@ def test_inside_a_t3_thread_a_missing_database_fails(repo, monkeypatch, tmp_path
 def t3_server(tmp_path, monkeypatch):
     """Start a process whose command line is `<…>/t3 serve [--base-dir <home>]`, as T3's server's is, and named for
     its main thread, as Node names T3's. Running T3 servers are read again, this machine's own among them."""
-    monkeypatch.setattr(roots, "_t3_server_homes", T3_SERVER_HOMES)
+    monkeypatch.setattr(t3, "_server_homes", T3_SERVER_HOMES)
     shell = tmp_path / "server" / "node-MainThread"
     shell.parent.mkdir()
     shutil.copy("/bin/sh", shell)
@@ -599,7 +601,7 @@ def test_the_t3_home_is_the_base_dir_of_the_running_t3_server(repo, monkeypatch,
     _t3_thread("mcp:ship-feat", checkout)
     monkeypatch.delenv("T3CODE_HOME")
     t3_server(str(home), cwd=home)
-    assert home in roots.t3_homes(roots.Processes.read())
+    assert home in t3.homes(procs.Processes.read())
     assert "mcp:ship-feat" in _refused()
     _kept(main, checkout)
 
@@ -611,9 +613,7 @@ def test_a_t3_servers_relative_base_dir_is_taken_from_the_servers_own_cwd(repo, 
     _t3_thread("mcp:ship-feat", checkout)
     monkeypatch.delenv("T3CODE_HOME")
     t3_server(home.name, cwd=home.parent)
-    assert home in roots.t3_homes(roots.Processes.read()) and main / home.name not in roots.t3_homes(
-        roots.Processes.read()
-    )
+    assert home in t3.homes(procs.Processes.read()) and main / home.name not in t3.homes(procs.Processes.read())
     assert "mcp:ship-feat" in _refused()
 
 
@@ -625,7 +625,7 @@ def test_a_t3_server_without_a_base_dir_keeps_its_state_in_its_own_t3code_home(r
     monkeypatch.delenv("T3CODE_HOME")
     t3_server(cwd=main, env={"T3CODE_HOME": str(home), "HOME": str(main)})
     t3_server(cwd=main, env={"HOME": str(home.parent)})
-    assert {home, home.parent / ".t3"} <= set(roots.t3_homes(roots.Processes.read()))
+    assert {home, home.parent / ".t3"} <= set(t3.homes(procs.Processes.read()))
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="a process's command line is read from /proc")
@@ -643,7 +643,7 @@ def test_an_empty_t3code_home_is_unset_here_and_for_a_t3_server(repo, monkeypatc
     main, _ = repo
     monkeypatch.setenv("T3CODE_HOME", "")
     t3_server(cwd=main, env={"T3CODE_HOME": "", "HOME": str(tmp_path)})
-    homes = roots.t3_homes(roots.Processes.read())
+    homes = t3.homes(procs.Processes.read())
     assert tmp_path / ".t3" in homes and main not in homes and Path.cwd() not in homes
 
 
@@ -658,10 +658,10 @@ def test_the_command_line_and_environment_macos_gives_keep_each_argument_whole()
         + b"".join(entry + b"\0" for entry in environ)
         + b"\0ptr_munge=\0"
     )
-    args = roots.parse_procargs2(data)
+    args = procs.parse_procargs2(data)
     assert args.argv == [os.fsdecode(arg) for arg in argv]
     assert args.environ == {"HOME": "/Users/v", "T3CODE_HOME": "/Users/v/t3", "EMPTY": ""}
-    assert roots._option(args.argv, "--base-dir") == "/Users/v/Library/T3 Code" and roots._serving(args.argv)
+    assert procs.option(args.argv, "--base-dir") == "/Users/v/Library/T3 Code" and t3._serving(args.argv)
 
 
 def test_on_macos_a_process_is_shown_by_its_executable_and_found_by_its_first_argument_too(monkeypatch):
@@ -679,12 +679,12 @@ def test_on_macos_a_process_is_shown_by_its_executable_and_found_by_its_first_ar
             (105, me, me, 1, "/opt/homebrew/bin/node", ["claude", "--resume"]),
         ],
     )
-    assert roots._MacOS.mine() == [
-        roots.Process(101, frozenset({"claude"}), 1, 101, "claude"),
-        roots.Process(102, frozenset({"codex"}), 1, 102, "codex"),
-        roots.Process(103, frozenset({"t3"}), 1, 103, "t3"),
-        roots.Process(104, frozenset({"zsh", "-zsh"}), 103, 104, "zsh"),
-        roots.Process(105, frozenset({"node", "claude"}), 1, 105, "node"),
+    assert procs._MacOS.mine() == [
+        procs.Process(101, frozenset({"claude"}), 1, 101, "claude"),
+        procs.Process(102, frozenset({"codex"}), 1, 102, "codex"),
+        procs.Process(103, frozenset({"t3"}), 1, 103, "t3"),
+        procs.Process(104, frozenset({"zsh", "-zsh"}), 103, 104, "zsh"),
+        procs.Process(105, frozenset({"node", "claude"}), 1, 105, "node"),
     ]
 
 
@@ -704,7 +704,7 @@ def test_on_macos_a_script_an_interpreter_runs_is_found_by_its_name(monkeypatch,
             (303, me, me, 1, "/usr/bin/vim", ["vim", str(tmp_path / "claude")]),
         ],
     )
-    assert [proc.names for proc in roots._MacOS.mine()] == [
+    assert [proc.names for proc in procs._MacOS.mine()] == [
         frozenset({"node", "codex"}),
         frozenset({"codex-aarch64-apple-darwin", "codex"}),
         frozenset({"vim"}),
@@ -736,17 +736,17 @@ def _fake_macos_ps(monkeypatch, table: list[tuple[int, int, int, int, str, list[
     def row(pid: int) -> tuple[int, int, int, int, str, list[str]]:
         return next(row for row in table if row[0] == pid)
 
-    monkeypatch.setattr(roots, "run", ps)
-    monkeypatch.setattr(roots._MacOS, "executable", lambda pid: row(pid)[4])
-    monkeypatch.setattr(roots._MacOS, "args", lambda pid: roots.Args(row(pid)[5], {}))
+    monkeypatch.setattr(procs, "run", ps)
+    monkeypatch.setattr(procs._MacOS, "executable", lambda pid: row(pid)[4])
+    monkeypatch.setattr(procs._MacOS, "args", lambda pid: procs.Args(row(pid)[5], {}))
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="proc_pidpath is macOS's")
 def test_on_macos_the_executable_of_a_process_is_the_kernels_record_none_once_it_ended():
     ended = subprocess.Popen(["true"])
     ended.wait()
-    assert roots._MacOS.executable(os.getpid()) == os.path.realpath(sys.executable)
-    assert roots._MacOS.executable(ended.pid) is None
+    assert procs._MacOS.executable(os.getpid()) == os.path.realpath(sys.executable)
+    assert procs._MacOS.executable(ended.pid) is None
 
 
 def test_on_macos_a_setuid_process_the_user_started_isnt_theirs(monkeypatch):
@@ -761,7 +761,7 @@ def test_on_macos_a_setuid_process_the_user_started_isnt_theirs(monkeypatch):
             (1, 0, 0, 0, "/sbin/launchd", ["/sbin/launchd"]),
         ],
     )
-    assert roots._MacOS.mine() == [roots.Process(201, frozenset({"zsh", "-zsh"}), 202, 201, "zsh")]
+    assert procs._MacOS.mine() == [procs.Process(201, frozenset({"zsh", "-zsh"}), 202, 201, "zsh")]
 
 
 @pytest.fixture
@@ -831,7 +831,7 @@ def test_keeps_the_checkout_of_an_agent_that_runs_as_a_script_an_interpreter_run
 def test_a_sessions_pwd_counts_only_as_an_absolute_path(repo, agent_process, pwd):
     main, _ = repo
     proc = agent_process("claude", cwd=main, pwd=pwd)
-    folders = [root.folder for root in roots.agent_sessions(roots.Processes.read()) if root.holder.pid == proc.pid]
+    folders = [root.folder for root in roots.agent_sessions(procs.Processes.read()) if root.holder.pid == proc.pid]
     assert folders == [str(main)] + ([os.fsdecode(pwd)] if pwd.startswith(b"/") else [])
 
 
@@ -842,7 +842,7 @@ def test_on_macos_a_session_that_ends_before_lsof_reads_it_is_left_out(repo, age
     proc = agent_process("claude", cwd=checkout, pwd=checkout)
     ended = subprocess.Popen(["true"])
     ended.wait()
-    assert roots._MacOS.cwds([proc.pid, ended.pid]) == {proc.pid: str(checkout)}
+    assert procs._MacOS.cwds([proc.pid, ended.pid]) == {proc.pid: str(checkout)}
 
 
 def _fake_lsof(monkeypatch, status: int, out: str, err: str = "") -> None:
@@ -857,13 +857,13 @@ def _fake_lsof(monkeypatch, status: int, out: str, err: str = "") -> None:
 def test_on_macos_a_running_session_lsof_reads_no_folder_for_fails(monkeypatch):
     _fake_lsof(monkeypatch, 1, "", "lsof: WARNING: can't stat() of process\n")
     with pytest.raises(RuntimeError, match=rf"lsof read no folder for the running processes \[{os.getpid()}\]"):
-        roots._MacOS.cwds([os.getpid()])
+        procs._MacOS.cwds([os.getpid()])
 
 
 def test_on_macos_lsof_naming_a_process_another_way_still_gives_its_folder(monkeypatch):
     """A version binary of Claude's native installer runs as its version, and a pid can be reused since `ps`."""
     _fake_lsof(monkeypatch, 0, f"p{os.getpid()}\nc2.1.332\nfcwd\nn/work\n")
-    assert roots._MacOS.cwds([os.getpid()]) == {os.getpid(): "/work"}
+    assert procs._MacOS.cwds([os.getpid()]) == {os.getpid(): "/work"}
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="a process's name is read from /proc")
@@ -873,7 +873,7 @@ def test_a_process_whose_name_isnt_utf8_is_read_as_any_other(repo, tmp_path):
     try:
         while Path(f"/proc/{proc.pid}/comm").read_bytes() != b"abcdefghijklmn\xc3\n":
             pass
-        roots.agent_sessions(roots.Processes.read())
+        roots.agent_sessions(procs.Processes.read())
     finally:
         proc.kill()
         proc.wait()
@@ -893,8 +893,8 @@ def test_an_agent_turned_zombie_has_no_folder_and_no_environment(agent_process, 
     proc = agent_process("claude", cwd=tmp_path, pwd=tmp_path)
     proc.kill()
     _wait_for_state(proc.pid, "Z")
-    assert roots._Linux.args(proc.pid) is None and roots._Linux.cwds([proc.pid]) == {}
-    assert all(root.holder.pid != proc.pid for root in roots.agent_sessions(roots.Processes.read()))
+    assert procs._Linux.args(proc.pid) is None and procs._Linux.cwds([proc.pid]) == {}
+    assert all(root.holder.pid != proc.pid for root in roots.agent_sessions(procs.Processes.read()))
 
 
 MAIN_THREAD_EXITS = (
@@ -910,8 +910,8 @@ def test_a_process_whose_main_thread_exited_runs_on_in_its_folder(repo, running)
     main, checkout = repo
     pid, _ = running(MAIN_THREAD_EXITS, checkout, prints=1)
     _wait_for_state(pid, "Z")
-    assert roots._Linux.cwds([pid]) == {pid: str(checkout)}
-    assert roots._Linux.args(pid).argv[0] == sys.executable
+    assert procs._Linux.cwds([pid]) == {pid: str(checkout)}
+    assert procs._Linux.args(pid).argv[0] == sys.executable
     assert f"process {pid} (`{PYTHON}`) (in {checkout}): `kill {pid}` stops it" in _refused()
     _kept(main, checkout)
 
@@ -927,7 +927,7 @@ def test_a_process_whose_main_thread_exits_while_it_is_read_runs_on_in_its_folde
     """Its threads are chosen while its main thread runs, which then exits before its folder is read."""
     _, checkout = repo
     pid, _ = running(MAIN_THREAD_EXITS_ON_A_LINE, checkout, prints=1)
-    tasks = roots._Linux._tasks
+    tasks = procs._Linux._tasks
     exited = []
 
     def then_its_main_thread_exits(cls, of: int) -> list[Path]:
@@ -939,8 +939,8 @@ def test_a_process_whose_main_thread_exits_while_it_is_read_runs_on_in_its_folde
             exited.append(found)
         return found
 
-    monkeypatch.setattr(roots._Linux, "_tasks", classmethod(then_its_main_thread_exits))
-    assert roots._Linux.cwds([pid]) == {pid: str(checkout)}
+    monkeypatch.setattr(procs._Linux, "_tasks", classmethod(then_its_main_thread_exits))
+    assert procs._Linux.cwds([pid]) == {pid: str(checkout)}
     assert exited == [[Path(f"/proc/{pid}")]]
 
 
@@ -961,7 +961,7 @@ def test_on_linux_an_agent_reaped_while_its_end_is_read_has_no_folder(monkeypatc
         return read_bytes(path)
 
     monkeypatch.setattr(Path, "read_bytes", reaped)
-    assert roots._Linux._read(os.getpid(), refused) is None
+    assert procs._Linux._read(os.getpid(), refused) is None
     assert read == [Path(f"/proc/{os.getpid()}")]
 
 
@@ -1017,8 +1017,8 @@ START_A_CHILD = "import subprocess, sys; print(subprocess.Popen(['sleep', '600']
 
 def test_the_refusal_says_a_checkout_stays_until_a_stopped_container_holding_it_is_removed(repo, monkeypatch):
     _, checkout = repo
-    stopped = roots.Container("db", "exited", None)
-    monkeypatch.setattr(roots, "containers", lambda: [roots.Root(str(checkout), stopped)])
+    stopped = containers.Container("db", "exited", None)
+    monkeypatch.setattr(containers, "read", lambda: [(str(checkout), stopped)])
     refused = _refused()
     assert "it stays until they end or are removed, and `feature tidy --merged` removes it then" in refused
     assert f"the Docker container db (stopped: exited) (in {checkout}): `docker rm -f db` removes it" in refused
@@ -1101,7 +1101,7 @@ def test_a_process_is_named_with_the_nearest_of_its_parents_rooted_there_and_a_s
     elsewhere = roots.Running(15, "vim", (10, 1))
     everyone = [roots.Root("/w", holder) for holder in (shell, session, server, job, worker)]
     everyone.append(roots.Root("/elsewhere", elsewhere))
-    assert [str(held) for held in roots.rooted_in("/w", roots.Everyone(everyone))] == [
+    assert [str(held) for held in rooted.rooted_in("/w", roots.Everyone(everyone))] == [
         "process 10 (`bash`), with the processes it started: process 13 (`sleep`) (in /w): `kill 13` and "
         "`kill -HUP 10` stop them",
         "the Claude session of process 11, with the processes it started: process 12 (`node`), process 14 (`node`) "
@@ -1112,15 +1112,15 @@ def test_a_process_is_named_with_the_nearest_of_its_parents_rooted_there_and_a_s
 def test_a_process_s_parents_are_only_this_user_s():
     """The line stops below the first parent that isn't this user's: root's `sshd`, or pid 1."""
     mine = [
-        roots.Process(30, frozenset({"bash"}), 20, 30, "bash"),
-        roots.Process(40, frozenset({"vim"}), 30, 40, "vim"),
+        procs.Process(30, frozenset({"bash"}), 20, 30, "bash"),
+        procs.Process(40, frozenset({"vim"}), 30, 40, "vim"),
     ]
-    assert roots.Processes(roots._system(), mine).parents(40) == (30,)
+    assert procs.Processes(procs._system(), mine).parents(40) == (30,)
 
 
 def test_this_command_and_the_shell_that_ran_it_are_its_own_root_not_processes(repo):
     """Not the user's to kill: in this command's folder its own root stands for them."""
-    processes = roots.Processes.read()
+    processes = procs.Processes.read()
     found = roots.running_processes(processes, roots.agent_sessions(processes), os.getpid(), os.getcwd())
     pids = {root.holder.pid for root in found if isinstance(root.holder, roots.Running)}
     assert os.getpid() not in pids and os.getppid() not in pids
@@ -1139,12 +1139,12 @@ def test_the_other_commands_of_this_commands_pipeline_in_its_folder_are_this_com
     process group, is no process for it to kill. A job of that command line in another folder is named there."""
     main, checkout = repo
     shell, [command, tail, job] = running(PIPELINE, checkout, str(main / "logs"), prints=3)
-    processes = roots.Processes.read()
+    processes = procs.Processes.read()
     everyone = roots.Everyone(roots.running_processes(processes, [], command, str(checkout)))
-    assert [str(held) for held in roots.rooted_in(str(checkout), everyone)] == [
+    assert [str(held) for held in rooted.rooted_in(str(checkout), everyone)] == [
         f"this `feature` command (in {checkout})"
     ]
-    assert [str(held) for held in roots.rooted_in(str(main / "logs"), everyone)] == [
+    assert [str(held) for held in rooted.rooted_in(str(main / "logs"), everyone)] == [
         f"process {job} (`sleep`) (in {main / 'logs'}): `kill {job}` stops it"
     ]
 
@@ -1153,9 +1153,9 @@ def test_nothing_this_command_runs_to_read_who_is_rooted_where_is_among_them(mon
     """The processes are listed before anything that reads their folders and arguments starts (`lsof` on macOS), and
     what ran before the listing (Docker's commands, `ps`, which lists itself) has ended by then: none of it is a
     process for the user to kill."""
-    monkeypatch.setattr(roots, "containers", lambda: run([sys.executable, "-c", ""]) and [])
-    read, listings = roots.Processes.read, []
-    monkeypatch.setattr(roots.Processes, "read", lambda: listings.append(listed := read()) or listed)
+    monkeypatch.setattr(containers, "read", lambda: run([sys.executable, "-c", ""]) and [])
+    read, listings = procs.Processes.read, []
+    monkeypatch.setattr(procs.Processes, "read", lambda: listings.append(listed := read()) or listed)
     roots.live()
     assert len(listings) == 2
     assert [proc for listed in listings for proc in listed.mine if proc.ppid == os.getpid()] == []
@@ -1166,9 +1166,9 @@ def test_a_parent_of_this_command_in_another_checkout_keeps_it(repo, running):
     the shell in a deleted folder."""
     main, checkout = repo
     shell, [command] = running(START_A_CHILD.replace("Popen(", f"Popen(cwd={str(main)!r}, args="), checkout, prints=1)
-    processes = roots.Processes.read()
+    processes = procs.Processes.read()
     everyone = roots.running_processes(processes, roots.agent_sessions(processes), command, str(main))
-    assert [str(held) for held in roots.rooted_in(str(checkout), roots.Everyone(everyone))] == [
+    assert [str(held) for held in rooted.rooted_in(str(checkout), roots.Everyone(everyone))] == [
         f"process {shell} (`{PYTHON}`), which this `feature` command runs under (in {checkout})"
     ]
 
@@ -1216,7 +1216,7 @@ def test_the_undumpable_processes_that_run_from_slash_by_design_have_no_folder(r
     _, checkout = repo
     renamed = f"ctypes.CDLL(None).prctl(15, {name.encode()!r}, 0, 0, 0); "
     exempt, _ = running(UNDUMPABLE.format(renamed), checkout, prints=1)
-    assert roots._Linux.cwds([exempt]) == {}
+    assert procs._Linux.cwds([exempt]) == {}
 
 
 def _docker(*args: str) -> str:
@@ -1226,7 +1226,7 @@ def _docker(*args: str) -> str:
 @pytest.fixture
 def docker_container(monkeypatch):
     """Create containers (never started) that Docker removes after the test, reading the machine's real ones."""
-    monkeypatch.setattr(roots, "containers", CONTAINERS)
+    monkeypatch.setattr(containers, "read", CONTAINERS)
     made: list[str] = []
 
     def create(*args: str) -> str:
@@ -1302,13 +1302,13 @@ def _fake_docker(tmp_path, monkeypatch, script: str, host: str = "unix:///var/ru
     (binaries / "docker").write_text(f"#!/bin/sh\n{context}\n{script}\n")
     (binaries / "docker").chmod(0o755)
     monkeypatch.setenv("PATH", f"{binaries}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setattr(roots, "containers", CONTAINERS)
+    monkeypatch.setattr(containers, "read", CONTAINERS)
 
 
 def test_without_docker_installed_there_are_no_containers(monkeypatch, tmp_path):
     monkeypatch.setenv("PATH", str(tmp_path))
-    monkeypatch.setattr(roots, "containers", CONTAINERS)
-    assert roots.containers() == []
+    monkeypatch.setattr(containers, "read", CONTAINERS)
+    assert containers.read() == []
 
 
 @pytest.mark.parametrize(
@@ -1333,7 +1333,7 @@ def test_a_docker_that_fails_stops_tidy_rather_than_reading_as_no_containers(rep
 def test_a_docker_daemon_that_doesnt_answer_stops_tidy_rather_than_hanging_it(repo, tmp_path, monkeypatch):
     main, checkout = repo
     _fake_docker(tmp_path, monkeypatch, "exec sleep 600")
-    monkeypatch.setattr(roots, "_DOCKER_TIMEOUT", 0.5)
+    monkeypatch.setattr(containers, "_DOCKER_TIMEOUT", 0.5)
     with pytest.raises(roots.Unknown, match=r"daemon at unix:///var/run/docker.sock didn't answer within 0.5 seconds"):
         cli.main(["tidy", "--branch", "feat"])
     _kept(main, checkout)
@@ -1351,10 +1351,10 @@ def test_a_docker_set_to_read_another_machines_daemon_stops_tidy(repo, tmp_path,
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="needs the docker client")
 def test_docker_host_names_the_daemon_containers_are_read_from(monkeypatch):
-    monkeypatch.setattr(roots, "containers", CONTAINERS)
+    monkeypatch.setattr(containers, "read", CONTAINERS)
     monkeypatch.setenv("DOCKER_HOST", "ssh://nowhere.invalid")
     with pytest.raises(RuntimeError, match="reads its containers from ssh://nowhere.invalid"):
-        roots.containers()
+        containers.read()
 
 
 def test_a_container_removed_after_docker_listed_it_is_left_out(tmp_path, monkeypatch):
@@ -1372,7 +1372,7 @@ def test_a_container_removed_after_docker_listed_it_is_left_out(tmp_path, monkey
     volume) echo '[{{"Name": "v", "Driver": "local", "Options": null}}]' ;;
 esac""",
     )
-    assert roots.containers() == [roots.Root("/work", roots.Container("kept", "running", None))]
+    assert containers.read() == [("/work", containers.Container("kept", "running", None))]
 
 
 @pytest.mark.parametrize(
@@ -1394,8 +1394,8 @@ def test_a_docker_inspect_that_leaves_a_container_unaccounted_for_fails_the_read
     container) {inspect} ;;
 esac""",
     )
-    with pytest.raises(roots.CommandFailed):
-        roots.containers()
+    with pytest.raises(CommandFailed):
+        containers.read()
 
 
 def _compose_container(name: str, project: str, folder: str, *, oneoff: bool = False) -> dict:
@@ -1415,6 +1415,10 @@ esac""",
     )
 
 
+def _containers() -> roots.Everyone:
+    return roots.Everyone([roots.Root(folder, container) for folder, container in containers.read()])
+
+
 def test_names_only_the_containers_of_a_compose_project_that_are_from_the_checkout(tmp_path, monkeypatch):
     """A project whose name is pinned, as navari's stack is, has containers other worktrees made: taking it down
     from one would take theirs down too."""
@@ -1425,7 +1429,7 @@ def test_names_only_the_containers_of_a_compose_project_that_are_from_the_checko
         _compose_container("stack-db-1", "stack", "/other"),
         _compose_container("stack-web-1", "stack", "/third"),
     )
-    assert [str(held) for held in roots.rooted_in("/w", roots.Everyone(roots.containers()))] == [
+    assert [str(held) for held in rooted.rooted_in("/w", _containers())] == [
         "the Docker Compose project stack's containers stack-rio-1 (stopped: exited), and not its others (stack-db-1, "
         "stack-web-1), which aren't from here (in /w): `docker rm -f stack-rio-1` removes it"
     ]
@@ -1438,7 +1442,7 @@ def test_takes_down_a_compose_project_all_from_the_checkout_with_its_one_off_con
         _compose_container("p-app-1", "p", "/w"),
         _compose_container("p-app-run-1", "p", "/w/sub", oneoff=True),
     )
-    assert [str(held) for held in roots.rooted_in("/w", roots.Everyone(roots.containers()))] == [
+    assert [str(held) for held in rooted.rooted_in("/w", _containers())] == [
         "the Docker Compose project p (p-app-1 (stopped: exited), p-app-run-1 (stopped: exited)) (in /w, /w/sub): "
         "`docker compose -p p down --remove-orphans` removes its containers and networks (`--volumes` its volumes too)"
     ]
@@ -1452,7 +1456,7 @@ def test_the_stop_named_for_a_container_quotes_what_docker_reports_as_one_argume
         _compose_container("$(id)", "$(id)", "/w"),
     ]
     _fake_containers(tmp_path, monkeypatch, *(container | {"Id": f"id{i}"} for i, container in enumerate(found)))
-    stops = [held.stop for held in roots.rooted_in("/w", roots.Everyone(roots.containers()))]
+    stops = [held.stop for held in rooted.rooted_in("/w", _containers())]
     assert stops == [
         "`docker rm -f 'two words'` removes it",
         "`docker compose -p '$(id)' down` removes its containers and networks (`--volumes` its volumes too)",
@@ -1463,7 +1467,7 @@ def test_the_stop_named_for_a_container_quotes_what_docker_reports_as_one_argume
 def test_the_stop_named_for_a_compose_project_removes_its_one_off_containers_too(repo, tmp_path, monkeypatch):
     """`docker compose run` without `--rm` leaves a container that `down` alone leaves too."""
     main, checkout = repo
-    monkeypatch.setattr(roots, "containers", CONTAINERS)
+    monkeypatch.setattr(containers, "read", CONTAINERS)
     project, compose = f"tidy-test-{os.getpid()}", tmp_path / "compose"
     compose.mkdir()
     (compose / "compose.yaml").write_text(
@@ -1743,12 +1747,12 @@ def test_tidy_keeps_a_merged_feature_not_yet_closed_out_for_the_close_skill(repo
 def test_who_is_rooted_where_lists_the_processes_after_reading_docker_and_t3(monkeypatch, tmp_path):
     """The listing the decision is made on comes last: one before it finds T3's servers, and none per source."""
     reads = []
-    monkeypatch.setattr(roots, "_system", lambda: roots._Linux)
-    this = roots.Process(os.getpid(), frozenset({"pytest"}), os.getppid(), os.getpgid(0), "pytest")
-    monkeypatch.setattr(roots._Linux, "mine", classmethod(lambda cls: reads.append("processes") or [this]))
-    monkeypatch.setattr(roots, "containers", lambda: reads.append("docker") or [])
-    threads = roots.t3_threads
-    monkeypatch.setattr(roots, "t3_threads", lambda processes: reads.append("t3") or threads(processes))
+    monkeypatch.setattr(procs, "_system", lambda: procs._Linux)
+    this = procs.Process(os.getpid(), frozenset({"pytest"}), os.getppid(), os.getpgid(0), "pytest")
+    monkeypatch.setattr(procs._Linux, "mine", classmethod(lambda cls: reads.append("processes") or [this]))
+    monkeypatch.setattr(containers, "read", lambda: reads.append("docker") or [])
+    threads = t3.threads
+    monkeypatch.setattr(t3, "threads", lambda processes: reads.append("t3") or threads(processes))
     monkeypatch.delenv("T3CODE_HOME")
     monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
@@ -1756,18 +1760,18 @@ def test_who_is_rooted_where_lists_the_processes_after_reading_docker_and_t3(mon
     assert reads == ["docker", "processes", "t3", "processes"]
 
 
-@pytest.mark.parametrize("source", ["containers", "t3_threads"])
+@pytest.mark.parametrize("source", [(containers, "read"), (t3, "threads")], ids=["containers", "t3"])
 def test_a_process_that_starts_in_a_checkout_while_docker_or_t3_is_read_keeps_it(repo, monkeypatch, running, source):
     """Docker can take up to its timeout to answer: a process started in the checkout meanwhile is listed."""
     main, checkout = repo
-    read = getattr(roots, source)
+    read = getattr(*source)
     started = []
 
     def then_a_process_starts(*args):
         started.append(running(WAIT, checkout)[0])
         return read(*args)
 
-    monkeypatch.setattr(roots, source, then_a_process_starts)
+    monkeypatch.setattr(*source, then_a_process_starts)
     refused = _refused()
     [pid] = started
     assert f"process {pid} (`{PYTHON}`) (in {checkout}): `kill {pid}` stops it" in refused
@@ -1786,14 +1790,14 @@ def test_the_merged_sweep_stops_when_who_is_rooted_where_cant_be_read_again_befo
     features, monkeypatch, capsys
 ):
     main, checkouts, _ = features
-    threads = roots.t3_threads
+    threads = t3.threads
 
     def then_the_database_goes(processes):
         if not all(checkouts[b].exists() for b in ("feat", "free")):
             _t3_db().unlink()
         return threads(processes)
 
-    monkeypatch.setattr(roots, "t3_threads", then_the_database_goes)
+    monkeypatch.setattr(t3, "threads", then_the_database_goes)
     with pytest.raises(roots.Unknown):
         cli.main(["tidy", "--merged"])
     assert "Couldn't tidy" not in capsys.readouterr().out

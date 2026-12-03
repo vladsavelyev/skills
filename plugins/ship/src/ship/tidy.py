@@ -18,7 +18,7 @@ would leave that repository a registration to prune and a branch marked checked 
 A checkout that is a live session's or a T3 thread's folder stays too, however clean: removing it takes the folder
 from under them, and T3 can't open such a thread's next turn. So does one a process still runs from, or a Docker
 container's Compose project or bind mount is in: a server would go on serving from a deleted folder, and the
-project's containers, network and volumes would be left for no one to take down (`roots.py`).
+project's containers, network and volumes would be left for no one to take down (`roots.py`, `rooted.py`).
 
 Every folder must also be one we can empty: a container that ran as root leaves root-owned files on a Linux host,
 and `git worktree remove` unregisters the checkout before it fails on them, leaving the rest on disk. Those are
@@ -37,7 +37,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import account, feature, github, gitwiring, roots
+from . import account, feature, github, gitwiring, rooted, roots
 from .errors import Refusal
 from .gitwiring import ListedWorktree, feature_issue, probe, status
 from .shell import run, try_run
@@ -274,7 +274,7 @@ def check(tree: ListedWorktree, main: str, head: str, accepted: set[str]) -> Che
     ]
     found.worktrees = registered + [path for path in worktrees if path not in registered]
     found.nested = [path for path in nested if path not in found.worktrees and path not in accepted]
-    found.rooted = [str(root) for root in roots.rooted_in(checkout, roots.live())]
+    found.rooted = [str(root) for root in rooted.rooted_in(checkout, roots.live())]
     if (now := try_run(["git", "-C", checkout, "symbolic-ref", "-q", "HEAD"])) != f"refs/heads/{tree.branch}":
         on = f"the branch {now.removeprefix('refs/heads/')}" if now else "a detached HEAD"
         found.switched = f"it has {on} checked out now, not {tree.branch}"
@@ -421,7 +421,7 @@ def _swept(tree: ListedWorktree, main: str, did: Callable[[str], None], everyone
     feature's PR may be open, and only a closed-out one's are leftovers the user is told to stop."""
     if tree.path == main or tree.branch is None or feature_issue(tree.branch, cwd=main) is None:
         return None
-    if any(isinstance(held, roots.Passing) for held in roots.rooted_in(tree.path, everyone)):
+    if any(isinstance(held, rooted.Passing) for held in rooted.rooted_in(tree.path, everyone)):
         return InUse()
     return judge(Target(tree.branch, tree), main, did)
 

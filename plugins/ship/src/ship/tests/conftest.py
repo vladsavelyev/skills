@@ -3,7 +3,7 @@ from contextlib import closing
 
 import pytest
 
-from ship import hold, roots
+from ship import containers, hold, t3
 
 
 @pytest.fixture(autouse=True)
@@ -15,7 +15,7 @@ def _no_real_holds(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("state")))
 
 
-# The tables and columns of T3's state database that `roots.py` reads, as T3 makes them.
+# The tables and columns of T3's state database that `t3.py` reads, as T3 makes them.
 T3_SCHEMA = """
     CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL,
         deleted_at TEXT);
@@ -30,19 +30,19 @@ def _no_real_t3_threads(monkeypatch, tmp_path_factory):
     unless a test starts one: the machine's own would keep whatever checkout a test's thread pretends to be rooted in,
     or not."""
     monkeypatch.setenv("T3CODE_HOME", str(t3_home(tmp_path_factory.mktemp("t3"))))
-    monkeypatch.setattr(roots, "_t3_server_homes", lambda processes: [])
+    monkeypatch.setattr(t3, "_server_homes", lambda processes: [])
 
 
 @pytest.fixture(autouse=True)
 def _no_real_containers(monkeypatch):
     """Read no Docker containers unless a test makes some: the machine's own would keep whatever checkout a test's
     container pretends to be rooted in, or not, and a test without Docker needs no daemon."""
-    monkeypatch.setattr(roots, "containers", lambda: [])
+    monkeypatch.setattr(containers, "read", lambda: [])
 
 
 def t3_home(home):
     """`home` as T3 makes it, with a state database of no threads."""
-    db = roots.t3_database(home)
+    db = t3.database(home)
     db.parent.mkdir(parents=True)
     with closing(sqlite3.connect(db)) as conn:
         conn.executescript(T3_SCHEMA)
