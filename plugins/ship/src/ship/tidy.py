@@ -16,8 +16,8 @@ blocks. A worktree some repository registered, the feature's or any other, can't
 would leave that repository a registration to prune and a branch marked checked out, so git removes it.
 
 A checkout that is a live session's or a T3 thread's folder stays too, however clean: removing it takes the folder
-from under them, and T3 can't open such a thread's next turn (`roots.py`). `feature tidy --merged` removes it once
-they have ended.
+from under them, and T3 can't open such a thread's next turn (`roots.py`). Who is rooted there is read last, after the
+slow scan, so that the removal follows it as closely as it can: nothing stops a thread opening there in between.
 
 Every folder must also be one we can empty: a container that ran as root leaves root-owned files on a Linux host,
 and `git worktree remove` unregisters the checkout before it fails on them, leaving the rest on disk. Those are
@@ -83,7 +83,7 @@ class Check:
             lines.append(self.head_mismatch)
         for title, paths in (
             (
-                "the folder of a live session or T3 thread, which would lose it: it stays until they end, and "
+                "the folder of a live session, a T3 thread or this command, which would lose it: it stays until they end, and "
                 "`feature tidy --merged` removes it then",
                 self.rooted,
             ),
@@ -220,7 +220,6 @@ def scan(checkout: str) -> tuple[list[str], list[str], list[str]]:
 def check(checkout: str, main: str, head: str, accepted: set[str]) -> Check:
     """What `checkout` holds that removing it would lose, or that would stop the removal halfway."""
     found = Check()
-    found.rooted = [f"{root.who} (in {root.folder})" for root in roots.rooted_in(checkout)]
     # Git prints an ignored folder as `results/`; take it with or without the slash, but only that path, not what's under.
     accepted = {path.rstrip("/") for path in accepted}
     found.changed = [path for _, path in status(checkout, "--untracked-files=all")]
@@ -244,6 +243,7 @@ def check(checkout: str, main: str, head: str, accepted: set[str]) -> Check:
     ]
     found.worktrees = registered + [path for path in worktrees if path not in registered]
     found.nested = [path for path in nested if path not in found.worktrees and path not in accepted]
+    found.rooted = [str(root) for root in roots.rooted_in(checkout, roots.live())]
     return found
 
 

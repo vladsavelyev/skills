@@ -43,6 +43,7 @@ from .gitwiring import (
     fetch_with_history,
     worktree_for_branch,
     worktrees,
+    ListedWorktree,
 )
 from .state import (
     SCHEMA,
@@ -1107,31 +1108,46 @@ def cmd_tidy(args: argparse.Namespace) -> None:
         _tidy_merged()
         return
     branch = args.branch or current_branch()
-    _, state, _, decision = feature.gate_for(branch)
-    if decision.verdict is not gate.Verdict.MERGED:
+    _, state, _ = feature.load_state(branch)
+    if not feature.pr_merged(state):
         raise Refusal(f"Refusing to tidy {branch}: its PR hasn't merged, so its checkout is still the work.")
-    _tidy_branch(branch, state, main_checkout_root(), set(args.accept))
+    main = main_checkout_root()
+    tree = next((tree for tree in worktrees(cwd=main) if tree.branch == branch), None)
+    _tidy_branch(branch, state, main, tree, set(args.accept))
 
 
-def _tidy_branch(branch: str, state: dict, main: str, accept: set[str]) -> None:
-    """Remove merged `branch`'s checkout and the branch, or refuse, saying what keeps them."""
+def _kept_as_listed(tree: ListedWorktree) -> None:
+    """Refuse a checkout git lists as one it can't remove: its folder gone, or locked."""
+    if tree.prunable is not None:
+        raise Refusal(
+            f"Keeping the branch {tree.branch}: git still lists {tree.path} as its checkout, but the folder is gone. "
+            "`git worktree prune` drops what git lists of it; then tidy can delete the branch."
+        )
+    if tree.locked is not None:
+        reason = f" ({tree.locked})" if tree.locked else ""
+        raise Refusal(
+            f"Keeping {tree.path} and the branch {tree.branch}: the checkout is locked{reason}. "
+            f"`git worktree unlock {tree.path}` lets tidy remove it."
+        )
+
+
+def _tidy_branch(branch: str, state: dict, main: str, tree: ListedWorktree | None, accept: set[str]) -> None:
     head = github.pr_head_sha(state["pr"])
-    checkout = worktree_for_branch(branch, cwd=main)
-    if checkout == main:
+    if tree is not None and tree.path == main:
         raise Refusal(
             f"{branch} is checked out in the main checkout, which stays: check out {state['base']} there and pull it, "
             f"then run `feature tidy --branch {branch}` again to delete the branch."
         )
-    if checkout:
-        found = tidy.check(checkout, main, head, accept)
+    if tree is not None:
+        _kept_as_listed(tree)
+        found = tidy.check(tree.path, main, head, accept)
         if not found.clear:
-            # The branch stays with its checkout: deleting a checked-out branch is what git refuses anyway.
-            raise Refusal(f"Keeping {checkout} and the branch {branch}:\n{found}")
+            raise Refusal(f"Keeping {tree.path} and the branch {branch}:\n{found}")
         # Git's own refusal of a modified or untracked file stays the last guard, for an edit made since the check.
         # Only a submodule, which git refuses outright however clean, takes --force: the check had the user accept it.
-        force = ["--force"] if tidy.holds_submodule(checkout) else []
-        run(["git", "worktree", "remove", *force, checkout], cwd=main)
-        print(f"Removed the checkout {checkout}")
+        force = ["--force"] if tidy.holds_submodule(tree.path) else []
+        run(["git", "worktree", "remove", *force, tree.path], cwd=main)
+        print(f"Removed the checkout {tree.path}")
     if try_run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=main) is None:
         return
     tip = run(["git", "rev-parse", f"refs/heads/{branch}"], cwd=main)
@@ -1147,27 +1163,26 @@ def _tidy_branch(branch: str, state: dict, main: str, accept: set[str]) -> None:
 def _tidy_merged() -> None:
     """Tidy every linked worktree of the repo whose feature merged, as `feature tidy --branch` would each.
 
-    A worktree a live session or T3 thread is rooted in is left before anything asks GitHub whether its PR merged: it
-    is in use, so it stays whatever the answer, and most of a busy repo's worktrees are. What keeps any other one is
-    printed, and the sweep goes on: run again, it removes what has since become free, and redoes nothing.
+    A worktree that stays whatever GitHub says is left before anything asks it whether the PR merged: one someone is
+    rooted in (most of a busy repo's), one whose folder is gone, one locked. What keeps each one is printed, and the
+    sweep goes on: run again, it removes what has since become free, and redoes nothing.
     """
     main = main_checkout_root()
-    in_use = 0
-    for checkout, branch in worktrees(cwd=main):
-        if checkout == main or branch is None or feature_issue(branch, cwd=main) is None:
-            continue
-        if roots.rooted_in(checkout):
-            in_use += 1
-            continue
-        _, state, _, decision = feature.gate_for(branch)
-        if decision.verdict is not gate.Verdict.MERGED:
+    everyone = roots.live()
+    for tree in worktrees(cwd=main):
+        if tree.path == main or tree.branch is None or feature_issue(tree.branch, cwd=main) is None:
             continue
         try:
-            _tidy_branch(branch, state, main, set())
+            _kept_as_listed(tree)
+            if rooted := roots.rooted_in(tree.path, everyone):
+                raise Refusal(
+                    f"Keeping {tree.path} and the branch {tree.branch}:\n{tidy.Check(rooted=[str(r) for r in rooted])}"
+                )
+            _, state, _ = feature.load_state(tree.branch)
+            if feature.pr_merged(state):
+                _tidy_branch(tree.branch, state, main, tree, set())
         except Refusal as kept:
             print(kept)
-    if in_use:
-        print(f"Left {in_use} worktree(s) of tracked features that a live session or T3 thread is rooted in.")
 
 
 def _record_outcome(change: feature.Draft, note: str, *, status: str, already_closed: bool) -> None:

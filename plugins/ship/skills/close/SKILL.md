@@ -38,8 +38,9 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
    - `feature tidy --branch <branch>` removes the checkout and the local branch, once they hold
      nothing the PR doesn't. It removes nothing while the checkout holds any of these, and lists
      them:
-     - a live session or T3 thread rooted in it, yours included when it is the folder your
-       session or thread started in: removing it would leave them no folder to run in;
+     - a live session (Claude Code's or Codex's) or T3 thread rooted in it, yours included when
+       it is the folder your session or thread started in, or the folder tidy itself runs in:
+       removing it would leave them no folder to run in;
      - a modified or untracked file;
      - a HEAD that isn't the PR's head, or a file assume-unchanged or skip-worktree hides from
        `status`;

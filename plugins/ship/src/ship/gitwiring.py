@@ -7,7 +7,7 @@ All per-branch wiring lives in git config so a fresh session reconstructs it exa
 
 import os
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import account
@@ -135,17 +135,32 @@ def changed_paths(old: str, new: str, cwd: str | None = None) -> list[str]:
     return out.splitlines() if out else []
 
 
-def worktrees(cwd: str | None = None) -> list[tuple[str, str | None]]:
-    """Every worktree of the repository, the main checkout first, as (absolute path, the branch it has checked out or
-    None for a detached HEAD). `git worktree list --porcelain` emits `worktree <path>`, then `branch refs/heads/<name>`
-    or `detached`, per entry."""
+@dataclass(frozen=True)
+class ListedWorktree:
+    """A worktree as `git worktree list` lists it: its absolute path, the branch it has checked out (None for a
+    detached HEAD), and, when git marks it so, why it is locked or prunable (`""` when no reason is given). A
+    prunable one's folder is gone."""
+
+    path: str
+    branch: str | None = None
+    locked: str | None = None
+    prunable: str | None = None
+
+
+def worktrees(cwd: str | None = None) -> list[ListedWorktree]:
+    """Every worktree of the repository, the main checkout first. `git worktree list --porcelain` emits
+    `worktree <path>`, then `branch refs/heads/<name>` or `detached`, and `locked [<reason>]` and
+    `prunable [<reason>]` when they apply, per entry."""
     out = run(["git", "worktree", "list", "--porcelain"], cwd=cwd)
-    found: list[tuple[str, str | None]] = []
+    found: list[ListedWorktree] = []
     for line in out.splitlines():
-        if line.startswith("worktree "):
-            found.append((line[len("worktree ") :], None))
-        elif line.startswith("branch refs/heads/"):
-            found[-1] = (found[-1][0], line[len("branch refs/heads/") :])
+        key, _, value = line.partition(" ")
+        if key == "worktree":
+            found.append(ListedWorktree(value))
+        elif key == "branch":
+            found[-1] = replace(found[-1], branch=value.removeprefix("refs/heads/"))
+        elif key in ("locked", "prunable"):
+            found[-1] = replace(found[-1], **{key: value})
     return found
 
 
@@ -156,7 +171,7 @@ def worktree_for_branch(branch: str, cwd: str | None = None) -> str | None:
     the main checkout (`.claude/worktrees/<name>`), so the main checkout's path is a prefix of it
     and holds the SAME files on a DIFFERENT branch. Reading from the wrong one reviews the wrong
     code."""
-    return next((path for path, checked_out in worktrees(cwd=cwd) if checked_out == branch), None)
+    return next((tree.path for tree in worktrees(cwd=cwd) if tree.branch == branch), None)
 
 
 def status(checkout: str, *flags: str) -> list[tuple[str, str]]:
