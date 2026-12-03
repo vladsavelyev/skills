@@ -67,6 +67,7 @@ details summary { cursor: pointer; color: var(--text-secondary); font-size: 12px
     <div class="controls" role="group" aria-label="Time range" id="ranges"></div>
   </header>
   <div class="tiles" id="tiles"></div>
+  <div id="errors"></div>
   <div id="warnings"></div>
   <div class="charts">
     <div class="card chart" id="mem"><h2>Memory by kind</h2><div class="sub">peak RAM + swap per bucket; the line is the machine's RAM</div></div>
@@ -101,7 +102,7 @@ function renderRanges() {
   document.getElementById("ranges").innerHTML = RANGES.map(([label, h]) =>
     `<button aria-pressed="${h === hours}" data-h="${h}">${label}</button>`).join("");
   document.querySelectorAll("#ranges button").forEach(b => b.onclick = () => {
-    hours = Number(b.dataset.h); history.replaceState(null, "", `?hours=${hours}`); renderRanges(); refreshHistory();
+    hours = Number(b.dataset.h); history.replaceState(null, "", `?hours=${hours}`); renderRanges(); past();
   });
 }
 
@@ -179,27 +180,40 @@ function bandsFrom(series, n, pick) {
 
 async function refreshHistory() {
   const points = Math.max(60, Math.min(600, Math.round(document.getElementById("mem").clientWidth / 3)));
-  const h = await (await fetch(`api/history?by=kind&hours=${hours}&points=${points}`)).json();
+  const h = await getJson(`api/history?by=kind&hours=${hours}&points=${points}`);
   const n = h.ts.length;
   stacked(document.getElementById("mem"), h.ts, bandsFrom(h.series, n, s => s.anon.map((a, i) => a + s.swap[i])), h.system.mem_total, 2 ** 30, v => `${+(v / 2 ** 30).toFixed(1)}G`);
   stacked(document.getElementById("cpu"), h.ts, bandsFrom(h.series, n, s => s.cpu), h.system.ncpu, 1, v => `${+v.toFixed(1)}`);
-  const big = await (await fetch(`api/procs?hours=${hours}`)).json();
+  const big = await getJson(`api/procs?hours=${hours}`);
   document.getElementById("bigtitle").textContent = `Big processes in the last ${RANGES.find(r => r[1] === hours)?.[0] || hours + "h"}`;
   document.getElementById("big").innerHTML = `<tr><th class="n">peak memory</th><th class="n">peak swap</th><th class="n">peak cores</th><th class="n">pid</th><th>seen</th><th>owner</th><th>kind</th><th>command</th></tr>` +
     (big.length ? big.map(p => `<tr><td class="n">${mem(p.peak_memory)}</td><td class="n">${mem(p.peak_swap)}</td><td class="n">${p.peak_cpu.toFixed(2)}</td><td class="n">${p.pid}</td><td class="n">${time(p.first_seen)}–${time(p.last_seen)}</td><td>${esc(p.owner_type)}: ${esc(p.owner)}</td><td>${esc(p.kind)}</td><td class="cmd">${esc(p.command)}</td></tr>`).join("")
       : `<tr><td colspan="8" class="sub">none in this range</td></tr>`);
 }
 
+async function getJson(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${r.status}: ${(await r.json()).error}`);
+  return r.json();
+}
+
+// A failed refresh (the service restarting, the network) is shown on the page and retried in 2 s.
+const failures = {};
+function guarded(name, refresh) {
+  let retry = null;  // one pending retry at most, however many interval ticks fail meanwhile
+  const run = async () => {
+    clearTimeout(retry); retry = null;
+    try { await refresh(); delete failures[name]; }
+    catch (e) { failures[name] = `couldn't load ${name} (${e.message}); retrying`; retry ??= setTimeout(run, 2000); }
+    document.getElementById("errors").innerHTML = Object.values(failures).map(f => `<div class="warnings">⚠ ${esc(f)}</div>`).join("");
+  };
+  return run;
+}
+
 function tile(label, value, sub) { return `<div class="tile"><div class="label">${label}</div><div class="value">${value}</div><div class="sub">${sub}</div></div>`; }
 
 async function refreshNow() {
-  const r = await fetch("api/now");
-  if (!r.ok) {  // 503 until the service's first sample: ask again soon rather than at the next refresh
-    document.getElementById("tiles").innerHTML = tile("resmon", "starting", esc((await r.json()).error));
-    setTimeout(refreshNow, 2000);
-    return;
-  }
-  const d = await r.json(), s = d.system, room = d.headroom;
+  const d = await getJson("api/now"), s = d.system, room = d.headroom;
   document.getElementById("host").textContent = `${location.hostname} · ${new Date(d.ts * 1000).toLocaleTimeString()}`;
   const status = room.ok ? `<span class="status"><span style="color:var(--good)">✓</span> room</span>`
                          : `<span class="status"><span style="color:var(--critical)">⚠</span> busy</span>`;
@@ -223,10 +237,11 @@ async function refreshNow() {
 }
 
 renderRanges();
-refreshNow(); refreshHistory();
-setInterval(refreshNow, 15000);
-setInterval(refreshHistory, 60000);
-addEventListener("resize", () => refreshHistory());
+const now = guarded("now", refreshNow), past = guarded("history", refreshHistory);
+now(); past();
+setInterval(now, 15000);
+setInterval(past, 60000);
+addEventListener("resize", past);
 </script>
 </body>
 </html>

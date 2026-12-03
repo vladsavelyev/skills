@@ -22,6 +22,7 @@ from .store import Store
 
 PREFIX = "/resources"
 CPU_WINDOW_S = 60.0
+FIRST_SAMPLE_S = 1.0
 PRUNE_EVERY_S = 3600.0
 API_INDEX = {
     f"{PREFIX}/api/now": "everything this moment: headroom, machine totals, usage by kind and by owner, every process",
@@ -128,7 +129,11 @@ class Monitor:
 
     def run(self, stop: threading.Event) -> None:
         last_prune = 0.0
-        while not stop.wait(self.config.interval):
+        # The first sample comes after a second (its CPU is measured over that second), so the API and the
+        # dashboard answer soon after a restart rather than a whole interval later.
+        wait = min(FIRST_SAMPLE_S, self.config.interval)
+        while not stop.wait(wait):
+            wait = self.config.interval
             sample = self._sampler.sample()
             self._cpu_window.append((sample.ts, sample.cpu_busy))
             while self._cpu_window[0][0] < sample.ts - CPU_WINDOW_S:
