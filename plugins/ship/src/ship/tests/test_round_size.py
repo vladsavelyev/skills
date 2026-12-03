@@ -247,6 +247,35 @@ def test_a_round_is_measured_in_a_partial_clone_as_in_a_full_one(fork, monkeypat
     assert _round_size(head, history) == full
 
 
+def _shallow_clone(tmp_path, monkeypatch, depth: int) -> None:
+    git("push", "-q", "origin", "main", "feat")
+    url = f"file://{tmp_path / 'origin.git'}"
+    git("clone", "-q", "--no-checkout", f"--depth={depth}", "--no-single-branch", url, str(tmp_path / "shallow"))
+    monkeypatch.chdir(tmp_path / "shallow")
+
+
+def test_a_round_is_measured_in_a_shallow_clone_as_in_a_full_one(fork, monkeypatch, tmp_path):
+    git("checkout", "-q", "main")
+    for i in range(3):
+        commit("main.txt", f"{i}\n", f"main {i}")
+    git("checkout", "-q", "-B", "feat")
+    head = commit("a.txt", "1\n", "add a")
+    full = _round_size(head, [])
+    _shallow_clone(tmp_path, monkeypatch, depth=2)
+    assert full == RoundSize(git("rev-parse", "main"), Size(1, 1, 0), None)
+    assert _round_size(head, []) == full
+
+
+def test_a_shallow_clone_cut_above_where_the_round_left_its_base_is_refused_as_shallow(fork, monkeypatch, tmp_path):
+    head = commit("a.txt", "1\n", "add a")
+    git("checkout", "-q", "main")
+    for i in range(3):
+        commit("main.txt", f"{i}\n", f"main {i}")
+    _shallow_clone(tmp_path, monkeypatch, depth=1)
+    with pytest.raises(Refusal, match=r"shallow clone.*git fetch --unshallow"):
+        _round_size(head, [])
+
+
 def test_measuring_a_round_writes_nothing_into_the_clone(fork):
     previous = commit("a.txt", "1\n", "add a")
     git("checkout", "-q", "main")

@@ -1,5 +1,6 @@
 import os
 import re
+import shutil
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -139,6 +140,11 @@ def round_size(
     objects of `clone` alone. None when `head` has no commit in common with `base`."""
     with _sealed(clone) as git:
         fork = git.merge_base(base, head)
+        if fork is None and git.shallow:
+            raise Refusal(
+                f"{head} shares no commit with its base {base} in the history this shallow clone holds, so the round "
+                f"can't be measured. Fetch the rest (`git fetch --unshallow`), then record the round again."
+            )
         if fork is None:
             return None
         if isinstance(before, Reviewed) and not (git.has_commit(before.head) and git.has_commit(before.fork)):
@@ -173,9 +179,11 @@ def _sealed(clone: str | None) -> Iterator["_Sealed"]:
     refs (so no replace refs), no worktree. Its git runs in an environment built from nothing, so no `GIT_*`
     variable, `-c` passed down, or user or system config or attributes file reaches it either. What it writes (a
     replayed tree) stays out of the clone. Only the clone is asked where its objects are, by git as the user runs it,
-    which trusts the clone as the user's config says (`safe.directory`)."""
-    objects = run_bytes(["git", "rev-parse", "--path-format=absolute", "--git-path", "objects"], cwd=clone).stdout
-    object_format = run_bytes(["git", "rev-parse", "--show-object-format"], cwd=clone).stdout
+    which trusts the clone as the user's config says (`safe.directory`). A shallow clone's history is cut where the
+    clone's is: the seal reads its `shallow` file too."""
+    asked = ["--path-format=absolute", "--git-path", "objects", "--git-path", "shallow", "--show-object-format"]
+    objects, shallow, object_format = run_bytes(["git", "rev-parse", *asked], cwd=clone).stdout.splitlines()
+    cut = Path(os.fsdecode(shallow))
     with tempfile.TemporaryDirectory(prefix="ship-measure-") as home:
         env = {
             "PATH": os.environ["PATH"],
@@ -187,18 +195,20 @@ def _sealed(clone: str | None) -> Iterator["_Sealed"]:
         }
         gitdir = Path(home) / "measure.git"
         run_bytes(
-            ["git", "init", "-q", "--bare", "--template=", f"--object-format={object_format.decode().strip()}"]
-            + [str(gitdir)],
+            ["git", "init", "-q", "--bare", "--template=", f"--object-format={object_format.decode()}", str(gitdir)],
             env=env,
         )
         (gitdir / "objects" / "info").mkdir(parents=True, exist_ok=True)
-        (gitdir / "objects" / "info" / "alternates").write_bytes(objects.rstrip(b"\n") + b"\n")
-        yield _Sealed(env | {"GIT_DIR": str(gitdir)})
+        (gitdir / "objects" / "info" / "alternates").write_bytes(objects + b"\n")
+        if is_shallow := cut.exists():
+            shutil.copyfile(cut, gitdir / "shallow")
+        yield _Sealed(env | {"GIT_DIR": str(gitdir)}, shallow=is_shallow)
 
 
 @dataclass(frozen=True)
 class _Sealed:
     env: dict[str, str]
+    shallow: bool
 
     def __call__(self, *args: str, ok: tuple[int, ...] = (0,)) -> tuple[int, bytes]:
         code, out, _ = run_bytes(["git", *args], env=self.env, ok=ok)
