@@ -29,9 +29,9 @@ run from it, and this command, which lose it if the checkout goes.
 
 This user's processes are listed once per read, from `/proc` on Linux and on macOS with `ps`, and each one's folder
 and arguments read from there, or with `lsof` and the kernel's `KERN_PROCARGS2`. One that ended since it was listed has
-no folder, and neither has one the kernel keeps its folder from (one that made itself undumpable, as `sshd` and
-`ssh-agent` do: Linux gives its `/proc` entries to root); one still running whose folder can't be read otherwise
-fails. Any failure to read who is rooted where is `Unknown`, which stops whatever was deciding on checkouts rather
+no folder; one still running whose folder can't be read fails, one that made itself undumpable (Linux gives its
+`/proc` entries to root) among them, but for those a system service starts as the user in `/` (`sshd`'s for each
+connection, systemd's `(sd-pam)`), which have no folder either. Any failure to read who is rooted where is `Unknown`, which stops whatever was deciding on checkouts rather
 than freeing them all.
 """
 
@@ -181,6 +181,13 @@ def _environ(entries: list[bytes]) -> dict[str, str]:
     return {key: value for key, sep, value in (os.fsdecode(e).partition("=") for e in entries) if sep}
 
 
+# The undumpable processes, by kernel name, that a system service starts as the user, all in `/`, which holds no
+# checkout: OpenSSH's for each of the user's connections (`sshd-session` from OpenSSH 9.8), and the PAM helper of
+# systemd's service manager for the user.
+_UNDUMPABLE_IN_SLASH = frozenset({"sshd", "sshd-session", "(sd-pam)"})
+_PF_EXITING = 0x4  # the kernel's flag (the ninth field of `/proc/<pid>/stat`) of a process that has begun to exit
+
+
 class _Linux:
     @staticmethod
     def _unless_gone[T](pid: int, read: Callable[[Path], T]) -> T | None:
@@ -191,14 +198,22 @@ class _Linux:
             return None
 
     @classmethod
+    def _ended(cls, pid: int) -> bool:
+        """Whether the process has ended or begun to: once it lets go of its memory, its environment is gone (EACCES)
+        and Linux gives its `/proc` entries to root, as it does an undumpable one's."""
+        stat = cls._unless_gone(pid, lambda proc: (proc / "stat").read_bytes())
+        if stat is None:
+            return True
+        state, *_, flags = stat[stat.rindex(b")") + 2 :].split()[:7]
+        return state in (b"Z", b"X") or bool(int(flags) & _PF_EXITING)
+
+    @classmethod
     def _read[T](cls, pid: int, read: Callable[[Path], T]) -> T | None:
-        """`read` of the process's `/proc` folder, None once it has ended: a zombie's memory, and so its
-        environment, is gone (EACCES)."""
+        """`read` of the process's `/proc` folder, None once it has ended."""
         try:
             return cls._unless_gone(pid, read)
         except PermissionError:
-            stat = cls._unless_gone(pid, lambda proc: (proc / "stat").read_bytes())
-            if stat is None or stat[stat.rindex(b")") + 2 :][:1] in (b"Z", b"X"):
+            if cls._ended(pid):
                 return None
             raise
 
@@ -225,8 +240,17 @@ class _Linux:
 
         def cwd(proc: Path) -> str | None:
             link = proc / "cwd"
+            if os.lstat(link).st_uid == me:
+                return os.readlink(link)
+            if cls._ended(int(proc.name)):
+                return None
             # An undumpable process's entries are root's: the kernel won't say where it is.
-            return os.readlink(link) if os.lstat(link).st_uid == me else None
+            if (name := os.fsdecode((proc / "comm").read_bytes().rstrip(b"\n"))) in _UNDUMPABLE_IN_SLASH:
+                return None
+            raise RuntimeError(
+                f"Linux won't tell this user which folder process {proc.name} (`{name}`) runs in, since it made itself "
+                "undumpable: it may run from any checkout until it ends."
+            )
 
         return {pid: folder for pid in pids if (folder := cls._read(pid, cwd)) is not None}
 

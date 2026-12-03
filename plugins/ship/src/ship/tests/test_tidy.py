@@ -940,16 +940,27 @@ def test_a_parent_of_this_command_in_another_checkout_keeps_it(repo, running):
     ]
 
 
+UNDUMPABLE = "import ctypes, sys; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); {}print(0, flush=True); sys.stdin.read()"
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="only Linux keeps an undumpable process's folder from its user")
-def test_a_process_that_made_itself_undumpable_has_no_folder_rather_than_failing_the_read(repo, running):
-    """`sshd` and `ssh-agent` do: Linux gives their `/proc` entries to root, so their cwd can't be read."""
+def test_a_process_that_made_itself_undumpable_fails_the_read_naming_it(repo, running):
+    """A foreground `ssh-agent -D` started in the checkout: Linux gives its `/proc` entries to root, so where it runs
+    can't be read, and it may run from the checkout."""
+    main, checkout = repo
+    undumpable, _ = running(UNDUMPABLE.format(""), checkout, prints=1)
+    with pytest.raises(roots.Unknown, match=rf"which folder process {undumpable} \(`{PYTHON}`\) runs in.*undumpable"):
+        cli.main(["tidy", "--branch", "feat"])
+    _kept(main, checkout)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux keeps an undumpable process's folder from its user")
+def test_the_undumpable_processes_a_system_service_starts_as_the_user_have_no_folder(repo, running):
+    """`sshd`'s for each of the user's connections, which runs from `/`: failing on it would stop every tidy on a
+    machine reached over ssh."""
     _, checkout = repo
-    undumpable, _ = running(
-        "import ctypes, sys; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); print(0, flush=True); sys.stdin.read()",
-        checkout,
-        prints=1,
-    )
-    assert roots._Linux.cwds([undumpable]) == {}
+    sshd, _ = running(UNDUMPABLE.format("ctypes.CDLL(None).prctl(15, b'sshd', 0, 0, 0); "), checkout, prints=1)
+    assert roots._Linux.cwds([sshd]) == {}
 
 
 def _docker(*args: str) -> str:
