@@ -504,9 +504,10 @@ deleted folder. Without `docker` installed there are no containers; a `docker` t
 daemon down, fails the read rather than reading as none, so tidy needs Docker running wherever it
 is installed, and says so. A daemon that doesn't answer in 30 seconds fails it too, rather than
 hanging tidy, and so does a `docker` set (`DOCKER_HOST`, its context) to read another machine's
-daemon, whose bind mounts are that machine's folders. A process that made itself undumpable (a
-hardened server) has no folder the kernel lets its user read, and may run from any checkout, so it
-fails the read too, naming it. Only those that run from `/` by design (`sshd`'s for each of the
+daemon, whose bind mounts are that machine's folders. An undumpable process (one that runs a
+setuid, setgid or file-capability program, as `ping` is on Ubuntu, or a hardened server that made
+itself so) has no folder the kernel lets its user read, and may run from any checkout, so it fails
+the read too, naming it. Only those that run from `/` by design (`sshd`'s for each of the
 user's connections, systemd's `(sd-pam)`, a daemonized `ssh-agent`), known by their kernel names,
 count as in no folder: failing on them would stop every tidy on a machine reached over ssh.
 
