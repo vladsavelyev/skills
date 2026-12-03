@@ -278,17 +278,91 @@ def test_keeps_an_ignored_path_only_a_commit_the_base_lacks_marks(repo):
     _kept(main, checkout)
 
 
-@pytest.mark.parametrize("where", ["info/attributes", "core.attributesFile"])
-def test_keeps_an_ignored_path_only_an_attributes_file_outside_the_repository_marks(repo, where):
+@pytest.mark.parametrize(
+    "where", ["info/attributes", "core.attributesFile", "XDG_CONFIG_HOME", "GIT_TEMPLATE_DIR", "init.templateDir"]
+)
+def test_keeps_an_ignored_path_only_an_attributes_file_outside_the_repository_marks(repo, monkeypatch, where):
     main, checkout = repo
-    if where == "info/attributes":
-        (main / ".git" / "info").mkdir(exist_ok=True)
-        (main / ".git" / "info" / "attributes").write_text("/results run-artifact\n")
-    else:
-        (main.parent / "attributes").write_text("/results run-artifact\n")
-        _git("config", "core.attributesFile", str(main.parent / "attributes"), cwd=main)
+    outside = main.parent / "outside"
+    attributes = outside / ("git" if where == "XDG_CONFIG_HOME" else "info") / "attributes"
+    attributes.parent.mkdir(parents=True)
+    attributes.write_text("/results run-artifact\n")
+    match where:
+        case "info/attributes":
+            shutil.copytree(attributes.parent, main / ".git" / "info", dirs_exist_ok=True)
+        case "core.attributesFile":
+            _git("config", "core.attributesFile", str(attributes), cwd=main)
+        case "XDG_CONFIG_HOME" | "GIT_TEMPLATE_DIR":
+            monkeypatch.setenv(where, str(outside))
+        case "init.templateDir":
+            (main.parent / "gitconfig").write_text(f"[init]\n\ttemplateDir = {outside}\n")
+            monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(main.parent / "gitconfig"))
+    _commit(main, ".gitattributes", "# no marks\n")
+    _git("push", "-q", "origin", "main", cwd=main)
     _results(checkout)
     assert "results/" in _refused()
+    _kept(main, checkout)
+
+
+def test_removes_marked_paths_whatever_object_format_new_repositories_default_to(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", "/results run-artifact\n")
+    _merged(checkout, monkeypatch)
+    _results(checkout)
+    monkeypatch.setenv("GIT_DEFAULT_HASH", "sha256")
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
+def test_reads_a_mark_a_partial_clone_has_not_downloaded_yet(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitignore", (checkout / ".gitignore").read_text() + "/data/*\n!/data/.gitattributes\n")
+    (checkout / "data").mkdir()
+    _commit(checkout, "data/.gitattributes", "/db.json -run-artifact\n")
+    _commit(checkout, ".gitattributes", "/data run-artifact\n")
+    _merged(checkout, monkeypatch)
+    unmark = _git("rev-parse", "HEAD:data/.gitattributes", cwd=checkout)
+    (main / ".git" / "objects" / unmark[:2] / unmark[2:]).unlink()  # what a blobless clone hasn't fetched yet
+    _git("config", "remote.origin.promisor", "true", cwd=main)
+    _git("config", "remote.origin.partialclonefilter", "blob:none", cwd=main)
+    (checkout / "data" / "db.json").write_text("{}\n")
+    assert "data/db.json" in _refused()
+    _kept(main, checkout)
+
+
+def test_reads_the_base_s_marks_without_deepening_a_shallow_clone(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", "/results run-artifact\n")
+    _merged(checkout, monkeypatch)
+    (main / ".git" / "shallow").write_text(_git("rev-parse", "HEAD", cwd=main) + "\n")
+    _results(checkout)
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+    assert _git("rev-parse", "--is-shallow-repository", cwd=main) == "true"
+
+
+def test_tidies_once_origin_deleted_the_base_the_pr_merged_into(repo, monkeypatch):
+    main, checkout = repo
+    monkeypatch.setattr(github, "pr_base_branch", lambda number: "parent")
+    _results(checkout)
+    listed = _refused()
+    assert "origin no longer has the PR's base parent" in listed
+    assert "  results/" in listed.splitlines()
+    _kept(main, checkout)
+    cli.main(["tidy", "--branch", "feat", "--accept", "results"])
+    assert not checkout.exists()
+
+
+@pytest.mark.parametrize(
+    "unmark", ["/results/keep !run-artifact", "!/results/keep run-artifact"], ids=["!attr", "negative pattern"]
+)
+def test_refuses_an_unmark_git_cannot_report(repo, monkeypatch, unmark):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", f"/results run-artifact\n{unmark}\n")
+    _merged(checkout, monkeypatch)
+    (checkout / "results" / "keep").mkdir(parents=True)
+    (checkout / "results" / "keep" / "mine.json").write_text("{}\n")
+    assert "only `-run-artifact` unmarks" in _refused()
     _kept(main, checkout)
 
 

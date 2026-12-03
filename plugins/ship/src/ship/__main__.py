@@ -1112,8 +1112,7 @@ def cmd_tidy(args: argparse.Namespace) -> None:
             f"then run `feature tidy --branch {branch}` again to delete the branch."
         )
     if checkout:
-        base = github.pr_base_branch(state["pr"])
-        marks = fetch_with_history(base, cwd=main)[base]
+        marks = tidy.BaseMarks(main, github.pr_base_branch(state["pr"]))
         found = tidy.check(checkout, main, head, marks, set(args.accept))
         if not found.clear:
             sys.exit(f"Keeping {checkout}, which holds what the PR doesn't:\n{found}")

@@ -239,16 +239,23 @@ def remote_tip(branch: str, cwd: str | None = None) -> str | None:
     return next((sha for sha, name in (line.split("\t") for line in out.splitlines()) if name == ref), None)
 
 
+def fetch_tip(branch: str, cwd: str | None = None) -> str | None:
+    """Fetch `branch` from origin into `origin/<branch>` and return the full sha it was fetched at, or None if origin
+    doesn't have it. A shallow clone stays shallow. The refspec names the destination explicitly: a plain `git fetch
+    origin <branch>` only updates `origin/<branch>` when the configured fetch refspec covers it, which a
+    single-branch clone's doesn't."""
+    if remote_tip(branch, cwd=cwd) is None:
+        return None
+    ref = f"refs/remotes/origin/{branch}"
+    _remote(["git", "fetch", "--quiet", "origin", f"+refs/heads/{branch}:{ref}"], cwd=cwd)
+    return full_sha(ref, cwd=cwd)
+
+
 def remote_ref(branch: str, cwd: str | None = None) -> str | None:
     """Fetch `branch` from origin and return `origin/<branch>`, or None if origin doesn't have it.
     Branching off the fetched ref means a stale local base can't put an old starting point under
-    the new branch, and the main checkout isn't touched. The refspec names the destination
-    explicitly: a plain `git fetch origin <branch>` only updates `origin/<branch>` when the
-    configured fetch refspec covers it, which a single-branch clone's doesn't."""
-    if remote_tip(branch, cwd=cwd) is None:
-        return None
-    _remote(["git", "fetch", "--quiet", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"], cwd=cwd)
-    return f"origin/{branch}"
+    the new branch, and the main checkout isn't touched."""
+    return None if fetch_tip(branch, cwd=cwd) is None else f"origin/{branch}"
 
 
 def start_commit_and_push(name: str, worktree: str) -> None:
