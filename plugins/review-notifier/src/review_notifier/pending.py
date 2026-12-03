@@ -88,10 +88,21 @@ def parse(node: dict) -> Pending | None:
         repo=node["repository"]["name"],
         number=node["number"],
         title=node["title"],
-        author=gh.parse_author(node["author"]),
+        author=person(gh.parse_author(node["author"])),
         created=datetime.fromisoformat(node["createdAt"]),
         reviewed=datetime.fromisoformat(submitted) if submitted else None,
     )
+
+
+def person(name: str) -> str:
+    """A directory name the way people say it: `Quiroga, Gaston (Watar-AI)` is `Gaston Quiroga`. A
+    trailing parenthesis (an employer, a department) goes, and `Last, First` turns round; a name
+    with no comma, or more than one, such as a login, stays as it is."""
+    name = re.sub(r"^(.*\S)\s*\([^()]*\)$", r"\1", name)
+    match name.split(","):
+        case [last, first] if last.strip() and first.strip():
+            return f"{first.strip()} {last.strip()}"
+    return name
 
 
 def _asks_you(request: dict) -> bool:

@@ -62,6 +62,24 @@ def test_a_review_you_started_and_did_not_submit_is_no_review():
     assert pr.markdown() == "- **Jane Doe**: [r#1](https://github.com/o/r/pull/1) PR 1"
 
 
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("Quiroga, Gaston (Watar-AI)", "Gaston Quiroga"),
+        ("Fouda, Abdelrahman", "Abdelrahman Fouda"),
+        ("Barthel, Michael", "Michael Barthel"),
+        ("Jane Doe (she/her)", "Jane Doe"),
+        ("Jane Doe", "Jane Doe"),
+        ("dependabot", "dependabot"),
+        ("Doe, Jr., John", "Doe, Jr., John"),
+        ("(Watar-AI)", "(Watar-AI)"),
+    ],
+)
+def test_the_author_is_named_first_name_first_without_a_trailing_parenthesis(name, shown):
+    node = pr_node(1, request(YOU)) | {"author": {"login": "jdoe", "name": name}}
+    assert pending.parse(node).author == shown
+
+
 def test_a_title_and_an_author_read_as_written_in_markdown():
     node = pr_node(1, request(YOU)) | {"title": r"fix __init__ for <T> in [a]*b* `c` \ ~d~"}
     node["author"] = {"login": "j_doe_bot"}
