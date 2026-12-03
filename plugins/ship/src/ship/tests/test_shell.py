@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from ship.shell import CommandFailed, run, try_run
+from ship.shell import CommandFailed, nul_fields, run, try_run
 
 
 def test_run_returns_stripped_stdout():
@@ -18,6 +18,16 @@ def test_failure_message_includes_stderr():
     # Still a CalledProcessError, so existing handlers keep catching it.
     assert isinstance(exc.value, subprocess.CalledProcessError)
     assert exc.value.returncode == 1
+
+
+def test_nul_fields_reads_each_terminated_field():
+    assert nul_fields(b"a\0 b\0") == ["a", " b"]
+    assert nul_fields(b"") == []
+
+
+def test_nul_fields_refuses_an_unterminated_last_field():
+    with pytest.raises(ValueError, match="b'b'"):
+        nul_fields(b"a\0b")
 
 
 def test_try_run_reports_exit_1_as_absent():

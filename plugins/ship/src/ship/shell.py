@@ -60,7 +60,9 @@ def run_raw(
 
 def nul_fields(out: bytes) -> list[str]:
     """The fields of NUL-terminated output, each a path name as Python's `os` functions take it back."""
-    return [os.fsdecode(field) for field in out.split(b"\0")[:-1]]
+    if out and not out.endswith(b"\0"):
+        raise ValueError(f"output whose last field isn't NUL-terminated: {out.rpartition(b'\0')[2]!r}")
+    return [os.fsdecode(field) for field in out[:-1].split(b"\0")] if out else []
 
 
 def try_run(cmd: list[str], *, cwd: str | None = None) -> str | None:
