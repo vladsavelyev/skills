@@ -2,12 +2,12 @@ import html
 import statistics
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from itertools import combinations
 
 from . import assess, problems, stats
-from .assess import Door, DropReason, Level, Reviewer
+from .assess import Credit, Door, DropReason, Level, Reviewer
 from .gate import Verdict
 from .measure import Size
 from .stats import AFTER_ROUND, Credited, Feature, Outcome, Round, Unrecorded
@@ -402,37 +402,53 @@ def _by_size(features: list[_Judged]) -> Table:
     )
 
 
+@dataclass
+class _Tally:
+    """A reviewer's findings over the rounds that count its drops."""
+
+    rounds: int = 0
+    filed: int = 0
+    matched: int = 0
+    verdicts: Counter[_Verdict | None] = field(default_factory=Counter)
+    dropped: Counter[DropReason] = field(default_factory=Counter)
+
+    def add(self, credit: Credit, round_: _RoundWithFinds) -> None:
+        self.rounds += 1
+        self.filed += sum(credit.reviewer in f.by for f in round_.finds)
+        self.matched += len(credit.dropped.matched)
+        self.verdicts.update(f.problem.verdict for f in (*round_.finds, *round_.matched) if credit.reviewer in f.by)
+        self.dropped.update(credit.dropped.counts)
+
+    @property
+    def reported(self) -> int:
+        return self.filed + self.matched + self.dropped.total()
+
+    @property
+    def held_up(self) -> Share:
+        confirmed = self.verdicts[_Verdict.CONFIRMED] + self.dropped[DropReason.PRE_EXISTING]
+        return Share(confirmed, confirmed + self.verdicts[_Verdict.DISMISSED] + self.dropped[DropReason.UNCONFIRMED])
+
+
 def _drops(credited: list[_RoundWithFinds]) -> Table:
-    ran: Counter[Reviewer] = Counter()
-    filed: Counter[Reviewer] = Counter()
-    matched: Counter[Reviewer] = Counter()
-    judged: dict[Reviewer, Counter[_Verdict | None]] = defaultdict(Counter)
-    dropped: dict[Reviewer, Counter[DropReason]] = defaultdict(Counter)
+    tallies: dict[Reviewer, _Tally] = defaultdict(_Tally)
     for round_ in credited:
         credits = round_.round.attribution.credits
         if any(c.dropped is None for c in credits):
             continue
         for c in credits:
-            ran[c.reviewer] += 1
-            filed[c.reviewer] += sum(c.reviewer in f.by for f in round_.finds)
-            matched[c.reviewer] += len(c.dropped.matched)
-            judged[c.reviewer].update(f.problem.verdict for f in (*round_.finds, *round_.matched) if c.reviewer in f.by)
-            dropped[c.reviewer].update(c.dropped.counts)
-    rows = []
-    for reviewer in sorted(ran, key=lambda r: -ran[r]):
-        verdicts, drops = judged[reviewer], dropped[reviewer]
-        confirmed = verdicts[_Verdict.CONFIRMED] + drops[DropReason.PRE_EXISTING]
-        rows.append(
-            (
-                reviewer.heading,
-                ran[reviewer],
-                filed[reviewer] + matched[reviewer] + drops.total(),
-                filed[reviewer],
-                matched[reviewer],
-                *(drops[reason] for reason in DropReason),
-                Share(confirmed, confirmed + verdicts[_Verdict.DISMISSED] + drops[DropReason.UNCONFIRMED]),
-            )
+            tallies[c.reviewer].add(c, round_)
+    rows = [
+        (
+            reviewer.heading,
+            tally.rounds,
+            tally.reported,
+            tally.filed,
+            tally.matched,
+            *(tally.dropped[reason] for reason in DropReason),
+            tally.held_up,
         )
+        for reviewer, tally in sorted(tallies.items(), key=lambda item: -item[1].rounds)
+    ]
     return Table(
         "Findings dropped before filing",
         "Rounds that count each reviewer's dropped findings. Reported: its findings in the round, filed or "
