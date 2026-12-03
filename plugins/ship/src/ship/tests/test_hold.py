@@ -143,8 +143,9 @@ def test_holding_a_run_held_before_it_named_its_repo_stores_the_repo(tmp_path):
         (lambda path: str(path), "is gone"),
         (lambda path: _checkout(path, origin=None), "isn't a checkout of a GitHub repository"),
         (lambda path: _checkout(path, origin="https://gitlab.com/o/n.git"), "isn't a checkout of a GitHub repository"),
+        (lambda path: _checkout(path, origin="https://[github.com/o/n.git"), "isn't a checkout of a GitHub repository"),
     ],
-    ids=["gone", "no-origin", "not-github"],
+    ids=["gone", "no-origin", "not-github", "malformed-origin"],
 )
 def test_a_hold_before_it_named_its_repo_that_cant_tell_it_is_dropped_out_loud_and_the_rest_kept(tmp_path, make, why):
     stale = make(tmp_path / "stale")
