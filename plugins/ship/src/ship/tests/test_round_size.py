@@ -394,7 +394,9 @@ def test_a_shallow_clone_cut_above_the_round_before_is_refused_as_shallow_not_st
     assert _round_size(head, history).since_last == Size(1, 1, 0)
     _shallow_clone(tmp_path, monkeypatch, depth=2)
     assert subprocess.run(["git", "cat-file", "-e", previous], capture_output=True).returncode != 0
-    with pytest.raises(Refusal, match=rf"shallow clone lacks the round before's head {previous}.*git fetch --unshallow"):
+    with pytest.raises(
+        Refusal, match=rf"shallow clone lacks the round before's head {previous}.*git fetch --unshallow"
+    ):
         _round_size(head, history)
 
 
