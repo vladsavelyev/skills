@@ -5,7 +5,7 @@ from ship.assess import Credit, Door, DropReason, Level, Reviewer, SizeCeiling
 from ship.report import Mean, Median, Share
 from ship.gate import Verdict
 from ship.gitwiring import Size
-from ship.measure import Measured, PreviousGone, RoundSize
+from ship.measure import Measured, RoundSize, Unmeasured
 from ship.stats import PR, Credited, Feature, Find, Grade, Problem, Redesign, Repo, Roster, Round
 
 SOL, OPUS, GEMINI = Reviewer("sol", False), Reviewer("opus", True), Reviewer("gemini", False)
@@ -335,7 +335,7 @@ def test_rounds_after_the_first_are_bucketed_by_what_was_written_since_the_round
     first = _round(1, [], measured=_measured(Size(1, 5, 0), since_last=None))
     nothing = _round(2, [], measured=_measured(Size(1, 5, 0), since_last=Size(0, 0, 0), verdict=Verdict.OPEN))
     fix = _round(3, [_find(1)], measured=_measured(Size(1, 9, 0), since_last=Size(1, 12, 3)))
-    gone = _round(4, [], measured=_measured(Size(1, 9, 0), since_last=PreviousGone("f00")))
+    gone = _round(4, [], measured=_measured(Size(1, 9, 0), since_last=Unmeasured.GONE))
     rows = _table([_feature([first, nothing, fix, gone])], "By what was written since").rows
     assert [row[:2] for row in rows] == [("nothing written", 1), ("up to 20 lines", 1)]
     assert rows[0][5] == Share(1, 1) and rows[1][3] == Mean(1, 1)
@@ -348,6 +348,6 @@ def test_a_round_after_a_change_of_binary_files_only_wrote_something():
 
 
 def _measured(
-    pr: Size, *, since_last: Size | PreviousGone | None = None, verdict: Verdict = Verdict.REVIEW_AGAIN
+    pr: Size, *, since_last: Size | Unmeasured | None = None, verdict: Verdict = Verdict.REVIEW_AGAIN
 ) -> Measured:
-    return Measured(RoundSize(pr, since_last), verdict)
+    return Measured(RoundSize("f0rk", pr, since_last), verdict)

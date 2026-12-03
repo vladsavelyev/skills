@@ -535,13 +535,17 @@ can't be told from the one the schema-1 migration guessed for the round it rebui
 counted every problem as high/med, and the round it writes has the keys of any round of its time), so
 only the rounds that kept their finds split by severity, and the others count where the total is
 enough. Each round keeps what ship measured of it (`measure.Measured`): the PR's size when it
-reviewed it, the diff from where the PR left the base its reviewers read, renames counted once as
-GitHub counts them; what was written since the round before, the diff to the round's head from
-git's own merge of the round before's head with the base as the head has it, so a merge of the base
-doesn't count as the fix round's work but its conflict resolution does, and a rebase counts only
-what it changed (when the round before's head is gone from the clone, force-pushed away, it says so
-and the report leaves it out); and the gate's verdict after it. A round from before then has none
-of it, and the per-feature tables size it by the PR's size now.
+reviewed it, the diff from where the PR left the base its reviewers read (`fork`, which the round
+keeps), renames counted once as GitHub counts them, measured with plumbing so no diff config of the
+clone changes it; what was written since the round before, the diff to the round's head from the
+round before's own patch, its fork to its head, replayed onto this round's fork (`git merge-tree
+--merge-base`), so what the base brought in doesn't count as the fix round's work however the branch
+took it in (a merge, a rebase, a parent squash-merged into the base), but the conflicts it resolved
+do; and the gate's verdict after it. When the round before can't be compared (`measure.Unmeasured`:
+its head or fork gone from the clone, force-pushed away, or a round before that kept neither, from
+before the schema-2 upgrade or before ship measured rounds), the round says why and the report
+leaves it out; `None` means only a first round. A round from before then has none of it, and the
+per-feature tables size it by the PR's size now.
 What came after a round is read back from the history (a round after it, a redesign it answered)
 and, for the last round, from the feature's outcome.
 

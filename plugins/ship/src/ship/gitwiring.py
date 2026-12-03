@@ -134,6 +134,13 @@ def auto_merge_tree(first: str, second: str, cwd: str | None = None) -> str:
     return run(["git", "merge-tree", "--write-tree", first, second], cwd=cwd, ok=(0, 1)).splitlines()[0]
 
 
+def replayed_tree(base: str, head: str, onto: str, cwd: str | None = None) -> str:
+    """The tree of `onto` with the patch from `base` to `head` replayed on it by git's three-way merge, conflict
+    markers and all. The merge base is `base`, never one git picks, so the histories needn't share a commit."""
+    cmd = ["git", "merge-tree", "--write-tree", f"--merge-base={base}", head, onto]
+    return run(cmd, cwd=cwd, ok=(0, 1)).splitlines()[0]
+
+
 def changed_paths(old: str, new: str, cwd: str | None = None) -> list[str]:
     """The paths that differ between two commits or trees. A rename lists both of its paths."""
     out = run(["git", "diff", "--name-only", "--no-renames", old, new], cwd=cwd)

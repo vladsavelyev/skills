@@ -233,6 +233,7 @@ _DROPPING = [
 ]
 _MEASURED = {
     "measured": {
+        "fork": "f0rk",
         "pr": {"files": 4, "additions": 120, "deletions": 30},
         "since_last": {"files": 1, "additions": 5, "deletions": 1},
         "verdict": "OPEN",
@@ -247,7 +248,7 @@ def test_a_round_keeps_each_reviewers_drops_its_size_and_the_gates_verdict():
         ("opus /code-review", {**dict.fromkeys(DropReason, 0), DropReason.PRE_EXISTING: 1}),
     ]
     assert all(type(r) is DropReason for c in round_.attribution.credits for r in c.dropped)
-    assert round_.measured == Measured(RoundSize(Size(4, 120, 30), Size(1, 5, 1)), Verdict.OPEN)
+    assert round_.measured == Measured(RoundSize("f0rk", Size(4, 120, 30), Size(1, 5, 1)), Verdict.OPEN)
 
 
 def test_a_round_that_dropped_a_finding_for_no_known_reason_fails_to_load():
@@ -278,10 +279,10 @@ def test_a_record_reads_back_as_it_was_written():
             grade=GRADE,
         ),
         _round(5, found={}, reviewers=_DROPPING, **_MEASURED),
-        _round(
-            6, found={}, measured={"pr": _MEASURED["measured"]["pr"], "since_last": {"sha": "f00"}, "verdict": "OPEN"}
+        *(
+            _round(run, found={}, measured={**_MEASURED["measured"], "since_last": since})
+            for run, since in ((6, {"unmeasured": "gone"}), (7, {"unmeasured": "unrecorded"}), (8, None))
         ),
-        _round(7, found={}, measured={"pr": _MEASURED["measured"]["pr"], "since_last": None, "verdict": "OPEN"}),
     ]
     record = _record(
         history, redesigns=[{"run": 2, "chains": [5], "reason": "why"}], subs=[problem(60, closed="fixed")]

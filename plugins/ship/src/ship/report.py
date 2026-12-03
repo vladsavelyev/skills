@@ -468,10 +468,10 @@ def _by_change_since(with_finds: list[_RoundWithFinds]) -> Table:
     labels = [_NOTHING_WRITTEN, *(label for _, label in _WRITTEN_CEILINGS), _MORE_WRITTEN]
     return Table(
         "By what was written since the round before",
-        "Rounds after the first by the lines the branch changed since the round before, leaving out what a merge of "
-        "its base brought in (a change of binary files only is up to 20 lines): whether a round after a small fix "
-        "still finds anything. A round whose round before was force-pushed out of the clone that recorded it is "
-        "left out.",
+        "Rounds after the first by the lines the branch changed since the round before, leaving out what its base "
+        "brought in, by a merge or a rebase (a change of binary files only is up to 20 lines): whether a round after "
+        "a small fix still finds anything. A round is left out when its round before can't be compared with it: "
+        "force-pushed out of the clone that recorded it, or recorded before ship measured its rounds.",
         ("Written since", *_SIZED_COLUMNS),
         [_sized_row(label, groups[label]) for label in labels if groups[label]],
     )

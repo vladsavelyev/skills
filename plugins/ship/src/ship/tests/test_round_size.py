@@ -5,8 +5,9 @@ from pathlib import Path
 import pytest
 
 from ship import __main__ as cli
+from ship.gate import Verdict
 from ship.gitwiring import Size, diff_size
-from ship.measure import PreviousGone, RoundSize
+from ship.measure import Measured, RoundSize, Unmeasured
 from ship.tests.test_coverage import commit, git, merge
 
 
@@ -26,6 +27,11 @@ def fork(tmp_path, monkeypatch):
 
 def _round_size(head: str, history: list[dict]) -> RoundSize:
     return cli._round_size(7, git("rev-parse", "main"), head, history)
+
+
+def _reviewed(head: str, fork: str) -> dict:
+    measured = Measured(RoundSize(fork, Size(1, 1, 0), None), Verdict.REVIEW_AGAIN)
+    return {"run": 1, "sha": head, "measured": measured.stored()}
 
 
 def test_the_diff_size_counts_each_file_once_and_a_binary_one_with_no_lines(fork):
@@ -64,7 +70,7 @@ def test_what_was_written_since_leaves_out_what_a_merge_of_the_base_brought(fork
     commit("a.txt", "1\n2\n", "fix a")
     merge("main")
     head = commit("b.txt", "b\n", "add b")
-    assert _round_size(head, [{"run": 1, "sha": first}]).since_last == Size(files=2, additions=2, deletions=0)
+    assert _round_size(head, [_reviewed(first, fork)]).since_last == Size(files=2, additions=2, deletions=0)
 
 
 def test_what_was_written_since_counts_a_merges_conflict_resolution(fork):
@@ -76,7 +82,7 @@ def test_what_was_written_since_counts_a_merges_conflict_resolution(fork):
     with pytest.raises(subprocess.CalledProcessError):
         merge("main")
     head = commit("base.txt", "resolved by hand\n", "merge main")
-    assert _round_size(head, [{"run": 1, "sha": previous}]).since_last.files == 1
+    assert _round_size(head, [_reviewed(previous, fork)]).since_last.files == 1
 
 
 def test_what_was_written_since_a_rebased_round_is_only_what_changed(fork):
@@ -87,13 +93,51 @@ def test_what_was_written_since_a_rebased_round_is_only_what_changed(fork):
     git("checkout", "-q", "feat")
     git("rebase", "-q", "main")
     head = commit("b.txt", "b\nc\n", "fix b")
-    assert _round_size(head, [{"run": 1, "sha": previous}]).since_last == Size(files=1, additions=1, deletions=0)
+    assert _round_size(head, [_reviewed(previous, fork)]).since_last == Size(files=1, additions=1, deletions=0)
 
 
-def test_a_round_whose_round_before_this_clone_lacks_says_so_instead_of_failing(fork):
+@pytest.mark.parametrize("takes_the_base", ["rebase", "merge"])
+def test_what_was_written_since_leaves_out_a_parent_squash_merged_into_the_base(fork, takes_the_base):
+    git("checkout", "-q", "-b", "parent", "main")
+    parent = commit("p.txt", "".join(f"p{i}\n" for i in range(5)), "parent")
+    git("checkout", "-q", "-b", "child")
+    previous = commit("c.txt", "c\n", "child")
+    git("checkout", "-q", "parent")
+    commit("p.txt", "p0\n", "parent, edited again")
+    git("checkout", "-q", "main")
+    git("merge", "-q", "--squash", "parent")
+    git("commit", "-q", "-m", "parent, squash-merged")
+    git("checkout", "-q", "child")
+    if takes_the_base == "rebase":
+        git("rebase", "-q", "--onto", "main", parent)
+    else:
+        with pytest.raises(subprocess.CalledProcessError):
+            merge("main")
+        commit("p.txt", "p0\n", "merge main")
+    head = git("rev-parse", "HEAD")
+    assert _round_size(head, [_reviewed(previous, parent)]) == RoundSize(
+        git("rev-parse", "main"), pr=Size(files=1, additions=1, deletions=0), since_last=Size(0, 0, 0)
+    )
+
+
+def test_what_was_written_since_a_round_before_on_a_history_unrelated_to_the_heads_is_measured(fork):
+    previous = commit("a.txt", "1\n", "add a")
+    git("checkout", "-q", "--orphan", "rewritten")
+    git("rm", "-q", "--cached", "a.txt")
+    Path("a.txt").unlink()
+    base = commit("base.txt", Path("base.txt").read_text(), "a new root")
+    commit("a.txt", "1\n", "add a again")
+    head = commit("b.txt", "b\n", "add b")
+    since = cli._round_size(7, base, head, [_reviewed(previous, fork)]).since_last
+    assert since == Size(files=1, additions=1, deletions=0)
+
+
+@pytest.mark.parametrize("lacks", ["head", "fork"])
+def test_a_round_whose_round_before_this_clone_lacks_says_so_instead_of_failing(fork, lacks):
     head = commit("a.txt", "1\n", "add a")
     gone = "0123456789abcdef0123456789abcdef01234567"
-    assert _round_size(head, [{"run": 1, "sha": gone}]).since_last == PreviousGone(gone)
+    before = _reviewed(gone, fork) if lacks == "head" else _reviewed(head, gone)
+    assert _round_size(head, [before]).since_last == Unmeasured.GONE
 
 
 def test_a_round_is_sized_against_the_base_its_reviewers_read_however_far_the_base_moved_since(fork):
@@ -103,15 +147,29 @@ def test_a_round_is_sized_against_the_base_its_reviewers_read_however_far_the_ba
     git("checkout", "-q", "main")
     git("merge", "-q", "--ff-only", first)
     git("checkout", "-q", "feat")
-    history = [{"run": 1, "sha": first}, {"event": "base-advanced", "sha": "x"}]
+    history = [_reviewed(first, fork), {"event": "base-advanced", "sha": "x"}]
     assert cli._round_size(7, base, head, history) == RoundSize(
-        pr=Size(files=1, additions=2, deletions=0), since_last=Size(files=1, additions=1, deletions=0)
+        fork, pr=Size(files=1, additions=2, deletions=0), since_last=Size(files=1, additions=1, deletions=0)
     )
 
 
-def test_the_first_round_has_nothing_before_it(fork):
+@pytest.mark.parametrize("history", [[], [{"event": "base-advanced-before-upgrade"}]])
+def test_the_first_round_has_nothing_before_it(fork, history):
     head = commit("a.txt", "1\n", "add a")
-    assert _round_size(head, [{"run": 1, "placeholder": True}]).since_last is None
+    assert _round_size(head, history).since_last is None
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        {"run": 1, "placeholder": True, "summary": "(reviewed before the schema-2 upgrade)"},
+        {"run": 1, "sha": "0123abc", "summary": "recorded before ship measured its rounds"},
+    ],
+)
+def test_a_round_after_one_that_kept_nothing_to_measure_from_says_so_and_isnt_a_first_round(fork, before):
+    head = commit("a.txt", "1\n", "add a")
+    history = [before, {"event": "base-advanced-before-upgrade"}]
+    assert _round_size(head, history).since_last == Unmeasured.UNRECORDED
 
 
 def _recorded(sha: str, base: str):

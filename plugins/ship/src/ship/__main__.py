@@ -555,8 +555,7 @@ def _round_size(issue: int, base: str, sha: str, history: list[dict]) -> measure
     fork = merge_base(base, sha)
     if fork is None:
         sys.exit(f"Refusing to record a review for #{issue}: {sha} has no commit in common with its base {base}.")
-    previous = next((e["sha"] for e in reversed(history) if e.get("sha") and "event" not in e), None)
-    return measure.round_size(fork, sha, previous)
+    return measure.round_size(fork, sha, measure.round_before(history))
 
 
 # GitHub refuses a 101st sub-issue on one parent.

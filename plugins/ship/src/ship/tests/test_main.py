@@ -16,7 +16,7 @@ from ship import __main__ as cli
 from ship import account, feature, github, gitwiring, handover, hold, issuebody, placement, problems, reviewer
 from ship.errors import Refusal
 from ship.gitwiring import Size
-from ship.measure import PreviousGone, RoundSize
+from ship.measure import RoundSize, Unmeasured
 from ship.placement import Repo, Run
 from ship.reviewer import Reviewer
 from ship.shell import CommandFailed, run
@@ -666,7 +666,7 @@ def _stub_review_record(monkeypatch, state: dict | None = None, subs: list[dict]
     monkeypatch.setattr(cli, "worktree_for_branch", lambda branch: None)
     monkeypatch.setattr(github, "comment", lambda issue, text: did.append("comment"))
     monkeypatch.setattr(cli, "_commit", lambda rev: rev)
-    monkeypatch.setattr(cli, "_round_size", lambda issue, base, sha, history: RoundSize(Size(3, 30, 10), None))
+    monkeypatch.setattr(cli, "_round_size", lambda issue, base, sha, history: RoundSize("f0rk", Size(3, 30, 10), None))
     return stored, did
 
 
@@ -742,7 +742,8 @@ def test_review_record_refuses_a_drop_that_is_no_reason_and_count(monkeypatch, c
     ("since_last", "stored"),
     [
         (Size(1, 4, 2), {"files": 1, "additions": 4, "deletions": 2}),
-        (PreviousGone("0123abc"), {"sha": "0123abc"}),
+        (Unmeasured.GONE, {"unmeasured": "gone"}),
+        (Unmeasured.UNRECORDED, {"unmeasured": "unrecorded"}),
         (None, None),
     ],
 )
@@ -752,11 +753,12 @@ def test_review_record_stores_what_it_measured_of_the_round_and_the_gates_verdic
     monkeypatch.setattr(
         cli,
         "_round_size",
-        lambda issue, base, sha, history: sized.append((base, sha)) or RoundSize(Size(3, 30, 10), since_last),
+        lambda issue, base, sha, history: sized.append((base, sha)) or RoundSize("f0rk", Size(3, 30, 10), since_last),
     )
     cli.main(_RECORD)
     assert sized == [("f00", "abc")]
     assert parse_block(issue["body"])["review_history"][-1]["measured"] == {
+        "fork": "f0rk",
         "pr": {"files": 3, "additions": 30, "deletions": 10},
         "since_last": stored,
         "verdict": "REVIEW_AGAIN",
