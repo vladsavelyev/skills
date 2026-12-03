@@ -57,22 +57,28 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
      branch another is stacked on stays; tidy says so.
 
      When all it lists is sessions and threads rooted in the checkout, the checkout and the
-     branch stay: that's expected, not a problem to fix. A process or container the feature left
-     running (its dev server, its Compose project) is yours to end when your session started it
-     for this feature, with the project's own stop command or the one tidy names, then tidy again;
-     leave anyone else's, and report it. Say in the report that they stayed and
+     branch stay: that's expected, not a problem to fix. Say in the report that they stayed and
      why, and go on; `feature tidy --merged` removes them once those sessions end and threads are
-     archived. When it lists anything else, act on it: commit and push work, or ask the user about an
+     archived.
+
+     When it lists a process or a Docker container, end it if your session started it for this
+     feature (its dev server, its Compose project), with the project's own stop command or the
+     one tidy names, then tidy again. Leave anyone else's, and say in the report what it keeps
+     the checkout for.
+
+     When it lists anything else, act on it: commit and push work, or ask the user about an
      ignored path or a repository, with your recommendation, and pass each one they OK deleting
-     as `--accept <path>`. A registered worktree can't be accepted: close it out first. A folder you can't empty was made by something running as root, a
-     container usually: fix where it's made so it's made as the user, and never reach for sudo.
+     as `--accept <path>`. A registered worktree can't be accepted: close it out first. A folder
+     you can't empty was made by something running as root, a container usually: fix where it's
+     made so it's made as the user, and never reach for sudo.
      When the branch is checked out in the main checkout, tidy leaves the checkout: check out the
      base branch there, pull it, then run `feature tidy --branch <branch>` again, which deletes the
      branch.
    - `feature tidy --merged` then sweeps the worktrees earlier close-outs had to leave: it removes
      each one whose feature was closed out and that no live session, T3 thread, process or
-     container is rooted in any more, with the same refusals. It counts the ones in use and the ones still open, and prints
-     each other one it kept and why, or couldn't judge. Don't act on what it keeps of other
+     container is rooted in any more, with the same refusals. It names each one a process or
+     container keeps, with how to end it, counts the others in use and the ones still open, and
+     prints each other one it kept and why, or couldn't judge. Don't act on what it keeps of other
      features: name it in the report (the ones in use or open by their count). When it stops
      because it can't read who is rooted where, it has removed nothing more: report its error.
 6. **Report** in two or three lines: the feature closed, what shipped outstanding, what happened to
