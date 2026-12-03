@@ -27,7 +27,6 @@ LABELS = [
     ("sev:low", "0e8a16", "Low severity problem (blocks the merge gate until closed)"),
     ("wontfix", "ffffff", "Not relevant, closed as not planned (reason on the issue)"),
     ("handed-off", "1d76db", "Open problem of a merged PR, handed to a separate fix PR or kept as an issue"),
-    ("escaped", "5319e7", "A bug that got past a merged PR's review (the body names the PR)"),
 ]
 
 
@@ -483,33 +482,6 @@ def feature_issues() -> list[dict]:
         if page:
             issues.extend(_issue(fields) for fields in json.loads(page))
     return issues
-
-
-def escaped_issues() -> list[dict]:
-    """Every `escaped`-labelled issue in the repo, open and closed, as problems (`_problem`) with their `body`."""
-    repo = current_repository()
-    q = (
-        "query($o:String!,$r:String!,$endCursor:String){repository(owner:$o,name:$r)"
-        '{issues(first:50,labels:["escaped"],after:$endCursor){'
-        f"pageInfo{{hasNextPage,endCursor}} nodes{{number title state stateReason body {_LABELS}}}}}}}}}"
-    )
-    out = _gh(
-        [
-            "gh",
-            "api",
-            "graphql",
-            "--paginate",
-            "-f",
-            f"query={q}",
-            "-f",
-            f"o={repo.owner}",
-            "-f",
-            f"r={repo.name}",
-            "--jq",
-            ".data.repository.issues.nodes",
-        ]
-    )
-    return [{**_problem(n), "body": n["body"]} for page in out.splitlines() if page.strip() for n in json.loads(page)]
 
 
 def problems_by_number(numbers: list[int]) -> dict[int, dict | None]:

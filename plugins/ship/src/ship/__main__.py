@@ -71,7 +71,9 @@ from .state import (
     found_in,
     migrate,
     new_state,
+    escapes,
     record_escalation,
+    record_escape,
     record_fix,
     record_measured,
     record_redesign,
@@ -1031,22 +1033,52 @@ def cmd_split(args: argparse.Namespace) -> None:
 
 
 def cmd_escaped(args: argparse.Namespace) -> None:
-    """Mark issue `args.issue` as a bug that got past the review of merged PR `args.pr`: the review stats count it
-    against that PR's feature, as a find every reviewer of it missed."""
-    if (state := github.pr_state(args.pr)) != "MERGED":
+    refusal = f"Refusing to record #{args.issue} as escaping the review of PR #{args.pr}"
+    if (pr := github.pr_facts([args.pr])[args.pr]) is None:
+        sys.exit(f"{refusal}: this repo has no PR #{args.pr}.")
+    if pr.state != "MERGED":
+        sys.exit(f"{refusal}: the PR is {pr.state.lower()}, and a bug only gets past a merged PR's review.")
+    if (bug := github.problems_by_number([args.issue])[args.issue]) is None:
+        sys.exit(f"{refusal}: this repo has no issue #{args.issue}.")
+    if "feature" in bug["labels"]:
         sys.exit(
-            f"Refusing to mark #{args.issue} escaped: PR #{args.pr} is {state.lower()}, and a bug only gets past a merged PR's review."
+            f"{refusal}: it is a feature's tracking issue, not a bug. File the bug an issue of its own "
+            "(`gh issue create`) and record that one."
         )
-    body = github.get_issue_body(args.issue)
-    if (named := problems.escaped_from(body)) is not None:
-        sys.exit(f"#{args.issue} is already marked as escaping the review of #{named}.")
-    # A repo onboarded on an older CLI may lack the labels; creating them is idempotent.
-    github.init_labels()
-    github.set_issue_body(args.issue, problems.with_escape(body, args.pr))
-    github.add_label(args.issue, problems.ESCAPED)
-    github.add_label(args.issue, SEV_LABELS[args.sev])
-    github.comment(args.issue, f"🕳️ Got past the review of #{args.pr}: {args.reason}")
-    print(f"Marked #{args.issue} as escaping the review of PR #{args.pr}")
+    claim = _escape_owner(args.pr, args.issue, refusal)
+    with feature.locked(claim.branch):
+        if (change := _claimant(github.get_issue(claim.issue), args.pr)) is None:
+            sys.exit(f"{refusal}: feature issue #{claim.issue} no longer links the PR.")
+        if any(e["issue"] == args.issue for e in escapes(change.state)):
+            sys.exit(f"{refusal}: feature issue #{claim.issue} records it already.")
+        record_escape(change.state, issue=args.issue, sev=args.sev, reason=args.reason, at=_now())
+        feature.check(change)
+        github.comment(args.issue, f"🕳️ Got past the review of #{args.pr} (feature #{claim.issue}): {args.reason}")
+        _save(change, published=f"the comment on #{args.issue}")
+    print(f"Recorded #{args.issue} on feature #{claim.issue} as escaping the review of PR #{args.pr}")
+
+
+def _escape_owner(pr: int, bug: int, refusal: str) -> "_Claim":
+    """The feature issue that links merged PR `pr`, which `feature escaped` records bug `bug` on: refused unless the
+    feature issues prove it's the one, and that none records the bug already."""
+    unreadable: list[tuple[int, str]] = []
+    read = [
+        (row, state)
+        for row in github.feature_issues()
+        if issuebody.has_block(row["body"]) and (state := _swept_state(row, unreadable)) is not None
+    ]
+    if unreadable:
+        sys.exit(
+            f"{refusal}: these feature issues' state blocks can't be read, and any of them might link the PR or "
+            f"record the bug: {'; '.join(f'#{number}: {why.rstrip(".")}' for number, why in unreadable)}"
+        )
+    if recorded := [row["number"] for row, state in read if any(e["issue"] == bug for e in escapes(state))]:
+        sys.exit(f"{refusal}: feature issue #{recorded[0]} records it already.")
+    claims = [_Claim.of(row, state) for row, state in read if state["pr"] == pr]
+    if len(claims) != 1:
+        linked = "no feature issue links it" if not claims else f"{', '.join(map(str, claims))} each link it"
+        sys.exit(f"{refusal}: {linked}, so no one feature's review is the one it got past.")
+    return claims[0]
 
 
 def cmd_redesign(args: argparse.Namespace) -> None:
@@ -1317,12 +1349,6 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
         make("".join(f"{stats.dumps(f)}\n" for f in export.features))
     rounds = sum(len(f.rounds) for f in export.features)
     print(f"Wrote {len(export.features)} feature(s) of {export.repo.name}, {rounds} review round(s), to {args.out}")
-    if export.unattributed:
-        print(
-            f"Bugs that got past PRs no feature tracks, so no feature counts them: "
-            f"{', '.join(f'#{number} (PR #{pr})' for number, pr in export.unattributed)}",
-            file=sys.stderr,
-        )
     if export.untracked:
         print(f"Not exported, {len(export.untracked)} feature issue(s):", file=sys.stderr)
         for number, why in export.untracked:
@@ -1333,7 +1359,6 @@ class _Export(NamedTuple):
     repo: stats.Repo
     features: list[stats.Feature]
     untracked: list[tuple[int, str]]
-    unattributed: list[tuple[int, int]]
 
 
 def _export() -> _Export:
@@ -1352,15 +1377,10 @@ def _export() -> _Export:
             if (why := _swept_fields_wrong(parsed)) is not None:
                 raise Refusal(why)
             state = migrate(parsed)
-            tracked.append(_Tracked(row, state, state["pr"], stats.named_in(state["review_history"])))
+            tracked.append(_Tracked(row, state, state["pr"], stats.looked_up(state)))
     prs = github.pr_facts([t.pr for t in tracked if t.pr is not None])
     issues = github.problems_by_number([n for t in tracked for n in t.named])
     claims = _Claims(lambda: ([_Claim.of(t.row, t.state) for t in tracked if t.pr is not None], []))
-    escaped: dict[int, list[dict]] = {}
-    for bug in github.escaped_issues():
-        if (named := problems.escaped_from(bug["body"])) is None:
-            raise Refusal(f"#{bug['number']} is labelled escaped but names no PR it got past.")
-        escaped.setdefault(named, []).append(bug)
     records: list[stats.Feature] = []
     for t in sorted(tracked, key=lambda t: t.row["number"]):
         with _of_feature_issue(t.row["number"]):
@@ -1376,12 +1396,9 @@ def _export() -> _Export:
                 pr=pr,
                 issues=issues,
                 reproposed=_proposed_again(t.row["number"], t.state, None if pr is None else pr.state, claims),
-                escaped=escaped.get(t.pr, ()),
             )
         records.append(record)
-    linked = {t.pr for t in tracked}
-    unattributed = [(bug["number"], pr) for pr in sorted(escaped.keys() - linked) for bug in escaped[pr]]
-    return _Export(repo, records, skipped, unattributed)
+    return _Export(repo, records, skipped)
 
 
 class _Tracked(NamedTuple):
@@ -2239,7 +2256,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--branch")
     c.set_defaults(func=cmd_split)
 
-    c = sub.add_parser("escaped", help="Mark an issue as a bug that got past a merged PR's review")
+    c = sub.add_parser("escaped", help="Record an issue as a bug that got past a merged PR's review, on its feature")
     c.add_argument("issue", type=int, help="The bug's issue")
     c.add_argument("--pr", type=int, required=True, help="The merged PR that brought the bug in")
     c.add_argument(

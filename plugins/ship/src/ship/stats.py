@@ -10,7 +10,7 @@ from .errors import Refusal
 from .feature import problems_among
 from .github import PullRequest
 from .measure import Measured
-from .state import escalations, found, found_in, redesigns, repeats, splits, unlinked
+from .state import escalations, escapes, found, found_in, redesigns, repeats, splits, unlinked
 
 OPEN = "open"
 
@@ -225,12 +225,11 @@ def feature_record(
     pr: PullRequest | None,
     issues: Mapping[int, dict | None],
     reproposed: bool,
-    escaped: Iterable[dict] = (),
 ) -> Feature:
     """The stats record of feature `issue` of `repo`: its schema-2 `state`, its PR (`github.pr_facts`, None while
-    no PR is linked), the issues of the problems its rounds found (`github.problems_by_number`),
-    whether an open PR proposes its branch again after its PR closed unmerged (`__main__._proposed_again`), and the
-    bugs that got past its PR's review (`github.escaped_issues`, the ones that name its PR)."""
+    no PR is linked), the issues of the problems its rounds found and of the bugs that got past its PR's review
+    (`looked_up`, by `github.problems_by_number`), and whether an open PR proposes its branch again after its PR
+    closed unmerged (`__main__._proposed_again`)."""
     history = state["review_history"]
     subs = problems_among(issue, state, {n: issues[n] for n in named_in(history)})
     records = unlinked(state)
@@ -254,10 +253,7 @@ def feature_record(
         redesigns=tuple(Redesign(r["run"], r["reason"]) for r in redesigns(state)),
         escalations=tuple(Escalation(e["run"], e["reason"]) for e in escalations(state)),
         splits=tuple(Split(s["run"], tuple(s["into"]), s["reason"]) for s in splits(state)),
-        escapes=tuple(
-            Escape(e["number"], _labelled(e), problems.closed_as(e) or OPEN)
-            for e in sorted(escaped, key=lambda e: e["number"])
-        ),
+        escapes=tuple(Escape(e["issue"], e["sev"], _closed_as(issues[e["issue"]])) for e in escapes(state)),
         problems=tuple(_problem(n, sev, subs[n], records) for n, sev in sorted((filed_at | unfiled_at).items())),
         rounds=tuple(
             _round(
@@ -270,6 +266,11 @@ def feature_record(
             for k, e in enumerate(entries)
         ),
     )
+
+
+def looked_up(state: dict) -> set[int]:
+    """Every issue `feature_record` reads of feature `state`: the problems its rounds name, and its escaped bugs."""
+    return named_in(state["review_history"]) | {e["issue"] for e in escapes(state)}
 
 
 def named_in(history: list[dict]) -> set[int]:
@@ -329,13 +330,17 @@ def _finds(entry: dict, by_severity: dict[str, list[int]]) -> tuple[Find, ...]:
     return tuple(sorted(finds, key=lambda f: f.number))
 
 
+def _closed_as(issue: dict | None) -> str:
+    return problems.UNKNOWN_CLOSE if issue is None else problems.closed_as(issue) or OPEN
+
+
 def _problem(number: int, severity: str, sub: dict | None, records: list[dict]) -> Problem:
     if sub is None:
-        return Problem(number, severity, problems.UNKNOWN_CLOSE, closed_at=None, handed_off=False, unlinked=False)
+        return Problem(number, severity, _closed_as(sub), closed_at=None, handed_off=False, unlinked=False)
     return Problem(
         number,
         severity,
-        problems.closed_as(sub) or OPEN,
+        _closed_as(sub),
         closed_at=sub["closed_at"],
         handed_off=problems.is_handed_off(sub),
         unlinked=sub in records,

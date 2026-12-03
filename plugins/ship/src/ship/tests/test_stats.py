@@ -333,7 +333,6 @@ def test_export_writes_a_line_per_feature_ship_tracks_and_names_the_issues_it_le
         "problems_by_number",
         lambda numbers: {20: {**problem(20, closed="fixed"), "closed_at": "2026-11-02T09:00:00Z", "parent": 9}},
     )
-    monkeypatch.setattr(github, "escaped_issues", lambda: [])
     out = tmp_path / "o-r.jsonl"
     cli.main(["stats", "export", "--out", str(out)])
     old, record = (stats.loads(line) for line in out.read_text().splitlines())
@@ -395,7 +394,6 @@ def _export_issues(monkeypatch, tmp_path, issues: list[dict]):
     monkeypatch.setattr(github, "feature_issues", lambda: issues)
     monkeypatch.setattr(github, "pr_facts", lambda numbers: {})
     monkeypatch.setattr(github, "problems_by_number", lambda numbers: dict.fromkeys(numbers))
-    monkeypatch.setattr(github, "escaped_issues", lambda: [])
     out = tmp_path / "o-r.jsonl"
     return out, lambda: cli.main(["stats", "export", "--out", str(out)])
 

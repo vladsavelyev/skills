@@ -123,6 +123,17 @@ def record_split(state: dict, *, into: list[int], reason: str, at: str) -> None:
     state["splits"] = [*splits(state), entry]
 
 
+def escapes(state: dict) -> list[dict]:
+    """The bugs that got past the review of this feature's merged PR (`feature escaped`), oldest first, each its
+    issue, the severity a review would have filed it at, and how the PR brought it in. A block without the key has
+    none: kept ON PURPOSE, as blocks from before `escapes` are in the feature issues."""
+    return state.get("escapes", [])
+
+
+def record_escape(state: dict, *, issue: int, sev: str, reason: str, at: str) -> None:
+    state["escapes"] = [*escapes(state), {"issue": issue, "sev": sev, "reason": reason, "at": at}]
+
+
 def fixes(state: dict) -> dict[str, list[int]]:
     """The recorded fix commits, each with the problems it fixed. A block without the key has none:
     kept ON PURPOSE, as blocks from before `fixes` are in the feature issues of PRs in flight."""

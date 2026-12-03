@@ -121,24 +121,6 @@ def repeated(body: str) -> int | None:
     return int(match[1]) if match else None
 
 
-# The line `feature escaped` writes into a bug's issue body: the merged PR whose review the bug got past, which the
-# review stats count it against.
-ESCAPED = "escaped"
-_ESCAPED = "Escaped the review of #{pr}."
-_ESCAPED_LINE = re.compile(r"^Escaped the review of #(\d+)\.$", re.MULTILINE)
-
-
-def with_escape(body: str, pr: int) -> str:
-    """`body` saying that its bug got past the review of merged PR `pr`."""
-    return f"{body}\n\n{_ESCAPED.format(pr=pr)}"
-
-
-def escaped_from(body: str) -> int | None:
-    """The merged PR a bug's `body` says it got past the review of (`with_escape`), if any."""
-    match = _ESCAPED_LINE.search(body)
-    return int(match[1]) if match else None
-
-
 def is_serious(sev: str) -> bool:
     """Whether a find of `sev`, a severity of a round's `found`, is high/med (or unlabelled): one whose coming
     back is evidence that the design keeps producing the bug. A nit back again is not."""
