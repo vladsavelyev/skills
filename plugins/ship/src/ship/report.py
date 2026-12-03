@@ -8,7 +8,7 @@ from itertools import combinations
 
 from . import assess, problems, stats
 from .assess import Door, Level, Reviewer
-from .stats import DECISIONS, Credited, Feature, Outcome, Round, Unrecorded
+from .stats import AFTER_ROUND, Credited, Feature, Outcome, Round, Unrecorded
 
 
 class _Verdict(StrEnum):
@@ -304,7 +304,7 @@ def _by_round(rounds: list[Round | Unrecorded], with_finds: list[_RoundWithFinds
     for run in sorted(by_run):
         all_, found = by_run[run], with_finds_by_run[run]
         recorded = _recorded(all_)
-        decided = Counter(r.decision for r in all_)
+        after = Counter(r.after for r in all_)
         rows.append(
             (
                 run,
@@ -314,7 +314,7 @@ def _by_round(rounds: list[Round | Unrecorded], with_finds: list[_RoundWithFinds
                 Mean(sum(len(r.finds) - _serious(r) for r in found), len(found)),
                 Share(sum(not _serious(r) for r in found), len(found)),
                 _confirmed(_problems(found)),
-                *(decided[d] for d in DECISIONS),
+                *(after[a] for a in AFTER_ROUND),
             )
         )
     return Table(
@@ -332,7 +332,7 @@ def _by_round(rounds: list[Round | Unrecorded], with_finds: list[_RoundWithFinds
             "Low per round",
             "Clean",
             "Confirmed",
-            *(f"→ {d}" for d in DECISIONS),
+            *(f"→ {a}" for a in AFTER_ROUND),
         ),
         rows,
     )

@@ -186,7 +186,7 @@ def test_a_placeholder_round_is_unrecorded_and_base_advance_markers_are_not_roun
 def test_each_round_is_followed_by_another_review_a_redesign_or_the_features_outcome():
     history = [_round(1), _round(2), _round(3)]
     record = _record(history, redesigns=[{"run": 2, "chains": [5], "reason": "why"}])
-    assert [r.decision for r in record.rounds] == ["review again", "redesign", "merge"]
+    assert [r.after for r in record.rounds] == ["review again", "redesign", "merge"]
     assert record.redesigns == (Redesign(2, "why"),)
 
 
@@ -194,7 +194,7 @@ def test_the_features_outcome_reads_its_prs_state_before_its_status():
     def outcome(status: str, pr_state: str | None, reproposed: bool = False) -> tuple[str, str]:
         pr = None if pr_state is None else {**PR, "state": pr_state}
         record = _record([_round(1)], status=status, pr=pr, reproposed=reproposed)
-        return record.outcome, record.rounds[-1].decision
+        return record.outcome, record.rounds[-1].after
 
     assert outcome("in-review", "MERGED") == ("merge", "merge")
     assert outcome("needs-decision", "MERGED") == ("merge", "merge")
@@ -507,13 +507,15 @@ def test_the_report_is_utf8_under_a_locale_that_is_not(tmp_path):
     assert '<meta charset="utf-8">' in out.read_text(encoding="utf-8")
 
 
-def test_an_export_whose_decision_this_cli_does_not_know_is_refused():
-    line = stats.dumps(_record([_round(1)])).replace('"decision": "merge"', '"decision": "merged"')
-    with pytest.raises(ValueError, match="'merged' is not a decision: one of review again, redesign, merge"):
+def test_an_export_whose_after_round_this_cli_does_not_know_is_refused():
+    line = stats.dumps(_record([_round(1)])).replace('"after": "merge"', '"after": "merged"')
+    with pytest.raises(
+        ValueError, match="'merged' is not what can come after a round: one of review again, redesign, merge"
+    ):
         stats.loads(line)
 
 
-def test_an_export_whose_feature_outcome_is_a_rounds_decision_only_is_refused():
+def test_an_export_whose_feature_outcome_is_only_what_can_come_after_a_round_is_refused():
     line = stats.dumps(_record([_round(1)])).replace('"outcome": "merge"', '"outcome": "review again"')
     with pytest.raises(ValueError, match="'review again' is not a valid Outcome"):
         stats.loads(line)

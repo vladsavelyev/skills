@@ -25,7 +25,7 @@ def _round(
     finds: list[tuple[Problem, tuple[Reviewer, ...]]] | None,
     *,
     reviewers=(SOL, OPUS),
-    decision="merge",
+    after="merge",
     grade=None,
     credited=True,
     filed: int = 0,
@@ -38,7 +38,7 @@ def _round(
         grade=grade,
         attribution=Credited(credits) if credited and finds is not None else Roster(reviewers),
         finds=None if finds is None else tuple(Find(p.number, p.severity, None) for p, _ in finds),
-        decision=decision,
+        after=after,
     )
     return round_, [p for p, _ in finds or ()]
 
@@ -95,7 +95,7 @@ def test_rounds_run_by_different_sets_of_reviewers_get_a_subset_table_each():
 
 
 def test_a_reviewer_subset_counts_a_problem_found_again_in_later_rounds_once():
-    again = [_round(run, [_find(1, by=(SOL,))], decision="review again") for run in (2, 3)]
+    again = [_round(run, [_find(1, by=(SOL,))], after="review again") for run in (2, 3)]
     first = _round(1, [_find(1, by=(SOL,)), _find(2, by=(OPUS,)), _find(3, closed="wontfix", by=(SOL,))])
     again.append(_round(4, [_find(3, closed="wontfix", by=(SOL,))]))
     features = [_feature([first, *again])]
@@ -130,8 +130,8 @@ def test_agreement_counts_finds_by_how_many_reviewers_found_each():
 
 def test_by_round_sets_each_features_round_n_beside_the_others_and_counts_what_came_after():
     features = [
-        _feature([_round(1, [_find(1)], decision="review again"), _round(2, [], decision="merge")]),
-        _feature([_round(1, None, decision="redesign")]),
+        _feature([_round(1, [_find(1)], after="review again"), _round(2, [], after="merge")]),
+        _feature([_round(1, None, after="redesign")]),
     ]
     rows = _table(features, "By round").rows
     assert rows[0][:7] == (1, 2, Mean(1, 2), Mean(1, 1), Mean(0, 1), Share(0, 1), Share(1, 1))
@@ -142,7 +142,7 @@ def test_by_round_sets_each_features_round_n_beside_the_others_and_counts_what_c
 def test_by_size_buckets_features_as_the_pr_bodys_size_label_does():
     small = _feature([_round(1, [])], files=2, lines=40)
     large = _feature(
-        [_round(1, [_find(1), _find(2)], decision="redesign"), _round(2, [])],
+        [_round(1, [_find(1), _find(2)], after="redesign"), _round(2, [])],
         files=20,
         lines=1000,
         redesigns=[Redesign(1, "r")],
@@ -235,7 +235,7 @@ def test_a_wontfix_of_a_feature_closed_unmerged_is_a_dismissal_only_if_it_closed
 
 
 def test_a_problem_found_again_in_a_later_round_counts_once_where_a_total_stands_for_problems():
-    rounds = [_round(1, [_find(20)], decision="review again"), _round(2, [_find(20)])]
+    rounds = [_round(1, [_find(20)], after="review again"), _round(2, [_find(20)])]
     features = [_feature(rounds, lines=1000)]
     rows = dict(_table(features, "Overview").rows)
     assert (rows["Problems found, high/med"], rows["Problems closed as fixed"]) == (1, 1)
@@ -256,7 +256,7 @@ def test_a_round_that_kept_only_its_counts_counts_in_new_per_round_and_in_no_sev
 
 def test_a_problem_filed_at_another_severity_in_a_later_round_has_the_later_one_in_every_table():
     rounds = [
-        _round(1, [_find(20), _find(21)], decision="review again"),
+        _round(1, [_find(20), _find(21)], after="review again"),
         _round(2, [_find(20, sev="low", by=(OPUS,))]),
     ]
     features = [_feature(rounds)]
@@ -283,13 +283,13 @@ def test_the_size_note_names_the_buckets_the_pr_body_labels_by(monkeypatch):
 
 
 def test_a_problem_a_reviewer_found_alone_in_one_round_is_unique_to_it_though_another_found_it_later():
-    rounds = [_round(1, [_find(20, by=(SOL,))], decision="review again"), _round(2, [_find(20, by=(SOL, OPUS))])]
+    rounds = [_round(1, [_find(20, by=(SOL,))], after="review again"), _round(2, [_find(20, by=(SOL, OPUS))])]
     row = _table([_feature(rounds)], "Reviewers").rows[0]
     assert (row[0], row[6], row[7]) == ("sol", 1, Share(1, 1))
 
 
 def test_the_finds_of_a_round_with_one_reviewer_are_none_of_them_unique():
-    alone = _round(1, [_find(20, by=(OPUS,))], reviewers=(OPUS,), decision="review again")
+    alone = _round(1, [_find(20, by=(OPUS,))], reviewers=(OPUS,), after="review again")
     beside = _round(2, [_find(21, by=(OPUS,))])
     row = _table([_feature([alone, beside])], "Reviewers").rows[0]
     assert (row[0], row[1], row[6], row[7]) == ("opus /code-review", 2, 1, Share(1, 1))

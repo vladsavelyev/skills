@@ -25,17 +25,16 @@ class Rework(StrEnum):
     REDESIGN = "redesign"
 
 
-# What came after a round: more work on the feature, or, after its last, the feature's outcome.
-Decision = Rework | Outcome
-DECISIONS: tuple[Decision, ...] = (*Rework, *Outcome)
+AfterRound = Rework | Outcome
+AFTER_ROUND: tuple[AfterRound, ...] = (*Rework, *Outcome)
 
 
-def _load_decision(stored: str) -> Decision:
+def _load_after(stored: str) -> AfterRound:
     if stored in Outcome:
         return Outcome(stored)
     if stored in Rework:
         return Rework(stored)
-    raise ValueError(f"{stored!r} is not a decision: one of {', '.join(DECISIONS)}")
+    raise ValueError(f"{stored!r} is not what can come after a round: one of {', '.join(AFTER_ROUND)}")
 
 
 @dataclass(frozen=True)
@@ -125,7 +124,7 @@ class Round:
     # None for a round recorded before ship kept its finds. Kept ON PURPOSE: those rounds are already written into
     # feature issues, which the stats read in full.
     finds: tuple[Find, ...] | None
-    decision: Decision
+    after: AfterRound
 
 
 @dataclass(frozen=True)
@@ -133,7 +132,7 @@ class Unrecorded:
     """A round reviewed before the schema-2 upgrade, which kept nothing of it (`state.migrate`)."""
 
     run: int
-    decision: Decision
+    after: AfterRound
 
 
 @dataclass(frozen=True)
@@ -212,7 +211,7 @@ def feature_record(
         pr=linked,
         redesigns=tuple(Redesign(r["run"], r["reason"]) for r in redesigns(state)),
         problems=tuple(_problem(n, filed_at[n], subs[n]) for n in sorted(filed_at)),
-        rounds=tuple(_round(e, decision=_decision(k, runs, redesigned, outcome)) for k, e in enumerate(entries)),
+        rounds=tuple(_round(e, after=_after(k, runs, redesigned, outcome)) for k, e in enumerate(entries)),
     )
 
 
@@ -239,7 +238,7 @@ def _outcome(status: str, pr: PR | None, *, reproposed: bool) -> Outcome:
     return Outcome.PENDING
 
 
-def _decision(index: int, runs: list[int], redesigned: set[int], outcome: Outcome) -> Decision:
+def _after(index: int, runs: list[int], redesigned: set[int], outcome: Outcome) -> AfterRound:
     if runs[index] in redesigned:
         return Rework.REDESIGN
     if index + 1 < len(runs):
@@ -247,9 +246,9 @@ def _decision(index: int, runs: list[int], redesigned: set[int], outcome: Outcom
     return outcome
 
 
-def _round(entry: dict, *, decision: Decision) -> Round | Unrecorded:
+def _round(entry: dict, *, after: AfterRound) -> Round | Unrecorded:
     if entry.get("placeholder"):
-        return Unrecorded(entry["run"], decision)
+        return Unrecorded(entry["run"], after)
     by_severity = found(entry)
     credits = assess.credits(entry)
     if credits is not None and by_severity is None:
@@ -261,7 +260,7 @@ def _round(entry: dict, *, decision: Decision) -> Round | Unrecorded:
         grade=None if "grade" not in entry else Grade.parse(entry["grade"]),
         attribution=_attribution(entry, credits),
         finds=None if by_severity is None else _finds(entry, by_severity),
-        decision=decision,
+        after=after,
     )
 
 
@@ -341,7 +340,7 @@ def loads(line: str) -> Feature:
 
 
 def _load_round(stored: dict) -> Round | Unrecorded:
-    fields = {k: v for k, v in stored.items() if k != "recorded"} | {"decision": _load_decision(stored["decision"])}
+    fields = {k: v for k, v in stored.items() if k != "recorded"} | {"after": _load_after(stored["after"])}
     if not stored["recorded"]:
         return Unrecorded(**fields)
     finds = fields["finds"]
