@@ -264,3 +264,16 @@ def test_each_needs_decision_next_step_names_feature_split_as_the_cli_takes_it(n
     (command,) = re.findall(r"`(feature split [^`]*)`", next_step)
     words = shlex.split(command.replace("<PR#>…", "20 21"))
     assert cli.build_parser().parse_args(words[1:]).func is cli.cmd_split
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        ["split", "--into", "20", "--reason", " "],
+        ["escaped", "40", "--pr", "12", "--sev", "low", "--reason", ""],
+    ],
+)
+def test_split_and_escaped_refuse_a_blank_reason(capsys, words):
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(words)
+    assert "it's blank: say it" in capsys.readouterr().err

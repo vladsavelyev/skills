@@ -2257,7 +2257,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     c = sub.add_parser("split", help="Record that parts of the feature's PR moved to other PRs")
     c.add_argument("--into", type=int, nargs="+", required=True, metavar="PR", help="The PRs the parts moved to")
-    c.add_argument("--reason", required=True, help="Why the PR was split, and what went where")
+    c.add_argument("--reason", required=True, type=_said, help="Why the PR was split, and what went where")
     c.add_argument("--branch")
     c.set_defaults(func=cmd_split)
 
@@ -2267,7 +2267,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument(
         "--sev", required=True, choices=list(SEV_LABELS), help="The bug's severity, as a review would grade it"
     )
-    c.add_argument("--reason", required=True, help="How the PR brought it in: the commit, and the lines")
+    c.add_argument("--reason", required=True, type=_said, help="How the PR brought it in: the commit, and the lines")
     c.set_defaults(func=cmd_escaped)
 
     c = sub.add_parser(
