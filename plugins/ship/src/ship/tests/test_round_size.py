@@ -219,6 +219,34 @@ def test_a_merge_the_commits_own_attributes_resolve_counts_nothing_written(fork)
     assert _round_size(head, [_reviewed(previous, start)]).since_last == Size(0, 0, 0)
 
 
+@pytest.mark.parametrize("partial", ["blob:none", "tree:0"])
+def test_a_round_is_measured_in_a_partial_clone_as_in_a_full_one(fork, monkeypatch, tmp_path, partial):
+    start = _on_main_and_feat("a.txt", _forty("x"))
+    previous = commit("a.txt", "feat's\n" + _forty("x")[len("x 0\n") :], "feat edits a line")
+    git("checkout", "-q", "main")
+    commit("a.txt", _forty("x")[: -len("x 39\n")] + "main's\n", "main edits another")
+    git("checkout", "-q", "feat")
+    merge("main")
+    head = commit("a.txt", "by hand\n" + Path("a.txt").read_text(), "a fix")
+    history = [_reviewed(previous, start)]
+    full = _round_size(head, history)
+    git("push", "-q", "origin", "main", "feat")
+    git("-C", str(tmp_path / "origin.git"), "config", "uploadpack.allowFilter", "true")
+    git("-C", str(tmp_path / "origin.git"), "config", "uploadpack.allowAnySHA1InWant", "true")
+    git(
+        "clone",
+        "-q",
+        "--no-checkout",
+        f"--filter={partial}",
+        f"file://{tmp_path / 'origin.git'}",
+        str(tmp_path / "partial"),
+    )
+    monkeypatch.chdir(tmp_path / "partial")
+    git("fetch", "-q", "origin", "feat")
+    assert full == RoundSize(git("rev-parse", "main"), Size(1, 2, 1), Size(1, 1, 0))
+    assert _round_size(head, history) == full
+
+
 def test_measuring_a_round_writes_nothing_into_the_clone(fork):
     previous = commit("a.txt", "1\n", "add a")
     git("checkout", "-q", "main")

@@ -140,15 +140,42 @@ def round_size(
         fork = git.merge_base(base, head)
         if fork is None:
             return None
+        if isinstance(before, Reviewed) and not (git.has_commit(before.head) and git.has_commit(before.fork)):
+            before = Unmeasured.GONE
+        _fetch_missing(clone, fork, head, *((before.fork, before.head) if isinstance(before, Reviewed) else ()))
         since = git.written_since(before, head, fork) if isinstance(before, Reviewed) else before
         return RoundSize(fork, git.size(fork, head), since)
 
 
-def _git(args: list[str], *, env: dict[str, str] | None, cwd: str | None = None, ok: tuple[int, ...] = (0,)):
+def _fetch_missing(clone: str | None, *commits: str) -> None:
+    """Have a partial clone fetch the objects of the trees of `commits` it lacks: the sealed repository reads the
+    clone's objects but has no remote to fetch from. Packing them is what makes git fetch them, all at once, from
+    the clone's promisor remotes; the pack itself is thrown away. The trees go first, then the blobs: asked for a
+    tree and a blob in it at once, a promisor remote, which leaves blobs out of what it sends, leaves that one out."""
+    with tempfile.TemporaryDirectory(prefix="ship-fetch-") as scratch:
+        for only_trees in (True, False):
+            if missing := _missing(clone, commits, only_trees=only_trees):
+                _git(["pack-objects", "-q", str(Path(scratch) / "fetched")], env=None, cwd=clone, input=missing)
+
+
+def _missing(clone: str | None, commits: tuple[str, ...], *, only_trees: bool) -> bytes:
+    trees = ["--filter=blob:none"] if only_trees else []
+    _, out = _git(["rev-list", "--objects", *trees, "--no-walk", "--missing=print", *commits], env=None, cwd=clone)
+    return b"".join(line[1:] + b"\n" for line in out.splitlines() if line.startswith(b"?"))
+
+
+def _git(
+    args: list[str],
+    *,
+    env: dict[str, str] | None,
+    cwd: str | None = None,
+    input: bytes | None = None,
+    ok: tuple[int, ...] = (0,),
+):
     """Run git in `env`, or the caller's environment when None, and read its output as bytes, which hold paths that
     need not be text."""
     cmd = ["git", *args]
-    result = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True)
+    result = subprocess.run(cmd, cwd=cwd, env=env, input=input, capture_output=True)
     if result.returncode not in ok:
         raise CommandFailed(result.returncode, cmd, result.stdout, result.stderr.decode(errors="replace"))
     return result.returncode, result.stdout
@@ -221,8 +248,6 @@ class _Sealed:
         base brought in is left out however the branch took it in (a merge, a rebase, a parent squash-merged into the
         base). Where the patch and the base change the same lines, the replay keeps the patch's, so what a conflict's
         resolution changed of the branch's code counts and keeping it counts nothing."""
-        if not (self.has_commit(before.head) and self.has_commit(before.fork)):
-            return Unmeasured.GONE
         # The merge base is the round before's fork, never one git picks, so the histories needn't share a commit.
         # The attributes are those committed in the round before's head, as a merge in its checkout reads them (a
         # merge driver), and no rename limit, as for the diff.
