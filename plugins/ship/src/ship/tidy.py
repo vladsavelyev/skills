@@ -8,7 +8,8 @@ checkout that runs the project carries them), when it is a cache any checkout re
 the PR merged into, as origin has it now, gives the path, or the nearest folder above it that says either way, the
 `run-artifact` attribute (`/mcp/rio/data run-artifact`), for what only some checkouts make, such as an app one runs
 in the feature's worktree alone, so the main checkout never has it. That tree holds the feature's own marks, merged,
-and any the repository took or revoked since. A mark it doesn't hold (in a working tree, on an unmerged branch, in
+and any the repository took or revoked since. Only `-run-artifact` says no: git reports `!run-artifact` as saying
+nothing, so tidy refuses it. A mark it doesn't hold (in a working tree, on an unmerged branch, in
 `info/attributes` or the user's own attributes file) deletes nothing: no one reviewed it as the repository's word.
 Any other ignored path, eval results say, may be the user's, so it blocks until they accept it.
 
@@ -98,7 +99,7 @@ class Check:
             (
                 "ignored, but neither in the main checkout, a rebuildable cache nor marked `run-artifact` by the"
                 " .gitattributes on the PR's base: pass --accept <path> for each the user OKs deleting, and mark what"
-                " running the project makes in a PR to the repository, anchored (`/results run-artifact`)",
+                " running the project makes in a PR to that base, anchored (`/results run-artifact`)",
                 self.unexpected,
             ),
             (

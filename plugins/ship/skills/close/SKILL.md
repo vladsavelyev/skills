@@ -51,11 +51,14 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
      checkout has them too), caches (`.venv`, `node_modules`) and what the `.gitattributes`
      committed on the PR's base branch marks `run-artifact`, on itself or a folder above it, go
      without asking. When tidy lists a path that running the project makes in some checkouts
-     only, mark it in a PR to the repository, anchored (`/results run-artifact`, or a path with a
-     slash inside, `mcp/rio/data run-artifact`), since a bare name marks every folder of that
-     name at any depth; once that PR merges, no later tidy asks. A mark anywhere else (a working
-     tree, an unmerged branch, `.git/info/attributes`) deletes nothing. A branch another is
-     stacked on stays; tidy says so.
+     only, mark it in a PR to the base branch of the PRs whose checkouts make it, anchored
+     (`/results run-artifact`, or a path with a slash inside, `mcp/rio/data run-artifact`), since
+     a bare name marks every folder of that name at any depth; once that PR merges, tidy stops
+     asking about it for PRs into that branch, for as long as the branch keeps the mark. Only
+     `-run-artifact` unmarks a path inside a marked folder: tidy refuses `!run-artifact` and a
+     `!` pattern, which git drops. A mark anywhere else (a working tree, an unmerged branch,
+     another branch, `.git/info/attributes`) deletes nothing. A branch another is stacked on
+     stays; tidy says so.
 
      When it refuses, act on what it lists: commit and push work, or ask the user about an
      ignored path or a repository, with your recommendation, and pass each one they OK deleting
