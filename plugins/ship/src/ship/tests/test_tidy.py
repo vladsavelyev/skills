@@ -996,10 +996,12 @@ def test_keeps_a_checkout_a_docker_container_bind_mounts(repo, docker_container)
     _kept(main, checkout)
 
 
-def _fake_docker(tmp_path, monkeypatch, script: str) -> None:
+def _fake_docker(tmp_path, monkeypatch, script: str, host: str = "unix:///var/run/docker.sock") -> None:
+    """A `docker` that runs `script`, but for `docker context inspect`, which names `host` as its daemon's."""
     binaries = tmp_path / "fake-docker"
     binaries.mkdir()
-    (binaries / "docker").write_text(f"#!/bin/sh\n{script}\n")
+    context = f'[ "$1" = context ] && {{ echo {host}; exit 0; }}'
+    (binaries / "docker").write_text(f"#!/bin/sh\n{context}\n{script}\n")
     (binaries / "docker").chmod(0o755)
     monkeypatch.setenv("PATH", f"{binaries}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(roots, "containers", CONTAINERS)
@@ -1014,9 +1016,40 @@ def test_without_docker_installed_there_are_no_containers(monkeypatch, tmp_path)
 def test_a_docker_that_fails_stops_tidy_rather_than_reading_as_no_containers(repo, tmp_path, monkeypatch):
     main, checkout = repo
     _fake_docker(tmp_path, monkeypatch, "echo 'Cannot connect to the Docker daemon' >&2; exit 1")
-    with pytest.raises(roots.Unknown, match="Cannot connect to the Docker daemon"):
+    with pytest.raises(
+        roots.Unknown,
+        match="(?s)its daemon at unix:///var/run/docker.sock didn't answer.*start it.*"
+        "Cannot connect to the Docker daemon",
+    ):
         cli.main(["tidy", "--branch", "feat"])
     _kept(main, checkout)
+
+
+def test_a_docker_daemon_that_doesnt_answer_stops_tidy_rather_than_hanging_it(repo, tmp_path, monkeypatch):
+    main, checkout = repo
+    _fake_docker(tmp_path, monkeypatch, "exec sleep 600")
+    monkeypatch.setattr(roots, "_DOCKER_TIMEOUT", 0.5)
+    with pytest.raises(roots.Unknown, match="didn't answer.*timed out after 0.5 seconds"):
+        cli.main(["tidy", "--branch", "feat"])
+    _kept(main, checkout)
+
+
+@pytest.mark.parametrize("host", ["ssh://box", "tcp://10.0.0.5:2375"])
+def test_a_docker_set_to_read_another_machines_daemon_stops_tidy(repo, tmp_path, monkeypatch, host):
+    """Its containers' bind mounts are that machine's folders, and this machine's containers go unread."""
+    main, checkout = repo
+    _fake_docker(tmp_path, monkeypatch, "echo 'docker ps ran' >&2; exit 1", host=host)
+    with pytest.raises(roots.Unknown, match=f"reads its containers from {host}, not this machine's daemon"):
+        cli.main(["tidy", "--branch", "feat"])
+    _kept(main, checkout)
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="needs the docker client")
+def test_docker_host_names_the_daemon_containers_are_read_from(monkeypatch):
+    monkeypatch.setattr(roots, "containers", CONTAINERS)
+    monkeypatch.setenv("DOCKER_HOST", "ssh://nowhere.invalid")
+    with pytest.raises(RuntimeError, match="reads its containers from ssh://nowhere.invalid"):
+        roots.containers()
 
 
 def test_a_container_removed_after_docker_listed_it_is_left_out(tmp_path, monkeypatch):

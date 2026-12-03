@@ -22,7 +22,8 @@ run from it, and this command, which lose it if the checkout goes.
   label: the folder Compose ran from) and in each folder it bind-mounts, running or stopped: removing the checkout
   would leave the project's containers, network and volumes for no one to take down. A project is taken down whole
   only when all its containers are the checkout's, its one-off ones (`docker compose run`'s) with it. Without
-  `docker` installed there are none; a `docker` that fails, its daemon down say, fails the read.
+  `docker` installed there are none; a `docker` that fails, its daemon down or not answering, or one set to read
+  another machine's daemon, fails the read.
 - This command is rooted in its own cwd, and each of its parents (the shell that ran it) in its own: removing it
   would leave them nowhere.
 
@@ -404,6 +405,10 @@ def running_processes(processes: Processes, sessions: list[Root], me: int, here:
 
 _COMPOSE_PROJECT, _COMPOSE_FOLDER = "com.docker.compose.project", "com.docker.compose.project.working_dir"
 _COMPOSE_ONEOFF = "com.docker.compose.oneoff"
+_LOCAL_DOCKER = ("unix://", "npipe://")
+# Seconds a daemon has to answer: a live one lists its containers in well under one, and one that doesn't answer
+# (wedged, or behind a socket nothing serves) would hang tidy.
+_DOCKER_TIMEOUT = 30
 
 
 def _inspect(ids: list[str]) -> list[dict]:
@@ -411,7 +416,7 @@ def _inspect(ids: list[str]) -> list[dict]:
     Docker fails then, saying so of it; a failure that leaves any of `ids` neither inspected nor said to be gone (a
     `docker` killed, one saying nothing) fails the read."""
     cmd = ["docker", "container", "inspect", *ids]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=_DOCKER_TIMEOUT)
     found = json.loads(result.stdout) if result.stdout.strip() else []
     removed = re.compile(rf"(?i).*no such (?:container|object): ({'|'.join(map(re.escape, ids))})")
     said = [removed.fullmatch(line) for line in result.stderr.strip().splitlines()]
@@ -423,10 +428,23 @@ def _inspect(ids: list[str]) -> list[dict]:
 
 
 def containers() -> list[Root]:
-    """Each Docker container's folders (see the module docstring)."""
+    """Each Docker container's folders (see the module docstring), read from this machine's daemon, which must
+    answer: a remote one's bind mounts are of another machine's folders."""
     if shutil.which("docker") is None:
         return []
-    ids = run(["docker", "ps", "--all", "--quiet", "--no-trunc"]).split()
+    endpoint = run(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"])
+    if not endpoint.startswith(_LOCAL_DOCKER):
+        raise RuntimeError(
+            f"Docker reads its containers from {endpoint}, not this machine's daemon, so which checkouts here they hold "
+            "can't be read: point it at this machine's (unset DOCKER_HOST, or `docker context use` a local context)."
+        )
+    try:
+        ids = run(["docker", "ps", "--all", "--quiet", "--no-trunc"], timeout=_DOCKER_TIMEOUT).split()
+    except (CommandFailed, subprocess.TimeoutExpired) as error:
+        raise RuntimeError(
+            f"Docker is installed, but its daemon at {endpoint} didn't answer, and which checkouts its containers hold "
+            f"can't be read without it: start it (Docker Desktop, Colima) and tidy again. {error}"
+        ) from error
     if not ids:
         return []
     found = []
