@@ -47,14 +47,40 @@ def _strings(data: bytes) -> list[bytes]:
 
 def _names(name: str, argv: tuple[str, ...]) -> frozenset[str]:
     """The names a process runs as: `name`, its kernel's or its executable's; its first argument's, which a program
-    sets (npm's Claude Code, which node runs, sets it to `claude`); and, when it is an interpreter running a script,
-    the script's, without its extension. The kernel gives the interpreter of a script's shebang the script as the
-    argument after its own, by the path it was run by (`#!/usr/bin/env node` runs `/opt/homebrew/bin/codex` as `node
-    /opt/homebrew/bin/codex`): an executable file, at an absolute path when a shell found it on the PATH."""
+    sets (npm's Claude Code, which node runs, sets it to `claude`); and, when it is the interpreter of a script it
+    runs, the script's, without its extension. The kernel gives the interpreter of a script's shebang the script as
+    the argument after its own, by the path it was run by (`#!/usr/bin/env node` runs `/opt/homebrew/bin/codex` as
+    `node /opt/homebrew/bin/codex`), at an absolute path when a shell found it on the PATH. A program given the script
+    to read (`vim /opt/homebrew/bin/codex`) isn't its shebang's interpreter, so it doesn't run as the script."""
     names = [name, *(os.path.basename(arg) for arg in argv[:1])]
-    if len(argv) > 1 and os.path.isabs(script := argv[1]) and os.path.isfile(script) and os.access(script, os.X_OK):
+    if len(argv) > 1 and os.path.isabs(script := argv[1]) and _interpreter(script) in names:
         names.append(os.path.splitext(os.path.basename(script))[0])
     return frozenset(name for name in names if name)
+
+
+def _interpreter(path: str) -> str | None:
+    """The name of the program the shebang of the script at `path` runs (`env`'s program for `#!/usr/bin/env node`),
+    None when `path` is no script this user can read."""
+    try:
+        with open(path, "rb") as file:
+            if file.read(2) != b"#!":
+                return None
+            words = os.fsdecode(file.readline()).split()
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError, PermissionError):
+        return None
+    if not words or os.path.basename(words[0]) != "env":
+        return os.path.basename(words[0]) if words else None
+    # `env`'s options (`-S`, `-i`, `-u NAME`) and variables (`NAME=value`) come before the program it runs.
+    rest = iter(words[1:])
+    for word in rest:
+        if word in _ENV_OPTIONS_WITH_A_VALUE:
+            next(rest, None)
+        elif not word.startswith("-") and "=" not in word:
+            return os.path.basename(word)
+    return None
+
+
+_ENV_OPTIONS_WITH_A_VALUE = frozenset({"-u", "--unset", "-C", "--chdir", "-P"})  # GNU's and BSD's `env`
 
 
 def option(argv: tuple[str, ...], flag: str) -> str | None:

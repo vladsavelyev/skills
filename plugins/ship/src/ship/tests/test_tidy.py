@@ -708,7 +708,8 @@ def test_on_macos_a_process_whose_executable_is_gone_is_named_by_the_path_it_ran
 
 def test_on_macos_a_script_an_interpreter_runs_is_found_by_its_name(monkeypatch, tmp_path):
     """npm's Codex is a script, `#!/usr/bin/env node`, that the kernel gives node by its path, and which starts the
-    native `codex`, an arch-named binary behind a `codex` link. A path that isn't an executable file is no script."""
+    native `codex`, an arch-named binary behind a `codex` link. A program given the script to read (an editor, a
+    pager, another interpreter) doesn't run as it, nor one given a path that is no script."""
     launcher = tmp_path / "codex"
     launcher.write_text("#!/usr/bin/env node\n")
     launcher.chmod(0o755)
@@ -720,13 +721,39 @@ def test_on_macos_a_script_an_interpreter_runs_is_found_by_its_name(monkeypatch,
             (301, me, me, 1, "/opt/homebrew/bin/node", ["node", str(launcher), "--yolo"]),
             (302, me, me, 301, native, ["codex", "--yolo"]),
             (303, me, me, 1, "/usr/bin/vim", ["vim", str(tmp_path / "claude")]),
+            (304, me, me, 1, "/usr/bin/vim", ["vim", str(launcher)]),
+            (305, me, me, 1, "/usr/bin/less", ["less", str(launcher)]),
+            (306, me, me, 1, "/usr/bin/python3", ["python3", str(launcher)]),
         ],
     )
     assert [proc.names for proc in procs._MacOS.mine()] == [
         frozenset({"node", "codex"}),
         frozenset({"codex-aarch64-apple-darwin", "codex"}),
         frozenset({"vim"}),
+        frozenset({"vim"}),
+        frozenset({"less"}),
+        frozenset({"python3"}),
     ]
+
+
+@pytest.mark.parametrize(
+    ("shebang", "runs"),
+    [
+        ("#!/usr/bin/env node", "node"),
+        ("#!/opt/homebrew/bin/node --no-warnings", "node"),
+        ("#!/usr/bin/env -S node --no-warnings", "node"),
+        ("#!/usr/bin/env -u DEBUG NODE_ENV=production node", "node"),
+        ("#!/usr/bin/env python3", "python3"),
+        ("print(1)", None),
+    ],
+)
+def test_a_script_is_run_as_itself_only_by_the_interpreter_its_shebang_names(tmp_path, shebang, runs):
+    script = tmp_path / "codex"
+    script.write_text(f"{shebang}\n")
+    script.chmod(0o755)
+    for interpreter in ("node", "python3", "vim"):
+        expected = {interpreter, "codex"} if interpreter == runs else {interpreter}
+        assert procs._names(interpreter, (interpreter, str(script))) == expected
 
 
 def _fake_macos_ps(monkeypatch, table: list[tuple[int, int, int, int, str, list[str]]]) -> None:
