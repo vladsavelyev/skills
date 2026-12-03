@@ -36,6 +36,7 @@ is `Unknown`, which stops whatever was deciding on checkouts rather than freeing
 """
 
 import ctypes
+import errno
 import json
 import os
 import pwd
@@ -198,75 +199,105 @@ _PF_EXITING = 0x4  # the kernel's flag (the ninth field of `/proc/<pid>/stat`) o
 
 class _Linux:
     @staticmethod
-    def _unless_gone[T](pid: int, read: Callable[[Path], T]) -> T | None:
-        """`read` of the process's `/proc` folder, None once the process is gone from it."""
+    def _unless_gone[T](read: Callable[[], T]) -> T | None:
+        """`read`, None once what it reads of `/proc` is gone."""
         try:
-            return read(Path(f"/proc/{pid}"))
+            return read()
         except (FileNotFoundError, ProcessLookupError):
             return None
 
     @classmethod
-    def _ended(cls, pid: int) -> bool:
-        """Whether the process has ended or begun to: once it lets go of its memory, its environment is gone (EACCES)
-        and Linux gives its `/proc` entries to root, as it does an undumpable one's."""
-        stat = cls._unless_gone(pid, lambda proc: (proc / "stat").read_bytes())
+    def _running(cls, task: Path) -> bool:
+        """Whether the thread of the `/proc` folder `task` runs, not having ended or begun to: once it lets go of its
+        memory, its environment is gone (EACCES) and Linux gives its `/proc` entries to root, as it does an undumpable
+        process's."""
+        stat = cls._unless_gone((task / "stat").read_bytes)
         if stat is None:
-            return True
+            return False
         state, *_, flags = stat[stat.rindex(b")") + 2 :].split()[:7]
-        return state in (b"Z", b"X") or bool(int(flags) & _PF_EXITING)
+        return state not in (b"Z", b"X") and not int(flags) & _PF_EXITING
+
+    @classmethod
+    def _tasks(cls, pid: int) -> list[Path]:
+        """The `/proc` folders of the running threads of the process `pid`, none once it has ended: its own while its
+        main thread runs, else its other threads', since a main thread can exit (`pthread_exit`) while they go on."""
+        proc = Path(f"/proc/{pid}")
+        if cls._running(proc):
+            return [proc]
+        tids = cls._unless_gone(lambda: os.listdir(proc / "task")) or []
+        return [task for tid in tids if tid != str(pid) and cls._running(task := proc / "task" / tid)]
 
     @classmethod
     def _read[T](cls, pid: int, read: Callable[[Path], T]) -> T | None:
-        """`read` of the process's `/proc` folder, None once it has ended."""
-        try:
-            return cls._unless_gone(pid, read)
-        except PermissionError:
-            if cls._ended(pid):
-                return None
-            raise
+        """`read` of the `/proc` folder of a running thread of the process, None once it has ended. A running thread's
+        entries refused (PermissionError) are an undumpable process's, which `read` raises."""
+        for task in cls._tasks(pid):
+            try:
+                return read(task)
+            except (FileNotFoundError, ProcessLookupError):
+                continue  # the thread ended since
+            except PermissionError:
+                if cls._running(task):
+                    raise
+        return None
+
+    @staticmethod
+    def _comm(pid: int) -> str:
+        """The kernel's name of the process: its main thread's, which stays while the process does."""
+        return os.fsdecode(Path(f"/proc/{pid}/comm").read_bytes().rstrip(b"\n"))
 
     @classmethod
     def mine(cls) -> list[Process]:
         me = os.getuid()
 
-        def process(proc: Path) -> Process | None:
-            if proc.stat().st_uid != me:
-                return None
-            argv = [os.fsdecode(arg) for arg in (proc / "cmdline").read_bytes().split(b"\0")]
-            comm = os.fsdecode((proc / "comm").read_bytes().rstrip(b"\n"))
-            stat = (proc / "stat").read_bytes()
+        def process(pid: int, task: Path) -> Process:
+            argv = [os.fsdecode(arg) for arg in (task / "cmdline").read_bytes().split(b"\0")]
+            stat = (task / "stat").read_bytes()
             ppid = int(stat[stat.rindex(b")") + 2 :].split()[1])
+            comm = cls._comm(pid)
             names = frozenset(name for name in (comm, os.path.basename(argv[0])) if name)
-            return Process(int(proc.name), names, ppid, comm)
+            return Process(pid, names, ppid, comm)
 
-        listed = [proc for proc in Path("/proc").iterdir() if proc.name.isdigit()]
-        return [found for proc in listed if (found := cls._read(int(proc.name), process)) is not None]
+        found = []
+        for proc in Path("/proc").iterdir():
+            if not proc.name.isdigit() or cls._unless_gone(lambda: proc.stat().st_uid) != me:
+                continue
+            pid = int(proc.name)
+            if (read := cls._read(pid, lambda task: process(pid, task))) is not None:
+                found.append(read)
+        return found
 
     @classmethod
     def cwds(cls, pids: list[int]) -> dict[int, str]:
         me = os.getuid()
 
-        def cwd(proc: Path) -> str | None:
-            link = proc / "cwd"
-            if os.lstat(link).st_uid == me:
-                return os.readlink(link)
-            if cls._ended(int(proc.name)):
-                return None
-            # An undumpable process's entries are root's: the kernel won't say where it is.
-            if (name := os.fsdecode((proc / "comm").read_bytes().rstrip(b"\n"))) in _UNDUMPABLE_IN_SLASH:
-                return None
-            raise RuntimeError(
-                f"Linux won't tell this user which folder process {proc.name} (`{name}`) runs in, since it made itself "
-                "undumpable: it may run from any checkout until it ends."
-            )
+        def cwd(task: Path) -> str:
+            link = task / "cwd"
+            if os.lstat(link).st_uid != me:
+                raise PermissionError(errno.EACCES, "Linux gives it to root", str(link))
+            return os.readlink(link)
 
-        return {pid: folder for pid in pids if (folder := cls._read(pid, cwd)) is not None}
+        found = {}
+        for pid in pids:
+            try:
+                folder = cls._read(pid, cwd)
+            except PermissionError:
+                # An undumpable process's entries are root's: the kernel won't say where it is.
+                if (name := cls._unless_gone(lambda: cls._comm(pid))) is None or name in _UNDUMPABLE_IN_SLASH:
+                    continue
+                raise RuntimeError(
+                    f"Linux won't tell this user which folder process {pid} (`{name}`) runs in, since it made itself "
+                    "undumpable: it may run from any checkout until it ends."
+                ) from None
+            if folder is not None:
+                found[pid] = folder
+        return found
 
     @classmethod
     def args(cls, pid: int) -> Args | None:
-        def read(proc: Path) -> Args:
-            argv = (proc / "cmdline").read_bytes().split(b"\0")[:-1]
-            return Args([os.fsdecode(arg) for arg in argv], _environ((proc / "environ").read_bytes().split(b"\0")))
+        def read(task: Path) -> Args:
+            argv = (task / "cmdline").read_bytes().split(b"\0")[:-1]
+            return Args([os.fsdecode(arg) for arg in argv], _environ((task / "environ").read_bytes().split(b"\0")))
 
         return cls._read(pid, read)
 

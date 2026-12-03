@@ -820,6 +820,26 @@ def test_an_agent_turned_zombie_has_no_folder_and_no_environment(agent_process, 
     assert all(root.holder.pid != proc.pid for root in roots.agent_sessions(roots.Processes.read()))
 
 
+MAIN_THREAD_EXITS = (
+    "import ctypes, sys, threading; threading.Thread(target=sys.stdin.read).start(); print(0, flush=True); "
+    "ctypes.CDLL(None).pthread_exit(None)"
+)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="a process's threads are read from /proc")
+def test_a_process_whose_main_thread_exited_runs_on_in_its_folder(repo, running):
+    """Linux shows the process as a zombie and gives its own entries to root, but its other threads run on, in the
+    checkout."""
+    main, checkout = repo
+    pid, _ = running(MAIN_THREAD_EXITS, checkout, prints=1)
+    while Path(f"/proc/{pid}/stat").read_text().split(") ")[1][0] != "Z":
+        pass
+    assert roots._Linux.cwds([pid]) == {pid: str(checkout)}
+    assert roots._Linux.args(pid).argv[0] == sys.executable
+    assert f"process {pid} (`{PYTHON}`) (in {checkout}): `kill {pid}` stops it" in _refused()
+    _kept(main, checkout)
+
+
 def test_on_linux_an_agent_reaped_while_its_end_is_read_has_no_folder(monkeypatch):
     """Its environment refused as a zombie's is (EACCES), then its `stat` gone as its parent reaps it (ESRCH)."""
 
