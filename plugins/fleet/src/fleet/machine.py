@@ -13,12 +13,6 @@ SSH_OPTS = ["-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/fleet-%C", "-o
 
 
 @dataclass(frozen=True)
-class Link:
-    target: str
-    resolved_dir: str | None
-
-
-@dataclass(frozen=True)
 class Dir:
     resolved_dir: str
 
@@ -33,29 +27,86 @@ class Missing:
     pass
 
 
-type Entry = Link | Dir | File | Missing
+@dataclass(frozen=True)
+class Locked:
+    pass
 
 
-# Resolves $1 a component at a time, as the kernel does, printing each link it meets. 40 links is Linux's MAXSYMLINKS,
-# past which the kernel gives up on the path too.
-LINKS_THROUGH = r"""
+@dataclass(frozen=True)
+class Unreachable:
+    why: str
+
+
+type End = Dir | File | Missing | Locked | Unreachable
+
+
+@dataclass(frozen=True)
+class Link:
+    target: str
+    leads_to: End
+
+
+type Entry = Link | End
+
+
+# Resolves $1 a component at a time, as the kernel does, testing each in a folder it has entered, so a test that fails
+# means nothing is there, never that it couldn't look. 40 links is Linux's MAXSYMLINKS, past which the kernel gives up
+# on the path too. A component is $1's own unless it came from a link's target: nothing at one of $1's own is a path
+# `mkdir -p` makes, nothing at one from a link above it is not.
+WALK = r"""
 case $1 in /*) rest=$1 ;; *) rest=$(pwd -P)/$1 ;; esac
-at= hops=0
+at= hops=0 from_links=0 linked=
 while [ -n "$rest" ]; do
   case $rest in */*) part=${rest%%/*}; rest=${rest#*/} ;; *) part=$rest; rest= ;; esac
+  if [ "$from_links" -gt 0 ]; then from_links=$((from_links - 1)); own=; else own=1; fi
   case $part in "" | .) continue ;; ..) at=${at%/*}; continue ;; esac
-  if [ -L "$at/$part" ]; then
-    printf '%s\0' "$at/$part"
+  p=$at/$part
+  if [ -L "$p" ]; then
+    printf 'link\0%s\0' "$p"
+    target=$(readlink "$p")
+    if [ -n "$own" ] && [ -z "$rest" ]; then printf 'own\0%s\0' "$target"; linked=1; fi
     hops=$((hops + 1))
-    [ "$hops" -le 40 ] || { echo "$1: too many levels of links" >&2; exit 1; }
-    target=$(readlink "$at/$part")
+    [ "$hops" -le 40 ] || { printf 'unreachable\0a loop of links\0'; exit; }
     case $target in /*) at= ;; esac
+    n=1 s=$target
+    while case $s in */*) ;; *) false ;; esac; do s=${s#*/}; n=$((n + 1)); done
+    from_links=$((from_links + n))
     rest=$target${rest:+/$rest}
+  elif [ -d "$p" ] && [ -x "$p" ]; then
+    at=$p
+  elif [ -d "$p" ]; then
+    if [ -z "$rest" ]; then printf 'locked\0\0'; else printf 'unreachable\0%s\0' "$p is a folder fleet may not enter"; fi
+    exit
+  elif [ -e "$p" ]; then
+    if [ -z "$rest" ]; then printf 'file\0\0'; else printf 'unreachable\0%s\0' "$p isn't a folder"; fi
+    exit
+  elif [ -n "$own" ] || [ -n "$linked" ]; then
+    printf 'missing\0\0'
+    exit
   else
-    at=$at/$part
+    printf 'unreachable\0%s\0' "nothing is at $p"
+    exit
   fi
 done
+printf 'dir\0%s\0' "${at:-/}"
 """
+
+
+def described(entry: Entry) -> str:
+    """What is at a path, as a person reads it."""
+    match entry:
+        case Link(target, end):
+            return f"a link to {target}, which leads to {described(end)}"
+        case Dir(resolved):
+            return f"the folder {resolved}"
+        case File():
+            return "a file"
+        case Missing():
+            return "nothing"
+        case Locked():
+            return "a folder fleet may not enter"
+        case Unreachable(why):
+            return f"nowhere fleet can reach ({why})"
 
 
 def shown(path: str) -> str:
@@ -106,29 +157,33 @@ class Machine:
             )
         return proc.returncode == 0
 
+    def walk(self, path: str) -> tuple[list[str], Entry]:
+        """Every link resolving `path` goes through, in order, each as a path with no link above it; and what is at
+        `path`."""
+        fields = self.run(["sh", "-c", WALK, "sh", path]).stdout.split("\0")[:-1]
+        records = list(zip(fields[::2], fields[1::2], strict=True))
+        links = [value for kind, value in records if kind == "link"]
+        own = next((value for kind, value in records if kind == "own"), None)
+        match records[-1]:
+            case ("dir", resolved):
+                end: End = Dir(resolved)
+            case ("file", _):
+                end = File()
+            case ("missing", _):
+                end = Missing()
+            case ("locked", _):
+                end = Locked()
+            case ("unreachable", why):
+                end = Unreachable(why)
+            case record:
+                raise RuntimeError(f"{self.name}: unexpected walk of {path}: {record!r}")
+        return links, end if own is None else Link(own, end)
+
     def entry(self, path: str) -> Entry:
-        # CDPATH is unset: `cd` through CDPATH prints the directory it found, which would read as the path.
-        probe = (
-            'unset CDPATH; if [ -L "$1" ]; then printf "link\\0%s\\0" "$(readlink "$1")"; '
-            'elif [ -d "$1" ]; then printf "dir\\0\\0"; elif [ -e "$1" ]; then printf "file\\0\\0"; '
-            'else printf "missing\\0\\0"; fi; (cd -P -- "$1" 2>/dev/null && pwd -P) || :'
-        )
-        kind, written, resolved = self.run(["sh", "-c", probe, "sh", path]).stdout.split("\0")
-        resolved = resolved.removesuffix("\n") or None
-        match kind:
-            case "link":
-                return Link(written, resolved)
-            case "dir" if resolved:
-                return Dir(resolved)
-            case "file":
-                return File()
-            case "missing":
-                return Missing()
-        raise RuntimeError(f"{self.name}: unexpected probe of {path}: {kind!r}, {resolved!r}")
+        return self.walk(path)[1]
 
     def links_through(self, path: str) -> list[str]:
-        """Every link resolving `path` goes through, in order, each as a path with no link above it."""
-        return self.run(["sh", "-c", LINKS_THROUGH, "sh", path]).stdout.split("\0")[:-1]
+        return self.walk(path)[0]
 
     def entries(self, folder: str) -> list[str]:
         """The names in `folder` but its dotfiles. A folder that can't be read raises, rather than reading as empty."""
@@ -137,7 +192,7 @@ class Machine:
 
     def resolved_dir(self, path: str) -> str | None:
         match self.entry(path):
-            case Link(resolved_dir=resolved) | Dir(resolved_dir=resolved):
+            case Link(_, Dir(resolved)) | Dir(resolved):
                 return resolved
         return None
 

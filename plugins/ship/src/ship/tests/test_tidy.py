@@ -50,7 +50,7 @@ def repo(tmp_path, monkeypatch):
     decision = cli.gate.GateDecision(verdict=cli.gate.Verdict.MERGED, reasons=[], next_step="", rounds_used=1, budget=2)
     monkeypatch.setattr(feature, "gate_for", lambda branch: (7, state, [], decision))
     monkeypatch.setattr(github, "pr_head_sha", lambda number: head)
-    monkeypatch.setattr(account, "use_owner_account", lambda: None)
+    monkeypatch.setattr(account, "use_origin", lambda: None)
     monkeypatch.chdir(main)
     return main, checkout
 

@@ -39,12 +39,12 @@ The hard requirements and the choices they force:
 ```
 GitHub Project "Features"  ──auto-adds by label──┐
                                                  ▼
-Feature issue #45  [feature]  "Add OAuth login"
+Feature issue #45  [feature][ship]  "Add OAuth login"
 ├─ body: <!--SHIP-ROUNDS:BEGIN--> <the rounds table> <!--SHIP-ROUNDS:END-->
 │        <!--FEATURE-STATE:BEGIN--> ```json {…} ``` <!--FEATURE-STATE:END-->
 ├─ linked PR #123
-├─ sub-issue #46  [problem][sev:high]  "Token refresh race"   OPEN
-└─ sub-issue #47  [problem][sev:med]   "Missing PKCE"          CLOSED (fixed abc1234)
+├─ sub-issue #46  [problem][sev:high][ship]  "Token refresh race"   OPEN
+└─ sub-issue #47  [problem][sev:med][ship]   "Missing PKCE"          CLOSED (fixed abc1234)
 
 git config (per branch, local wiring):
   git-town-branch.<branch>.parent          ← base branch (stacking)
@@ -393,7 +393,7 @@ every merge of the base since the review, not only its own, so rerun after a con
 it records the resolved merge. A merge of any other branch is left to the coverage rule.
 
 The gate is still a pure query: `feature gate` never mutates state. Parking a feature at
-`needs-decision` is an explicit act — `feature escalate --reason "…"` — which posts the current gate
+`needs-decision` is an explicit act — `feature escalate <run> --reason "…"` — which posts the current gate
 state and the agent's recommendation to the tracking issue.
 
 ### Closing the loop after the merge
@@ -480,7 +480,8 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature start <name> --body <motivation> [--base <branch>] [--title <t>] [--allow-local-base]` | Create the branch (git-town parent `--base`, else main) off the freshly fetched `origin/<base>` (the base must be on origin), a worktree under `.claude/worktrees/<name>/`, an empty first commit pushed with upstream, and a draft PR against the base. No tracking issue: that waits for `adopt` at ship time. Aborts if the base has local-only commits (they'd leak into the PR diff, which is against the *remote* base) unless `--allow-local-base` is given, in which case it branches off the local base. |
 | `feature describe --body-file <f\|-> [--title <t>] [--branch <b>]` | Replace the PR description (and optionally the title). The input may carry ship's block or not; the body gets exactly one, rendered fresh (see "The PR body"). `ship` runs it on a branch's first ship, because `feature start` wrote the description before any code existed. |
 | `feature adopt [--branch <b>] [--base <branch>] [--title <t>]` | Wire an *existing* branch into tracking (no new branch/worktree): opens the tracking issue, titled `--title`, else the open PR's title, else words from the branch name, and links the open PR. The `review` skill runs it on a feature's first ship, and it works the same for a branch never started with `feature start`. |
-| `feature worktree --branch <b> --inside <checkout>` | Print the worktree a review round reads the branch in: the one that has it checked out, else the one to make, flat under the main checkout as `feature start` makes them. Refuses, changing nothing, one that isn't on disk inside `<checkout>`, the thread's, where every reviewer starts (both through `realpath`, which follows a symlinked `.claude`; whole components, so `~/skills-old/x` isn't in `~/skills`). |
+| `feature worktree --repo <OWNER/NAME> --branch <b> --inside <checkout>` | Print the worktree a review round reads the branch in: the one that has it checked out, else the one to make, flat under the main checkout as `feature start` makes them. Refuses with exit 3, changing nothing, where `<checkout>`, the thread's, where every reviewer starts, can't hold the PR: it isn't a git checkout on disk, its `origin`, where every git and gh call of the run goes, isn't the PR's repository `<OWNER/NAME>` (a GitHub URL of any shape, an SSH `Host` alias for GitHub), the branch's worktree is registered but gone (`git worktree prune` drops it), or the worktree isn't on disk inside it (both through `realpath`, which follows a symlinked `.claude`; whole components, so `~/skills-old/x` isn't in `~/skills`). The refusal names the checkout a thread can ship the PR from, when this clone has one. |
+| `feature handover --repo <OWNER/NAME> --branch <b> --inside <checkout> --projects-file <f\|->` | When the thread's checkout can't hold the PR: from every T3 project (a JSON array of `t3_project_list`'s projects, all pages), print as JSON the `t3_thread_launch` arguments for a thread on a project's checkout that can (`projectId`, `workspaceStrategy`, a `clientRequestId` for retries, `checkout`), never the thread's own: the one whose repo tracks the branch first, its worktree before a root. Refuses when none can. |
 | `feature pr <number>` | Link an existing PR number to the current branch: record it in the state block and move status to `in-review`. (Open the PR yourself with `gh`/`git town propose`; `adopt` auto-links an already-open PR.) |
 | `feature status [--branch <b>] [--json]` | Print reconstructed state for a branch (used by the SessionStart hook). |
 | `feature prompt <text>` | Record the latest prompt into the state block. |
@@ -488,21 +489,21 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature problem add --title <t> --sev <high\|med\|low> [--body <b> \| --body-file <path\|->] [--repeats <number>]` | Create a problem sub-issue linked to the feature. It blocks the gate until closed, at any severity. `--body-file -` reads the detail from stdin (multi-line failure scenarios with code snippets survive intact); mutually exclusive with `--body`. `--repeats` names a fixed problem this one is the same kind of bug as: its body says so, and a round that finds it (high/med) tells the gate to recommend a redesign. Refuses a problem that is open or closed any other way than fixed, naming how it closed. |
 | `feature problem resolve <number> [--commit <sha> …]` | Close a problem sub-issue, recording its fix commits in `fixes`. If a review round found it, rewrite the PR's ship block, which shows that round's row once all its problems are closed. |
 | `feature problem wontfix <number> --reason <why>` | Not relevant (false positive, by design, out of this PR's scope): creates the workflow labels if the repo lacks them, labels it `wontfix` and closes it as not planned with the reason. The only way besides a fix to close a problem. Rewrites the PR's ship block like `resolve`; run again on a problem it already closed, it only rewrites the block. |
-| `feature problem hand-off <number> --reason <why>` | Only once the PR has merged: posts the reason (a separate fix PR, or kept as an issue), then labels the open problem `handed-off`, which releases the close-out. It stays open, outside the feature. Refuses until then: that would be shipping debt. Old `follow-up` labels count as `handed-off`, and old `rejected` ones as `wontfix`. |
+| `feature problem hand-off <number> --reason <why>` | Only once the PR has merged: posts the reason (a separate fix PR, or kept as an issue), then labels the open problem `handed-off` in place of `ship`, which releases the close-out. It stays open, outside the feature. Refuses until then: that would be shipping debt. Old `follow-up` labels count as `handed-off`, and old `rejected` ones as `wontfix`. |
 | `feature problem block <number> --reason <why>` | Reopen a closed problem, dropping `wontfix`, so it holds the merge again: a regression of a fixed problem, or a `wontfix` reason a new repro answers. A problem unlinked at the sub-issue limit is linked again first. If a round found it, then rewrites the PR's ship block, which takes that round's row out. Run on an open problem, which already blocks, it only rewrites the block. |
 | `feature problem list [--open]` | List the feature's problems, the ones unlinked at the sub-issue limit too, with severity and whether each is blocking (open), handed off, or how it closed (`problems.closed_as`): `fixed`, `wontfix`, or the reason GitHub gives for a close by hand (`not planned`, `duplicate`). |
 | `feature budget [--set <n> \| --auto] [--branch <b>]` | Show the review-round budget and how much of it is used; `--set` pins it, `--auto` returns to diff-sizing. |
-| `feature escalate --reason <text> [--problem <#> …] [--branch <b>]` | Park the feature at `needs-decision` and post the gate state + your recommendation for a human, and release this session's hold (see "Driving the loop to the end"). Refuses while an open problem isn't named with `--problem` (each named one gets the question posted on it), while the gate is `REVIEW_AGAIN` or `REDESIGN` and no problem is named; and at `OPEN` or `MERGED`. |
+| `feature escalate --repo <OWNER/NAME> --branch <b> --reason <text> [--problem <#> …]` | Park the feature at `needs-decision` and post the gate state + your recommendation for a human, and release this session's hold of the run (see "Driving the loop to the end"), worked in the hold's checkout; unheld, in the cwd, which must be a checkout of `<OWNER/NAME>`. Refuses while an open problem isn't named with `--problem` (each named one gets the question posted on it), while the gate is `REVIEW_AGAIN` or `REDESIGN` and no problem is named; and at `OPEN` or `MERGED`. |
 | `feature redesign --reason <text> [--branch <b>]` | Record the redesign a `REDESIGN` gate asked for, on the tracking issue, and pin the budget at one round more than used so a review covers it. Refuses unless the gate is `REDESIGN`, every problem is closed, a commit since the last review is there to review, and the branch is pushed (the PR's head). |
-| `feature round <review\|fix> [--branch <b>]` | Hold the branch for the Claude session driving the ship run, and print the description to give the round's background subagent, by which the Stop hook knows it runs (see "Driving the loop to the end"). Refuses a command outside a Claude session. |
-| `feature release --branch <b> --reason <text>` | Let this session end its turn with the gate still shut: posts the reason and the gate on the tracking issue, then drops the hold. For a user who stopped the run, or a review that can't run. A branch with no tracking issue (a round blocked before `feature adopt`) has no record: its hold just goes, with nothing posted. Refuses a branch the session doesn't hold. `--branch` is required: the held branch is the PR's, and a run blocked before it enters the PR's worktree is on another one. |
+| `feature round <review\|fix> --repo <OWNER/NAME> --branch <b> --inside <checkout>` | Refuse with exit 3, holding nothing, as `feature worktree` does, where the thread's checkout can't hold the PR; else hold the run for the Claude session driving it, by its repo's main checkout, and print the description to give the round's background subagent, by which the Stop hook knows it runs (see "Driving the loop to the end"). Refuses a command outside a Claude session. |
+| `feature release --repo <OWNER/NAME> --branch <b> (--reason <text> \| --handed-over <link>)` | Let this session end its turn with the gate still shut: posts the reason (or, `--handed-over`, the thread the run started on a checkout that can hold the PR, which took it over) and the gate on the run's tracking issue, then drops the hold. For a user who stopped the run, a review that can't run, or a handover. A branch with no tracking issue (a round blocked before `feature adopt`) has no record: its hold just goes, with nothing posted. `--handed-over` of a run the session doesn't hold changes nothing, so a run handed over at its first round, which held nothing, ends through it; `--reason` refuses it, naming what the session holds, since a stop nothing records is a mistyped run. Neither takes blank text: an empty link once posted "stopped with the gate shut. None". |
 | `feature migrate [--branch <b>]` | The upgrade path for a repo onboarded on an older CLI: (re-)creates the workflow labels (`wontfix` is newer than the original set, and `gh issue edit --add-label` hard-fails on a label the repo lacks) and upgrades the state block one-way. |
 | `feature gate [--branch <b>]` | Print the verdict and the next step. Exit 0 = `OPEN`, 10 = `REVIEW_AGAIN`, 20 = `NEEDS_DECISION`, 30 = `MERGED` (1 and 2 stay "the command itself failed"). |
 | `feature merge [--branch <b>] [--force]` | Final transition: verify **that the PR actually merged**, record what the gate still had outstanding, set status `merged`, close the feature issue (or just comment, if the PR's `Closes` reference already closed it). Does not merge the PR itself; `--force` records a feature that shipped without its PR merging. |
 | `feature tidy [--branch <b>] [--accept <path> …]` | Once the PR has merged, remove the feature's checkout and local branch, if they hold nothing the PR doesn't: no modified or untracked file, no commit the PR lacks, no repository inside it and no ignored path that neither the main checkout has nor a cache explains (unless `--accept`ed), and no folder you can't empty (checked before anything is removed). Keeps a branch another is stacked on. |
 | `feature reconcile [--branch <b>] [--dry-run]` | Repo-wide sweep for features the close-out never reached: closes out every feature whose PR merged, closes as `abandoned` those whose PR was closed unmerged (unless the branch has a newer open PR, which it reports instead), and repairs ship's block on still-open PRs (a stale reference, or duplicate blocks merged into one). GitHub-only (no git), so it reaches features whose branch is long deleted. |
-| `feature stats export --out <file>` | Write every feature of this repo as one JSON line (`stats.feature_record`): its PR's size, dates and outcome, its redesigns, and each review round with its grade, its reviewers and the problems credited to each, and its finds, each with its severity, how it closed, whether it regressed or repeats a fixed problem, and which reviewers found it, and the decision after the round (`review again`, `redesign`, then the feature's outcome: `merge`, `close`, `escalate`, or `pending` while it is in flight, read off its PR's state before its status, which only the close-out brings up to date). GitHub-only, in three sweeps (the feature issues, the `problem` issues, the PRs). A `feature`-labelled issue with no state block (the label also marks feature requests) and a schema-1 block, which kept no per-round detail, are named on stderr, not exported; any other block it can't read (malformed, or a schema it doesn't speak) aborts the export before it writes. See "Review stats". |
-| `feature stats report <export> … --out <file.html>` | Render one HTML page from exports of one repo or several (`report.py`): the reviewers, their agreement, what each subset of a set of reviewers that ran together would have found alone, and the rounds, PR sizes and grades against what the review found and how the feature ended. See "Review stats". |
+| `feature stats export --out <file>` | Write every feature of this repo as one JSON line (`stats.feature_record`): its repo's name and GitHub id, its PR's size, dates and outcome, its redesigns, the problems its rounds found (each with how it closed, whether it was handed off, and its one severity), and each review round with its grade, its reviewers, each credited with the problems it found where the round kept credits, its count of new problems, and its finds, each with the severity the round filed it at and whether it repeats a fixed problem, and what came after the round (`after`: `review again`, `redesign`, then the feature's outcome: `merge`, `close`, `escalate`, or `pending` while it is in flight, read off its PR's state before its status, which only the close-out brings up to date (all but `merged`, which stands over an unmerged PR, as `merge --force` records work that shipped some other way), and, as `reconcile` does, leaving alive a feature whose closed PR's branch an open PR proposes again). GitHub-only, in three sweeps: the feature issues, their PRs, and the issue of every find by its number, label or none (a feature's own record of a problem it unlinked at the sub-issue limit wins, unless the problem is its sub-issue again). A `feature`-labelled issue with no state block (the label also marks feature requests) is named on stderr, not exported; a schema-1 block is read as `state.migrate` upgrades it, in memory only, so its rounds are the placeholders and the one count it rebuilt; any other block it can't read (malformed, or a schema it doesn't speak) aborts the export and leaves no file. Makes `--out` only once the export is whole (`newfile.making`: written beside it, then linked to it), and never in place of anything there, so a killed export leaves nothing at `--out` and an export never replaces another. Before the sweeps it refuses an `--out` it couldn't make (one that exists, names a directory, sits in a missing directory or has a name too long for it) and makes the file it will write beside it, hard-linked once to prove the directory takes links; it refuses an `--out` that appeared meanwhile. See "Review stats". |
+| `feature stats report <export> … --out <file.html>` | Render one HTML page from exports of one repo or several (`report.py`): the reviewers, their agreement, what each subset of a set of reviewers that ran together would have found alone, and the rounds, PR sizes and grades against what the review found and how the feature ended. Refuses a feature two exports hold, told by its repo's id, which a rename keeps. Reads every export before it makes `--out`, which it makes as the export does. See "Review stats". |
 | `feature sync [--branch <b>] [--stack]` | Sync the branch with its base via `git town sync` (recursive over ancestors; `--stack` for the whole stack). If a merge of the base since the last review resolved code by hand (rerun it after resolving a conflict it stopped at), invalidates that review so the gate reopens and a fresh review + `review record` is required. Delegates to git-town; does not auto-resolve conflicts. |
 
 ## Review stats
@@ -523,14 +524,22 @@ hold up against the code before filing it, so wontfix is rare and every confirme
 a round from before then has no counts and is left out of that table. What the report still can't
 weigh is the bugs every reviewer missed. Its shares are of what the reviewers found between them, never of the bugs in the PR. A
 feature closed unmerged closes its open problems as `wontfix` because they never landed, not because
-someone judged them, so none of its finds counts as confirmed or dismissed. A round recorded before ship kept its finds still has its
-counts, high/med and low, which the per-round counts read; only the round the schema-1 migration wrote
-after its placeholders is left out of the split, as it counted every problem as high/med (`state.migrate`). Each
-round keeps the PR's size when it reviewed it (`size`, its diff from where it left its base), what the branch
-wrote since the round before (`since_last`, its own non-merge commits, so a merge of its base doesn't count as
-the fix round's work) and the gate's verdict after it (`verdict`); a round from before then has none of them,
-and the per-feature tables size it by the PR's size now. The decision after a round is read back from the
-history (a round after it, a redesign it answered) and, for the last round, from the feature's outcome.
+someone judged them, so a `wontfix` it closed once its PR had counts as neither confirmed nor dismissed;
+a `wontfix` from before the PR closed is a dismissal, and one whose time the record lacks (unlinked at
+the sub-issue limit) is neither; a find it fixed
+before is still confirmed. Each problem is judged once, for every round that found it and every
+table: how its issue closed, and the severity the last round that found it filed it at, so a problem
+relabelled between rounds is one problem, never a high in one table and a low in the next. A round
+recorded before ship kept its finds has only its count of new problems: its split into high/med and low
+can't be told from the one the schema-1 migration guessed for the round it rebuilt (`state.migrate`
+counted every problem as high/med, and the round it writes has the keys of any round of its time), so
+only the rounds that kept their finds split by severity, and the others count where the total is
+enough. Each round keeps the PR's size when it reviewed it (`size`, its diff from where it left its
+base), what the branch wrote since the round before (`since_last`, its own non-merge commits, so a
+merge of its base doesn't count as the fix round's work) and the gate's verdict after it (`verdict`);
+a round from before then has none of them, and the per-feature tables size it by the PR's size now.
+What came after a round is read back from the history (a round after it, a redesign it answered)
+and, for the last round, from the feature's outcome.
 
 ## The ship run
 
@@ -561,13 +570,16 @@ Skill(ship:ship), in the caller's session
     │ │      or, asked to merge, merge it ─▶ MERGED
     └─┼─── not ready, with something to take in
       └─── not ready otherwise ─▶ `watch_pull_request`, end the turn; T3 Code's wake
-         NEEDS_DECISION ─▶ `feature escalate --reason` (every problem closed first)
-         a problem for the user ─▶ `feature escalate --problem <#> --reason <question>`
+         NEEDS_DECISION ─▶ `feature escalate <run> --reason` (every problem closed first)
+         a problem for the user ─▶ `feature escalate <run> --problem <#> --reason <question>`
 ```
 
 It ends only at an end state: `READY`, `MERGED`, `NEEDS_DECISION` escalated, a question for the
-user's call, or a run released on the record (`feature release`: the user stopped it, or the
-reviewer can't run). The caller drives the loop and the forks do the heavy work, so the caller's
+user's call, the run handed to a thread on a checkout that can hold the PR when this thread's can't:
+another repo's, or one the PR's worktree is outside (`HANDED OVER`: the caller starts that thread
+itself, since the user asked for the PR to be shipped, not for a pointer to where it could be, and
+releases its hold on the record with `feature release --handed-over`), or a run released on the
+record (`feature release --reason`: the user stopped it, or the reviewer can't run). The caller drives the loop and the forks do the heavy work, so the caller's
 thread keeps their reports, not their reading. The finders, the triager and the fixer are separate
 agents: the reviewers (three by default, two when the user names one), and any the user adds for the run, start each round, each in a new thread with the PR, a fresh fork merges,
 dedups and files their findings with no memory of the fixes, and another fork fixes them. The fixer starts with
@@ -604,13 +616,28 @@ pending, and the base hasn't moved on. Why babysitting joined the run: motivatio
 The skill saying "now fix them" is still advice, and advice is what failed (motivation.md #14). So
 the plugin holds the session instead (`hold.py`):
 
-- `feature round`, run as each round starts, holds the branch for the Claude session driving the
-  run (`CLAUDE_CODE_SESSION_ID`, which Claude Code gives every Bash command of a session, its
-  subagents, background ones included, and forked skills too). It is the only command that holds:
+- The **run** is the PR's repository and head branch, `--repo <OWNER/NAME> --branch <b>` on every
+  command that holds, finds or releases it, and nothing takes either from the cwd. Each time a
+  command worked out the run again from what it had (the round's checkout from `--inside` but its
+  branch from the cwd, release and escalate their checkout from the cwd), one place disagreed with
+  the others: a navari thread's release put "Ship run stopped" on navari's `fix-tests` for a skills
+  PR of that name (#641), and a run handed over from a later round kept its hold, so the Stop hook
+  kept the thread that handed over from ending (#664), and a hold found again by its checkout's
+  remotes was lost once they changed (#676). So the run is one value (`placement.Run`), parsed
+  once from the flags: `placement.place` alone decides whether a thread's checkout can hold it, by
+  the checkout's `origin` (the remote git and, through `GH_REPO`, gh use: gh alone would pick an
+  `upstream` first, #675), and the hold records the run, which `hold.of_run` matches.
+- `feature round`, run as each round starts, holds the run for the Claude session driving it
+  (`CLAUDE_CODE_SESSION_ID`, which Claude Code gives every Bash command of a session, its
+  subagents, background ones included, and forked skills too). It first makes `feature worktree`'s
+  check (below) and refuses, holding nothing, where this thread's checkout can't hold the PR. The
+  run then goes to another thread (`HANDED OVER`), and handing it over is a release like stopping:
+  `feature release --handed-over <link>` drops whatever an earlier round held, and puts the link on
+  the tracking issue rather than a stop. It is the only command that holds:
   the rounds' own commands (`feature review record`, `feature problem resolve`) run under the same
   session id but hold nobody, so a review the user asks for alone, outside a run, holds nobody to
-  fixing. The hold is a file per session under `$XDG_STATE_HOME/ship/holds/`, naming each branch
-  with its repo's main checkout: it survives the worktree's removal, the same branch name in two
+  fixing. The hold is a file per session under `$XDG_STATE_HOME/ship/holds/`, naming each run
+  (its repository and branch) with that repository's main checkout: it survives the worktree's removal, the same branch name in two
   repos is two holds, and parallel sessions never share one.
 - The Stop hook (`stop_hook.py`) runs whenever the agent is about to end its turn; a subagent's
   end is a `SubagentStop`, so it never holds a round itself. For each branch the session holds it
@@ -874,9 +901,19 @@ that bug, where from the main checkout the same target is the last merged PR's t
 `high`, `/code-review`'s finders are subagents of the child, and they start where its `cd` left
 it: run so on #457, a finding cited the review skill's `Blocked:` line, outside the diff, at line
 343, its number in the PR's worktree (344 on `main`). So step 1, before it changes anything,
-runs `feature worktree --inside <this thread's checkout>` (`t3_worktree_status`: its
-`worktreePath` when attached, else its `projectWorkspaceRoot`), which refuses a PR whose worktree
-is outside it and says which thread to ship it from; the `pwd -P` check catches what that misses.
+runs `feature worktree --repo <the PR's repository> --branch <b> --inside <this thread's checkout>`
+(`t3_worktree_status`: its `worktreePath` when attached, else its `projectWorkspaceRoot`), which
+refuses a PR whose worktree is outside it, or a checkout of another repo than the PR's (or of none);
+the `pwd -P` check catches what that misses. Without `--repo` it looked the branch up in whatever
+repo the thread was on, so from a navari thread it proposed a navari worktree for a skills branch.
+ship's handover (`feature handover`) starts a thread only on a T3 project's checkout `place`
+accepts, the same check the new thread's first `feature round` makes, and never on the thread's
+own: from a thread on a project root whose `.claude` is a symlink out of it, a handover that fell
+back to the root would start a thread refused the same way, which would start another. It doesn't
+clone a repo with no T3 project, or register one: nobody asked for a clone or a new project to
+appear, and every way that went wrong (a `~/git/<NAME>` of another owner, a duplicate project for
+a root spelled another way) came from guessing where one belongs. The run stops instead, naming
+the repo to open in T3.
 A worktree step 1 makes goes under the main checkout, `.claude/worktrees/<branch>`, as `feature
 start`'s do (`new_worktree_path`): made under a thread attached to another T3 worktree, it would
 nest inside that feature's checkout, where `feature tidy` refuses to remove the outer one once it

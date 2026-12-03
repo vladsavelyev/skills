@@ -1,3 +1,4 @@
+import dataclasses
 import itertools
 import json
 import os
@@ -6,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -64,6 +66,7 @@ class GitHub:
             "o/r",
             n,
             f"PR {n}",
+            "Jane Doe",
             state=self.state(n),
             archived=n in self.archived,
             your_request_ids=self.yours(n),
@@ -382,20 +385,81 @@ def test_a_save_that_dies_partway_leaves_the_previous_state(state):
     assert json.loads(state.read_text()) == {"announced": {"PR_0": ["RR_0"]}, "listed_not_yours": []}
 
 
-@pytest.mark.parametrize("title", ["[WIP] Fix auth", "(draft) x", "{x}", '"quoted"', "- list", "-help", "-version"])
-def test_a_title_never_reaches_terminal_notifiers_argv(monkeypatch, title):
+@pytest.fixture
+def notified(monkeypatch) -> Callable[[PR], tuple[list[str], str]]:
+    """Pops up a PR, returning the argv terminal-notifier ran with and the stdin it read."""
     runs = []
 
     def run(argv, **kwargs):
-        runs.append((argv, kwargs))
+        runs.append((argv, kwargs["input"]))
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", run)
-    poll.notify(PR("PR_1", URL.format(1), "o/r", 1, title, "OPEN", False, frozenset()))
-    [(argv, kwargs)] = runs
-    assert title not in argv
-    assert kwargs["input"] == title
-    assert not [value for value in argv[2::2] if value[0] in "[({\"<'-"]
+
+    def notify(pr: PR) -> tuple[list[str], str]:
+        poll.notify(pr)
+        [shown] = runs
+        runs.clear()
+        return shown
+
+    return notify
+
+
+POPUP_PR = PR("PR_1", URL.format(1), "o/r", 1, "Fix auth", "Jane Doe", "OPEN", False, frozenset())
+MISREAD_TEXT = ["[WIP] Fix auth", "(draft) x", "{x}", '"quoted"', "- list", "-help", "-version"]
+"""Text terminal-notifier misreads at the start of an argv value: a property list, or an option."""
+
+
+def misread_values(argv: list[str]) -> list[str]:
+    return [value for value in argv[2::2] if value[0] in "[({\"<'-"]
+
+
+@pytest.mark.parametrize("title", MISREAD_TEXT)
+def test_a_title_never_reaches_terminal_notifiers_argv(notified, title):
+    argv, stdin = notified(dataclasses.replace(POPUP_PR, title=title))
+    assert not [value for value in argv if title in value]
+    assert stdin == title
+    assert not misread_values(argv)
+
+
+@pytest.mark.parametrize("author", MISREAD_TEXT)
+def test_an_author_never_starts_an_argv_value(notified, author):
+    argv, _ = notified(dataclasses.replace(POPUP_PR, author=author))
+    assert not [value for value in argv if value.startswith(author)]
+    assert not misread_values(argv)
+
+
+def test_the_popup_names_the_prs_author(notified):
+    argv, _ = notified(poll.parse_pr("PR_7", pr_node(7, user(ME)), frozenset({"RR_7_0"})))
+    assert argv[argv.index("-subtitle") + 1] == "o/r#7, opened by Jane Doe"
+
+
+@pytest.mark.parametrize(
+    ("author", "shown"),
+    [
+        ({"login": "jdoe", "name": "Jane Doe"}, "Jane Doe"),
+        ({"login": "jdoe", "name": ""}, "jdoe"),
+        ({"login": "jdoe", "name": None}, "jdoe"),
+        ({"login": "dependabot"}, "dependabot"),
+        ({"login": "mona-imported", "name": "Mona Lisa"}, "Mona Lisa"),
+        ({"login": "ghost", "name": "Deleted user"}, "Deleted user"),
+    ],
+)
+def test_the_author_is_their_name_else_their_login(author, shown):
+    assert poll.parse_author(author) == shown
+
+
+def test_a_pr_with_no_author_stops_the_poll():
+    with pytest.raises(NotifierError, match="no author"):
+        poll.parse_author(None)
+
+
+def test_the_query_reads_the_name_of_every_kind_of_author_that_has_one():
+    """A PR brought over by a migration is authored by a Mannequin, which carries the imported
+    author's name; a Bot has none."""
+    [author] = re.findall(r"^ *author \{.*\}$", poll.PULL_REQUESTS_QUERY, re.MULTILINE)
+    assert "... on User { name }" in author
+    assert "... on Mannequin { name }" in author
 
 
 def pr_node(n: int, *reviewers: dict | None, state: str = "OPEN", first: int = 0, after: str | None = None) -> dict:
@@ -404,6 +468,7 @@ def pr_node(n: int, *reviewers: dict | None, state: str = "OPEN", first: int = 0
         "number": n,
         "title": f"PR {n}",
         "state": state,
+        "author": {"login": "jdoe", "name": "Jane Doe"},
         "repository": {"nameWithOwner": "o/r", "isArchived": False},
         "reviewRequests": {
             "pageInfo": {"hasNextPage": after is not None, "endCursor": after},

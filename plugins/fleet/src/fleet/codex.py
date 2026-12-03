@@ -8,6 +8,18 @@ from enum import IntEnum
 from . import frontmatter
 from .machine import Dir, Link, Machine, Missing, shown
 
+# Not `command -v`, which finds a shell function or alias of that name too. An empty PATH entry is the current folder.
+DEFINE_CODEX_ON_PATH = """
+codex_on_path() {
+  rest=$PATH:
+  while [ -n "$rest" ]; do
+    folder=${rest%%:*} rest=${rest#*:}
+    if [ -f "${folder:-.}/codex" ] && [ -x "${folder:-.}/codex" ]; then return 0; fi
+  done
+  return 1
+}
+"""
+
 
 @dataclass(frozen=True)
 class Codex:
@@ -16,15 +28,20 @@ class Codex:
 
     machine: Machine
     home: str
+    on_path: bool
 
     @classmethod
     def on(cls, machine: Machine) -> "Codex":
-        probe = 'printf "\\0%s\\0%s\\0" "$HOME" "${CODEX_HOME:-$HOME/.codex}"'
-        _, user_home, home, _ = machine.run_login(probe).stdout.split("\0")
+        probe = DEFINE_CODEX_ON_PATH + (
+            "if codex_on_path; then on=1; else on=0; fi; "
+            'printf "\\0%s\\0%s\\0%s\\0" "$HOME" "${CODEX_HOME:-$HOME/.codex}" "$on"'
+        )
+        _, user_home, home, on, _ = machine.run_login(probe).stdout.split("\0")
         if not home.startswith("/"):
             raise RuntimeError(f"{machine.name}: CODEX_HOME is {home}, not an absolute path")
         home, user_home = (re.sub("/+", "/", path).rstrip("/") or "/" for path in (home, user_home))
-        return cls(machine, home.removeprefix(f"{user_home}/") if home.startswith(f"{user_home}/") else home)
+        relative = home.removeprefix(f"{user_home}/") if home.startswith(f"{user_home}/") else home
+        return cls(machine, relative, on_path=on == "1")
 
     @property
     def agents_md(self) -> str:
@@ -40,21 +57,20 @@ class Codex:
 
     def fleet_folder(self) -> str | None:
         """Where fleet's folder in Codex's skills is, or would be once made, every link followed. None when it can't
-        be a folder."""
-        for path, below in (
-            (self.fleet_skills, []),
-            (self.skills, ["claude-code"]),
-            (self.home, ["skills", "claude-code"]),
-        ):
+        be a folder: it's a link, or something but a folder is where it or a folder above it would be."""
+        path, below = self.fleet_skills, []
+        while True:
             match self.machine.entry(path):
-                case Missing():
-                    continue
                 case Dir(resolved):
-                    return posixpath.join(resolved, *below)
-                case Link(_, resolved) if resolved is not None and below:
-                    return posixpath.join(resolved, *below)
-            return None
-        raise RuntimeError(f"{self.machine.name}: no {self.home}, though Codex is installed")
+                    return posixpath.join(resolved, *reversed(below))
+                case Link(_, Dir(resolved)) if below:
+                    return posixpath.join(resolved, *reversed(below))
+                case Missing():
+                    path, name = posixpath.split(path)
+                    path = path or "."
+                    below.append(name)
+                case _:
+                    return None
 
 
 @dataclass(frozen=True)

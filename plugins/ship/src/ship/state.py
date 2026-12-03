@@ -30,7 +30,9 @@ class StaleSchema(ValueError):
 
 
 class NoStateBlock(ValueError):
-    """The issue body has no state block: it isn't a feature ship tracks."""
+    """The issue body has no state marker on a line of its own, as `render_block` writes them: it isn't a feature
+    ship tracks (the `feature` label also marks feature requests), and a marker within a line or indented is one it
+    quotes. A body with such a marker line but no readable block is damage, a plain ValueError."""
 
 
 # Non-greedy match of everything between the markers, across newlines.
@@ -47,12 +49,16 @@ def render_block(state: dict) -> str:
 def parse_block_raw(state_body: str) -> dict:
     """Extract and parse the state dict *without* checking its schema version.
 
-    Only the migration path should use this — everything else wants `parse_block`, which refuses
-    to operate on a state block it doesn't understand.
+    For the readers that must take a schema-1 block: `feature migrate`, which upgrades it; the reconcile
+    sweep and `stats export`, which migrate it in memory; and the write-back check, which compares blocks
+    whatever their schema. Everything else wants `parse_block`, which refuses to operate on a state block
+    it doesn't understand.
     """
+    if not {BEGIN, END} & {line.rstrip() for line in state_body.split("\n")}:
+        raise NoStateBlock("No FEATURE-STATE block found in issue body")
     block_match = _BLOCK_RE.search(state_body)
     if not block_match:
-        raise NoStateBlock("No FEATURE-STATE block found in issue body")
+        raise ValueError("FEATURE-STATE block is malformed: the issue body has a marker but no whole block")
     json_match = _JSON_RE.search(block_match.group(1))
     if not json_match:
         raise ValueError("FEATURE-STATE block present but contains no ```json fence")
@@ -176,8 +182,9 @@ def _records(state: dict) -> list[list]:
 
 def unlinked(state: dict) -> list[dict]:
     """The problems unlinked from the feature at GitHub's sub-issue limit, each as `github.sub_issues` read it just
-    before, as far as the feature's readers look (`record_unlinked`): closed, and never read from GitHub again, so an
-    issue deleted or moved since changes nothing."""
+    before, as far as the feature's readers look (`record_unlinked`): closed, at a time the record doesn't keep
+    (`closed_at`, as `github.problems_by_number` reads it), and never read from GitHub again, so an issue deleted or
+    moved since changes nothing."""
     return [
         {
             "number": number,
@@ -185,6 +192,7 @@ def unlinked(state: dict) -> list[dict]:
             "state": "CLOSED",
             "state_reason": "COMPLETED" if closed == problems.FIXED else closed.upper().replace(" ", "_"),
             "labels": [sev, *([problems.WONTFIX] if closed == problems.WONTFIX else [])],
+            "closed_at": None,
         }
         for number, sev, closed, title in _records(state)
     ]
@@ -209,7 +217,15 @@ def found(entry: dict) -> dict[str, list[int]] | None:
     """The problems review round `entry` found, by severity, or None for a round recorded before `found` existed,
     which kept only their counts (and for a placeholder or a marker, which keep none): kept ON PURPOSE, as those
     are in the feature issues of PRs in flight."""
-    return entry.get("found")
+    if "found" not in entry:
+        return None
+    by_severity = entry["found"]
+    if not (
+        isinstance(by_severity, dict)
+        and all(isinstance(numbers, list) and all(type(n) is int for n in numbers) for numbers in by_severity.values())
+    ):
+        raise ValueError(f"Run {entry.get('run')}'s `found` is not its finds by severity: {by_severity!r}")
+    return by_severity
 
 
 def found_in(history: list[dict]) -> set[int]:
@@ -288,8 +304,8 @@ _INVALIDATED = {"event": "base-advanced-before-upgrade"}
 def migrate(state: dict) -> dict:
     """Upgrade a state dict to the current schema. One-way, and only 1 → 2 exists.
 
-    Delete this once no schema-1 feature issues remain in flight; it exists so the severity-aware
-    gate could land without bricking features mid-review, not as a permanent compatibility layer.
+    Kept ON PURPOSE: `stats export` reads every feature issue through it, and the schema-1 blocks
+    already written into closed feature issues stay there for good.
     """
     version = state.get("schema")
     if version == SCHEMA:

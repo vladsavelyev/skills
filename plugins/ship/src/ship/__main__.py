@@ -7,17 +7,36 @@ See docs/design.md for the design and full command reference.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import sys
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum, auto
 from pathlib import Path
 from time import monotonic, sleep
+from typing import NamedTuple
 
-from . import account, assess, feature, gate, github, hold, problems, report, reviewer, stats, tidy
+from . import (
+    account,
+    assess,
+    feature,
+    gate,
+    github,
+    handover,
+    hold,
+    newfile,
+    placement,
+    problems,
+    report,
+    reviewer,
+    stats,
+    tidy,
+)
 from .errors import Refusal
 from .shell import run, try_run
 from .gitwiring import (
@@ -34,7 +53,6 @@ from .gitwiring import (
     local_only_commits,
     main_checkout_root,
     merge_base,
-    new_worktree_path,
     parent_branch,
     remote_ref,
     remote_tip,
@@ -104,7 +122,7 @@ def _open_feature_issue(name: str, base: str, title: str | None, pr: int | None)
         "Feature tracking issue. Machine state below — edited by the `feature` CLI, "
         "don't hand-edit the JSON.\n\n" + render_block(state)
     )
-    issue = github.create_issue(resolved_title, body, labels=["feature"])
+    issue = github.create_issue(resolved_title, body, labels=["feature", github.SHIP])
     set_feature_issue(name, issue)
     return feature.Draft(issue, state, body)
 
@@ -289,33 +307,18 @@ def cmd_describe(args: argparse.Namespace) -> None:
 
 
 def cmd_worktree(args: argparse.Namespace) -> None:
-    """The worktree a round reviews `branch` in: the one that has it checked out, else the one to make, where
-    `feature start` puts them. Refuses one that isn't `--inside` the thread's checkout, changing nothing: every
-    reviewer starts there and enters the worktree with a `cd`, which holds only inside the folder it started in.
-    """
-    checkout = args.inside
-    existing = worktree_for_branch(args.branch, cwd=checkout)
-    worktree = existing or str(new_worktree_path(args.branch, cwd=checkout))
-    on_disk = Path(os.path.realpath(worktree))
-    if not on_disk.is_relative_to(os.path.realpath(checkout)):
-        root = main_checkout_root(cwd=checkout)
-        root_on_disk = Path(os.path.realpath(root))
-        threads = {on_disk: f"its worktree {worktree}"} if existing else {}
-        if on_disk.is_relative_to(root_on_disk):
-            threads[root_on_disk] = f"the project root {root}"
-        ship_from = (
-            f"Ship the PR from a thread on {' or on '.join(threads.values())}."
-            if threads
-            else f"It isn't inside the project root {root} either, so no thread's checkout holds it yet."
-        )
-        raise Refusal(
-            f"The worktree of '{args.branch}', {worktree} (on disk {on_disk}), isn't inside this thread's checkout "
-            f"{checkout}, where every reviewer starts: a `cd` holds only inside it. {ship_from}"
-        )
-    if existing:
-        print(f"Worktree: {worktree}")
+    worktree = placement.hold_here(_the_run(args), args.inside).worktree
+    if worktree.exists:
+        print(f"Worktree: {worktree.path}")
     else:
-        print(f"Worktree to make: {worktree} (no checkout has '{args.branch}')")
+        print(f"Worktree to make: {worktree.path} (no checkout has '{args.branch}')")
+
+
+def cmd_handover(args: argparse.Namespace) -> None:
+    projects = handover.projects_from(
+        sys.stdin.read() if args.projects_file == "-" else Path(args.projects_file).read_text()
+    )
+    print(handover.plan(_the_run(args), args.inside, projects).as_json())
 
 
 def cmd_reviewer(args: argparse.Namespace) -> None:
@@ -571,7 +574,9 @@ def _add_problem(change: feature.Draft, title: str, sev: str, detail: str) -> in
     """Create a problem sub-issue linked to the feature. Dedup across runs is semantic (the
     reviewing agent judges by meaning), so no fingerprint is stamped in the body."""
     _make_room(change)
-    child = github.create_issue(title, detail, labels=["problem", SEV_LABELS[sev]])
+    # The feature may have been adopted on an older CLI, before the `ship` label existed.
+    github.ensure_label(github.SHIP)
+    child = github.create_issue(title, detail, labels=["problem", SEV_LABELS[sev], github.SHIP])
     github.link_sub_issue(change.issue, child)
     return child
 
@@ -718,7 +723,8 @@ def _hand_off(args: argparse.Namespace, branch: str) -> None:
     # Reason first, label second: the label is what releases the close-out, so it must never land
     # without the reason on record.
     github.comment(args.number, f"📤 Handed off after PR #{state['pr']} merged: {args.reason}")
-    github.add_label(args.number, problems.HANDED_OFF)
+    # Handed off, it is an ordinary open issue for a human to pick up, no longer ship's bookkeeping.
+    github.swap_label(args.number, add=problems.HANDED_OFF, remove=github.SHIP)
     print(f"Problem #{args.number} [{problems.severity(sub)}] handed off (open, outside the feature)")
 
 
@@ -910,12 +916,23 @@ def cmd_escalate(args: argparse.Namespace) -> None:
     between. It posts the current gate state alongside the reason so the human sees the evidence,
     and parks the feature at `needs-decision` (visible on the board).
     """
-    branch = args.branch or current_branch()
-    with feature.changing(branch) as change:
-        _escalate(args, branch, change)
-    if (session := hold.current_session()) is not None:
-        hold.release(session, branch=branch, checkout=main_checkout_root())
+    run = _the_run(args)
+    held = _run_hold(run)
+    if held is None and placement.checkout_repo(os.getcwd()) != run.repo:
+        sys.exit(
+            f"Refusing to escalate {run}: this session doesn't hold it, and {os.getcwd()} isn't a checkout of {run.repo}."
+        )
+    with contextlib.chdir(os.getcwd() if held is None else held.checkout), feature.changing(run.branch) as change:
+        _escalate(args, run.branch, change)
+    if held is not None:
+        hold.release(hold.current_session(), run)
     print(f"Escalated #{change.issue} for a human decision; status is now needs-decision.")
+
+
+def _run_hold(run: placement.Run) -> hold.Hold | None:
+    """This session's hold of `run`, the one the Stop hook judges in its checkout."""
+    session = hold.current_session()
+    return None if session is None else hold.of_run(session, run)
 
 
 def _escalate(args: argparse.Namespace, branch: str, change: feature.Draft) -> None:
@@ -985,12 +1002,12 @@ def _record_redesign(args: argparse.Namespace, branch: str, change: feature.Draf
 
 
 def cmd_round(args: argparse.Namespace) -> None:
-    branch = args.branch or current_branch()
     session = hold.current_session()
     if session is None:
         sys.exit("`feature round` holds the Claude session driving the ship run, and this command isn't in one.")
-    held = hold.hold(session, branch=branch, checkout=main_checkout_root())
-    print(f"Holding '{branch}'. Start the {args.kind} round as a background subagent with this description:")
+    run = _the_run(args)
+    held = hold.hold(session, run, checkout=placement.hold_here(run, args.inside).root)
+    print(f"Holding {run}. Start the {args.kind} round as a background subagent with this description:")
     print(f"  {held.round_description(args.kind)}")
     print("While it runs you may end your turn: its completion wakes you.")
 
@@ -998,28 +1015,41 @@ def cmd_round(args: argparse.Namespace) -> None:
 def cmd_release(args: argparse.Namespace) -> None:
     """Let this session end its turn with the gate still shut, on the record.
 
-    For a run that can't go on without the user: they told the agent to stop, or the review can't run
-    (the reviewer unavailable or failing). Not a way around fixing: the reason goes on the tracking issue, and
-    the merge guard still refuses the merge while the gate is shut.
+    For a run that can't go on here: the user told the agent to stop, the review can't run (the reviewer unavailable
+    or failing), or a thread this run started on a checkout that can hold the PR took the run over. Not a way around
+    fixing: the reason goes on the tracking issue, and the merge guard still refuses the merge while the gate is shut.
     """
-    branch = args.branch
+    run = _the_run(args)
     session = hold.current_session()
-    held = hold.Hold(branch=branch, checkout=main_checkout_root())
-    if session is None or not hold.holds(session, branch=branch, checkout=held.checkout):
-        sys.exit(f"Nothing to release: this session doesn't hold '{branch}'.")
-    if held.untracked():
-        hold.release(session, branch=branch, checkout=held.checkout)
-        print(f"Released '{branch}': it isn't a tracked feature, so nothing went on record.")
+    held = _run_hold(run)
+    if held is None:
+        if args.reason is not None:
+            holds = ", ".join(f"{h.run} in {h.checkout}" for h in hold.held(session)) if session else ""
+            sys.exit(
+                f"Refusing to record why {run} stopped: this session doesn't hold it, so it has no tracking issue to "
+                f"record it on. It holds {holds or 'nothing'}."
+            )
+        print(f"This session holds no ship run of {run}: nothing to release.")
         return
-    issue, _, blocking, decision = feature.gate_for(branch)
-    github.comment(
-        issue,
-        f"⏏️ **Ship run stopped with the gate shut.** {args.reason}\n\n"
-        f"Gate: {decision}\n\n"
-        f"Open problems, every one blocking: {len(blocking)} — {feature.blocking_refs(blocking)}",
-    )
-    hold.release(session, branch=branch, checkout=held.checkout)
-    print(f"Released '{branch}': this session may end its turn. The gate is still {decision.verdict}.")
+    if held.untracked():
+        hold.release(session, run)
+        print(f"Released {run}: it isn't a tracked feature, so nothing went on record.")
+        return
+    with contextlib.chdir(held.checkout):
+        issue, _, blocking, decision = feature.gate_for(run.branch)
+        what = (
+            f"⏏️ **Ship run stopped with the gate shut.** {args.reason}"
+            if args.handed_over is None
+            else f"↪️ **Ship run handed over** to {args.handed_over}, a thread on a checkout that can hold the PR."
+        )
+        github.comment(
+            issue,
+            f"{what}\n\n"
+            f"Gate: {decision}\n\n"
+            f"Open problems, every one blocking: {len(blocking)} — {feature.blocking_refs(blocking)}",
+        )
+    hold.release(session, run)
+    print(f"Released {run}: this session may end its turn. The gate is still {decision.verdict}.")
 
 
 def cmd_migrate(args: argparse.Namespace) -> None:
@@ -1181,57 +1211,70 @@ def _abandoned_note(pr: int, blocking: list[dict]) -> str:
 
 
 def cmd_stats_export(args: argparse.Namespace) -> None:
-    """Write a stats record (`stats.feature_record`) per feature of this repo, one JSON line each. A
-    `feature`-labelled issue with no state block isn't one ship tracks (the label also marks feature
-    requests), and a schema-1 block kept no per-round detail: both are named on stderr, not exported. Any
-    other block it can't read (malformed, or a schema this CLI doesn't speak) aborts the export before it
-    writes the file: a report on what's left would read as the whole repo."""
-    repo = github.current_repo()
-    tracked: list[tuple[dict, dict]] = []
-    skipped: list[tuple[int, str]] = []
-    for row in github.feature_issues():
-        try:
-            state = parse_block_raw(row["body"])
-        except NoStateBlock as exc:
-            skipped.append((row["number"], str(exc)))
-            continue
-        except ValueError as exc:
-            exc.add_note(f"in the state block of feature issue #{row['number']}")
-            raise
-        if state.get("schema") == 1:
-            skipped.append((row["number"], "state block is schema 1, with no per-round detail"))
-            continue
-        if state.get("schema") != SCHEMA:
-            sys.exit(
-                f"Refusing to export: feature issue #{row['number']}'s state block is schema "
-                f"{state.get('schema')!r}, and this CLI reads schema {SCHEMA}."
-            )
-        tracked.append((row, state))
-    prs = github.pr_facts([state["pr"] for _, state in tracked if state["pr"] is not None])
-    problem_issues = github.problem_issues()
-    records = [
-        stats.feature_record(
-            repo=repo,
-            issue=row["number"],
-            title=row["title"],
-            state=state,
-            pr=None if state["pr"] is None else prs[state["pr"]],
-            problem_issues=problem_issues,
-        )
-        for row, state in sorted(tracked, key=lambda t: t[0]["number"])
-    ]
-    Path(args.out).write_text("".join(f"{stats.dumps(r)}\n" for r in records))
+    with newfile.making(args.out) as make:
+        repo, records, skipped = _export()
+        make("".join(f"{stats.dumps(r)}\n" for r in records))
     rounds = sum(len(r.rounds) for r in records)
-    print(f"Wrote {len(records)} feature(s) of {repo}, {rounds} review round(s), to {args.out}")
+    print(f"Wrote {len(records)} feature(s) of {repo.name}, {rounds} review round(s), to {args.out}")
     if skipped:
         print(f"Not exported, {len(skipped)} feature issue(s):", file=sys.stderr)
         for number, why in skipped:
             print(f"  #{number}: {why}", file=sys.stderr)
 
 
+def _export() -> tuple[stats.Repo, list[stats.Feature], list[tuple[int, str]]]:
+    """This repo, the stats record of each feature it tracks, and each `feature`-labelled issue it doesn't, with why."""
+    here = github.current_repository()
+    repo = stats.Repo(here.id, here.full_name)
+    tracked: list[_Tracked] = []
+    skipped: list[tuple[int, str]] = []
+    for row in github.feature_issues():
+        with _of_feature_issue(row["number"]):
+            try:
+                state = migrate(parse_block_raw(row["body"]))
+            except NoStateBlock as exc:
+                skipped.append((row["number"], str(exc)))
+                continue
+            tracked.append(_Tracked(row, state, state["pr"], found_in(state["review_history"])))
+    prs = github.pr_facts([t.pr for t in tracked if t.pr is not None])
+    issues = github.problems_by_number([n for t in tracked for n in t.found])
+    records: list[stats.Feature] = []
+    for t in sorted(tracked, key=lambda t: t.row["number"]):
+        with _of_feature_issue(t.row["number"]):
+            pr = None if t.pr is None else prs[t.pr]
+            record = stats.feature_record(
+                repo=repo,
+                issue=t.row["number"],
+                title=t.row["title"],
+                state=t.state,
+                pr=pr,
+                issues=issues,
+                reproposed=feature.reproposed(t.state, None if pr is None else pr["state"]) is not None,
+            )
+        records.append(record)
+    return repo, records, skipped
+
+
+class _Tracked(NamedTuple):
+    row: dict
+    state: dict
+    pr: int | None
+    found: set[int]
+
+
+@contextmanager
+def _of_feature_issue(number: int) -> Iterator[None]:
+    try:
+        yield
+    except Exception as exc:
+        exc.add_note(f"in feature issue #{number}")
+        raise
+
+
 def cmd_stats_report(args: argparse.Namespace) -> None:
-    features = stats.read(args.exports)
-    Path(args.out).write_text(report.render(features))
+    with newfile.making(args.out) as make:
+        features = stats.read(args.exports)
+        make(report.render(features))
     print(f"Wrote the report on {len(features)} feature(s) to {args.out}")
 
 
@@ -1349,18 +1392,12 @@ def _decide(row: dict, state: dict, pr_state: str) -> _Decision:
         # Whether the body actually needs an edit is only knowable by reading it, which is what
         # the real run does — so a dry run doesn't claim a count it can't know.
         return _Decision(Outcome.REPAIRED, f"{subject}: PR #{pr} open → block repaired if stale{_stale(state)}")
-    if pr_state == "CLOSED":
-        # Closed unmerged: the work never landed, so this ends as `abandoned`, never `merged`.
-        # First rule out the one case where the feature is alive anyway — the branch was
-        # re-proposed under a new PR the state block doesn't know about. Closing that feature
-        # would bury work in flight, so hand it back with the number to link instead.
-        successor = github.open_pr_for_branch(state["branch"])
-        if successor is not None:
-            return _Decision(
-                Outcome.HUMAN,
-                f"{subject}: PR #{pr} was closed unmerged, but branch '{state['branch']}' has open PR "
-                f"#{successor} — run `feature pr {successor}`",
-            )
+    if (successor := feature.reproposed(state, pr_state)) is not None:
+        return _Decision(
+            Outcome.HUMAN,
+            f"{subject}: PR #{pr} was closed unmerged, but branch '{state['branch']}' has open PR "
+            f"#{successor} — run `feature pr {successor}`",
+        )
     blocking = _blocking(row["number"], state)
     # Every open problem needs a decision first, merged or abandoned alike: once the feature is
     # closed nothing would ever come back to an undecided one.
@@ -1507,6 +1544,21 @@ class _AppendCredit(argparse.Action):
         setattr(namespace, self.dest, [*(getattr(namespace, self.dest) or []), credit])
 
 
+def _run_args(c: argparse.ArgumentParser) -> None:
+    c.add_argument("--repo", required=True, type=placement.Repo.parse, help="The PR's repository, OWNER/NAME")
+    c.add_argument("--branch", required=True, help="The PR's head branch")
+
+
+def _the_run(args: argparse.Namespace) -> placement.Run:
+    return placement.Run(args.repo, args.branch)
+
+
+def _said(text: str) -> str:
+    if not text.strip():
+        raise argparse.ArgumentTypeError("it's blank: say it")
+    return text
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="feature", description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -1568,11 +1620,25 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser(
         "worktree",
         help="Print the worktree a round reviews the branch in, the one that has it or the one to make, and refuse, "
-        "changing nothing, one that isn't on disk inside the thread's checkout",
+        "changing nothing, one that isn't on disk inside the thread's checkout or a checkout of another repo",
     )
-    c.add_argument("--branch", required=True, help="The PR's head branch")
+    _run_args(c)
     c.add_argument("--inside", required=True, help="This thread's checkout, where every reviewer starts")
     c.set_defaults(func=cmd_worktree)
+
+    c = sub.add_parser(
+        "handover",
+        help="Print, as JSON, the t3_thread_launch arguments that hand the ship run to a thread on a T3 project's "
+        "checkout that can hold the PR, when this thread's can't; refuse when none can",
+    )
+    _run_args(c)
+    c.add_argument("--inside", required=True, help="This thread's checkout, which can't hold the PR")
+    c.add_argument(
+        "--projects-file",
+        required=True,
+        help="A JSON array of the projects of every page of t3_project_list (- for stdin)",
+    )
+    c.set_defaults(func=cmd_handover)
 
     c = sub.add_parser("review", help="Review subcommands")
     rsub = c.add_subparsers(dest="review_command", required=True)
@@ -1595,10 +1661,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="The high/med problems in --found that were fixed and are back (`problem block`): a fix that didn't hold",
     )
     r.add_argument("--summary", required=True)
-    r.add_argument("--risk", required=True, choices=assess.LEVELS, help="The reviewers' grade of the PR's risk")
-    r.add_argument("--door", required=True, choices=assess.DOORS, help="Whether reverting the PR undoes a bug in it")
+    r.add_argument("--risk", required=True, choices=tuple(assess.Level), help="The reviewers' grade of the PR's risk")
+    r.add_argument(
+        "--door", required=True, choices=tuple(assess.Door), help="Whether reverting the PR undoes a bug in it"
+    )
     r.add_argument("--blast-radius", required=True, help="A few words: who or what a bug in the PR would reach")
-    r.add_argument("--complexity", required=True, choices=assess.LEVELS, help="The reviewers' grade of its complexity")
+    r.add_argument(
+        "--complexity", required=True, choices=tuple(assess.Level), help="The reviewers' grade of its complexity"
+    )
     r.add_argument("--why", required=True, help="One or two sentences: what drives that risk and complexity")
     for flag, code_review, who in (
         ("--reviewer", False, "A reviewer with ship's brief (repeatable)"),
@@ -1695,7 +1765,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.set_defaults(func=cmd_budget)
 
     c = sub.add_parser("escalate", help="Hand a non-converging review loop to a human decision")
-    c.add_argument("--reason", required=True, help="What you found and what you recommend")
+    c.add_argument("--reason", required=True, type=_said, help="What you found and what you recommend")
     c.add_argument(
         "--problem",
         type=int,
@@ -1704,7 +1774,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="NUMBER",
         help="Open problems that need the user's call; every other open problem must be closed first",
     )
-    c.add_argument("--branch")
+    _run_args(c)
     c.set_defaults(func=cmd_escalate)
 
     c = sub.add_parser(
@@ -1716,14 +1786,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     c = sub.add_parser("round", help="Hold the branch for this session, and name the round of its ship run it starts")
     c.add_argument("kind", choices=hold.ROUND_KINDS, help="The round: a review or a batch of fixes")
-    c.add_argument("--branch")
+    _run_args(c)
+    c.add_argument("--inside", required=True, help="This thread's checkout, where every reviewer starts")
     c.set_defaults(func=cmd_round)
 
     c = sub.add_parser("release", help="Let this session end its turn with the gate still shut, on the record")
-    c.add_argument(
-        "--reason", required=True, help="Why the run stops here: the user stopped it, or the review can't run"
+    _run_args(c)
+    why = c.add_mutually_exclusive_group(required=True)
+    why.add_argument(
+        "--reason", type=_said, help="Why the run stops here: the user stopped it, or the review can't run"
     )
-    c.add_argument("--branch", required=True, help="The held branch, the PR's head")
+    why.add_argument(
+        "--handed-over", type=_said, metavar="LINK", help="The thread this run started, which took the run over"
+    )
     c.set_defaults(func=cmd_release)
 
     c = sub.add_parser("migrate", help="Upgrade a repo's labels + a feature issue's state block for this CLI")
@@ -1784,6 +1859,9 @@ def main(argv: list[str] | None = None) -> None:
     try:
         with account.picked_on_first_call():
             args.func(args)
+    except placement.CantHold as refusal:
+        print(refusal, file=sys.stderr)
+        sys.exit(placement.CantHold.exit_code)
     except Refusal as refusal:
         sys.exit(str(refusal))
 

@@ -7,32 +7,52 @@ gate's question of whether a commit needs a review at all.
 """
 
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence, Sized
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
+from enum import StrEnum
 from fnmatch import fnmatch
 from functools import partial
+from typing import NamedTuple
 
-from . import problems
+from . import budget, problems
 from .state import found, found_in
 
-LEVELS = ("low", "med", "high")
-# Whether reverting the PR undoes what a bug in it did: a two-way door can be walked back through,
-# a one-way door can't (stored data rewritten, data sent out, a cutover others now depend on).
-DOORS = ("one-way", "two-way")
 
-# (max files, max changed lines) per size bucket; anything beyond L is XL (`BEYOND`). M's ceiling matches
-# budget.py's "large diff" threshold, so the size label and the extra review round agree.
-SIZE_CEILINGS = (("S", 5, 100), ("M", 15, 500), ("L", 40, 1500))
-BEYOND = "XL"
-SIZES = (*(name for name, _, _ in SIZE_CEILINGS), BEYOND)
+class Level(StrEnum):
+    LOW = "low"
+    MED = "med"
+    HIGH = "high"
+
+
+class Door(StrEnum):
+    """Whether reverting the PR undoes what a bug in it did: a two-way door can be walked back through, a one-way
+    door can't (stored data rewritten, data sent out, a cutover others now depend on)."""
+
+    ONE_WAY = "one-way"
+    TWO_WAY = "two-way"
+
+
+class SizeCeiling(NamedTuple):
+    name: str
+    max_files: int
+    max_lines: int
+
+
+SIZE_CEILINGS = (
+    SizeCeiling("S", 5, 100),
+    SizeCeiling("M", budget.LARGE_FILES, budget.LARGE_LINES),
+    SizeCeiling("L", 40, 1500),
+)
+LARGEST_SIZE = "XL"
+SIZES = (*(c.name for c in SIZE_CEILINGS), LARGEST_SIZE)
 
 
 def size_bucket(changed_files: int, changed_lines: int) -> str:
-    for name, max_files, max_lines in SIZE_CEILINGS:
-        if changed_files <= max_files and changed_lines <= max_lines:
-            return name
-    return BEYOND
+    for ceiling in SIZE_CEILINGS:
+        if changed_files <= ceiling.max_files and changed_lines <= ceiling.max_lines:
+            return ceiling.name
+    return LARGEST_SIZE
 
 
 # Paths whose bugs rarely cost anything: docs and tests. `fnmatch`'s `*` crosses `/`.
@@ -171,7 +191,8 @@ _DIDNT_RUN = "—"
 
 def credits(entry: dict) -> list[Credit] | None:
     """The reviewers of a round, each with the problems credited to it, or None for a round recorded before the
-    credits existed, which `reviewers` still names."""
+    credits existed, which `reviewers` still names. Kept ON PURPOSE: those rounds are already written into feature
+    issues of PRs in flight, and the stats read every feature issue."""
     return [Credit.parse(r) for r in entry["reviewers"]] if "reviewers" in entry else None
 
 
@@ -191,6 +212,10 @@ def _cell(text: str) -> str:
     return text.replace("|", "\\|")
 
 
+def has_several_reviewers(reviewers: Sized) -> bool:
+    return len(reviewers) >= 2
+
+
 @dataclass(frozen=True)
 class _Finds:
     found: frozenset[int]
@@ -206,7 +231,7 @@ class _RoundFinds:
     @classmethod
     def of(cls, credits: list[Credit]) -> "_RoundFinds":
         reviewers_per_problem = Counter(n for c in credits for n in c.found)
-        compared = len(credits) >= 2
+        compared = has_several_reviewers(credits)
         by_reviewer = {
             c.reviewer: _Finds(
                 c.found,
@@ -244,7 +269,7 @@ def _rounds_table(shown: list[dict], closes: Mapping[int, str | None], unlinked:
             rows.append([str(entry["run"]), _problems_cell(entry, closes, unlinked), *cells, _NOT_RECORDED])
             continue
         round_finds = _RoundFinds.of(credited)
-        show = partial(_tally, entry["found"], closes=closes, unlinked=unlinked)
+        show = partial(_tally, found(entry), closes=closes, unlinked=unlinked)
         cells = [_reviewer_cell(round_finds.by_reviewer.get(c), show) for c in columns]
         found_by = show(round_finds.found_by_several)
         rows.append([str(entry["run"]), _problems_cell(entry, closes, unlinked), *cells, found_by])
@@ -266,7 +291,7 @@ class Review:
 
 
 def door(grade: dict) -> str | None:
-    """The door `grade` says the PR is (`DOORS`). A grade recorded before the door and blast radius existed carries
+    """The door `grade` says the PR is (`Door`). A grade recorded before the door and blast radius existed carries
     neither, and has None: kept ON PURPOSE, as those are already written into feature issues of PRs in flight."""
     return grade.get("door")
 

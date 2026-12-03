@@ -10,7 +10,7 @@ import fcntl
 import hashlib
 import json
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
@@ -28,7 +28,17 @@ from .gitwiring import (
     remote_ref,
     sensitive_patterns,
 )
-from .state import budget_run, fixes, parse_block, parse_block_raw, redesigns, render_block, replace_block, unlinked
+from .state import (
+    TERMINAL_STATUS,
+    budget_run,
+    fixes,
+    parse_block,
+    parse_block_raw,
+    redesigns,
+    render_block,
+    replace_block,
+    unlinked,
+)
 from .statedir import ship_state_dir
 
 # GitHub refuses an issue body longer than this many characters.
@@ -56,6 +66,22 @@ def load_state(branch: str, *, raw: bool = False) -> tuple[int, dict, str]:
 def problems_of(issue: int, state: dict) -> list[dict]:
     """The problems of feature `issue` (`with_unlinked`)."""
     return with_unlinked(github.sub_issues(issue), state)
+
+
+def reproposed(state: dict, pr_state: str | None) -> int | None:
+    """The open PR that proposes the branch of a feature again, where its linked PR (in `pr_state`) closed unmerged
+    and the feature isn't closed out, or None. A feature with one is alive, under the PR `feature pr` should link;
+    one without has ended unmerged."""
+    if pr_state != "CLOSED" or state["status"] in TERMINAL_STATUS:
+        return None
+    return github.open_pr_for_branch(state["branch"])
+
+
+def problems_among(issue: int, state: dict, issues: Mapping[int, dict | None]) -> dict[int, dict | None]:
+    """`issues` by number (`github.problems_by_number`), each as feature `issue` reads it (`with_unlinked`): one it
+    unlinked at the sub-issue limit is its record of it, unless that issue is its sub-issue again."""
+    linked = [i for i in issues.values() if i is not None and i["parent"] == issue]
+    return {**issues, **{p["number"]: p for p in with_unlinked(linked, state)}}
 
 
 def with_unlinked(linked: list[dict], state: dict) -> list[dict]:

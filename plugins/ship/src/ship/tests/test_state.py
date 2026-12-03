@@ -8,6 +8,7 @@ from ship.state import (
     BEGIN,
     END,
     SCHEMA,
+    NoStateBlock,
     fixes,
     found_in,
     migrate,
@@ -62,9 +63,27 @@ def test_replace_appends_when_no_block_present():
     assert parse_block(updated)["branch"] == "feat-x"
 
 
-def test_parse_missing_block_aborts():
-    with pytest.raises(ValueError, match="No FEATURE-STATE block"):
-        parse_block("## Title\n\njust prose, no block\n")
+@pytest.mark.parametrize(
+    "body",
+    [
+        "## Title\n\njust prose, no block\n",
+        f"Feature request: document `{BEGIN}`.",
+        f"Quoted:\n\n    {END}\n",
+        f"Please document both delimiters: `{BEGIN}` and `{END}`.",
+        f"An example block:\n\n    {BEGIN}\n    {END}\n",
+    ],
+)
+def test_a_body_with_no_marker_on_a_line_of_its_own_has_no_block(body):
+    with pytest.raises(NoStateBlock, match="No FEATURE-STATE block"):
+        parse_block(body)
+
+
+@pytest.mark.parametrize("cut", [END, BEGIN])
+def test_a_body_with_a_marker_but_no_whole_block_is_damage_not_absent(cut):
+    body = "## Title\n\n" + render_block(new_state(branch="feat-x", base="main", updated="t0")).replace(cut, "")
+    with pytest.raises(ValueError, match="malformed") as exc:
+        parse_block(body)
+    assert not isinstance(exc.value, NoStateBlock)
 
 
 def test_parse_block_without_json_fence_aborts():
@@ -198,6 +217,12 @@ def test_found_in_is_every_problem_a_recorded_round_found():
         {"run": 4, "found": {"med": [5, 7]}},
     ]
     assert found_in(history) == {5, 6, 7}
+
+
+@pytest.mark.parametrize("bad", [[], {"high": 5}, {"high": ["5"]}, None])
+def test_a_round_whose_found_isnt_its_finds_by_severity_is_refused_not_read_as_finding_none(bad):
+    with pytest.raises(ValueError, match="Run 3's `found` is not its finds by severity"):
+        found_in([{"run": 3, "found": bad}])
 
 
 @pytest.mark.parametrize("closed", ["fixed", "wontfix", "not planned", "duplicate", "rejected"])

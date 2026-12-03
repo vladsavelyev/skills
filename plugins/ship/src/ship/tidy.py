@@ -23,12 +23,11 @@ found first, and nothing is removed while any remain.
 import os
 import pwd
 import stat
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .gitwiring import status
-from .shell import CommandFailed, run, try_run
+from .gitwiring import probe, status
+from .shell import run, try_run
 
 # Folder names whose contents any checkout rebuilds: environments, dependency trees, bytecode, tool caches.
 REBUILDABLE = frozenset(
@@ -128,17 +127,14 @@ def _opens(git_dir: str) -> str | None:
     the repository's own), else "repository".
 
     `--git-dir` keeps git from looking further up for the checkout around it, and `safe.directory` from refusing a
-    repository someone else owns as if it weren't one. Only git's "there's no repository here" answers are None.
+    repository someone else owns as if it weren't one.
     """
     cmd = ["git", "-c", "safe.directory=*", f"--git-dir={git_dir}", "rev-parse", "--path-format=absolute"]
-    cmd += ["--git-dir", "--git-common-dir"]
-    result = subprocess.run(cmd, check=False, capture_output=True, text=True, env=os.environ | {"LC_ALL": "C"})
-    if result.returncode == 0:
-        own, common = result.stdout.splitlines()
-        return "worktree" if own != common else "repository"
-    if result.returncode == 128 and ("not a git repository" in result.stderr or "invalid gitfile" in result.stderr):
+    out = probe([*cmd, "--git-dir", "--git-common-dir"])
+    if out is None:
         return None
-    raise CommandFailed(result.returncode, cmd, result.stdout, result.stderr)
+    own, common = out.splitlines()
+    return "worktree" if own != common else "repository"
 
 
 def _owner(path: str | Path) -> str:

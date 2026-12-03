@@ -1,26 +1,63 @@
-"""Which of two gh accounts this process's GitHub calls go out as, and when it is picked.
+"""Which repository and which of two gh accounts this process's GitHub calls go to, and when they are picked.
 
 `github` runs `before_github` ahead of every `gh` call, and `gitwiring` ahead of every git command
 that reaches origin. Inside `picked_on_first_call`, which `cli.main` wraps around one command, the
 first of them picks the account; outside it they do nothing, and the hooks pick it themselves.
 """
 
+import functools
 import json
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from urllib.parse import urlsplit
 
 from .errors import Refusal
-from .shell import run
+from .shell import CommandFailed, run
 
-_GITHUB_OWNER_RE = re.compile(r"github\.com[:/]([^/]+)/")
+# `ssh.github.com` is GitHub's SSH over port 443, for networks that block port 22.
+_GITHUB_HOSTS = {"github.com", "www.github.com", "ssh.github.com"}
+_SCP_LIKE_RE = re.compile(r"^(?:[^@/]+@)?(?P<host>[^:/]+):(?P<path>.+)$")
 
 
-def remote_owner(url: str) -> str | None:
-    """The owner in a GitHub remote URL (https or ssh), or None for a non-GitHub remote."""
-    m = _GITHUB_OWNER_RE.search(url)
-    return m.group(1) if m else None
+def remote_repo(url: str, *, ssh_hostname: Callable[[str], str] | None = None) -> str | None:
+    """`OWNER/NAME` of a GitHub remote URL, a scheme URL whatever its port or git's scp-like
+    `user@host:path`, or None for a remote on another host. `ssh_hostname` gives the host an SSH
+    remote's host stands for (a `Host` alias in `~/.ssh/config`)."""
+    if "://" in url:
+        parts = urlsplit(url)
+        host, path, ssh = parts.hostname, parts.path, parts.scheme in {"ssh", "git+ssh"}
+    elif m := _SCP_LIKE_RE.match(url):
+        host, path, ssh = m["host"].lower(), m["path"], True
+    else:
+        return None
+    # git refuses a host that starts with `-`, which ssh would read as an option.
+    if host is None or host.startswith("-"):
+        return None
+    if ssh and ssh_hostname is not None and host not in _GITHUB_HOSTS:
+        host = ssh_hostname(host).lower()
+    segments = path.strip("/").removesuffix(".git").split("/")
+    if host not in _GITHUB_HOSTS or len(segments) != 2 or not all(segments):
+        return None
+    return "/".join(segments)
+
+
+@functools.cache
+def _ssh_hostname(host: str) -> str:
+    """The host ssh connects to for `host`, a `Host` alias in `~/.ssh/config` or a host name itself. A host ssh can't
+    resolve, or a machine without ssh, leaves it as it is: git can't reach GitHub through it either."""
+    try:
+        config = run(["ssh", "-G", "--", host]).splitlines()
+    except (CommandFailed, FileNotFoundError):
+        return host
+    return next(line.split(" ", 1)[1] for line in config if line.startswith("hostname "))
+
+
+def origin_repo(cwd: str | None = None) -> str | None:
+    """`OWNER/NAME` of the GitHub repository the checkout's `origin` points at, or None for a remote on another
+    host."""
+    return remote_repo(run(["git", "remote", "get-url", "origin"], cwd=cwd), ssh_hostname=_ssh_hostname)
 
 
 def is_work_repo(owner: str, active_login: str, active_orgs: list[str]) -> bool:
@@ -41,8 +78,11 @@ def personal_account(accounts: list[dict]) -> str:
     return others[0]
 
 
-def use_owner_account() -> None:
-    """Point every `gh` and `git` call this process makes at the right one of two gh accounts.
+def use_origin() -> None:
+    """Point every `gh` and `git` call this process makes at origin's repository, as the right one of two gh accounts.
+
+    git fetches and pushes origin, but gh picks its own repository among the checkout's remotes (an `upstream` before
+    `origin`), so `GH_REPO` names origin's for gh, over any the environment had.
 
     The active account is the work one, and repos owned by it or one of its orgs use it. Every other
     repo uses the personal account, the other logged-in one. Switching accounts is out, since the
@@ -50,11 +90,14 @@ def use_owner_account() -> None:
     `gh` and `git push` (through gh's credential helper) for this process only. An explicit
     `GH_TOKEN` already in the environment wins.
     """
+    repo = origin_repo()
+    if repo is None:
+        os.environ.pop("GH_REPO", None)
+        return
+    os.environ["GH_REPO"] = repo
     if "GH_TOKEN" in os.environ:
         return
-    owner = remote_owner(run(["git", "remote", "get-url", "origin"]))
-    if owner is None:
-        return
+    owner = repo.split("/")[0]
     accounts = json.loads(run(["gh", "auth", "status", "--json", "hosts"]))["hosts"]["github.com"]
     active_login = next(a["login"] for a in accounts if a["active"])
     if owner.lower() != active_login.lower():
@@ -82,5 +125,5 @@ def picked_on_first_call() -> Iterator[None]:
 def before_github() -> None:
     global _unpicked
     if _unpicked:
-        use_owner_account()
+        use_origin()
         _unpicked = False
