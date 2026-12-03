@@ -56,8 +56,8 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
      bare name marks that name at any depth, and a pattern names files, so `/results` alone
      marks nothing inside it. Once that PR merges, tidy stops asking about it for PRs into that
      branch, for as long as the branch keeps the mark. A later line that says anything else of a
-     file (`/results/keep/** -run-artifact`) keeps it. Tidy refuses rules git drops that speak of
-     `run-artifact`, such as a `!` pattern. A mark anywhere else (a working tree, an unmerged
+     file (`/results/keep/** -run-artifact`) keeps it. While git drops a rule there that speaks
+     of `run-artifact`, such as a `!` pattern, no mark counts, and tidy says so. A mark anywhere else (a working tree, an unmerged
      branch, another branch, `.git/info/attributes`) deletes nothing. A branch another is
      stacked on stays; tidy says so.
 

@@ -1112,8 +1112,7 @@ def cmd_tidy(args: argparse.Namespace) -> None:
             f"then run `feature tidy --branch {branch}` again to delete the branch."
         )
     if checkout:
-        marks = tidy.BaseMarks(main, github.pr_base_branch(state["pr"]))
-        found = tidy.check(checkout, main, head, marks, set(args.accept))
+        found = tidy.check(checkout, main, head, github.pr_base_branch(state["pr"]), set(args.accept))
         if not found.clear:
             sys.exit(f"Keeping {checkout}, which holds what the PR doesn't:\n{found}")
         # Git's own refusal of a modified or untracked file stays the last guard, for an edit made since the check.

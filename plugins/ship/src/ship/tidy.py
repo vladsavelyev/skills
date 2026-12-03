@@ -10,7 +10,8 @@ set on every file of it by the `.gitattributes` committed on the branch the PR m
 worktree alone, so the main checkout never has it. That tree holds the feature's own marks, merged, and any the
 repository took or revoked since. Git's rules decide, and tidy adds none: a pattern matches files, so a folder is
 marked by what it holds (`<folder>/**`), and a later line saying anything else of a file (`-run-artifact`,
-`!run-artifact`, a value) keeps it. A mark that tree doesn't hold (in a working tree, on an unmerged branch, in
+`!run-artifact`, a value) keeps it. While git drops a rule there that speaks of `run-artifact` (a `!` pattern), or
+origin no longer has the branch, no mark counts. A mark that tree doesn't hold (in a working tree, on an unmerged branch, in
 `info/attributes` or the user's own attributes file) deletes nothing: no one reviewed it as the repository's word.
 Any other ignored path, eval results say, may be the user's, so it blocks until they accept it.
 
@@ -33,10 +34,8 @@ import pwd
 import stat
 import tempfile
 from dataclasses import dataclass, field
-from functools import cached_property
 from pathlib import Path
 
-from .errors import Refusal
 from .gitwiring import fetch_tip, probe, status
 from .shell import nul_fields, run, run_raw, run_raw_with_stderr, try_run
 
@@ -68,7 +67,7 @@ class Check:
     worktrees: list[str] = field(default_factory=list)
     unexpected: list[str] = field(default_factory=list)
     undeletable: list[str] = field(default_factory=list)
-    no_base: str | None = None
+    no_marks: str | None = None
 
     @property
     def clear(self) -> bool:
@@ -86,8 +85,8 @@ class Check:
         lines = []
         if self.head_mismatch:
             lines.append(self.head_mismatch)
-        if self.no_base:
-            lines.append(self.no_base)
+        if self.no_marks:
+            lines.append(self.no_marks)
         for title, paths in (
             ("modified or untracked (commit and push them, or delete them)", self.changed),
             ("hidden from `git status` by assume-unchanged or skip-worktree", self.hidden),
@@ -135,84 +134,108 @@ def _files(checkout: str, entry: str) -> list[str] | None:
     return None if unreadable else files
 
 
-@dataclass
+@dataclass(frozen=True)
+class Verdict:
+    """What the base's marks say of the files tidy asked about: those they mark, or why no mark counts."""
+
+    marked: frozenset[str] = frozenset()
+    void: str | None = None
+
+
+@dataclass(frozen=True)
 class BaseMarks:
-    """The `run-artifact` marks of the branch the PR merged into, `branch`, as origin has it now: what the
-    `.gitattributes` committed at its tip say. Origin is asked once a path needs them, through the repository of the
-    main checkout `main`; when origin no longer has the branch, no mark counts."""
+    """The `run-artifact` marks of the branch the PR merged into, `branch`, as origin had it when fetched: the
+    `.gitattributes` committed at its tip, by path, or None when origin no longer has the branch."""
 
-    main: str
     branch: str
+    declared: dict[str, bytes] | None
 
-    @cached_property
-    def tip(self) -> str | None:
-        return fetch_tip(self.branch, cwd=self.main)
-
-    @cached_property
-    def _declared(self) -> dict[str, bytes]:
-        """The tip's `.gitattributes` files by path. Read in `main`'s repository, which fetches any a partial clone
-        doesn't hold yet, and fails on one it can't read: a mark tidy can't read must block, never count as absent.
-        A replacement (`git replace`) lives in this clone alone, unreviewed, so it is read past. A symlink named
-        `.gitattributes` declares nothing: git doesn't follow one."""
-        git = ["git", "--no-replace-objects", "-C", self.main]
+    @classmethod
+    def fetch(cls, main: str, branch: str) -> "BaseMarks":
+        """Read in the repository of the main checkout `main`, which fetches any file a partial clone doesn't hold yet,
+        and fails on one it can't read: a mark tidy can't read must block, never count as absent. A replacement (`git
+        replace`) lives in this clone alone, unreviewed, so it is read past. A symlink named `.gitattributes` declares
+        nothing: git doesn't follow one."""
+        tip = fetch_tip(branch, cwd=main)
+        if tip is None:
+            return cls(branch, None)
+        git = ["git", "--no-replace-objects", "-C", main]
         declared = {}
-        for entry in nul_fields(run_raw([*git, "ls-tree", "-r", "-z", self.tip])):
+        for entry in nul_fields(run_raw([*git, "ls-tree", "-r", "-z", tip])):
             meta, path = entry.split("\t", 1)
             mode, _, blob = meta.split(" ")
             if Path(path).name == ".gitattributes" and mode in ("100644", "100755"):
                 declared[path] = run_raw([*git, "cat-file", "blob", blob])
+        return cls(branch, declared)
+
+    def judge(self, files: list[str]) -> Verdict:
+        """A file is marked when git reports `run-artifact` set on it. A rule git drops (a `!` pattern, a bad attribute
+        name, a macro outside the top folder) may have said a file isn't, so while git drops one that speaks of
+        `run-artifact`, no mark counts; dropping one that doesn't changes nothing."""
+        if self.declared is None:
+            return Verdict(void=f"origin no longer has the PR's base {self.branch}, so no `{RUN_ARTIFACT}` mark counts")
+        values, warned = _check_attr(self.declared, files)
+        if warned and (dropped := _check_attr(_of_marks(self.declared), files)[1]):
+            return Verdict(
+                void=f"git drops rules of the .gitattributes on the PR's base {self.branch} that speak of"
+                f" `{RUN_ARTIFACT}`, so no mark counts:\n{dropped}\nA pattern takes no `!`: fix them in a PR to"
+                f" {self.branch}."
+            )
+        return Verdict(marked=frozenset(path for path in files if values[path] == "set"))
+
+
+def _of_marks(declared: dict[str, bytes]) -> dict[str, bytes]:
+    """`declared` with every line blanked that can't speak of `run-artifact`: one that doesn't name it, unless a macro
+    (`[attr]…`) does, since a line naming the macro would then speak of it too. Blanked, not dropped, so git's
+    warnings keep their line numbers."""
+    name = RUN_ARTIFACT.encode()
+    if any(b"[attr]" in line and name in line for text in declared.values() for line in text.split(b"\n")):
         return declared
-
-    def _values(self, names: list[str]) -> dict[str, str]:
-        """The `run-artifact` value (`set`, `unset`, `unspecified`, or a value given) the tip's `.gitattributes` give
-        each of `names`.
-
-        Git adds attributes from beyond a tree: the repository's `info/attributes`, which a new repository copies from
-        its template, and the user's and the system's attributes files. No one reviewed those as the repository's
-        word, so git is asked in a scratch checkout holding the tip's `.gitattributes` alone, with nothing of the
-        user's: no `GIT_*` variable, no global or system config, no template and no attributes file.
-        """
-        asked = b"".join(os.fsencode(name) + b"\0" for name in names)
-        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")} | {
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_ATTR_NOSYSTEM": "1",
-            "LC_ALL": "C",
-        }
-        git = ["git", "-c", f"core.attributesFile={os.devnull}"]
-        with tempfile.TemporaryDirectory(prefix="ship-marks.") as scratch:
-            for path, text in self._declared.items():
-                (Path(scratch) / path).parent.mkdir(parents=True, exist_ok=True)
-                (Path(scratch) / path).write_bytes(text)
-            run_raw([*git, "init", "--quiet", "--template=", scratch], env=env)
-            out, warned = run_raw_with_stderr(
-                [*git, "-C", scratch, "check-attr", "--stdin", "-z", RUN_ARTIFACT], input_bytes=asked, env=env
-            )
-        warned = warned.strip()
-        if warned:  # a rule git dropped, such as a negative pattern, which can't back a deletion
-            raise Refusal(
-                f"git drops rules of the .gitattributes on the PR's base {self.branch}, which can't back a deletion:"
-                f"\n{warned}\nA pattern takes no `!`. Fix them in a PR to {self.branch}, then tidy again."
-            )
-        fields = nul_fields(out)
-        return dict(zip(fields[0::3], fields[2::3], strict=True))
-
-    def marked(self, checkout: str, entries: list[str]) -> set[str]:
-        """Those of the ignored `entries` the base marks as made by running the project: an entry is, when git
-        reports `run-artifact` set on every file it stands for."""
-        files = {entry: _files(checkout, entry) for entry in entries}
-        names = sorted({path for listed in files.values() for path in listed or []})
-        if not names or self.tip is None:
-            return set()
-        values = self._values(names)
-        return {
-            entry
-            for entry, listed in files.items()
-            if listed is not None and all(values[path] == "set" for path in listed)
-        }
+    return {
+        path: b"\n".join(line if name in line else b"" for line in text.split(b"\n")) for path, text in declared.items()
+    }
 
 
-def unexpected_ignored(checkout: str, main: str, marks: BaseMarks, accepted: set[str]) -> list[str]:
+def _check_attr(declared: dict[str, bytes], files: list[str]) -> tuple[dict[str, str], str]:
+    """The `run-artifact` value (`set`, `unset`, `unspecified`, or a value given) the `.gitattributes` in `declared`
+    give each of `files`, and what git warned of them.
+
+    Git adds attributes from beyond a tree: the repository's `info/attributes`, which a new repository copies from its
+    template, and the user's and the system's attributes files. No one reviewed those as the repository's word, so git
+    is asked in a scratch repository with nothing of the user's: no `GIT_*` variable, no global or system config, no
+    template and no attributes file. The `.gitattributes` go into its index, never onto disk, where a case-insensitive
+    volume would merge `Data/` and `data/`, and patterns tell case apart, as git does where the volume does.
+    """
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")} | {
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_ATTR_NOSYSTEM": "1",
+        "LC_ALL": "C",
+    }
+    git = ["git", "-c", f"core.attributesFile={os.devnull}", "-c", "core.ignorecase=false"]
+    with tempfile.TemporaryDirectory(prefix="ship-marks.") as scratch:
+        run_raw([*git, "init", "--quiet", "--template=", scratch], env=env)
+        git += ["-C", scratch]
+        index = b"".join(
+            b"100644 "
+            + run_raw([*git, "hash-object", "-w", "--stdin"], input_bytes=text, env=env).strip()
+            + b"\t"
+            + os.fsencode(path)
+            + b"\0"
+            for path, text in declared.items()
+        )
+        run_raw([*git, "update-index", "-z", "--add", "--index-info"], input_bytes=index, env=env)
+        asked = b"".join(os.fsencode(path) + b"\0" for path in files)
+        out, warned = run_raw_with_stderr(
+            [*git, "check-attr", "--cached", "--stdin", "-z", RUN_ARTIFACT], input_bytes=asked, env=env
+        )
+    fields = nul_fields(out)
+    return dict(zip(fields[0::3], fields[2::3], strict=True)), warned.strip()
+
+
+def unexpected_ignored(checkout: str, main: str, branch: str, accepted: set[str]) -> tuple[list[str], str | None]:
+    """The ignored paths in `checkout` nothing explains, and why no mark of the PR's base `branch` counted for them,
+    when none did. An entry is marked when every file it stands for is."""
     # `normal`, not `all`: an ignored folder is one entry, so `logs/` is matched as a whole against the main checkout.
     entries = status(checkout, "--ignored", "--untracked-files=normal")
     ignored = [path for kind, path in entries if kind == "ignored"]
@@ -221,8 +244,15 @@ def unexpected_ignored(checkout: str, main: str, marks: BaseMarks, accepted: set
         for path in ignored
         if not rebuildable(path) and not (Path(main) / path).exists() and path.rstrip("/") not in accepted
     ]
-    made = marks.marked(checkout, unexplained)
-    return [path for path in unexplained if path not in made]
+    if not unexplained:
+        return [], None
+    # Fetched before the folders are listed, so what is judged is what they hold once nothing waits on the network.
+    marks = BaseMarks.fetch(main, branch)
+    files = {entry: _files(checkout, entry) for entry in unexplained}
+    asked = sorted({path for listed in files.values() for path in listed or []})
+    verdict = marks.judge(asked) if asked else Verdict()
+    made = {entry for entry, listed in files.items() if listed is not None and verdict.marked.issuperset(listed)}
+    return [path for path in unexplained if path not in made], verdict.void
 
 
 def _looks_like_git_dir(dirs: list[str], files: list[str]) -> bool:
@@ -314,8 +344,8 @@ def scan(checkout: str) -> tuple[list[str], list[str], list[str]]:
     return stuck, nested, worktrees
 
 
-def check(checkout: str, main: str, head: str, marks: BaseMarks, accepted: set[str]) -> Check:
-    """What `checkout` holds that removing it would lose, or that would stop the removal halfway."""
+def check(checkout: str, main: str, head: str, base: str, accepted: set[str]) -> Check:
+    """What `checkout` holds that removing it would lose, or that would stop the removal halfway, for a PR into `base`."""
     found = Check()
     # Git prints an ignored folder as `results/`; take it with or without the slash, but only that path, not what's under.
     accepted = {path.rstrip("/") for path in accepted}
@@ -330,9 +360,7 @@ def check(checkout: str, main: str, head: str, marks: BaseMarks, accepted: set[s
         for line in run(["git", "-C", checkout, "ls-files", "-v"]).splitlines()
         if line[:1].islower() or line[:1] == "S"
     ]
-    found.unexpected = unexpected_ignored(checkout, main, marks, accepted)
-    if found.unexpected and marks.tip is None:
-        found.no_base = f"origin no longer has the PR's base {marks.branch}, so no `{RUN_ARTIFACT}` mark counts"
+    found.unexpected, found.no_marks = unexpected_ignored(checkout, main, base, accepted)
     found.undeletable, nested, worktrees = scan(checkout)
     # The feature's repository names its worktrees under this one even where the scan can't read them.
     registered = [

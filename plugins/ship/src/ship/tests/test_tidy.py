@@ -387,13 +387,91 @@ def test_tidies_once_origin_deleted_the_base_the_pr_merged_into(repo, monkeypatc
     assert not checkout.exists()
 
 
-def test_refuses_an_unmark_git_drops(repo, monkeypatch):
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read any folder")
+def test_says_nothing_of_a_deleted_base_when_no_file_was_to_be_judged(repo, monkeypatch):
+    main, checkout = repo
+    monkeypatch.setattr(github, "pr_base_branch", lambda number: "parent")
+    _results(checkout)
+    (checkout / "results" / "sub").mkdir()
+    (checkout / "results" / "sub").chmod(0)
+    try:
+        listed = _refused()
+    finally:
+        (checkout / "results" / "sub").chmod(0o755)
+    assert "  results/" in listed.splitlines()
+    assert "origin no longer has" not in listed
+    _kept(main, checkout)
+
+
+def test_keeps_a_marked_folder_until_accepted_while_git_drops_an_unmark_and_lists_all_else(repo, monkeypatch):
     main, checkout = repo
     _commit(checkout, ".gitattributes", "/results/** run-artifact\n!/results/keep/** run-artifact\n")
     _merged(checkout, monkeypatch)
     (checkout / "results" / "keep").mkdir(parents=True)
     (checkout / "results" / "keep" / "mine.json").write_text("{}\n")
-    assert "Negative patterns are ignored" in _refused()
+    (checkout / "app.py").write_text("edited\n")
+    listed = _refused()
+    assert "Negative patterns are ignored" in listed
+    assert {"  app.py", "  results/"} <= set(listed.splitlines())
+    _kept(main, checkout)
+    _git("checkout", "app.py", cwd=checkout)
+    cli.main(["tidy", "--branch", "feat", "--accept", "results"])
+    assert not checkout.exists()
+
+
+def test_keeps_a_marked_folder_while_git_drops_a_rule_naming_a_macro_that_unmarks(repo, monkeypatch):
+    main, checkout = repo
+    attributes = "[attr]keep -run-artifact\n/results/** run-artifact\n!/results/mine/** keep\n"
+    _commit(checkout, ".gitattributes", attributes)
+    _merged(checkout, monkeypatch)
+    (checkout / "results" / "mine").mkdir(parents=True)
+    (checkout / "results" / "mine" / "notes.md").write_text("the user's\n")
+    listed = _refused()
+    assert "Negative patterns are ignored" in listed
+    assert "  results/" in listed.splitlines()
+    _kept(main, checkout)
+
+
+def test_removes_marked_paths_beside_a_rule_git_drops_that_says_nothing_of_marks(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", "!*.png binary\n/results/** run-artifact\n")
+    _merged(checkout, monkeypatch)
+    _results(checkout)
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
+def test_judges_a_file_written_into_a_marked_folder_while_the_base_is_fetched(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", "/results/generated.json run-artifact\n")
+    _merged(checkout, monkeypatch)
+    (checkout / "results").mkdir()
+    (checkout / "results" / "generated.json").write_text("{}\n")
+    fetch = tidy.fetch_tip
+
+    def written_meanwhile(*args, **kwargs):
+        (checkout / "results" / "mine.json").write_text("the user's\n")
+        return fetch(*args, **kwargs)
+
+    monkeypatch.setattr(tidy, "fetch_tip", written_meanwhile)
+    assert "  results/" in _refused().splitlines()
+    assert (checkout / "results" / "mine.json").is_file()
+    _kept(main, checkout)
+
+
+def test_judges_each_of_two_folders_named_apart_only_by_case_by_its_own_rules(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitignore", (checkout / ".gitignore").read_text() + "notes/\n")
+    for folder, mark in (("Data", "-run-artifact"), ("data", "run-artifact")):
+        (checkout / folder).mkdir()
+        _commit(checkout, f"{folder}/.gitattributes", f"/notes/** {mark}\n")
+    _merged(checkout, monkeypatch)
+    for folder in ("Data", "data"):
+        (checkout / folder / "notes").mkdir()
+        (checkout / folder / "notes" / "n.md").write_text("x\n")
+    listed = _refused().splitlines()
+    assert "  Data/notes/" in listed
+    assert "  data/notes/" not in listed
     _kept(main, checkout)
 
 
