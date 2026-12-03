@@ -112,6 +112,14 @@ def test_the_diff_size_is_the_two_commits_whatever_the_clone_its_user_or_the_env
     assert diff_size(start, head) == Size(files=4, additions=5, deletions=0)
 
 
+def test_a_round_is_measured_in_a_clone_whose_path_holds_a_carriage_return(fork, monkeypatch, tmp_path):
+    head = commit("a.txt", "1\n", "add a")
+    git("push", "-q", "origin", "main", "feat")
+    git("clone", "-q", "--no-checkout", str(tmp_path / "origin.git"), str(tmp_path / "a\rb"))
+    monkeypatch.chdir(tmp_path / "a\rb")
+    assert diff_size(fork, head) == Size(files=1, additions=1, deletions=0)
+
+
 @pytest.mark.parametrize("trusted", [True, False])
 def test_a_clone_another_user_owns_is_measured_as_the_users_git_trusts_it(fork, monkeypatch, tmp_path, trusted):
     head = commit("a.txt", "1\n", "add a")

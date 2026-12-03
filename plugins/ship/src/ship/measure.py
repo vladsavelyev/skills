@@ -164,7 +164,8 @@ def _sealed(clone: str | None) -> Iterator["_Sealed"]:
     names (`_Sealed`). A shallow clone's history is cut where the clone's is: the seal reads its `shallow` file
     too."""
     asked = ["--path-format=absolute", "--git-path", "objects", "--git-path", "shallow", "--show-object-format"]
-    objects, shallow, object_format = run_bytes(["git", "rev-parse", *asked], cwd=clone).stdout.splitlines()
+    said = run_bytes(["git", "rev-parse", *asked], cwd=clone).stdout
+    objects, shallow, object_format = said.removesuffix(b"\n").split(b"\n")
     cut = Path(os.fsdecode(shallow))
     with tempfile.TemporaryDirectory(prefix="ship-measure-") as home:
         env = {
