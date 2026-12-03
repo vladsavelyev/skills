@@ -1504,6 +1504,48 @@ esac""",
     assert containers.read() == [("/work", containers.Container("kept", "running", None))]
 
 
+def _volume_inspect(tmp_path, monkeypatch, inspect: str) -> None:
+    """A container, its bind mount and its two local volumes, of which `inspect` is `docker volume inspect`."""
+    found = {"Id": "aaa", "Name": "/kept", "State": {"Status": "running"}, "Config": {"Labels": None}}
+    found["Mounts"] = [{"Type": "bind", "Source": "/work"}] + [
+        {"Type": "volume", "Name": name, "Source": f"/var/lib/docker/volumes/{name}/_data", "Driver": "local"}
+        for name in ("v", "anon")
+    ]
+    _fake_docker(
+        tmp_path,
+        monkeypatch,
+        f"""case "$1" in
+    ps) printf 'aaa\\n' ;;
+    container) echo '{json.dumps([found])}' ;;
+    volume) {inspect} ;;
+esac""",
+    )
+
+
+def test_a_volume_removed_after_docker_inspected_its_container_is_left_out(tmp_path, monkeypatch):
+    """A `docker run --rm` container of an image that declares a `VOLUME` exits while tidy reads Docker: its
+    anonymous volume goes with it."""
+    _volume_inspect(
+        tmp_path,
+        monkeypatch,
+        """echo '[{"Name": "v", "Driver": "local", "Options": null}]'
+        echo 'Error response from daemon: get anon: no such volume' >&2; exit 1""",
+    )
+    assert containers.read() == [("/work", containers.Container("kept", "running", None))]
+
+
+@pytest.mark.parametrize(
+    "inspect",
+    ["kill -9 $$", "echo '[]'; exit 1", "echo 'Error response from daemon: get v: no such volume' >&2; exit 1"],
+    ids=["killed, saying nothing", "failed, saying nothing", "saying one of two is gone"],
+)
+def test_a_volume_inspect_that_leaves_a_volume_unaccounted_for_fails_the_read(tmp_path, monkeypatch, inspect):
+    """Read as binding no folder, it would free the checkout a volume binds."""
+    _volume_inspect(tmp_path, monkeypatch, inspect)
+    with pytest.raises(CommandFailed):
+        containers.read()
+
+
 @pytest.mark.parametrize(
     "inspect",
     [

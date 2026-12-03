@@ -47,18 +47,22 @@ _LOCAL_DOCKER = ("unix://", "npipe://")
 _DOCKER_TIMEOUT = 30
 
 
-def _inspect(ids: list[str]) -> list[dict]:
-    """What Docker says of each container of `ids` that still exists: one removed since it was listed is left out.
-    Docker fails then, saying so of it; a failure that leaves any of `ids` neither inspected nor said to be gone (a
-    `docker` killed, one saying nothing) fails the read."""
-    cmd = ["docker", "container", "inspect", *ids]
+def _inspect(kind: str, names: list[str], key: str) -> list[dict]:
+    """What Docker says of each object of `kind` (`container`, `volume`) of `names` that still exists, each found by
+    its `key`: one removed since it was listed (a `docker run --rm` container that exited, and its anonymous volumes
+    with it) is left out. Docker fails then, saying so of it (`No such container: <id>`, `get <name>: no such
+    volume`); a failure that leaves any of `names` neither inspected nor said to be gone (a `docker` killed, one saying
+    nothing) fails the read."""
+    names = list(dict.fromkeys(names))
+    cmd = ["docker", kind, "inspect", *names]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=_DOCKER_TIMEOUT)
     found = json.loads(result.stdout) if result.stdout.strip() else []
-    removed = re.compile(rf"(?i).*no such (?:container|object): ({'|'.join(map(re.escape, ids))})")
+    listed = "|".join(map(re.escape, names))
+    removed = re.compile(rf"(?i).*(?:no such (?:{kind}|object): ({listed})|get ({listed}): no such {kind})")
     said = [removed.fullmatch(line) for line in result.stderr.strip().splitlines()]
-    gone = {match.group(1) for match in said if match}
+    gone = {match.group(1) or match.group(2) for match in said if match}
     failed_otherwise = result.returncode != 0 and not (said and all(said))
-    if failed_otherwise or {container["Id"] for container in found} | gone != set(ids):
+    if failed_otherwise or {item[key] for item in found} | gone != set(names):
         raise CommandFailed(result.returncode, cmd, result.stdout, result.stderr)
     return found
 
@@ -73,8 +77,7 @@ def _bound_volumes(names: list[str]) -> dict[str, str]:
     folder under `/var/lib/docker/volumes`."""
     if not names:
         return {}
-    volumes = json.loads(run(["docker", "volume", "inspect", *dict.fromkeys(names)], timeout=_DOCKER_TIMEOUT))
-    options = {volume["Name"]: volume["Options"] or {} for volume in volumes}
+    options = {volume["Name"]: volume["Options"] or {} for volume in _inspect("volume", names, "Name")}
     return {
         name: their["device"]
         for name, their in options.items()
@@ -110,7 +113,7 @@ def read() -> list[tuple[str, Container]]:
         return []
     found = []
     members: dict[str, list[tuple[str, bool]]] = {}
-    inspected = _inspect(ids)
+    inspected = _inspect("container", ids, "Id")
     local = [mount["Name"] for c in inspected for mount in c["Mounts"] if _local_volume(mount)]
     bound = _bound_volumes(local)
     for container in inspected:
