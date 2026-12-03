@@ -45,7 +45,8 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
        submodule, a bare repo, or a `.git` git can't open outside a cache;
      - an ignored path the main checkout doesn't have, that isn't a rebuildable cache and that the
        `.gitattributes` on the PR's base branch doesn't mark `run-artifact`;
-     - a folder you can't empty.
+     - a folder you can't empty;
+     - a `git worktree lock`.
 
      Ignored files that running the project makes (`.env`, a local config, logs: the main
      checkout has them too), caches (`.venv`, `node_modules`) and what the `.gitattributes`
@@ -65,6 +66,10 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
      ignored path or a repository, with your recommendation, and pass each one they OK deleting
      as `--accept <path>`. A registered worktree can't be accepted: close it out first. A folder you can't empty was made by something running as root, a
      container usually: fix where it's made so it's made as the user, and never reach for sudo.
+     Tidy deletes only what it checked: what is written into the checkout while it runs (an app
+     still running there) stays, and so does the checkout, with its tracked files, and tidy lists
+     what stayed. Stop what writes there, deal with what it listed as with any of the above, and
+     run tidy again.
      When the branch is checked out in the main checkout, tidy leaves the checkout: check out the
      base branch there, pull it, then run `feature tidy --branch <branch>` again, which deletes the
      branch.

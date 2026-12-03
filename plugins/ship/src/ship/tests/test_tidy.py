@@ -10,7 +10,6 @@ import pytest
 
 from ship import __main__ as cli
 from ship import account, feature, github, tidy
-from ship.shell import CommandFailed
 from ship.state import new_state
 
 
@@ -123,20 +122,81 @@ def test_keeps_a_checkout_whose_head_the_pr_does_not_have(repo):
     _kept(main, checkout)
 
 
-def test_git_s_own_check_keeps_an_edit_made_after_tidy_s(repo, monkeypatch):
-    main, checkout = repo
+def _then(monkeypatch, write) -> None:
+    """Have another process `write` into the checkout once tidy's check has cleared it, before the removal."""
     checked = tidy.check
 
-    def then_edited(*args):  # another session writes to the checkout between tidy's check and the removal
+    def then_written(*args):
         found = checked(*args)
-        (checkout / "app.py").write_text("edited meanwhile\n")
+        write()
         return found
 
-    monkeypatch.setattr(tidy, "check", then_edited)
-    with pytest.raises(CommandFailed, match="contains modified or untracked files"):
-        cli.main(["tidy", "--branch", "feat"])
+    monkeypatch.setattr(tidy, "check", then_written)
+
+
+def _kept_after_removal(main: Path, checkout: Path, appeared: str) -> None:
+    """Kept with what appeared, and with the tracked files tidy had deleted put back."""
+    listed = _refused().splitlines()
+    assert f"  {appeared}" in listed
+    _kept(main, checkout)
+    assert _git("status", "--porcelain", "--untracked-files=no", cwd=checkout) == ""
+
+
+def test_keeps_an_edit_made_after_the_check(repo, monkeypatch):
+    main, checkout = repo
+    _then(monkeypatch, lambda: (checkout / "app.py").write_text("edited meanwhile\n"))
+    listed = _refused().splitlines()
+    assert "  app.py" in listed
     assert (checkout / "app.py").read_text() == "edited meanwhile\n"
     _kept(main, checkout)
+
+
+def test_keeps_a_file_saved_into_a_marked_folder_after_the_check(repo, monkeypatch):
+    main, checkout = repo
+    _commit(checkout, ".gitattributes", "/results/app run-artifact\n")
+    _merged(checkout, monkeypatch)
+    (checkout / "results" / "app").mkdir(parents=True)
+    (checkout / "results" / "app" / "generated.json").write_text("{}\n")
+    _then(monkeypatch, lambda: (checkout / "results" / "notes.txt").write_text("the user's\n"))
+    _kept_after_removal(main, checkout, "results/notes.txt")
+    assert (checkout / "results" / "notes.txt").read_text() == "the user's\n"
+    assert not (checkout / "results" / "app").exists()
+
+
+def test_keeps_a_file_saved_into_a_folder_the_main_checkout_has_after_the_check(repo, monkeypatch):
+    main, checkout = repo
+    _then(monkeypatch, lambda: (checkout / "logs" / "containers" / "rio.log").write_text("still running\n"))
+    _kept_after_removal(main, checkout, "logs/containers/rio.log")
+    assert (checkout / "logs" / "containers" / "rio.log").is_file()
+    assert not (checkout / "logs" / "containers" / "backend.log").exists()
+
+
+def test_keeps_a_file_saved_as_the_last_of_the_checkout_goes(repo, monkeypatch):
+    main, checkout = repo
+    left = tidy._left
+
+    def written_once_emptied(root):
+        found = left(root)
+        (root / "late.log").write_text("written as the checkout goes\n")
+        return found
+
+    monkeypatch.setattr(tidy, "_left", written_once_emptied)
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["tidy", "--branch", "feat"])
+    assert "  late.log" in str(refused.value.code).splitlines()
+    _kept(main, checkout)
+    assert (checkout / "late.log").is_file()
+
+
+def test_keeps_a_locked_checkout(repo):
+    main, checkout = repo
+    _git("worktree", "lock", "--reason", "on a stick", str(checkout), cwd=main)
+    assert "on a stick" in _refused()
+    _kept(main, checkout)
+    assert (checkout / "logs" / "containers" / "backend.log").is_file()
+    _git("worktree", "unlock", str(checkout), cwd=main)
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
 
 
 def test_keeps_an_ignored_path_nothing_explains_until_the_user_accepts_it(repo):

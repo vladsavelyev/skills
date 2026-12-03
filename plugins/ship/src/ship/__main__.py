@@ -1115,10 +1115,12 @@ def cmd_tidy(args: argparse.Namespace) -> None:
         found = tidy.check(checkout, main, head, github.pr_base_branch(state["pr"]), set(args.accept))
         if not found.clear:
             sys.exit(f"Keeping {checkout}, which holds what the PR doesn't:\n{found}")
-        # Git's own refusal of a modified or untracked file stays the last guard, for an edit made since the check.
-        # Only a submodule, which git refuses outright however clean, takes --force: the check had the user accept it.
-        force = ["--force"] if tidy.holds_submodule(checkout) else []
-        run(["git", "worktree", "remove", *force, checkout], cwd=main)
+        if left := tidy.remove(checkout, main, found.held):
+            listed = "\n".join(f"  {path}" for path in left)
+            sys.exit(
+                f"Keeping {checkout}: it holds what was written or changed in it since the check, which tidy left"
+                f" with the tracked files it put back, having deleted the rest it checked:\n{listed}"
+            )
         print(f"Removed the checkout {checkout}")
     if try_run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=main) is None:
         return

@@ -25,10 +25,19 @@ blocks. A worktree some repository registered, the feature's or any other, can't
 would leave that repository a registration to prune and a branch marked checked out, so git removes it.
 
 Every folder must also be one we can empty: a container that ran as root leaves root-owned files on a Linux host,
-and `git worktree remove` unregisters the checkout before it fails on them, leaving the rest on disk. Those are
-found first, and nothing is removed while any remain.
+and the removal would fail on them halfway. Those are found first, and nothing is removed while any remain, nor
+while `git worktree lock` keeps the checkout.
+
+What tidy deletes is what it checked. The walk that checks the checkout lists everything in it, before git is asked
+about any of it, and the removal deletes only those paths: a file only while `lstat` says of it what it said then (a
+write after that `lstat` goes with the file, as it would with any file deleted while open), and a folder only once it
+is empty, which the kernel tests as it removes it. So what a process writes after the check (a RIO still running,
+saving into its data folder) stays, and so does the checkout: tidy puts back the tracked files it deleted and lists
+what stayed. Git's `worktree remove` is given the checkout only once it is gone, to unregister it: given one that
+exists, git deletes every ignored file in it, seen or not.
 """
 
+import errno
 import os
 import pwd
 import secrets
@@ -68,13 +77,18 @@ class Check:
     worktrees: list[str] = field(default_factory=list)
     unexpected: list[str] = field(default_factory=list)
     undeletable: list[str] = field(default_factory=list)
+    locked: str | None = None
     no_marks: str | None = None
+    # What the checkout held when checked, all `remove` may delete: each path under it, by `_identity`, a folder
+    # before what it holds.
+    held: dict[str, tuple[int, ...]] = field(default_factory=dict)
 
     @property
     def clear(self) -> bool:
         return not (
             self.changed
             or self.head_mismatch
+            or self.locked
             or self.hidden
             or self.nested
             or self.worktrees
@@ -86,6 +100,8 @@ class Check:
         lines = []
         if self.head_mismatch:
             lines.append(self.head_mismatch)
+        if self.locked:
+            lines.append(self.locked)
         if self.no_marks:
             lines.append(self.no_marks)
         for title, paths in (
@@ -328,19 +344,40 @@ def _held_by_others(folder: Path, names: list[str]) -> list[Path]:
     return [folder / name for name in names if os.lstat(folder / name).st_uid != me]
 
 
-def scan(checkout: str) -> tuple[list[str], list[str], list[str]]:
-    """Walk `checkout` once for (folders we can't empty, repositories inside it, worktrees registered inside it).
+def _identity(st: os.stat_result) -> tuple[int, ...]:
+    """What tells an entry apart from one written, or put in its place, since: a folder by itself alone, since what it
+    holds changes its times; anything else by its size and the time it was last written too. Not by the time its inode
+    last changed: deleting another hard link to the same file changes that."""
+    if stat.S_ISDIR(st.st_mode):
+        return st.st_mode, st.st_dev, st.st_ino
+    return st.st_mode, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
 
-    Emptying a folder takes listing it and writing to it, and in a sticky folder, owning what's in it. A folder we can't even list is one `os.walk` would silently
-    skip, so its error is collected too: skipped, it would pass the check and `git worktree remove` would fail on it
-    halfway. The walk goes on into repositories and their git data, since all of it goes with the checkout: a
-    root-owned object, or a repository inside a repository, counts there too. Only a git dir's own folders
-    (`modules/`, `worktrees/`, `refs/`) aren't searched for repositories, since they'd look like some.
+
+@dataclass
+class Walk:
+    """What `scan` found in a checkout: the folders we can't empty, the repositories and the registered worktrees
+    inside it, and every path it holds, by `_identity`, a folder before what it holds."""
+
+    stuck: list[str] = field(default_factory=list)
+    nested: list[str] = field(default_factory=list)
+    worktrees: list[str] = field(default_factory=list)
+    held: dict[str, tuple[int, ...]] = field(default_factory=dict)
+
+
+def scan(checkout: str) -> Walk:
+    """Walk `checkout` once for what `Walk` holds.
+
+    Emptying a folder takes listing it and writing to it, and in a sticky folder, owning what's in it. A folder we
+    can't even list is one `os.walk` would silently skip, so its error is collected too: skipped, it would pass the
+    check and the removal would fail on it halfway. The walk goes on into repositories and their git data, since all
+    of it goes with the checkout: a root-owned object, or a repository inside a repository, counts there too. Only a
+    git dir's own folders (`modules/`, `worktrees/`, `refs/`) aren't searched for repositories, since they'd look like
+    some.
     """
-    stuck, nested, worktrees, git_dirs = [], [], [], []
+    walk, git_dirs = Walk(), []
 
     def unscannable(error: OSError) -> None:
-        stuck.append(f"{error.filename} (owned by {_owner(error.filename)}): {error.strerror}")
+        walk.stuck.append(f"{error.filename} (owned by {_owner(error.filename)}): {error.strerror}")
 
     for top, dirs, files in os.walk(checkout, onerror=unscannable):
         here = Path(top)
@@ -351,33 +388,45 @@ def scan(checkout: str) -> tuple[list[str], list[str], list[str]]:
             rel = os.path.relpath(top, checkout)
             if _looks_like_git_dir(dirs, files):
                 git_dirs.append(here)
-                nested.append(rel)
+                walk.nested.append(rel)
             elif ".git" in dirs or ".git" in files:
                 git_dirs.append(here / ".git")
                 match _opens(str(here / ".git")):
                     case "worktree":
-                        worktrees.append(rel)
+                        walk.worktrees.append(rel)
                     case None if rebuildable(rel):
                         pass  # no repository there, and the cache is rebuilt
                     case _:
-                        nested.append(rel)
+                        walk.nested.append(rel)
+        for name in dirs + files:
+            walk.held[os.path.relpath(here / name, checkout)] = _identity(os.lstat(here / name))
         if (dirs or files) and not os.access(top, os.R_OK | os.W_OK | os.X_OK):
-            stuck.append(f"{top} (owned by {_owner(top)})")
+            walk.stuck.append(f"{top} (owned by {_owner(top)})")
             dirs.clear()  # its contents go with it, or not at all
             continue
         for entry in _held_by_others(here, dirs + files):
-            stuck.append(f"{entry} (owned by {_owner(entry)}, in a sticky folder)")
+            walk.stuck.append(f"{entry} (owned by {_owner(entry)}, in a sticky folder)")
             if entry.name in dirs:
                 dirs.remove(entry.name)  # it stays, and so does all it holds
     parent = Path(checkout).parent
     if not os.access(parent, os.W_OK | os.X_OK) or _held_by_others(parent, [Path(checkout).name]):
-        stuck.append(f"{parent}, which holds the checkout")
-    return stuck, nested, worktrees
+        walk.stuck.append(f"{parent}, which holds the checkout")
+    return walk
+
+
+def _registered(main: str) -> list[dict[str, str]]:
+    """The worktrees the repository of `main` registers, each by the fields `git worktree list --porcelain` gives it
+    (`worktree`, `HEAD`, `branch`, `locked`, …; one given without a value maps to "")."""
+    blocks = run(["git", "-C", main, "worktree", "list", "--porcelain"]).split("\n\n")
+    return [dict(line.partition(" ")[::2] for line in block.splitlines()) for block in blocks if block.strip()]
 
 
 def check(checkout: str, main: str, head: str, base: str, accepted: set[str]) -> Check:
     """What `checkout` holds that removing it would lose, or that would stop the removal halfway, for a PR into `base`."""
     found = Check()
+    # Walked first, so git is asked of everything the removal may delete: what is written from here on stays.
+    walk = scan(checkout)
+    found.held, found.undeletable = walk.held, walk.stuck
     # Git prints an ignored folder as `results/`; take it with or without the slash, but only that path, not what's under.
     accepted = {path.rstrip("/") for path in accepted}
     found.changed = [path for _, path in status(checkout, "--untracked-files=all")]
@@ -392,26 +441,83 @@ def check(checkout: str, main: str, head: str, base: str, accepted: set[str]) ->
         if line[:1].islower() or line[:1] == "S"
     ]
     found.unexpected, found.no_marks = unexpected_ignored(checkout, main, base, accepted)
-    found.undeletable, nested, worktrees = scan(checkout)
+    registered = _registered(main)
+    own = next(worktree for worktree in registered if Path(worktree["worktree"]) == Path(checkout))
+    if "locked" in own:
+        why = f" ({own['locked']})" if own["locked"] else ""
+        found.locked = f"`git worktree lock` keeps it{why}: `git worktree unlock` it once what locked it is done"
     # The feature's repository names its worktrees under this one even where the scan can't read them.
-    registered = [
-        os.path.relpath(line.removeprefix("worktree "), checkout)
-        for line in run(["git", "-C", main, "worktree", "list", "--porcelain"]).splitlines()
-        if line.startswith("worktree ") and Path(checkout) in Path(line.removeprefix("worktree ")).parents
+    inside = [
+        os.path.relpath(worktree["worktree"], checkout)
+        for worktree in registered
+        if Path(checkout) in Path(worktree["worktree"]).parents
     ]
-    found.worktrees = registered + [path for path in worktrees if path not in registered]
-    found.nested = [path for path in nested if path not in found.worktrees and path not in accepted]
+    found.worktrees = inside + [path for path in walk.worktrees if path not in inside]
+    found.nested = [path for path in walk.nested if path not in found.worktrees and path not in accepted]
     return found
 
 
-def holds_submodule(checkout: str) -> bool:
-    """Whether a submodule is checked out in `checkout`, the one thing `git worktree remove` refuses without --force
-    however clean it is. Asked once `check` is clear, so the user accepted each one."""
-    entries = nul_fields(run_raw(["git", "-C", checkout, "ls-files", "--stage", "-z"]))
-    return any(
-        entry.startswith("160000 ") and (Path(checkout) / entry.split("\t", 1)[1] / ".git").exists()
-        for entry in entries
-    )
+def _left(root: Path) -> list[str]:
+    """What `root` holds but its own `.git`: each file, and each folder that holds nothing or that we can't list."""
+    left = []
+
+    def unlisted(error: OSError) -> None:
+        left.append(os.path.relpath(error.filename, root) + "/")
+
+    for top, dirs, files in os.walk(root, onerror=unlisted):
+        here = Path(top)
+        if here != root and not dirs and not files:
+            left.append(os.path.relpath(here, root) + "/")
+        links = [name for name in dirs if (here / name).is_symlink()]
+        left += [os.path.relpath(here / name, root) for name in files + links if here / name != root / ".git"]
+    return sorted(left)
+
+
+def _tolerating_not_empty(error: OSError) -> None:
+    """Re-raise any error of `rmdir` but the one that says the folder isn't empty, which only means something there
+    stays."""
+    if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+        raise error
+
+
+def remove(checkout: str, main: str, held: dict[str, tuple[int, ...]]) -> list[str]:
+    """Delete from `checkout` what `check` found it held, `held`, as it found it, and unregister the checkout once
+    that leaves it empty. When it holds anything else, written or changed since the check, keep it, with the tracked
+    files put back, and return what else it holds."""
+    root = Path(checkout)
+    for path, identity in reversed(held.items()):
+        if path == ".git":
+            continue  # the checkout's own: what puts its tracked files back while anything stays
+        entry = root / path
+        try:
+            now = os.lstat(entry)
+        except FileNotFoundError:
+            continue  # gone since: there is nothing of it to delete
+        if _identity(now) != identity:
+            continue
+        if not stat.S_ISDIR(now.st_mode):
+            entry.unlink()
+            continue
+        try:
+            entry.rmdir()
+        except OSError as error:
+            _tolerating_not_empty(error)
+    if not (left := _left(root)):
+        pointer = root / ".git"
+        gitdir = pointer.read_bytes()
+        pointer.unlink()
+        try:
+            root.rmdir()
+        except OSError as error:
+            _tolerating_not_empty(error)
+            pointer.write_bytes(gitdir)
+            left = _left(root)
+        else:
+            run(["git", "worktree", "remove", checkout], cwd=main)
+            return []
+    deleted = run_raw(["git", "-C", checkout, "ls-files", "-z", "--deleted"])
+    run_raw(["git", "-C", checkout, "checkout-index", "-z", "--stdin"], input_bytes=deleted)
+    return left
 
 
 def stacked_on(branch: str, cwd: str) -> list[str]:
