@@ -156,7 +156,8 @@ def _unwritten(done: str | None) -> str:
 
 def _unreadable_now(change: Draft, exc: issuebody.UnreadableBody, *, written: str) -> StateChanged:
     return StateChanged(
-        f"#{change.issue}'s body changed since this command read it, and ship can't read it now, so {written}. {exc}"
+        f"#{change.issue}'s body changed since this command read it, and ship can't read it now, so {written}. {exc} "
+        "Then run the command again."
     )
 
 
@@ -196,33 +197,34 @@ def _sized(change: Draft, body: str, *, written: str) -> str:
     return body
 
 
+def _with(current: issuebody.Body, state: dict, rounds: list[str] | None) -> issuebody.Body:
+    return replace(current, state=state, rounds=current.rounds if rounds is None else tuple(rounds))
+
+
 def check(change: Draft, *, rounds: list[str] | None = None, done: str | None = None) -> None:
-    """Refuse, as `save` and `save_rounds` would, before a command publishes something: the body changed since the
-    read, or it would be past GitHub's limit with `change`'s state and, when given, the issue's `rounds` table. `done`
-    names what the command did before, for the refusal to say."""
+    """Refuse, as `save` with the same `rounds` would, before a command publishes something: the body changed since
+    the read, or it would be past GitHub's limit. `done` names what the command did before, for the refusal to say."""
     written = _unwritten(done)
-    current = _unchanged_body(change, written=written)
-    after = replace(current, state=change.state, rounds=current.rounds if rounds is None else tuple(rounds))
-    _sized(change, after.render(), written=written)
+    _sized(change, _with(_unchanged_body(change, written=written), change.state, rounds).render(), written=written)
 
 
-def save(change: Draft, *, updated: str, published: str | None = None) -> None:
-    """Write `change`'s state into its issue's body as it is now, so an edit to the prose around the block is kept.
-    Refuses if the block changed since the read: a command on another machine, which the lock doesn't reach, or a
-    hand edit. Writing it back would undo that change. Refuses too a body past GitHub's limit, which GitHub would
-    refuse after the command had done the rest. `published` names what the command published before, for the
-    refusal to say."""
+def save(change: Draft, *, updated: str, rounds: list[str] | None = None, published: str | None = None) -> None:
+    """Write `change`'s state into its issue's body as it is now, so an edit to the prose around the block is kept,
+    and, when given, the issue's `rounds` table (`issuebody`, from `assess.issue_rounds`) with it, in the one write:
+    no body holds the new table beside the old state. Refuses if the block changed since the read: a command on
+    another machine, which the lock doesn't reach, or a hand edit. Writing it back would undo that change. Refuses
+    too a body past GitHub's limit, which GitHub would refuse after the command had done the rest. `published` names
+    what the command published before, for the refusal to say."""
     written = "nothing was written" if published is None else f"the state wasn't written, though {published} went out"
     current = _unchanged_body(change, written=written)
     change.state["updated"] = updated
-    github.set_issue_body(change.issue, _sized(change, replace(current, state=change.state).render(), written=written))
+    github.set_issue_body(change.issue, _sized(change, _with(current, change.state, rounds).render(), written=written))
     change.baseline_json = _canonical(change.state)
 
 
 def save_rounds(change: Draft, table: list[str], *, published: str) -> None:
-    """Write the issue's rounds table (`issuebody`, `table` from `assess.issue_rounds`) into its body as it is now,
-    if that changes it. Refuses as `save` does. `published` names what the command published before, for the
-    refusal to say."""
+    """Write the issue's rounds table, for a command that left the state as it read it, if that changes the body.
+    Refuses as `save` does. `published` names what the command published before, for the refusal to say."""
     written = f"the issue's rounds table wasn't written, though {published} went out"
     current = _unchanged_body(change, written=written)
     if current.rounds == tuple(table):

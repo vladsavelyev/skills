@@ -271,7 +271,9 @@ The feature issue's body carries the same table, between `<!--SHIP-ROUNDS:BEGIN-
 `<!--SHIP-ROUNDS:END-->` right above the state block, with every problem numbered, low ones too
 (`assess.issue_rounds`, `issuebody.py`): the PR's table is the brief one, the issue's the full record.
 It is rendered from the same read of the feature as the PR's block, and written with it by every
-command that writes the block (`_publish_block`; `describe` too), so the two show the same rounds.
+command that writes the block (`_publish_block`; `describe` too), so the two show the same rounds:
+in the same write as the state, when the command changed the state (`feature.save`), so no body ever
+holds the new table beside the old state, else alone (`feature.save_rounds`).
 The section is `<!--SHIP-ROUNDS:BEGIN-->`, a blank line, the table, a blank line and
 `<!--SHIP-ROUNDS:END-->`, with only blank lines between it and the state block, which the codec
 writes as one. Its rows are read as `assess._rounds_table` renders them (`assess.is_rounds_table`):

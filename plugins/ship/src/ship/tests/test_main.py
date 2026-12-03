@@ -2235,6 +2235,28 @@ def test_a_command_refuses_to_publish_the_block_over_a_change_made_while_it_rend
     assert blocks == [] and parse_block(github.get_issue_body(7))["pr"] == 124
 
 
+def test_linking_a_pr_writes_the_issue_s_state_and_rounds_table_in_one_write_the_size_check_measured(monkeypatch):
+    subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med", closed="fixed")]
+    subs.append(problem(38, "sev:low", closed="fixed"))
+    state = _graded_state() | {"pr": 101, "status": "needs-decision"}
+
+    def link(prose: str) -> tuple[list[str], list[str]]:
+        blocks = _stub_pr_block(monkeypatch, state, list(subs))
+        stored = github.get_issue_body(7)
+        github.set_issue_body(7, prose + stored)
+        writes: list[str] = []
+        set_body = github.set_issue_body
+        monkeypatch.setattr(github, "set_issue_body", lambda n, body: writes.append(body) or set_body(n, body))
+        cli.main(["pr", "102", "--branch", "add-oauth"])
+        return blocks, writes
+
+    _, writes = link("")
+    blocks, writes = link("x" * (feature.ISSUE_BODY_LIMIT - len(writes[-1]) - 2) + "\n\n")
+    assert [len(body) for body in writes] == [feature.ISSUE_BODY_LIMIT]
+    assert parse_block(writes[0])["pr"] == 102 and "| 2 | 1 med (#36), 1 low (#38) |" in writes[0]
+    assert "closes #7" in blocks[-1]
+
+
 def test_closing_a_problem_no_round_found_leaves_the_block_alone(monkeypatch):
     subs = [problem(30, "sev:med", closed="fixed"), problem(50, "sev:med")]
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)

@@ -66,8 +66,8 @@ def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _save(change: feature.Draft, *, published: str | None = None) -> None:
-    feature.save(change, updated=_now(), published=published)
+def _save(change: feature.Draft, *, rounds: list[str] | None = None, published: str | None = None) -> None:
+    feature.save(change, updated=_now(), rounds=rounds, published=published)
 
 
 def _blocking(issue: int, state: dict) -> list[dict]:
@@ -81,7 +81,7 @@ def _reconcile_block(change: feature.Draft, number: int, *, done: str | None) ->
     change = feature.refreshed(change, done=done)
     if change.state["pr"] is None or number not in found_in(change.state["review_history"]):
         return
-    _publish_block(change, done=done)
+    _republish(change, done=done)
 
 
 # ── commands ────────────────────────────────────────────────────────────────
@@ -179,7 +179,7 @@ def _adopt(args: argparse.Namespace, name: str) -> None:
     title = args.title or (github.pr_title(pr) if pr is not None else None)
     feat = _open_feature_issue(name, base, title, pr)
     if pr is not None:
-        _publish_block(feat, done=f"feature issue #{feat.issue}")
+        _republish(feat, done=f"feature issue #{feat.issue}")
         github.comment(feat.issue, f"🔗 Linked PR #{pr}.")
 
     print(f"Adopted existing branch '{name}'")
@@ -208,8 +208,8 @@ def cmd_pr(args: argparse.Namespace) -> None:
         # sidebar and the issue timeline — not just a comment that no linked-issues view reads.
         # The block goes first: it is what the merge guard finds the feature by, so the issue never
         # links a PR that doesn't link it back.
-        _publish_block(change)
-        _save(change, published=f"PR #{args.number}'s ship block")
+        published = _publish_block(change)
+        _save(change, rounds=published.rounds, published=f"PR #{args.number}'s ship block")
     github.comment(change.issue, f"🔗 Linked PR #{args.number}.")
     print(f"Linked PR #{args.number} to feature #{change.issue}")
 
@@ -259,13 +259,27 @@ def _save_rounds(change: feature.Draft, rounds: list[str], *, done: str | None) 
     feature.save_rounds(change, rounds, published=f"PR #{pr}'s ship block" + (f" and {done}" if done else ""))
 
 
-def _publish_block(change: feature.Draft, *, done: str | None = None) -> bool:
-    """Set the linked PR's ship block from `change`, the one way to, and the issue's rounds table with it; True if
-    the PR's body changed."""
+@dataclass(frozen=True)
+class _Published:
+    """The issue's rounds table rendered with the PR's ship block, and whether the PR's body changed."""
+
+    rounds: list[str]
+    changed: bool
+
+
+def _publish_block(change: feature.Draft, *, done: str | None = None) -> _Published:
+    """Set the linked PR's ship block from `change`, the one way to. The caller writes the issue's rounds table it
+    returns: with the state, once a command changed it (`_save`), else alone (`_republish`)."""
     rendered = _checked_render(change, done=done)
-    changed = github.set_pr_block(change.state["pr"], rendered.block, change.issue)
-    _save_rounds(change, rendered.rounds, done=done)
-    return changed
+    return _Published(rendered.rounds, github.set_pr_block(change.state["pr"], rendered.block, change.issue))
+
+
+def _republish(change: feature.Draft, *, done: str | None = None) -> bool:
+    """Set the PR's ship block and the issue's rounds table from `change` as the command read it; True if the PR's
+    body changed."""
+    published = _publish_block(change, done=done)
+    _save_rounds(change, published.rounds, done=done)
+    return published.changed
 
 
 def cmd_describe(args: argparse.Namespace) -> None:
@@ -513,7 +527,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     # half-recorded round is not.) Reporting the verdict here is the point of the command — it's when
     # the agent learns whether to fix and review again or to stop and escalate.
     blocking = problems.blocking(subs)
-    _publish_block(change)
+    published = _publish_block(change)
     decision = feature.decide(branch, state, subs, feature.pr_merged(state))
     github.comment(
         issue,
@@ -522,7 +536,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
         f"{args.summary}\n\n"
         f"Gate: {decision}",
     )
-    _save(change, published="the PR's ship block and the round's comment")
+    _save(change, rounds=published.rounds, published="the PR's ship block and the round's comment")
     print(f"Recorded review run {run_num} for #{issue}")
     print(f"GATE {decision}")
     print(f"  → {decision.next_step}")
@@ -1338,7 +1352,7 @@ def _carry_out(decision: _Decision, row: dict, change: feature.Draft, unreadable
         print(decision.line)
         return True
     if decision.outcome is Outcome.REPAIRED:
-        if not _publish_block(change):
+        if not _republish(change):
             return False
         print(f"{subject}: block repaired — PR #{pr} closes it on merge{_stale(state)}")
         return True

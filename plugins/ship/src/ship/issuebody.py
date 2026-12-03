@@ -21,7 +21,7 @@ the state block, right below it.
 
 The rounds table is the PR body's (`assess.render`) with every problem numbered: the PR's counts its low problems
 without their numbers, so a reader of the PR finds what was serious, and the numbers are here. It is rewritten
-whenever the PR's block is (`feature.save_rounds`), and absent while the PR's block has no table.
+whenever the PR's block is (`feature.save`, `feature.save_rounds`), and absent while the PR's block has no table.
 
 `parse` reads a body as `Body.render` writes it, from the same frames, and refuses any other line that holds just a
 marker: it could be ship's part or a damaged one. A marker inline in a sentence or indented is text.
