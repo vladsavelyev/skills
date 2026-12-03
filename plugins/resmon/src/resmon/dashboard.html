@@ -117,7 +117,7 @@ function stacked(el, ts, bands, ceiling, unit, fmt) {
   el.querySelectorAll("svg, .legend, .tip, details").forEach(n => n.remove());
   const W = el.clientWidth - 28, H = 260, L = 56, R = 12, T = 10, B = 24;
   const sums = ts.map((_, i) => bands.reduce((s, b) => s + b.values[i], 0));
-  const ymax = niceMax(Math.max(ceiling, ...sums), unit);
+  const ymax = niceMax(Math.max(ceiling * 1.05, ...sums), unit);
   const x = i => L + (ts.length < 2 ? 0 : i / (ts.length - 1)) * (W - L - R);
   const y = v => T + (1 - v / ymax) * (H - T - B);
   let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(el.querySelector("h2").textContent)}">`;
@@ -194,7 +194,11 @@ function tile(label, value, sub) { return `<div class="tile"><div class="label">
 
 async function refreshNow() {
   const r = await fetch("api/now");
-  if (!r.ok) { document.getElementById("tiles").innerHTML = tile("resmon", "starting", (await r.json()).error); return; }
+  if (!r.ok) {  // 503 until the service's first sample: ask again soon rather than at the next refresh
+    document.getElementById("tiles").innerHTML = tile("resmon", "starting", esc((await r.json()).error));
+    setTimeout(refreshNow, 2000);
+    return;
+  }
   const d = await r.json(), s = d.system, room = d.headroom;
   document.getElementById("host").textContent = `${location.hostname} · ${new Date(d.ts * 1000).toLocaleTimeString()}`;
   const status = room.ok ? `<span class="status"><span style="color:var(--good)">✓</span> room</span>`
