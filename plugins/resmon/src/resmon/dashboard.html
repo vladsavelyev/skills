@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>resmon</title>
+<link rel="icon" href="data:,">
 <style>
 .viz-root {
   color-scheme: light;
@@ -36,7 +37,6 @@ h2 { font-size: 15px; margin: 0 0 2px; }
 .tile .label { color: var(--text-secondary); font-size: 13px; }
 .tile .value { font-size: 24px; font-weight: 600; }
 .status { display: inline-flex; align-items: center; gap: 6px; }
-.status .dot { width: 10px; height: 10px; border-radius: 50%; }
 .warnings { color: var(--text-primary); border-left: 3px solid var(--serious); padding: 4px 10px; margin: 8px 0; }
 .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(560px, 1fr)); gap: 12px; }
 .chart { position: relative; }
@@ -105,18 +105,19 @@ function renderRanges() {
   });
 }
 
-function niceMax(v) {
-  if (v <= 0) return 1;
-  const p = 10 ** Math.floor(Math.log10(v)), f = v / p;
-  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
+// The smallest round number >= v, in the unit the axis labels show (GiB, cores), so its quarters are round too.
+function niceMax(v, unit) {
+  if (v <= 0) return unit;
+  const u = v / unit, p = 10 ** Math.floor(Math.log10(u)), f = u / p;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 4 ? 4 : f <= 8 ? 8 : 10) * p * unit;
 }
 
 // A stacked area chart: bands[i] = {name, color, values[]}; ceiling = a reference line (RAM, cores).
-function stacked(el, ts, bands, ceiling, fmt) {
+function stacked(el, ts, bands, ceiling, unit, fmt) {
   el.querySelectorAll("svg, .legend, .tip, details").forEach(n => n.remove());
   const W = el.clientWidth - 28, H = 260, L = 56, R = 12, T = 10, B = 24;
   const sums = ts.map((_, i) => bands.reduce((s, b) => s + b.values[i], 0));
-  const ymax = niceMax(Math.max(ceiling, ...sums));
+  const ymax = niceMax(Math.max(ceiling, ...sums), unit);
   const x = i => L + (ts.length < 2 ? 0 : i / (ts.length - 1)) * (W - L - R);
   const y = v => T + (1 - v / ymax) * (H - T - B);
   let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(el.querySelector("h2").textContent)}">`;
@@ -180,8 +181,8 @@ async function refreshHistory() {
   const points = Math.max(60, Math.min(600, Math.round(document.getElementById("mem").clientWidth / 3)));
   const h = await (await fetch(`api/history?by=kind&hours=${hours}&points=${points}`)).json();
   const n = h.ts.length;
-  stacked(document.getElementById("mem"), h.ts, bandsFrom(h.series, n, s => s.anon.map((a, i) => a + s.swap[i])), h.system.mem_total, v => gib(v).replace(" GiB", "G"));
-  stacked(document.getElementById("cpu"), h.ts, bandsFrom(h.series, n, s => s.cpu), h.system.ncpu, v => v.toFixed(v < 10 ? 1 : 0));
+  stacked(document.getElementById("mem"), h.ts, bandsFrom(h.series, n, s => s.anon.map((a, i) => a + s.swap[i])), h.system.mem_total, 2 ** 30, v => `${+(v / 2 ** 30).toFixed(1)}G`);
+  stacked(document.getElementById("cpu"), h.ts, bandsFrom(h.series, n, s => s.cpu), h.system.ncpu, 1, v => `${+v.toFixed(1)}`);
   const big = await (await fetch(`api/procs?hours=${hours}`)).json();
   document.getElementById("bigtitle").textContent = `Big processes in the last ${RANGES.find(r => r[1] === hours)?.[0] || hours + "h"}`;
   document.getElementById("big").innerHTML = `<tr><th class="n">peak memory</th><th class="n">peak swap</th><th class="n">peak cores</th><th class="n">pid</th><th>seen</th><th>owner</th><th>kind</th><th>command</th></tr>` +
@@ -196,10 +197,10 @@ async function refreshNow() {
   if (!r.ok) { document.getElementById("tiles").innerHTML = tile("resmon", "starting", (await r.json()).error); return; }
   const d = await r.json(), s = d.system, room = d.headroom;
   document.getElementById("host").textContent = `${location.hostname} · ${new Date(d.ts * 1000).toLocaleTimeString()}`;
-  const status = room.ok ? `<span class="status"><span class="dot" style="background:var(--good)"></span>✓ room for heavy work</span>`
-                         : `<span class="status"><span class="dot" style="background:var(--critical)"></span>⚠ busy</span>`;
+  const status = room.ok ? `<span class="status"><span style="color:var(--good)">✓</span> room</span>`
+                         : `<span class="status"><span style="color:var(--critical)">⚠</span> busy</span>`;
   document.getElementById("tiles").innerHTML =
-    tile("Headroom", status, room.ok ? `${room.free_cores.toFixed(1)} cores, ${gib(room.mem_available)} free` : room.reasons.map(esc).join("; ")) +
+    tile("Headroom for heavy work", status, room.ok ? `${room.free_cores.toFixed(1)} cores, ${gib(room.mem_available)} free` : room.reasons.map(esc).join("; ")) +
     tile("CPU", `${s.cpu_busy.toFixed(1)} / ${s.ncpu} cores`, `load ${s.load1.toFixed(1)} · pressure ${s.pressure.cpu.some_avg60.toFixed(0)}%`) +
     tile("RAM in use", gib(s.mem_used), `of ${gib(s.mem_total)} · ${gib(s.mem_available)} available`) +
     tile("Swap", gib(s.swap_used), `of ${gib(s.swap_total)}`) +
