@@ -49,8 +49,10 @@ def render_block(state: dict) -> str:
 def parse_block_raw(state_body: str) -> dict:
     """Extract and parse the state dict *without* checking its schema version.
 
-    Only the migration path should use this — everything else wants `parse_block`, which refuses
-    to operate on a state block it doesn't understand.
+    For the readers that must take a schema-1 block: `feature migrate`, which upgrades it; the reconcile
+    sweep and `stats export`, which migrate it in memory; and the write-back check, which compares blocks
+    whatever their schema. Everything else wants `parse_block`, which refuses to operate on a state block
+    it doesn't understand.
     """
     block_match = _BLOCK_RE.search(state_body)
     if not block_match:
