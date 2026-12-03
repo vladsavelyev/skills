@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -784,22 +785,37 @@ def test_keeps_the_checkout_this_command_runs_in(repo, monkeypatch):
     _kept(main, checkout)
 
 
-@pytest.fixture
-def running(tmp_path):
-    """Start a Python `script` in `cwd`, waiting on its stdin, and give it and the pids it prints."""
-    started: list[subprocess.Popen] = []
+class Running:
+    """Python scripts a test started, each in a process group of its own, so that ending it ends every process it
+    started too, whether the test got as far as ending them or not."""
 
-    def start(script: str, cwd: Path, *, prints: int = 0, binary: str = sys.executable) -> tuple[int, list[int]]:
+    def __init__(self) -> None:
+        self.started: dict[int, subprocess.Popen] = {}
+
+    def __call__(
+        self, script: str, cwd: Path, *, prints: int = 0, binary: str = sys.executable
+    ) -> tuple[int, list[int]]:
+        """Start `script` in `cwd`, waiting on its stdin, and give its pid and the pids it prints."""
         proc = subprocess.Popen(
-            [binary, "-c", script], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+            [binary, "-c", script], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, process_group=0
         )
-        started.append(proc)
+        self.started[proc.pid] = proc
         return proc.pid, [int(proc.stdout.readline()) for _ in range(prints)]
 
-    yield start
-    for proc in started:
-        proc.kill()
+    def end(self, pid: int) -> None:
+        """End the script `pid` and everything it started."""
+        proc = self.started.pop(pid)
+        os.killpg(pid, signal.SIGKILL)
         proc.wait()
+        proc.stdout.close()
+
+
+@pytest.fixture
+def running():
+    scripts = Running()
+    yield scripts
+    for pid in list(scripts.started):
+        scripts.end(pid)
 
 
 WAIT = "import sys; sys.stdin.read()"
@@ -816,8 +832,7 @@ def test_keeps_a_checkout_a_process_still_runs_from_until_it_ends(repo, running)
         f"process {server} (`{sys.executable} -c {WAIT}`) (in {checkout / 'logs'}): `kill {server}` stops it" in refused
     )
     _kept(main, checkout)
-    os.kill(server, 9)
-    os.waitpid(server, 0)
+    running.end(server)
     cli.main(["tidy", "--branch", "feat"])
     assert not checkout.exists()
 
@@ -831,7 +846,6 @@ def test_names_the_processes_a_process_started_with_it(repo, running):
         f"process {server} (`{sys.executable} -c {START_A_CHILD}`), with the processes it started ({worker})" in refused
     )
     assert f"`kill {server} {worker}` stops them" in refused and f"process {worker} (`" not in refused
-    os.kill(worker, 9)
     _kept(main, checkout)
 
 
@@ -842,7 +856,6 @@ def test_names_the_processes_a_session_started_with_the_session(repo, running, t
     session, [child] = running(START_A_CHILD, checkout, prints=1, binary=str(claude))
     refused = _refused()
     assert f"the Claude session of process {session} (in {checkout})" in refused and f"process {child}" not in refused
-    os.kill(child, 9)
     _kept(main, checkout)
 
 
