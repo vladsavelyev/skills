@@ -663,16 +663,18 @@ def test_the_command_line_and_environment_macos_gives_keep_each_argument_whole()
     assert roots._option(args.argv, "--base-dir") == "/Users/v/Library/T3 Code" and roots._serving(args.argv)
 
 
-def test_on_macos_a_claude_session_of_the_native_installer_is_found_by_its_executable(monkeypatch):
+def test_on_macos_a_process_is_named_by_its_executable_not_its_first_argument(monkeypatch):
+    """Claude's native installer runs `~/.local/share/claude/versions/<version>`; a login shell's first argument is
+    `-zsh`, and a program may set or rewrite its own."""
     versions = Path.home() / ".local" / "share" / "claude" / "versions"
     me = os.getuid()
     _fake_macos_ps(
         monkeypatch,
         [
-            (101, me, me, 1, f"{versions}/2.1.332"),
-            (102, me, me, 1, "/opt/homebrew/bin/codex"),
-            (103, me, me, 1, "/Applications/T3 Code.app/Contents/Resources/t3"),
-            (104, me, me, 103, "/bin/zsh"),
+            (101, me, me, 1, f"{versions}/2.1.332", "claude"),
+            (102, me, me, 1, "/opt/homebrew/bin/codex", "codex"),
+            (103, me, me, 1, "/Applications/T3 Code.app/Contents/Resources/t3", "t3"),
+            (104, me, me, 103, "/bin/zsh", "-zsh"),
         ],
     )
     assert roots._MacOS.mine() == [
@@ -683,9 +685,10 @@ def test_on_macos_a_claude_session_of_the_native_installer_is_found_by_its_execu
     ]
 
 
-def _fake_macos_ps(monkeypatch, table: list[tuple[int, int, int, int, str]]) -> None:
-    """`ps` as macOS runs it over `table`'s processes, each (pid, real uid, effective uid, parent pid, executable)."""
-    columns = {"pid": 0, "ruid": 1, "uid": 2, "ppid": 3, "comm": 4}
+def _fake_macos_ps(monkeypatch, table: list[tuple[int, int, int, int, str, str]]) -> None:
+    """`ps` and `proc_pidpath` as macOS runs them over `table`'s processes, each (pid, real uid, effective uid, parent
+    pid, executable, first argument), and Apple's `ps -o comm` prints the first argument."""
+    columns = {"pid": 0, "ruid": 1, "uid": 2, "ppid": 3, "comm": 5}
 
     def ps(cmd: list[str]) -> str:
         fields = [cmd[i + 1].removesuffix("=") for i, arg in enumerate(cmd) if arg == "-o"]
@@ -697,6 +700,15 @@ def _fake_macos_ps(monkeypatch, table: list[tuple[int, int, int, int, str]]) -> 
         return "\n".join(" ".join(str(row[columns[field]]) for field in fields) for row in rows)
 
     monkeypatch.setattr(roots, "run", ps)
+    monkeypatch.setattr(roots._MacOS, "executable", lambda pid: next(row[4] for row in table if row[0] == pid))
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="proc_pidpath is macOS's")
+def test_on_macos_the_executable_of_a_process_is_the_kernels_record_none_once_it_ended():
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    assert roots._MacOS.executable(os.getpid()) == os.path.realpath(sys.executable)
+    assert roots._MacOS.executable(ended.pid) is None
 
 
 def test_on_macos_a_setuid_process_the_user_started_isnt_theirs(monkeypatch):
@@ -704,7 +716,12 @@ def test_on_macos_a_setuid_process_the_user_started_isnt_theirs(monkeypatch):
     and root's effective one: `lsof` can't read their folders, and they can't hold one of the user's checkouts."""
     me = os.getuid()
     _fake_macos_ps(
-        monkeypatch, [(201, me, me, 202, "/bin/zsh"), (202, me, 0, 1, "/usr/bin/login"), (1, 0, 0, 0, "/sbin/launchd")]
+        monkeypatch,
+        [
+            (201, me, me, 202, "/bin/zsh", "-zsh"),
+            (202, me, 0, 1, "/usr/bin/login", "login"),
+            (1, 0, 0, 0, "/sbin/launchd", "/sbin/launchd"),
+        ],
     )
     assert roots._MacOS.mine() == [roots.Process(201, frozenset({"zsh"}), 202, "zsh")]
 

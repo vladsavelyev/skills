@@ -328,16 +328,34 @@ class _MacOS:
         return "claude" if Path(executable).parent == versions else os.path.basename(executable)
 
     @classmethod
+    def executable(cls, pid: int) -> str | None:
+        """The path of the process's executable, as the kernel recorded it at exec (`proc_pidpath`), None once it has
+        ended. Apple's `ps -o comm` prints its first argument instead, which a process sets (a login shell's `-zsh`)
+        and may rewrite."""
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+        libc.proc_pidpath.restype = ctypes.c_int
+        buffer = ctypes.create_string_buffer(_PROC_PIDPATHINFO_MAXSIZE)
+        if (size := libc.proc_pidpath(pid, buffer, len(buffer))) > 0:
+            return os.fsdecode(buffer.raw[:size])
+        failed = ctypes.get_errno()
+        if cls._ended(pid):
+            return None
+        raise OSError(failed, f"proc_pidpath of process {pid}: {os.strerror(failed)}")
+
+    @classmethod
     def mine(cls) -> list[Process]:
         # The user's by effective uid (`uid`): `ps -U` selects by real uid, which a setuid process the user started
         # (Terminal's `login`, `sudo`) keeps as theirs while it runs as root, whose folder lsof then can't read.
-        ps = ["ps", "-A", "-ww", "-o", "pid=", "-o", "uid=", "-o", "ppid=", "-o", "comm="]
-        listed = (line.split(None, 3) for line in run(ps).splitlines())
+        ps = ["ps", "-A", "-o", "pid=", "-o", "uid=", "-o", "ppid="]
         me = str(os.getuid())
+        mine = [
+            (int(pid), int(ppid)) for pid, uid, ppid in (line.split() for line in run(ps).splitlines()) if uid == me
+        ]
         return [
-            Process(int(pid), frozenset({name := cls.name(executable)}), int(ppid), name)
-            for pid, uid, ppid, executable in listed
-            if uid == me
+            Process(pid, frozenset({name := cls.name(executable)}), ppid, name)
+            for pid, ppid in mine
+            if (executable := cls.executable(pid)) is not None
         ]
 
     @classmethod
@@ -375,6 +393,7 @@ class _MacOS:
 
 
 _CTL_KERN, _KERN_ARGMAX, _KERN_PROCARGS2 = 1, 8, 49
+_PROC_PIDPATHINFO_MAXSIZE = 4 * 1024  # libproc.h: 4 * MAXPATHLEN
 
 
 def _sysctl(mib: list[int], into: ctypes.Array | ctypes.c_int, size: int) -> int:
