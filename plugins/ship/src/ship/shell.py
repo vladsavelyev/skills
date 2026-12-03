@@ -1,5 +1,6 @@
 """Thin subprocess helpers. Abort-fast: a failing command raises, never returns empty."""
 
+import os
 import subprocess
 
 
@@ -44,6 +45,20 @@ def run(
     if result.returncode not in ok:
         raise CommandFailed(result.returncode, cmd, result.stdout, result.stderr)
     return result.stdout.strip()
+
+
+def run_raw(cmd: list[str], *, cwd: str | None = None, input_bytes: bytes | None = None) -> bytes:
+    """Run a command, return stdout as the bytes it wrote. For NUL-delimited output (`git … -z`): `run`'s decoding
+    reads a CR in a path as a newline, and its stripping eats the leading space of a first path. Raises like `run`."""
+    result = subprocess.run(cmd, cwd=cwd, input=input_bytes, capture_output=True)
+    if result.returncode != 0:
+        raise CommandFailed(result.returncode, cmd, result.stdout, result.stderr.decode(errors="replace"))
+    return result.stdout
+
+
+def nul_fields(out: bytes) -> list[str]:
+    """The fields of NUL-terminated output, each a path name as Python's `os` functions take it back."""
+    return [os.fsdecode(field) for field in out.split(b"\0")[:-1]]
 
 
 def try_run(cmd: list[str], *, cwd: str | None = None) -> str | None:

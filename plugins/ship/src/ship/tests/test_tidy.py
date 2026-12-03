@@ -180,6 +180,42 @@ def test_keeps_an_ignored_path_beside_one_the_repository_marks(repo, monkeypatch
     _kept(main, checkout)
 
 
+def _ignore(checkout: Path, monkeypatch, pattern: str, attributes: str) -> None:
+    """Have the feature ignore `pattern` too and mark with `attributes`, and the PR end there."""
+    _commit(checkout, ".gitignore", (checkout / ".gitignore").read_text() + pattern + "\n")
+    head = _commit(checkout, ".gitattributes", attributes)
+    monkeypatch.setattr(github, "pr_head_sha", lambda number: head)
+
+
+def test_classes_a_name_starting_with_a_space_as_itself(repo, monkeypatch):
+    main, checkout = repo
+    _ignore(checkout, monkeypatch, "*.log", "*.log run-artifact\n/keep.log -run-artifact\n")
+    (checkout / " keep.log").write_text("made\n")
+    (checkout / "keep.log").write_text("the user's\n")
+    listed = _refused().splitlines()
+    assert "  keep.log" in listed
+    assert "   keep.log" not in listed
+    _kept(main, checkout)
+
+
+def test_classes_a_name_holding_a_carriage_return_as_itself(repo, monkeypatch):
+    main, checkout = repo
+    _ignore(checkout, monkeypatch, "*.rep", '"/report\\n.rep" run-artifact\n')
+    (checkout / "report\r.rep").write_text("the user's\n")
+    assert "report\r.rep" in _refused()
+    _kept(main, checkout)
+
+
+def test_removes_more_marked_paths_than_one_command_line_holds(repo, monkeypatch):
+    main, checkout = repo
+    _ignore(checkout, monkeypatch, "*.rep", "*.rep run-artifact\n")
+    stem = "r" * 200
+    for n in range(os.sysconf("SC_ARG_MAX") // len(stem) + 1):
+        (checkout / f"{stem}{n}.rep").write_text("")
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can empty any folder")
 def test_removes_nothing_while_a_folder_cannot_be_emptied(repo):
     main, checkout = repo

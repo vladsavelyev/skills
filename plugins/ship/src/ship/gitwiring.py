@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import account
-from .shell import CommandFailed, run, try_run
+from .shell import CommandFailed, nul_fields, run, run_raw, try_run
 
 WORKTREE_ROOT = ".claude/worktrees"
 
@@ -156,11 +156,10 @@ def worktree_for_branch(branch: str, cwd: str | None = None) -> str | None:
 def status(checkout: str, *flags: str) -> list[tuple[str, str]]:
     """`git status` entries as (kind, path), kind one of changed, untracked, ignored.
 
-    Porcelain v2 with NUL separators: no path is quoted or split, and no record starts with a space for the stripped
-    output to eat (v1's " M" would lose it).
+    Porcelain v2 with NUL separators, read as bytes: no path is quoted, split or rewritten.
     """
-    out = run(["git", "-C", checkout, "status", "--porcelain=v2", "-z", *flags])
-    entries, records = [], iter(out.split("\0"))
+    out = run_raw(["git", "-C", checkout, "status", "--porcelain=v2", "-z", *flags])
+    entries, records = [], iter(nul_fields(out))
     for record in records:
         match record[:1]:
             case "1":

@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .gitwiring import probe, status
-from .shell import run, try_run
+from .shell import nul_fields, run, run_raw, try_run
 
 # Folder names whose contents any checkout rebuilds: environments, dependency trees, bytecode, tool caches.
 REBUILDABLE = frozenset(
@@ -119,8 +119,9 @@ def run_artifacts(checkout: str, paths: list[str]) -> set[str]:
     if not paths:
         return set()
     names = [path.rstrip("/") for path in paths]
-    out = run(["git", "-C", checkout, "check-attr", "-z", RUN_ARTIFACT, "--", *names])
-    fields = out.split("\0")
+    asked = b"".join(os.fsencode(name) + b"\0" for name in names)
+    out = run_raw(["git", "-C", checkout, "check-attr", "--stdin", "-z", RUN_ARTIFACT], input_bytes=asked)
+    fields = nul_fields(out)
     marked = {path for path, value in zip(fields[0::3], fields[2::3]) if value == "set"}
     return {path for path, name in zip(paths, names) if name in marked}
 
@@ -261,7 +262,7 @@ def check(checkout: str, main: str, head: str, accepted: set[str]) -> Check:
 def holds_submodule(checkout: str) -> bool:
     """Whether a submodule is checked out in `checkout`, the one thing `git worktree remove` refuses without --force
     however clean it is. Asked once `check` is clear, so the user accepted each one."""
-    entries = run(["git", "-C", checkout, "ls-files", "--stage", "-z"]).split("\0")
+    entries = nul_fields(run_raw(["git", "-C", checkout, "ls-files", "--stage", "-z"]))
     return any(
         entry.startswith("160000 ") and (Path(checkout) / entry.split("\t", 1)[1] / ".git").exists()
         for entry in entries
