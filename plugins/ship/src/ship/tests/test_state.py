@@ -35,13 +35,13 @@ def test_round_trip():
 
 def test_replace_is_idempotent_and_preserves_human_text():
     state = new_state(branch="feat-x", base="main", updated="t0")
-    body = f"## Title\n\nHuman notes here.\n\n{render_block(state)}\n\nMore human text.\n"
+    body = f"## Title\n\nHuman notes here.\n\nMore human text.\n\n{render_block(state)}\n"
 
     state["status"] = "in-review"
     state["pr"] = 123
     updated = replace_block(body, state)
 
-    # Human text on both sides survives.
+    # Human text survives.
     assert "Human notes here." in updated
     assert "More human text." in updated
     # Exactly one block remains.
@@ -69,39 +69,75 @@ def test_parse_missing_block_aborts():
         parse_block("## Title\n\njust prose, no block\n")
 
 
-@pytest.mark.parametrize("cut", [END, BEGIN])
-def test_a_block_missing_one_of_its_markers_is_malformed_not_absent(cut):
-    body = "intro\n" + render_block(new_state(branch="feat-x", base="main", updated="t0")).replace(cut, "")
-    for read in (parse_block_raw, lambda b: replace_block(b, {})):
+_STATE = new_state(branch="feat-x", base="main", updated="t0")
+_REAL = render_block(_STATE)
+_EXAMPLE = render_block({"schema": 2, "branch": "example"})
+_NEXT = {**_STATE, "status": "in-review"}
+
+# Text above a real block, each quoting the markers or opening Markdown code, none of it ship's.
+_QUOTES = {
+    "inline code": f"Please document the `{BEGIN}` marker.\n",
+    "an unclosed fence": "Feature request\n\n```\nsome unfinished example\n",
+    "a line opening with an inline ```json``` span": "Run ```json``` to see it\n",
+    "a lone BEGIN in indented code": f"see:\n\n    {BEGIN}\n\nend\n",
+    "a BEGIN/END pair in indented code": f"Example:\n\n    {BEGIN}\n    {{}}\n    {END}\n",
+    "a lone BEGIN in a fence": f"```\n{BEGIN}\n```\n",
+    "a BEGIN/END pair with no json fence in a fence": f"```\n{BEGIN}\n{{}}\n{END}\n```\n",
+    "a whole block in indented code": "Example:\n\n" + "".join(f"    {line}\n" for line in _EXAMPLE.split("\n")),
+}
+
+
+@pytest.mark.parametrize("quote", _QUOTES.values(), ids=_QUOTES.keys())
+def test_text_quoting_the_markers_is_no_block_and_leaves_the_real_block_below_it_read_and_replaced(quote):
+    with pytest.raises(NoStateBlock):
+        parse_block_raw(quote)
+    appended = replace_block(quote, _STATE)
+    assert appended.startswith(quote) and parse_block(appended) == _STATE
+    body = f"{quote}\n{_REAL}\n"
+    assert parse_block(body) == _STATE
+    assert replace_block(body, _NEXT) == f"{quote}\n{render_block(_NEXT)}\n"
+
+
+def test_a_whole_example_block_quoted_in_a_fence_above_the_real_one_is_quoted():
+    body = f"It looks like:\n\n````md\n{_EXAMPLE}\n````\n\n{_REAL}\n"
+    assert parse_block(body) == _STATE
+    assert replace_block(body, _NEXT).count(_EXAMPLE) == 1
+
+
+def test_a_block_saved_by_githubs_editor_reads_and_is_replaced_in_place():
+    body = f"## T\r\n\r\nblurb  \r\n\r\n{_REAL}\r\n".replace("\n", "\r\n").replace("\r\r", "\r")
+    assert parse_block(body) == _STATE
+    assert parse_block(replace_block(body, _NEXT)) == _NEXT
+
+
+def test_blank_lines_after_the_block_are_no_text_below_it():
+    assert parse_block(f"intro\n\n{_REAL}  \n\n\n") == _STATE
+
+
+_DAMAGED = {
+    "END cut": _REAL.replace(END, ""),
+    "BEGIN cut": _REAL.replace(BEGIN, ""),
+    "its json fence cut": _REAL.replace("```json\n", ""),
+    "its closing fence cut": _REAL.replace("\n```\n", "\n"),
+    "text below it": f"{_REAL}\n\nA note typed under it.\n",
+    "the markers out of order": f"{END}\n```json\n{{}}\n```\n{BEGIN}",
+    "no json in it": f"{BEGIN}\nno json here\n{END}",
+    "a whole example quoted in a fence, with no real block": f"It looks like:\n\n````md\n{_EXAMPLE}\n````\n",
+}
+
+
+@pytest.mark.parametrize("body", _DAMAGED.values(), ids=_DAMAGED.keys())
+def test_a_block_out_of_shape_is_malformed_not_absent(body):
+    for read in (parse_block_raw, lambda b: replace_block(b, _STATE)):
         with pytest.raises(ValueError, match="FEATURE-STATE block is malformed") as exc:
-            read(body)
+            read(f"intro\n\n{body}")
         assert not isinstance(exc.value, NoStateBlock)
 
 
-def test_a_marker_quoted_in_prose_or_in_code_is_no_marker():
-    block = render_block(new_state(branch="feat-x", base="main", updated="t0"))
-    for quoted in (f"Please document the `{BEGIN}` marker.", f"It looks like:\n\n````md\n{block}\n````\n"):
-        with pytest.raises(NoStateBlock):
-            parse_block_raw(quoted)
-        assert replace_block(quoted, {"schema": 2}) == f"{quoted.rstrip(chr(10))}\n\n{render_block({'schema': 2})}\n"
-        assert parse_block(f"{quoted}\n\n{block}\n")["branch"] == "feat-x"
-        assert replace_block(f"{quoted}\n\n{block}\n", {"schema": 2}) == f"{quoted}\n\n{render_block({'schema': 2})}\n"
-
-
-def test_a_marker_in_a_fence_never_closed_is_a_marker():
-    block = render_block(new_state(branch="feat-x", base="main", updated="t0"))
-    assert parse_block(f"Half an example:\n\n~~~\n\n{block}\n")["branch"] == "feat-x"
-
-
-def test_a_block_whose_markers_are_out_of_order_is_malformed():
-    with pytest.raises(ValueError, match="FEATURE-STATE block is malformed"):
-        parse_block_raw(f"{END}\n```json\n{{}}\n```\n{BEGIN}")
-
-
-def test_parse_block_without_json_fence_aborts():
-    body = f"{BEGIN}\nno json here\n{END}"
-    with pytest.raises(ValueError, match="no ```json fence"):
-        parse_block(body)
+@pytest.mark.parametrize("json_text", ['{"schema": 2,}', "[2]"])
+def test_a_block_whose_json_is_not_an_object_is_malformed(json_text):
+    with pytest.raises(ValueError, match="FEATURE-STATE block is malformed: its JSON"):
+        parse_block_raw(f"{BEGIN}\n```json\n{json_text}\n```\n{END}\n")
 
 
 def test_parse_rejects_a_stale_schema_with_the_fix():

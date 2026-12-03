@@ -1,11 +1,10 @@
 """The feature-state JSON block embedded in a feature issue body.
 
 The block is delimited by HTML-comment markers so it can be located and replaced
-idempotently regardless of what humans write around it. We never blind-string-replace.
+idempotently regardless of what humans write above it. We never blind-string-replace.
 """
 
 import json
-import re
 from typing import NamedTuple
 
 from . import problems
@@ -34,8 +33,8 @@ class NoStateBlock(ValueError):
     """The issue body has no state block: it isn't a feature ship tracks."""
 
 
-_JSON_RE = re.compile(r"```json\s*(\{.*?\})\s*```", re.DOTALL)
-_FENCE_RE = re.compile(r" {0,3}(`{3,}|~{3,})")
+_JSON_FENCE = "```json"
+_FENCE = "```"
 
 
 def render_block(state: dict) -> str:
@@ -50,38 +49,46 @@ class _Block(NamedTuple):
     inner: str
 
 
+class Line(NamedTuple):
+    start: int
+    # Where its text ends, before any trailing whitespace (a `\r` of a body GitHub's editor saved included).
+    end: int
+    text: str
+
+
+def lines(body: str) -> list[Line]:
+    """The lines of `body` but the blank ones it ends with."""
+    found, at = [], 0
+    for raw in body.split("\n"):
+        text = raw.rstrip()
+        found.append(Line(at, at + len(text), text))
+        at += len(raw) + 1
+    while found and not found[-1].text:
+        found.pop()
+    return found
+
+
+_MALFORMED = (
+    f"FEATURE-STATE block is malformed: ship keeps it last in the issue body, as it writes it: {BEGIN}, a "
+    f"```json fence and {END}, each on a line of its own. Move any text below it above it, and indent a quote of "
+    "it in a feature request."
+)
+
+
 def _block(body: str) -> _Block | None:
-    """The state block of `body`, or None when it has no marker. A marker is one where `render_block` puts it: alone
-    on its line, outside fenced Markdown code. Elsewhere it is quoted, as a feature request that names it may be. A
-    marker without the other, or the two out of order, is a block edited out of shape, not an absent one."""
-    markers = _markers(body)
-    if not markers:
-        return None
-    if [marker for marker, _, _ in markers[:2]] != [BEGIN, END]:
-        raise ValueError(f"FEATURE-STATE block is malformed: it needs {BEGIN} and, after it, {END}")
-    (_, start, inner_start), (_, inner_end, end) = markers[:2]
-    return _Block(start, end, body[inner_start:inner_end])
-
-
-def _markers(body: str) -> list[tuple[str, int, int]]:
-    """Each marker of `body` (`_block`), with where its line starts and ends. A fence never closed fences nothing."""
-    lines = body.splitlines(keepends=True)
-    fenced: set[int] = set()
-    fence, opened = None, 0
-    for i, line in enumerate(lines):
-        if (run := _FENCE_RE.match(line)) is None:
-            continue
-        if fence is None:
-            fence, opened = run.group(1), i
-        elif line.strip() == run.group(1) and run.group(1)[0] == fence[0] and len(run.group(1)) >= len(fence):
-            fenced.update(range(opened, i + 1))
-            fence = None
-    markers, at = [], 0
-    for i, line in enumerate(lines):
-        if (text := line.strip()) in (BEGIN, END) and i not in fenced:
-            markers.append((text, at, at + len(line.rstrip("\r\n"))))
-        at += len(line)
-    return markers
+    """The state block of `body`, None when it has none. Ship keeps the block last, its lines as `render_block`
+    writes them, so it starts at the last BEGIN line, and a marker anywhere else is text that quotes it. A last BEGIN
+    line that opens a ```json fence without the whole block ending the body, or a marker line ending it without one,
+    is a block edited out of shape."""
+    tail = lines(body)
+    begins = [i for i, line in enumerate(tail) if line.text == BEGIN]
+    shape = [line.text for line in tail[begins[-1] :]] if begins else []
+    if len(shape) >= 5 and shape[1] == _JSON_FENCE and shape[-2:] == [_FENCE, END]:
+        first = begins[-1]
+        return _Block(tail[first].start, tail[-1].end, body[tail[first + 2].start : tail[-3].end])
+    if shape[1:2] == [_JSON_FENCE] or (tail and tail[-1].text in (BEGIN, END)):
+        raise ValueError(_MALFORMED)
+    return None
 
 
 def block_start(body: str) -> int:
@@ -100,10 +107,13 @@ def parse_block_raw(state_body: str) -> dict:
     block = _block(state_body)
     if block is None:
         raise NoStateBlock("No FEATURE-STATE block found in issue body")
-    json_match = _JSON_RE.search(block.inner)
-    if not json_match:
-        raise ValueError("FEATURE-STATE block present but contains no ```json fence")
-    return json.loads(json_match.group(1))
+    try:
+        state = json.loads(block.inner)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"FEATURE-STATE block is malformed: its JSON doesn't parse ({exc})") from exc
+    if not isinstance(state, dict):
+        raise ValueError("FEATURE-STATE block is malformed: its JSON is not an object")
+    return state
 
 
 def parse_block(issue_body: str) -> dict:
