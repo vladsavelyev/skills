@@ -488,9 +488,11 @@ threads; any other home without the database fails naming where it looked, since
 threads would remove the worktrees of a T3 that keeps its state elsewhere. A schema T3 changes under
 us fails the query, loudly, the same way.
 
-The roots are read last in `tidy.check`, after the scan of ignored paths, so the removal follows the
-read as closely as it can. Nothing stops a thread opening in the checkout between them, but the
-window is one git call, and a new thread in a merged feature's worktree is rare.
+The roots are read last in `tidy.check`, after the scan of ignored paths, and after them the branch
+and commit the checkout has checked out, so the removal follows the reads as closely as it can: git's
+own guard refuses only modified and untracked files, so a commit made or a branch switched during
+the scan would go with the worktree. Nothing stops a thread opening in the checkout between them, but
+the window is a few git calls, and a new thread in a merged feature's worktree is rare.
 
 What stays is swept later by `feature tidy --merged`: every linked worktree of the repo whose
 feature was closed out, with the same refusals. Closed out means its PR merged and its state says
@@ -504,18 +506,19 @@ base gone from origin).
 The first sweep reused the single-branch tidy, whose outcomes were exceptions raised from deep inside
 (a refusal, a failing `git` or `gh`, a state block it couldn't read), so the sweep couldn't tell one
 worktree's failure from everyone's, and each fix caught one more exception type. So each feature is
-one decision, `tidy.judge`, whichever command asks: the worktree as `gitwiring.worktrees` lists it
-(path, branch, lock, git's prunable reason), checked in one place (whether it is in use, whether the
-feature is closed out, the PR's head, then `tidy.check`: its registration, its work, the branch still
-the one checked out, who is rooted there, read last), and an outcome returned, never raised:
-removed, kept with why, in use, or open. What it raises is what it couldn't judge by. `feature tidy
+one decision, `tidy.judge`, whichever command asks: the feature's branch and its worktree as
+`gitwiring.worktrees` lists it (path, branch, lock, git's prunable reason), checked in one place
+(whether the feature is closed out, the PR's head, then `tidy.check`: its registration, its work, and
+last who is rooted there and the branch and commit it has checked out), and an outcome returned,
+never raised: tidied (the checkout gone, and the branch unless another is stacked on it), kept with
+why (nothing removed), or open. What it raises is what it couldn't judge by. `feature tidy
 --branch` lets that end the command; the sweep catches it at one boundary around each worktree's whole
-decision, prints it as that worktree's failure, goes on, and fails at the end. Two things are every
+decision, its wiring included, prints it as that worktree's failure, goes on, and fails at the end. Two things are every
 worktree's and are read before any: who is rooted where, once for the sweep, and the GitHub account.
 Either failing stops the sweep, and so does who is rooted where failing when `tidy.check` reads it
 again (`roots.Unknown`): read as nobody, it would free every checkout.
 
-A worktree someone is rooted in is skipped before GitHub is asked about it, and only counted: most
+The sweep passes over a worktree someone is rooted in itself, before GitHub is asked about it, and only counts it: most
 of a busy repo's are open PRs that tidy won't remove when their threads end, so naming each with
 removal advice would be false. Those of features still open are counted too. What keeps each other
 one is printed, so running it again removes only what has come free since: work in it, a folder git

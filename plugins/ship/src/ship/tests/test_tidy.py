@@ -142,6 +142,23 @@ def test_git_s_own_check_keeps_an_edit_made_after_tidy_s(repo, monkeypatch):
     _kept(main, checkout)
 
 
+def test_keeps_a_checkout_whose_head_moved_while_tidy_read_who_is_rooted_there(repo, monkeypatch):
+    """A shell detaches the checkout and commits there while tidy reads who is rooted where, after its slow scan:
+    git's own guard sees nothing modified, and the commit would go with the worktree."""
+    main, checkout = repo
+    live = roots.live
+
+    def then_a_commit_lands_detached():
+        _git("switch", "-q", "--detach", cwd=checkout)
+        _git("commit", "-q", "--allow-empty", "-m", "meanwhile", cwd=checkout)
+        return live()
+
+    monkeypatch.setattr(roots, "live", then_a_commit_lands_detached)
+    refused = _refused()
+    assert "it has a detached HEAD checked out now, not feat" in refused and "not the PR's head" in refused
+    assert _git("log", "-1", "--format=%s", cwd=checkout) == "meanwhile"
+
+
 def test_keeps_an_ignored_path_nothing_explains_until_the_user_accepts_it(repo):
     main, checkout = repo
     (checkout / "results").mkdir()
@@ -884,6 +901,17 @@ def test_the_merged_sweep_reports_each_worktree_it_cant_judge_or_remove_goes_on_
     assert stale.exists() and blockless.exists() and gh_down.exists()
 
 
+def test_the_merged_sweep_reports_a_worktree_whose_feature_wiring_it_cant_read_and_goes_on(
+    features, monkeypatch, capsys
+):
+    main, checkouts, _ = features
+    _git("config", "branch.free.feature-issue", "broken", cwd=main)
+    with pytest.raises(SystemExit, match=r"Couldn't tidy 1 checkout\(s\)"):
+        cli.main(["tidy", "--merged"])
+    assert f"Couldn't tidy {checkouts['free']}, the checkout of free: ValueError:" in capsys.readouterr().out
+    assert not checkouts["feat"].exists() and checkouts["free"].exists()
+
+
 def test_the_merged_sweep_stops_before_any_worktree_when_the_repositorys_account_cant_be_picked(features, monkeypatch):
     main, checkouts, judged = features
 
@@ -1006,11 +1034,10 @@ def test_the_merged_sweep_stops_when_who_is_rooted_where_cant_be_read_again_befo
     features, monkeypatch, capsys
 ):
     main, checkouts, _ = features
-    threads, reads = roots.t3_threads, []
+    threads = roots.t3_threads
 
     def then_the_database_goes(processes):
-        reads.append(1)
-        if len(reads) == 3:  # up front, before the first removal, then before the second
+        if not all(checkouts[b].exists() for b in ("feat", "free")):
             _t3_db().unlink()
         return threads(processes)
 

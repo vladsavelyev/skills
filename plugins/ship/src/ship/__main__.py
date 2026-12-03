@@ -41,7 +41,6 @@ from .gitwiring import (
     status,
     fetch_with_history,
     worktree_for_branch,
-    worktrees,
 )
 from .state import (
     SCHEMA,
@@ -1107,34 +1106,29 @@ def cmd_tidy(args: argparse.Namespace) -> None:
         _tidy_merged(main)
         return
     branch = args.branch or current_branch()
-    tree = next((tree for tree in worktrees(cwd=main) if tree.branch == branch), None)
-    match tidy.judge(branch, tree, main, print, accept=frozenset(args.accept)):
-        case tidy.Removed():
-            pass
+    match tidy.judge(tidy.Target.of(branch, main), main, print, accept=frozenset(args.accept)):
+        case tidy.Tidied(branch_kept=why):
+            if why is not None:
+                print(why)
         case tidy.Kept(why=why):
             raise Refusal(why)
         case tidy.Open():
             raise Refusal(f"Refusing to tidy {branch}: its PR hasn't merged, so its checkout is still the work.")
-        case other:
-            raise AssertionError(f"`feature tidy --branch` judged {branch} {other}, which only a sweep can")
 
 
 def _tidy_merged(main: str) -> None:
-    """Print each worktree's outcome as the sweep reaches it, those in use or still open by their count, and fail at
-    the end when any failed: run again, it removes what has since become free, and redoes nothing."""
     in_use, still_open, failed = 0, 0, []
     for tree, outcome in tidy.sweep(main, print):
         match outcome:
-            case tidy.Removed():
-                pass
-            case tidy.Kept(why=why):
-                print(why)
+            case tidy.Tidied(branch_kept=why) | tidy.Kept(why=why):
+                if why is not None:
+                    print(why)
             case tidy.InUse():
                 in_use += 1
             case tidy.Open():
                 still_open += 1
-            case tidy.Failed(error=error):
-                print(f"Couldn't tidy {tree.path}, the checkout of {tree.branch}: {tidy.failure(error)}")
+            case tidy.Failed():
+                print(f"Couldn't tidy {tree.path}, the checkout of {tree.branch}: {outcome}")
                 failed.append(tree.path)
     if in_use:
         print(
