@@ -114,16 +114,27 @@ def test_the_first_round_has_nothing_before_it(fork):
     assert _round_size(head, [{"run": 1, "placeholder": True}]).since_last is None
 
 
-def test_a_round_at_a_head_this_clone_lacks_is_refused_by_name(fork):
-    typo = commit("a.txt", "1\n", "add a")[:7] + "x"
-    with pytest.raises(SystemExit, match=f"--sha {typo} is no commit of this clone"):
-        _round_size(typo, [])
+def _recorded(sha: str, base: str):
+    return cli.build_parser().parse_args(
+        ["review", "record", "--sha", sha, "--base", base, "--found", "--summary", "s", "--risk", "low"]
+        + ["--door", "two-way", "--blast-radius", "b", "--complexity", "low", "--why", "w"]
+        + ["--reviewer", "sol", "--code-review", "opus"]
+    )
 
 
-def test_a_round_from_a_base_this_clone_lacks_is_refused_by_name(fork):
+def test_a_round_keeps_the_full_shas_of_the_head_and_base_it_was_given_by_any_name(fork):
     head = commit("a.txt", "1\n", "add a")
-    with pytest.raises(SystemExit, match="--base f00 is no commit of this clone"):
-        cli._round_size(7, "f00", head, [])
+    args = _recorded("HEAD", head[:7] + "~1")
+    assert (args.sha, args.base) == (head, fork)
+
+
+@pytest.mark.parametrize("flag", ["--sha", "--base"])
+def test_a_round_at_a_commit_this_clone_lacks_is_refused_by_its_flag_with_gits_reason(fork, capsys, flag):
+    with pytest.raises(SystemExit):
+        _recorded(**{"sha": "HEAD", "base": "main", flag.removeprefix("--"): "f00"})
+    assert f"argument {flag}: f00 is no single commit of this clone: fatal: Needed a single revision" in (
+        capsys.readouterr().err
+    )
 
 
 def test_a_round_whose_head_shares_nothing_with_its_base_is_refused(fork):

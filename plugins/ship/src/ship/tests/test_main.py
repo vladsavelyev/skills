@@ -665,6 +665,7 @@ def _stub_review_record(monkeypatch, state: dict | None = None, subs: list[dict]
     monkeypatch.setattr(feature, "pr_merged", lambda state: False)
     monkeypatch.setattr(cli, "worktree_for_branch", lambda branch: None)
     monkeypatch.setattr(github, "comment", lambda issue, text: did.append("comment"))
+    monkeypatch.setattr(cli, "_commit", lambda rev: rev)
     monkeypatch.setattr(cli, "_round_size", lambda issue, base, sha, history: RoundSize(Size(3, 30, 10), None))
     return stored, did
 

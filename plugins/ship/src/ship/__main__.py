@@ -39,10 +39,9 @@ from . import (
     tidy,
 )
 from .errors import Refusal
-from .shell import run, try_run
+from .shell import CommandFailed, run, try_run
 from .gitwiring import (
     CommitRange,
-    commit_sha,
     commits_since,
     create_branch_and_worktree,
     current_branch,
@@ -553,9 +552,6 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
 
 
 def _round_size(issue: int, base: str, sha: str, history: list[dict]) -> measure.RoundSize:
-    for flag, rev in (("--sha", sha), ("--base", base)):
-        if commit_sha(rev) is None:
-            sys.exit(f"Refusing to record a review for #{issue}: {flag} {rev} is no commit of this clone.")
     fork = merge_base(base, sha)
     if fork is None:
         sys.exit(f"Refusing to record a review for #{issue}: {sha} has no commit in common with its base {base}.")
@@ -1553,6 +1549,15 @@ def _the_run(args: argparse.Namespace) -> placement.Run:
     return placement.Run(args.repo, args.branch)
 
 
+def _commit(rev: str) -> str:
+    """The full sha of the commit `rev` names, so a round stores the commit it reviewed, never a name that moves on
+    (`HEAD`) or turns ambiguous (a short sha)."""
+    try:
+        return full_sha(rev)
+    except CommandFailed as failed:
+        raise argparse.ArgumentTypeError(f"{rev} is no single commit of this clone: {failed.stderr.strip()}") from None
+
+
 def _said(text: str) -> str:
     if not text.strip():
         raise argparse.ArgumentTypeError("it's blank: say it")
@@ -1643,9 +1648,14 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser("review", help="Review subcommands")
     rsub = c.add_subparsers(dest="review_command", required=True)
     r = rsub.add_parser("record", help="Record an in-session review run (moves the gate)")
-    r.add_argument("--sha", required=True, help="The head `feature reviewer` printed, which the round reviewed")
     r.add_argument(
-        "--base", required=True, help="The base sha `feature reviewer` printed, which the round's diff is from"
+        "--sha", required=True, type=_commit, help="The head `feature reviewer` printed, which the round reviewed"
+    )
+    r.add_argument(
+        "--base",
+        required=True,
+        type=_commit,
+        help="The base sha `feature reviewer` printed, which the round's diff is from",
     )
     r.add_argument(
         "--found",
