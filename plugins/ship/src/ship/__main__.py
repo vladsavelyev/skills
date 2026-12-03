@@ -160,8 +160,14 @@ def _adopt(args: argparse.Namespace, name: str) -> None:
     # the tracking issue sits at pr:null until someone remembers `feature pr`, and the PR has
     # no visible connection back to the feature. Mirror cmd_pr's state transition here.
     pr = github.open_pr_for_branch(name)
-    if pr is not None and (claims := _Claims(github.feature_issues).on(pr)):
-        sys.exit(_already_linked(pr, name, claims))
+    if pr is not None and not (owners := _Claims(github.feature_issues).on(pr)).nobodys:
+        if (owner := owners.only(name)) is None:
+            sys.exit(_already_linked(owners, name))
+        # The branch already has its record, which this checkout's git config just doesn't name (a fresh clone,
+        # another machine): wire it, rather than open a second record of the same PR.
+        set_feature_issue(name, owner.issue)
+        print(f"Branch '{name}' is feature #{owner.issue}'s, which links PR #{pr}: wired the branch to it.")
+        return
 
     # An explicit --base is authoritative and must win everywhere, including the git-town
     # parent pointer that status/gate read first. Without --base, fall back to the existing
@@ -1288,16 +1294,59 @@ def _swept_fields_wrong(state: dict) -> str | None:
 
 @dataclass(frozen=True)
 class _Claim:
+    """Feature issue `issue`'s state block linking PR `pr`."""
+
     issue: int
+    pr: int
     status: str
     open: bool
+    branch: str
 
     @property
     def live(self) -> bool:
         return self.open and self.status not in TERMINAL_STATUS
 
     def __str__(self) -> str:
-        return f"#{self.issue} ({self.status}{'' if self.open else ', issue closed'})"
+        return f"#{self.issue} ({self.status}, branch '{self.branch}'{'' if self.open else ', issue closed'})"
+
+
+def _claim(row: dict, unreadable: list[tuple[int, str]]) -> _Claim | None:
+    """The PR feature issue `row`'s state block links, or None: it links none, or `unreadable` says why it can't be read."""
+    if (state := _swept_state(row, unreadable)) is None or state["pr"] is None:
+        return None
+    return _Claim(row["number"], state["pr"], state["status"], row["state"] == "OPEN", state["branch"])
+
+
+@dataclass(frozen=True)
+class _Owners:
+    """What the feature issues' state blocks say of whose PR `pr` is: the readable ones that link it, and the ones
+    that can't be read, any of which might. Each caller decides what that evidence lets it do."""
+
+    pr: int
+    claims: list[_Claim]
+    unreadable: list[tuple[int, str]]
+
+    @property
+    def nobodys(self) -> bool:
+        """No feature issue links the PR, and none whose block can't be read might."""
+        return not self.claims and not self.unreadable
+
+    def only(self, branch: str) -> _Claim | None:
+        """The feature of `branch` that links the PR, when the blocks prove it's the one live record of the PR:
+        nothing else links it, and no block that can't be read might."""
+        if self.unreadable or len(self.claims) != 1:
+            return None
+        claim = self.claims[0]
+        return claim if claim.live and claim.branch == branch else None
+
+    def unknown(self) -> str:
+        return (
+            f"Can't tell whether PR #{self.pr} is another feature's, as these feature issues' state blocks can't be "
+            f"read: {self.unreadable_list()}"
+        )
+
+    def unreadable_list(self) -> str:
+        return "; ".join(f"#{number}: {why}" for number, why in self.unreadable)
 
 
 class _Claims:
@@ -1318,39 +1367,35 @@ class _Claims:
         by_pr: dict[int, list[_Claim]] = {}
         unreadable: list[tuple[int, str]] = []
         for row in filter(lambda row: has_block(row["body"]), self._read()):
-            if (state := _swept_state(row, unreadable)) is not None and state["pr"] is not None:
-                by_pr.setdefault(state["pr"], []).append(_Claim(row["number"], state["status"], row["state"] == "OPEN"))
+            if (claim := _claim(row, unreadable)) is not None:
+                by_pr.setdefault(claim.pr, []).append(claim)
         return by_pr, unreadable
 
-    def on(self, pr: int, other_than: int | None = None) -> list[_Claim]:
-        """The claims on PR `pr` of every feature issue but `other_than`.
-
-        Refuses, naming them, when no readable block links `pr` but some block can't be read
-        (`_swept_state`), since that one might.
-        """
+    def on(self, pr: int, other_than: int | None = None) -> _Owners:
+        """What every feature issue but `other_than` says of whose PR `pr` is."""
         by_pr, unreadable = self._index
-        claims = [claim for claim in by_pr.get(pr, []) if claim.issue != other_than]
-        if not claims and (unknown := [(number, why) for number, why in unreadable if number != other_than]):
-            raise Refusal(
-                f"Can't tell whether PR #{pr} is another feature's, as these feature issues' state blocks can't be "
-                f"read: " + "; ".join(f"#{number}: {why}" for number, why in unknown)
-            )
-        return claims
-
-
-def _already_linked(pr: int, branch: str, claims: list[_Claim]) -> str:
-    wire = f"`git config branch.{branch}.feature-issue"
-    if len(claims) == 1 and claims[0].live:
-        owner = claims[0].issue
-        return (
-            f"PR #{pr} is already linked to feature issue #{owner}. Wire this branch to it ({wire} {owner}`) "
-            f"instead of adopting it again."
+        return _Owners(
+            pr,
+            [claim for claim in by_pr.get(pr, []) if claim.issue != other_than],
+            [(number, why) for number, why in unreadable if number != other_than],
         )
-    issues = "feature issue" if len(claims) == 1 else "feature issues"
+
+
+def _already_linked(owners: _Owners, branch: str) -> str:
+    if not owners.claims:
+        return owners.unknown()
+    issues = "feature issue" if len(owners.claims) == 1 else "feature issues"
+    unknown = (
+        f", and these feature issues' state blocks can't be read, so any of them might link it too: "
+        f"{owners.unreadable_list()};"
+        if owners.unreadable
+        else ","
+    )
     return (
-        f"PR #{pr} is already linked to {issues} {', '.join(map(str, claims))}, so there is no one live record to "
-        f"wire this branch to. Settle by hand which issue tracks it (reopened, at a live status, if it's finished), "
-        f"unlink the PR from the others' state blocks, then wire this branch to it ({wire} <issue>`)."
+        f"PR #{owners.pr} is already linked to {issues} {', '.join(map(str, owners.claims))}{unknown} so no one live "
+        f"record of branch '{branch}' is known to be its. Settle by hand which issue tracks it (reopened, at a live status, on "
+        f"this branch), unlink the PR from the others' state blocks, then run `feature adopt` again, which wires "
+        f"this branch to it."
     )
 
 
@@ -1385,19 +1430,18 @@ def _decide(row: dict, state: dict, pr_state: str, claims: _Claims) -> _Decision
         # would bury work in flight, so hand it back with the number to link instead.
         if open_prs := github.open_prs_for_branch(state["branch"]):
             branch = f"branch '{state['branch']}'"
-            try:
-                unclaimed = [n for n in open_prs if not claims.on(n, other_than=row["number"])]
-            except Refusal as unknown:
-                return _Decision(
-                    Outcome.HUMAN,
-                    f"{subject}: PR #{pr} was closed unmerged, and {branch} has open {_prs(open_prs)}. {unknown}",
-                )
-            if unclaimed:
+            owners = [claims.on(n, other_than=row["number"]) for n in open_prs]
+            if unclaimed := [each.pr for each in owners if each.nobodys]:
                 pick = "`feature pr <number>` with the one that carries this feature on"
                 link = f"`feature pr {unclaimed[0]}`" if len(unclaimed) == 1 else pick
                 return _Decision(
                     Outcome.HUMAN,
                     f"{subject}: PR #{pr} was closed unmerged, but {branch} has open {_prs(unclaimed)} — run {link}",
+                )
+            if unknown := next((each for each in owners if not each.claims), None):
+                return _Decision(
+                    Outcome.HUMAN,
+                    f"{subject}: PR #{pr} was closed unmerged, and {branch} has open {_prs(open_prs)}. {unknown.unknown()}",
                 )
     blocking = _blocking(row["number"], state)
     # Every open problem needs a decision first, merged or abandoned alike: once the feature is

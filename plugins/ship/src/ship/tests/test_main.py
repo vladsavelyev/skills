@@ -127,8 +127,9 @@ def test_abandoned_note_never_claims_a_merge():
 
 def _stub_adopt(monkeypatch, *, parent: str | None, pr: int | None, pr_base: str | None) -> dict:
     """Stub everything cmd_adopt touches; return what it did."""
-    did: dict = {"parent": [], "issue": None, "title": None, "other_features": []}
+    did: dict = {"parent": [], "issue": None, "title": None, "other_features": [], "wired": []}
     monkeypatch.setattr(cli, "feature_issue", lambda name: None)
+    monkeypatch.setattr(cli, "set_feature_issue", lambda name, issue: did["wired"].append((name, issue)))
     monkeypatch.setattr(cli, "parent_branch", lambda name: parent)
     monkeypatch.setattr(cli, "set_parent_branch", lambda name, base: did["parent"].append(base))
 
@@ -183,41 +184,66 @@ def test_adopt_refuses_a_pr_that_targets_another_branch_before_opening_an_issue(
     assert did["issue"] is None
 
 
-def test_adopt_refuses_a_pr_another_feature_issue_already_links(monkeypatch):
-    did = _stub_adopt(monkeypatch, parent="main", pr=25, pr_base="main")
-    state = new_state(branch="child", base="main", updated="t") | {"pr": 25}
-    did["other_features"].append({"number": 9, "title": "Child", "state": "OPEN", "body": render_block(state)})
-    with pytest.raises(SystemExit, match=r"^PR #25 is already linked to feature issue #9\. .*feature-issue 9"):
-        cli.cmd_adopt(_adopt_args())
-    assert did["issue"] is None
-
-
-def _linking(number: int, pr: int, *, status: str = "in-review", issue_state: str = "OPEN") -> dict:
-    state = new_state(branch="child", base="main", updated="t") | {"pr": pr, "status": status}
+def _linking(number: int, pr: int, *, status: str = "in-review", issue_state: str = "OPEN", branch: str = "child"):
+    state = new_state(branch=branch, base="main", updated="t") | {"pr": pr, "status": status}
     return {"number": number, "title": "Child", "state": issue_state, "body": render_block(state)}
+
+
+def test_adopt_wires_the_branch_to_the_one_live_feature_of_it_that_links_its_pr(monkeypatch, capsys):
+    did = _stub_adopt(monkeypatch, parent="main", pr=25, pr_base="main")
+    did["other_features"].append(_linking(9, 25))
+    cli.cmd_adopt(_adopt_args())
+    assert (did["wired"], did["issue"]) == ([("child", 9)], None)
+    assert capsys.readouterr().out == "Branch 'child' is feature #9's, which links PR #25: wired the branch to it.\n"
+
+
+def test_adopt_wires_a_branch_whose_name_a_shell_would_run_with_no_shell(monkeypatch, capsys):
+    did = _stub_adopt(monkeypatch, parent="main", pr=25, pr_base="main")
+    did["other_features"].append(_linking(9, 25, branch="a;touch$IFS/x"))
+    cli.cmd_adopt(cli.argparse.Namespace(branch="a;touch$IFS/x", base=None, title=None))
+    assert did["wired"] == [("a;touch$IFS/x", 9)] and "git config" not in capsys.readouterr().out
+
+
+def _refused(did: dict) -> str:
+    with pytest.raises(SystemExit) as refused:
+        cli.cmd_adopt(_adopt_args())
+    assert (did["wired"], did["issue"]) == ([], None)
+    return str(refused.value.code)
 
 
 def test_adopt_names_every_feature_issue_that_links_the_pr_and_wires_to_none(monkeypatch):
     did = _stub_adopt(monkeypatch, parent="main", pr=25, pr_base="main")
     did["other_features"] += [_linking(9, 25), _linking(10, 25)]
-    with pytest.raises(SystemExit) as refused:
-        cli.cmd_adopt(_adopt_args())
-    assert str(refused.value.code).startswith(
-        "PR #25 is already linked to feature issues #9 (in-review), #10 (in-review), so there is no one live record "
-        "to wire this branch to."
+    assert _refused(did).startswith(
+        "PR #25 is already linked to feature issues #9 (in-review, branch 'child'), #10 (in-review, branch 'child'), "
+        "so no one live record of branch 'child' is known to be its."
     )
-    assert "feature-issue 9`" not in str(refused.value.code) and did["issue"] is None
 
 
 def test_adopt_does_not_wire_the_branch_to_a_finished_feature_that_links_the_pr(monkeypatch):
     did = _stub_adopt(monkeypatch, parent="main", pr=25, pr_base="main")
     did["other_features"].append(_linking(9, 25, status="abandoned", issue_state="CLOSED"))
-    with pytest.raises(SystemExit) as refused:
-        cli.cmd_adopt(_adopt_args())
-    assert str(refused.value.code).startswith(
-        "PR #25 is already linked to feature issue #9 (abandoned, issue closed), so there is no one live record"
+    assert _refused(did).startswith(
+        "PR #25 is already linked to feature issue #9 (abandoned, branch 'child', issue closed), so no one live record"
     )
-    assert did["issue"] is None
+
+
+def test_adopt_does_not_wire_the_branch_to_a_feature_whose_block_tracks_another_branch(monkeypatch):
+    did = _stub_adopt(monkeypatch, parent="main", pr=25, pr_base="main")
+    did["other_features"].append(_linking(9, 25, branch="bar"))
+    assert _refused(did).startswith(
+        "PR #25 is already linked to feature issue #9 (in-review, branch 'bar'), so no one live record of branch "
+        "'child' is known to be its."
+    )
+
+
+def test_adopt_does_not_wire_the_branch_to_its_one_readable_feature_while_another_block_cannot_be_read(monkeypatch):
+    did = _stub_adopt(monkeypatch, parent="main", pr=25, pr_base="main")
+    did["other_features"] += [_linking(9, 25), {"number": 10, "title": "Child", "state": "OPEN", "body": _MANGLED}]
+    assert _refused(did).startswith(
+        "PR #25 is already linked to feature issue #9 (in-review, branch 'child'), and these feature issues' state "
+        "blocks can't be read, so any of them might link it too: #10: FEATURE-STATE block present but"
+    )
 
 
 _MANGLED = f"{BEGIN}\nThe JSON was deleted by hand.\n{END}"
