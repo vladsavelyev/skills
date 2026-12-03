@@ -489,7 +489,9 @@ Docker container in its Compose project's folder (the `com.docker.compose.projec
 and in each folder it bind-mounts, stopped or running, since a stopped project holds its network and
 volumes as much as a running one. Nothing in it is about RIO: any server, watcher or container a
 checkout runs keeps it. A refusal names each with how to end it (`kill <pid>`, `docker compose -p
-<project> down`), and a process started by another rooted in the same checkout, by its line of
+<project> down`): a shell with `kill -HUP <pid>`, or `cd` out of the checkout, since an interactive
+one (a terminal's, a tmux pane's, the most common process to find in a worktree) ignores the SIGTERM
+of a plain `kill`. A process started by another rooted in the same checkout, by its line of
 parents, is named with the nearest such one: a session's with the session, a server's workers with
 the server. A session is named on its own, never as a shell's to kill. A Compose project's name can
 be pinned (navari's stack is), so containers other worktrees made can be the same project's: a

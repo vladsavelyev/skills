@@ -906,6 +906,35 @@ def test_names_the_processes_a_process_started_with_it(repo, running):
     _kept(main, checkout)
 
 
+@pytest.mark.parametrize("shell", [sh for sh in ("bash", "dash") if shutil.which(sh)])
+def test_an_interactive_shell_in_the_checkout_is_stopped_by_a_hangup_which_it_doesnt_ignore(repo, running, shell):
+    """A terminal's shell sitting in the worktree ignores the SIGTERM a plain `kill` sends, so tidy would refuse
+    again with the same advice."""
+    main, checkout = repo
+    proc = subprocess.Popen(
+        [shell, "-i"],
+        cwd=checkout,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        process_group=0,
+    )
+    running.started[proc.pid] = proc
+    refused = _refused()
+    assert (
+        f"process {proc.pid} (`{shell}`) (in {checkout}): `kill -HUP {proc.pid}` stops it, or `cd` out of the checkout in it"
+        in refused
+    )
+    os.kill(proc.pid, signal.SIGTERM)
+    with pytest.raises(subprocess.TimeoutExpired):
+        proc.wait(timeout=1)
+    os.kill(proc.pid, signal.SIGHUP)
+    proc.wait(timeout=10)
+    running.started.pop(proc.pid).stdout.close()
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
 def test_names_the_processes_a_session_started_with_the_session(repo, running, tmp_path):
     main, checkout = repo
     claude = tmp_path / "claude"
@@ -930,7 +959,8 @@ def test_a_process_is_named_with_the_nearest_of_its_parents_rooted_there_and_a_s
     everyone = [roots.Root("/w", holder) for holder in (shell, session, server, job, worker)]
     everyone.append(roots.Root("/elsewhere", elsewhere))
     assert [str(held) for held in roots.rooted_in("/w", roots.Everyone(everyone))] == [
-        "process 10 (`bash`), with the processes it started: process 13 (`sleep`) (in /w): `kill 10 13` stops them",
+        "process 10 (`bash`), with the processes it started: process 13 (`sleep`) (in /w): `kill 13` and "
+        "`kill -HUP 10` stop them",
         "the Claude session of process 11, with the processes it started: process 12 (`node`), process 14 (`node`) "
         "(in /w)",
     ]

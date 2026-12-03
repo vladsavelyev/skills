@@ -190,6 +190,9 @@ def _environ(entries: list[bytes]) -> dict[str, str]:
 # machine the user reaches over ssh. Matched by name alone, a foreground `ssh-agent -D` started in a checkout counts as
 # in no folder too: that is rare, and the name is all the kernel lets this user read of an undumpable process.
 _UNDUMPABLE_IN_SLASH = frozenset({"sshd", "sshd-session", "(sd-pam)", "ssh-agent"})
+# Shells, by the names a process of one runs as. An interactive one (a terminal's, a tmux pane's) ignores SIGTERM,
+# so a plain `kill` leaves it running; every shell ends on SIGHUP, as when its terminal closes.
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "tcsh", "csh"})
 _PF_EXITING = 0x4  # the kernel's flag (the ninth field of `/proc/<pid>/stat`) of a process that has begun to exit
 
 
@@ -732,8 +735,15 @@ def _process(lead: Session | Running, started: list[Running], folders: tuple[str
     who = f"{lead}, with the processes it started: {', '.join(map(str, started))}" if started else str(lead)
     if isinstance(lead, Session):
         return Passing(who, folders)
-    kill = shlex.join(["kill", *(str(proc.pid) for proc in (lead, *started))])
-    return LeftRunning(who, folders, f"`{kill}` stops {'them' if started else 'it'}")
+    procs = (lead, *started)
+    others, shells = [p for p in procs if p.name not in _SHELLS], [p for p in procs if p.name in _SHELLS]
+    kills = [
+        f"`{shlex.join(['kill', *signal, *(str(proc.pid) for proc in them)])}`"
+        for signal, them in (([], others), (["-HUP"], shells))
+        if them
+    ]
+    stop = f"{' and '.join(kills)} {'stops' if len(kills) == 1 else 'stop'} {'them' if started else 'it'}"
+    return LeftRunning(who, folders, f"{stop}, or `cd` out of the checkout in it" if shells and not started else stop)
 
 
 def _project(project: Project, here: list[Container], folders: tuple[str, ...]) -> Held:
