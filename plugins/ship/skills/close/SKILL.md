@@ -46,12 +46,24 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
        `status`;
      - a repository inside it, wherever it sits and whatever its state: a clone, a worktree, a
        submodule, a bare repo, or a `.git` git can't open outside a cache;
-     - an ignored path the main checkout doesn't have and that isn't a rebuildable cache;
-     - a folder you can't empty.
+     - an ignored path the main checkout doesn't have, that isn't a rebuildable cache and that the
+       `.gitattributes` on the PR's base branch doesn't mark `run-artifact`;
+     - a folder you can't empty;
+     - a `git worktree lock`.
 
      Ignored files that running the project makes (`.env`, a local config, logs: the main
-     checkout has them too) and caches (`.venv`, `node_modules`) go without asking. A
-     branch another is stacked on stays; tidy says so.
+     checkout has them too), caches (`.venv`, `node_modules`) and what the `.gitattributes`
+     committed on the PR's base branch marks `run-artifact`, on itself or the nearest folder above
+     it that a rule speaks of, go without asking. When tidy lists a path that running the project
+     makes in some checkouts only, mark it in a PR to the base branch of the PRs whose checkouts
+     make it, anchored (`/results run-artifact`, or a path with a slash inside,
+     `mcp/rio/data run-artifact`), since a bare name marks every folder of that name at any depth;
+     once that PR merges, tidy stops asking about it for PRs into that branch, for as long as the
+     branch keeps the mark. A later rule that says anything else of a path inside
+     (`/results/keep -run-artifact`, `!run-artifact`, a value) keeps it and what it holds. While
+     git drops a rule there that speaks of `run-artifact`, such as a `!` pattern, no mark counts,
+     and tidy says so. A mark anywhere else (a working tree, an unmerged branch, another branch,
+     `.git/info/attributes`) deletes nothing. A branch another is stacked on stays; tidy says so.
 
      When all it lists is sessions and threads rooted in the checkout, the checkout and the
      branch stay: that's expected, not a problem to fix. Say in the report that they stayed and
@@ -60,6 +72,10 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
      ignored path or a repository, with your recommendation, and pass each one they OK deleting
      as `--accept <path>`. A registered worktree can't be accepted: close it out first. A folder you can't empty was made by something running as root, a
      container usually: fix where it's made so it's made as the user, and never reach for sudo.
+     Tidy deletes only what it checked: what is written into the checkout while it runs (an app
+     still running there) stays, and so does the checkout, with its tracked files, and tidy lists
+     what stayed. Stop what writes there, deal with what it listed as with any of the above, and
+     run tidy again.
      When the branch is checked out in the main checkout, tidy leaves the checkout: check out the
      base branch there, pull it, then run `feature tidy --branch <branch>` again, which deletes the
      branch.
