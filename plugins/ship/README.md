@@ -2,7 +2,7 @@
 
 A CLI and hooks for running multiple Claude features in parallel. A feature starts as
 a branch, a worktree and a draft PR (the `start` skill); when it's shipped (the `ship` skill) it
-gets a GitHub tracking issue and a review by three reviewers (two when the user names one), and any the user adds, through T3, at high reasoning
+gets a GitHub tracking issue and a review by two reviewers, and any the user adds, through T3, at high reasoning
 effort: real defects, plus spec gaps, design smells and the flaws its new comments
 cover, and the reviewers' grade of the PR's risk and complexity goes into the PR body. Features can be **stacked** on each
 other (via git-town). Review-found problems are tracked as GitHub sub-issues, and a **merge
@@ -97,13 +97,13 @@ chmod +x ~/.local/bin/feature
   git config --add feature.sensitive-path 'migrations/*'
   ```
 
-Every round runs **three reviewers** by default (two when the user names one), and any the user adds for the run, side by side through T3 Code, in
+Every round runs **two reviewers** by default, and any the user adds for the run, side by side through T3 Code, in
 the PR's own worktree, at high reasoning effort: each a T3 provider instance and a model id, pinned in
 `reviewer.py` because T3's short list of models lags what it can run. **The brief reviewers** work from
-ship's own brief (defects, spec gaps, design smells, comments, and the grade); the defaults are Sol
-and Gemini Neon (`reviewer.BRIEF`), and the user names
-another in place of both for one run, so its rounds run two reviewers: "ship it, review with
-Grok", which takes a pin in `reviewer.py` when it is one of that pin's names ("Sol", "Gemini"),
+ship's own brief (defects, spec gaps, design smells, comments, and the grade); the default is Sol
+(`reviewer.BRIEF`), and the user names
+another in its place for one run: "ship it, review with
+Grok", which takes a pin in `reviewer.py` when it is one of that pin's names ("Sol"),
 else that family's newest model T3 finds, or adds one beside them, with the same brief and a column of its own in the
 PR body:
 "also review with Grok". **The `/code-review` reviewer** is Claude running Claude Code's `/code-review high`
