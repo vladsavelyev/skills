@@ -123,8 +123,9 @@ def _issue_node(
     }
 
 
-def _graphql_failing(monkeypatch, repository: dict | None, errors: list[dict], *, stdout: str | None = None):
-    """Stub `gh` as GraphQL answers a query some of whose aliases fail: exit 1, the data it has on stdout."""
+def _stub_partial_graphql_failure(
+    monkeypatch, repository: dict | None, errors: list[dict], *, stdout: str | None = None
+):
     calls: list[list[str]] = []
 
     def fake_run(cmd, **kwargs):
@@ -142,7 +143,7 @@ def _graphql_failing(monkeypatch, repository: dict | None, errors: list[dict], *
 def test_problems_by_number_reads_an_issue_whatever_its_labels_and_none_for_one_gone(monkeypatch):
     gone = {"type": "NOT_FOUND", "path": ["repository", "i99"], "message": "Could not resolve to an Issue"}
     repository = {"i77": _issue_node(77, labels=()), "i78": _issue_node(78, parent=7), "i99": None}
-    calls = _graphql_failing(monkeypatch, repository, [gone])
+    calls = _stub_partial_graphql_failure(monkeypatch, repository, [gone])
     got = github.problems_by_number([99, 77, 78, 77])
     assert got[99] is None
     assert (got[77]["labels"], closed_as(got[77]), got[77]["closed_at"], got[77]["parent"]) == (
@@ -157,7 +158,7 @@ def test_problems_by_number_reads_an_issue_whatever_its_labels_and_none_for_one_
 
 def test_problems_by_number_fails_on_any_other_graphql_error(monkeypatch):
     denied = {"type": "FORBIDDEN", "path": ["repository", "i77"], "message": "Resource not accessible"}
-    _graphql_failing(monkeypatch, {"i77": None}, [denied])
+    _stub_partial_graphql_failure(monkeypatch, {"i77": None}, [denied])
     with pytest.raises(CommandFailed, match="Resource not accessible"):
         github.problems_by_number([77])
 
@@ -174,7 +175,7 @@ def test_problems_by_number_fails_on_any_other_graphql_error(monkeypatch):
 def test_problems_by_number_fails_as_gh_did_unless_only_issues_it_asked_for_are_missing(
     monkeypatch, repository, errors, stdout
 ):
-    _graphql_failing(monkeypatch, repository, errors, stdout=stdout)
+    _stub_partial_graphql_failure(monkeypatch, repository, errors, stdout=stdout)
     with pytest.raises(CommandFailed, match=errors[0]["message"]):
         github.problems_by_number([77])
 
@@ -185,7 +186,9 @@ def test_a_problem_under_an_issue_of_another_repo_has_no_parent_here(monkeypatch
         "i21": _issue_node(21, parent=7),
         "i22": None,
     }
-    _graphql_failing(monkeypatch, repository, [{"type": "NOT_FOUND", "path": ["repository", "i22"], "message": "x"}])
+    _stub_partial_graphql_failure(
+        monkeypatch, repository, [{"type": "NOT_FOUND", "path": ["repository", "i22"], "message": "x"}]
+    )
     got = github.problems_by_number([20, 21, 22])
     assert (got[20]["parent"], got[21]["parent"], got[22]) == (None, 7, None)
 
@@ -193,7 +196,7 @@ def test_a_problem_under_an_issue_of_another_repo_has_no_parent_here(monkeypatch
 def test_a_problem_with_more_labels_than_one_page_is_refused(monkeypatch):
     node = {**_issue_node(20), "labels": {"totalCount": 101, "nodes": _labels(*map(str, range(100)))["nodes"]}}
     missing = [{"type": "NOT_FOUND", "path": ["repository", "i21"], "message": "x"}]
-    _graphql_failing(monkeypatch, {"i20": node, "i21": None}, missing)
+    _stub_partial_graphql_failure(monkeypatch, {"i20": node, "i21": None}, missing)
     with pytest.raises(ValueError, match="Issue #20 has 101 labels, more than the 100"):
         github.problems_by_number([20, 21])
 

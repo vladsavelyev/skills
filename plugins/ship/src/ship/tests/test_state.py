@@ -41,7 +41,6 @@ def test_replace_is_idempotent_and_preserves_human_text():
     state["pr"] = 123
     updated = replace_block(body, state)
 
-    # Human text survives.
     assert "Human notes here." in updated
     assert "More human text." in updated
     # Exactly one block remains.
@@ -74,8 +73,7 @@ _REAL = render_block(_STATE)
 _EXAMPLE = render_block({"schema": 2, "branch": "example"})
 _NEXT = {**_STATE, "status": "in-review"}
 
-# Text above a real block, each quoting the markers or opening Markdown code, none of it ship's.
-_QUOTES = {
+_QUOTES_ABOVE_A_BLOCK = {
     "inline code": f"Please document the `{BEGIN}` marker.\n",
     "an unclosed fence": "Feature request\n\n```\nsome unfinished example\n",
     "a line opening with an inline ```json``` span": "Run ```json``` to see it\n",
@@ -87,7 +85,7 @@ _QUOTES = {
 }
 
 
-@pytest.mark.parametrize("quote", _QUOTES.values(), ids=_QUOTES.keys())
+@pytest.mark.parametrize("quote", _QUOTES_ABOVE_A_BLOCK.values(), ids=_QUOTES_ABOVE_A_BLOCK.keys())
 def test_text_quoting_the_markers_is_no_block_and_leaves_the_real_block_below_it_read_and_replaced(quote):
     with pytest.raises(NoStateBlock):
         parse_block_raw(quote)
