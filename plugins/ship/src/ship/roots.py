@@ -82,7 +82,7 @@ class Session:
 
 @dataclass(frozen=True)
 class Running:
-    """Another process of this user's, `name` naming it to people, with `parents` its line of parent processes."""
+    """Another process of this user's."""
 
     pid: int
     name: str
@@ -119,7 +119,7 @@ class Project:
 
 @dataclass(frozen=True)
 class Container:
-    """A Docker container, running or stopped as `state` says, of its Compose `project` if it has one."""
+    """A Docker container."""
 
     name: str
     state: str
@@ -777,7 +777,7 @@ def live() -> Everyone:
 @dataclass(frozen=True)
 class Passing:
     """Someone rooted in a checkout who ends on their own, as a refusal names them: a session ends, a thread is
-    archived, and this command and the shell that ran it end with it. `who`, in `folders` inside it."""
+    archived, and this command and the shell that ran it end with it."""
 
     who: str
     folders: tuple[str, ...]
@@ -788,8 +788,7 @@ class Passing:
 
 @dataclass(frozen=True)
 class LeftRunning:
-    """A process or container rooted in a checkout, which runs until the user ends it, as a refusal names it: `who`,
-    in `folders` inside it, and `stop`, how the user ends it."""
+    """A process or container rooted in a checkout, which runs until the user ends it, as a refusal names it."""
 
     who: str
     folders: tuple[str, ...]
