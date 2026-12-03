@@ -1187,6 +1187,27 @@ def test_a_process_that_made_itself_undumpable_fails_the_read_naming_it(repo, ru
     _kept(main, checkout)
 
 
+def _has_file_capabilities(path: str) -> bool:
+    try:
+        return bool(os.getxattr(path, "security.capability"))
+    except OSError:
+        return False
+
+
+@pytest.mark.skipif(not _has_file_capabilities("/usr/bin/ping"), reason="needs a ping with file capabilities")
+def test_a_file_capability_program_fails_the_read_naming_why_the_kernel_hides_its_folder(repo, running):
+    """`ping` with `cap_net_raw=ep`: the kernel makes it undumpable at exec, and it never asked to be."""
+    main, checkout = repo
+    ping = subprocess.Popen(["/usr/bin/ping", "-i", "5", "127.0.0.1"], cwd=checkout, stdout=subprocess.DEVNULL)
+    try:
+        with pytest.raises(roots.Unknown, match=rf"process {ping.pid} \(`ping`\).*runs a setuid, setgid or file-cap"):
+            cli.main(["tidy", "--branch", "feat"])
+    finally:
+        ping.kill()
+        ping.wait()
+    _kept(main, checkout)
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="only Linux keeps an undumpable process's folder from its user")
 @pytest.mark.parametrize("name", ["sshd", "sshd-session", "(sd-pam)", "ssh-agent"])
 def test_the_undumpable_processes_that_run_from_slash_by_design_have_no_folder(repo, running, name):

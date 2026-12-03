@@ -31,8 +31,8 @@ This user's processes are listed last in each read, after Docker and T3 (whose s
 process that starts in a checkout while those are read is seen. They are listed from `/proc` on Linux and on macOS
 with `ps`, and each one's folder
 and arguments read from there, or with `lsof` and the kernel's `KERN_PROCARGS2`. One that ended since it was listed has
-no folder; one still running whose folder can't be read fails, one that made itself undumpable (Linux gives its
-`/proc` entries to root) among them, but for those that run from `/` by design (`sshd`'s for each connection,
+no folder; one still running whose folder can't be read fails, an undumpable one (Linux gives its `/proc` entries
+to root) among them, but for those that run from `/` by design (`sshd`'s for each connection,
 systemd's `(sd-pam)`, a daemonized `ssh-agent`), which have no folder either. Any failure to read who is rooted where
 is `Unknown`, which stops whatever was deciding on checkouts rather than freeing them all.
 """
@@ -308,8 +308,9 @@ class _Linux:
                 if (name := cls._unless_gone(lambda: cls._comm(pid))) is None or name in _UNDUMPABLE_IN_SLASH:
                     continue
                 raise RuntimeError(
-                    f"Linux won't tell this user which folder process {pid} (`{name}`) runs in, since it made itself "
-                    "undumpable: it may run from any checkout until it ends."
+                    f"Linux won't tell this user which folder process {pid} (`{name}`) runs in, since it is "
+                    "undumpable: it runs a setuid, setgid or file-capability program, or made itself undumpable. It "
+                    "may run from any checkout until it ends."
                 ) from None
             if folder is not None:
                 found[pid] = folder
