@@ -62,8 +62,7 @@ def _forty(prefix: str) -> str:
     return "".join(f"{prefix} {i}\n" for i in range(40))
 
 
-def _in_the_clone(setting: str, monkeypatch, tmp_path) -> None:
-    """Set one thing outside the commits that would change what porcelain git, or plumbing in the clone, counts."""
+def _set_outside_the_commits(setting: str, monkeypatch, tmp_path) -> None:
     match setting.split("=", 1):
         case ["attributes", line]:
             Path(".gitattributes").write_text(line + "\n")
@@ -108,7 +107,7 @@ def test_the_diff_size_is_the_two_commits_whatever_the_clone_its_user_or_the_env
     git("add", "moved.txt", "other2.txt")
     git("update-index", "--add", "--cacheinfo", f"160000,{fork},sub")
     head = commit("d/a.txt", "1\n2\n", "two renames, a submodule, and a file in d")
-    _in_the_clone(setting, monkeypatch, tmp_path)
+    _set_outside_the_commits(setting, monkeypatch, tmp_path)
     assert diff_size(start, head) == Size(files=4, additions=5, deletions=0)
 
 
@@ -178,7 +177,7 @@ def test_what_was_written_since_is_the_commits_whatever_the_clone_sets_for_merge
     git("checkout", "-q", "feat")
     merge("main")
     head = commit("new.txt", "new\n", "a fix")
-    _in_the_clone(setting, monkeypatch, tmp_path)
+    _set_outside_the_commits(setting, monkeypatch, tmp_path)
     before = [_reviewed(previous, start)]
     assert cli._round_size(7, git("rev-parse", "main"), head, before).since_last == Size(1, 1, 0)
 
