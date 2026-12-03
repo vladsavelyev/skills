@@ -13,15 +13,29 @@ from .state import found, found_in, redesigns, repeats
 OPEN = "open"
 
 
-class Decision(StrEnum):
-    """What came after a round: another round, a redesign, or the feature's outcome, one of the last four."""
-
-    REVIEW_AGAIN = "review again"
-    REDESIGN = "redesign"
+class Outcome(StrEnum):
     MERGE = "merge"
     CLOSE = "close"
     ESCALATE = "escalate"
     PENDING = "pending"
+
+
+class Rework(StrEnum):
+    REVIEW_AGAIN = "review again"
+    REDESIGN = "redesign"
+
+
+# What came after a round: more work on the feature, or, after its last, the feature's outcome.
+Decision = Rework | Outcome
+DECISIONS: tuple[Decision, ...] = (*Rework, *Outcome)
+
+
+def _load_decision(stored: str) -> Decision:
+    if stored in Outcome:
+        return Outcome(stored)
+    if stored in Rework:
+        return Rework(stored)
+    raise ValueError(f"{stored!r} is not a decision: one of {', '.join(DECISIONS)}")
 
 
 @dataclass(frozen=True)
@@ -144,7 +158,7 @@ class Feature:
     branch: str
     base: str
     status: str
-    outcome: Decision
+    outcome: Outcome
     pr: PR | None
     redesigns: tuple[Redesign, ...]
     problems: tuple[Problem, ...]
@@ -200,21 +214,21 @@ def _pr(pr: dict) -> PR:
     )
 
 
-def _outcome(status: str, pr: PR | None, *, reproposed: bool) -> Decision:
+def _outcome(status: str, pr: PR | None, *, reproposed: bool) -> Outcome:
     if (pr is not None and pr.state == "MERGED") or status == "merged":
-        return Decision.MERGE
+        return Outcome.MERGE
     if (pr is not None and pr.state == "CLOSED" and not reproposed) or status == "abandoned":
-        return Decision.CLOSE
+        return Outcome.CLOSE
     if status == "needs-decision":
-        return Decision.ESCALATE
-    return Decision.PENDING
+        return Outcome.ESCALATE
+    return Outcome.PENDING
 
 
-def _decision(index: int, runs: list[int], redesigned: set[int], outcome: Decision) -> Decision:
+def _decision(index: int, runs: list[int], redesigned: set[int], outcome: Outcome) -> Decision:
     if runs[index] in redesigned:
-        return Decision.REDESIGN
+        return Rework.REDESIGN
     if index + 1 < len(runs):
-        return Decision.REVIEW_AGAIN
+        return Rework.REVIEW_AGAIN
     return outcome
 
 
@@ -300,7 +314,7 @@ def loads(line: str) -> Feature:
     return Feature(
         **{
             **stored,
-            "outcome": Decision(stored["outcome"]),
+            "outcome": Outcome(stored["outcome"]),
             "pr": None if stored["pr"] is None else PR(**stored["pr"]),
             "redesigns": tuple(Redesign(**r) for r in stored["redesigns"]),
             "problems": tuple(Problem(**p) for p in stored["problems"]),
@@ -310,7 +324,7 @@ def loads(line: str) -> Feature:
 
 
 def _load_round(stored: dict) -> Round | Unrecorded:
-    fields = {k: v for k, v in stored.items() if k != "recorded"} | {"decision": Decision(stored["decision"])}
+    fields = {k: v for k, v in stored.items() if k != "recorded"} | {"decision": _load_decision(stored["decision"])}
     if not stored["recorded"]:
         return Unrecorded(**fields)
     finds = fields["finds"]

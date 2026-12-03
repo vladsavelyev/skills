@@ -8,7 +8,7 @@ from itertools import combinations
 
 from . import assess, problems, stats
 from .assess import Door, Level, Reviewer
-from .stats import Credited, Decision, Feature, Grade, Round, Unrecorded
+from .stats import DECISIONS, Credited, Decision, Feature, Grade, Outcome, Round, Unrecorded
 
 
 class _Verdict(StrEnum):
@@ -101,7 +101,7 @@ def _verdict(feature: Feature, problem: stats.Problem) -> _Verdict | None:
     if problem.closed_as == problems.FIXED:
         return _Verdict.CONFIRMED
     if (
-        feature.outcome == Decision.CLOSE
+        feature.outcome == Outcome.CLOSE
         and problem.closed_as == problems.WONTFIX
         and not _before_pr_closed(feature, problem)
     ):
@@ -178,7 +178,7 @@ def _overview(features: list[_Feature], rounds: list[_Round], credited: list[_Cr
     closes = Counter(p.closed_as for p in found)
     rows = [
         ("Features", len(features)),
-        ("Features merged", sum(f.feature.outcome == Decision.MERGE for f in features)),
+        ("Features merged", sum(f.feature.outcome == Outcome.MERGE for f in features)),
         ("Review rounds", len(rounds)),
         ("Rounds with their finds by severity", len(_with_finds(rounds))),
         ("Rounds crediting each find to its reviewers", len(credited)),
@@ -324,7 +324,7 @@ def _by_round(rounds: list[_Round]) -> Table:
                 Mean(sum(len(r.finds) - _serious(r) for r in with_finds), len(with_finds)),
                 Share(sum(not _serious(r) for r in with_finds), len(with_finds)),
                 _confirmed(_problems(all_)),
-                *(decided[d] for d in Decision),
+                *(decided[d] for d in DECISIONS),
             )
         )
     return Table(
@@ -342,7 +342,7 @@ def _by_round(rounds: list[_Round]) -> Table:
             "Low per round",
             "Clean",
             "Confirmed",
-            *(f"→ {d}" for d in Decision),
+            *(f"→ {d}" for d in DECISIONS),
         ),
         rows,
     )
@@ -362,8 +362,8 @@ def _outcome_row(label: str, features: list[_Feature]) -> tuple:
         Mean(sum(_serious(r) for r in with_finds), len(with_finds)),
         Median(tuple(d for f in features if (d := _serious_per_1000_lines(f)) is not None)),
         Share(sum(bool(f.feature.redesigns) for f in features), len(features)),
-        Share(sum(f.feature.outcome == Decision.ESCALATE for f in features), len(features)),
-        Share(sum(f.feature.outcome == Decision.MERGE for f in features), len(features)),
+        Share(sum(f.feature.outcome == Outcome.ESCALATE for f in features), len(features)),
+        Share(sum(f.feature.outcome == Outcome.MERGE for f in features), len(features)),
     )
 
 

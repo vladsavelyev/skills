@@ -430,8 +430,14 @@ def test_the_report_is_utf8_under_a_locale_that_is_not(tmp_path):
 
 
 def test_an_export_whose_decision_this_cli_does_not_know_is_refused():
-    line = stats.dumps(_record([_round(1)])).replace('"merge"', '"merged"')
-    with pytest.raises(ValueError, match="'merged' is not a valid Decision"):
+    line = stats.dumps(_record([_round(1)])).replace('"decision": "merge"', '"decision": "merged"')
+    with pytest.raises(ValueError, match="'merged' is not a decision: one of review again, redesign, merge"):
+        stats.loads(line)
+
+
+def test_an_export_whose_feature_outcome_is_a_rounds_decision_only_is_refused():
+    line = stats.dumps(_record([_round(1)])).replace('"outcome": "merge"', '"outcome": "review again"')
+    with pytest.raises(ValueError, match="'review again' is not a valid Outcome"):
         stats.loads(line)
 
 
