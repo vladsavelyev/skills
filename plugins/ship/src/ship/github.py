@@ -10,7 +10,13 @@ import re
 from . import account, prbody
 from .shell import run
 
+# On every issue ship files, so a human browsing the tracker (or a project board) can filter out ship's
+# own bookkeeping: it needs no triage, milestone or priority. A handed-off problem loses it, since it
+# then stays open as an ordinary issue.
+SHIP = "ship"
+
 LABELS = [
+    (SHIP, "ededed", "Ship's own bookkeeping for an open PR: no triage, milestone or priority needed"),
     ("feature", "0e8a16", "Feature tracking issue"),
     ("problem", "d93f0b", "Review-found problem"),
     ("sev:high", "b60205", "High severity problem (blocks the merge gate until closed)"),
@@ -29,20 +35,14 @@ def _gh(cmd: list[str], **kwargs) -> str:
 
 def init_labels() -> None:
     """Create the workflow labels. --force makes it idempotent (updates if present)."""
-    for name, color, desc in LABELS:
-        _gh(
-            [
-                "gh",
-                "label",
-                "create",
-                name,
-                "--color",
-                color,
-                "--description",
-                desc,
-                "--force",
-            ]
-        )
+    for name, _, _ in LABELS:
+        ensure_label(name)
+
+
+def ensure_label(name: str) -> None:
+    """Create one workflow label, or update it if present."""
+    color, desc = next((color, desc) for label, color, desc in LABELS if label == name)
+    _gh(["gh", "label", "create", name, "--color", color, "--description", desc, "--force"])
 
 
 def _node_id(number: int) -> str:
@@ -340,6 +340,11 @@ def pr_changed_paths(number: int, *, expected: int) -> list[str]:
 def add_label(number: int, label: str) -> None:
     """Add a label to an issue (used to stamp `wontfix` on a problem closed as not relevant)."""
     _gh(["gh", "issue", "edit", str(number), "--add-label", label])
+
+
+def swap_label(number: int, add: str, remove: str) -> None:
+    """Add one label and remove another in one edit, so the issue never shows both or neither."""
+    _gh(["gh", "issue", "edit", str(number), "--add-label", add, "--remove-label", remove])
 
 
 def remove_label(number: int, label: str) -> None:
