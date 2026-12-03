@@ -924,11 +924,13 @@ PYTHON = os.path.basename(sys.executable)[:15]  # the kernel's name for it
 START_A_CHILD = "import subprocess, sys; print(subprocess.Popen(['sleep', '600']).pid, flush=True); sys.stdin.read()"
 
 
-def test_the_refusal_says_a_checkout_stays_until_who_holds_it_ends_or_is_removed(repo, running):
-    """A stopped container has ended already: it holds the checkout until it is removed."""
+def test_the_refusal_says_a_checkout_stays_until_a_stopped_container_holding_it_is_removed(repo, monkeypatch):
     _, checkout = repo
-    running(WAIT, checkout)
-    assert "it stays until they end or are removed, and `feature tidy --merged` removes it then" in _refused()
+    stopped = roots.Container("db", "exited", None)
+    monkeypatch.setattr(roots, "containers", lambda: [roots.Root(str(checkout), stopped)])
+    refused = _refused()
+    assert "it stays until they end or are removed, and `feature tidy --merged` removes it then" in refused
+    assert f"the Docker container db (stopped: exited) (in {checkout}): `docker rm -f db` removes it" in refused
 
 
 def test_keeps_a_checkout_a_process_still_runs_from_until_it_ends(repo, running):
