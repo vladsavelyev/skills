@@ -130,12 +130,12 @@ def _old_holds(*entries: dict):
     return path
 
 
-def test_a_hold_an_earlier_ship_wrote_without_its_repo_is_held_as_its_checkouts_origin(tmp_path):
+def test_a_hold_an_earlier_ship_wrote_without_its_repo_is_held_as_its_checkouts_origin_without_a_write(tmp_path):
     navari = _checkout(tmp_path / "navari", "git@github.com:azu-oncology-rd/navari.git")
     path = _old_holds({"branch": "rio-told-left", "checkout": navari})
     before = path.read_text()
     assert hold.held("s1") == [hold.Hold(Run(NAVARI, "rio-told-left"), navari)]
-    assert path.read_text() == before  # reading writes nothing: the next change of the holds writes it back
+    assert path.read_text() == before
 
 
 def test_the_next_change_of_the_holds_writes_a_hold_without_its_repo_back_with_it(tmp_path):
