@@ -100,7 +100,7 @@ def _open_feature_issue(name: str, base: str, title: str | None, pr: int | None)
         "Feature tracking issue. Machine state below — edited by the `feature` CLI, "
         "don't hand-edit the JSON.\n\n" + render_block(state)
     )
-    issue = github.create_issue(resolved_title, body, labels=["feature"])
+    issue = github.create_issue(resolved_title, body, labels=["feature", github.SHIP])
     set_feature_issue(name, issue)
     return feature.Draft(issue, state, body)
 
@@ -537,7 +537,9 @@ def _add_problem(change: feature.Draft, title: str, sev: str, detail: str) -> in
     """Create a problem sub-issue linked to the feature. Dedup across runs is semantic (the
     reviewing agent judges by meaning), so no fingerprint is stamped in the body."""
     _make_room(change)
-    child = github.create_issue(title, detail, labels=["problem", SEV_LABELS[sev]])
+    # The feature may have been adopted on an older CLI, before the `ship` label existed.
+    github.ensure_label(github.SHIP)
+    child = github.create_issue(title, detail, labels=["problem", SEV_LABELS[sev], github.SHIP])
     github.link_sub_issue(change.issue, child)
     return child
 
@@ -684,7 +686,8 @@ def _hand_off(args: argparse.Namespace, branch: str) -> None:
     # Reason first, label second: the label is what releases the close-out, so it must never land
     # without the reason on record.
     github.comment(args.number, f"📤 Handed off after PR #{state['pr']} merged: {args.reason}")
-    github.add_label(args.number, problems.HANDED_OFF)
+    # Handed off, it is an ordinary open issue for a human to pick up, no longer ship's bookkeeping.
+    github.swap_label(args.number, add=problems.HANDED_OFF, remove=github.SHIP)
     print(f"Problem #{args.number} [{problems.severity(sub)}] handed off (open, outside the feature)")
 
 

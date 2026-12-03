@@ -39,6 +39,10 @@ an issue, so the close-out needn't wait for the fix. Severity orders the work an
 the convergence trend; it doesn't decide what blocks. Reviews are budgeted (2–4 rounds, sized from
 the diff) so a non-converging loop ends in a recorded decision rather than unbounded spend.
 
+Every issue ship files, the feature's and each problem, carries the `ship` label too: it is ship's
+own bookkeeping, so it needs no triage, milestone or priority, and a human's view of the tracker can
+leave it out (`-label:ship`). A handed-off problem loses it: from then on it's an ordinary issue.
+
 See [docs/design.md](docs/design.md) for the full design, and
 [docs/motivation.md](docs/motivation.md) for the design history — why it's shaped this way and
 what we tried and backed out of (read before making structural changes).
@@ -160,7 +164,7 @@ feature gate                                   # exit 0 = safe to merge, 20 = as
 | `feature problem add --title <t> --sev <high\|med\|low> [--repeats <number>]` | Add a problem sub-issue (it blocks the gate until closed, at any severity). `--repeats` names a fixed problem a root-cause fix of which would have prevented this one: a round that finds it recommends a redesign. |
 | `feature problem resolve <number> [--commit <sha> …]` | Close a problem sub-issue as fixed, recording its fix commits: one that fixed only low problems needs no review. Closing a round's last open problem shows its row in the PR body. |
 | `feature problem wontfix <number> --reason <why>` | Not relevant (false positive, by design, out of scope): label it `wontfix` (creating the label if the repo lacks it) and close it as not planned, with the reason. Like `resolve`, it can show a round's row in the PR body. |
-| `feature problem hand-off <number> --reason <why>` | Only once the PR has merged: hand an open problem to a separate fix PR, or keep it as an issue. Labels it `handed-off`; it stays open, outside the feature, and stops holding the close-out. |
+| `feature problem hand-off <number> --reason <why>` | Only once the PR has merged: hand an open problem to a separate fix PR, or keep it as an issue. Labels it `handed-off` in place of `ship`; it stays open, outside the feature, as an ordinary issue, and stops holding the close-out. |
 | `feature problem block <number> --reason <why>` | Reopen a closed problem (a regression, or a `wontfix` overturned) so it blocks again, taking the row of the round that found it out of the PR body until it closes again. A problem unlinked at the sub-issue limit is linked again first. |
 | `feature problem list [--open]` | List the feature's problems, the ones unlinked at GitHub's 100 sub-issue limit too, with severity and whether each is blocking, handed off, or how it closed: `fixed`, `wontfix`, or the reason GitHub gives for a close by hand (`not planned`, `duplicate`). |
 | `feature budget [--set <n> \| --auto]` | Show or override the review-round budget. |
