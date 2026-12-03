@@ -15,6 +15,11 @@ from .shell import nul_fields, run, run_bytes
 # `git merge-tree -X`, with which a round's measure replays the round before's patch, came in git 2.43.
 MINIMUM_GIT = (2, 43)
 
+# The replay's rename limit, the largest git takes: merge-ort reads `merge.renameLimit=0` as its default of 7000, not
+# as no limit as the diff reads `-l0`, and this one squared still fits the size_t git compares it in, so it limits
+# nothing.
+NO_MERGE_RENAME_LIMIT = 2**31 - 1
+
 
 def require_git() -> None:
     version = run(["git", "version"])
@@ -302,12 +307,11 @@ class _Sealed:
         """The tree of `taken` merged into `into` from the round before's fork, keeping the patch's side, `keep`, of
         each conflicting hunk; None where a path can't be merged line by line."""
         # The merge base is the round before's fork, never one git picks, so the histories needn't share a commit.
-        # The attributes are those committed in `into`, as a merge in its checkout reads them (a merge driver), and
-        # no rename limit, as for the diff.
+        # The attributes are those committed in `into`, as a merge in its checkout reads them (a merge driver).
         code, out = self(
             f"--attr-source={into}",
             "-c",
-            "merge.renameLimit=0",
+            f"merge.renameLimit={NO_MERGE_RENAME_LIMIT}",
             "merge-tree",
             "--write-tree",
             "-z",

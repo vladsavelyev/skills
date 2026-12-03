@@ -10,7 +10,7 @@ from ship import measure
 from ship.errors import Refusal
 from ship.gate import Verdict
 from ship.measure import Measured, RoundSize, Size, Unmeasured, round_size
-from ship.shell import CommandFailed
+from ship.shell import CommandFailed, run_bytes
 from ship.tests.test_coverage import commit, git, merge
 
 
@@ -213,6 +213,20 @@ def test_what_was_written_since_is_the_commits_whatever_the_clone_sets_for_merge
     _set_outside_the_commits(setting, monkeypatch, tmp_path)
     before = [_reviewed(previous, start)]
     assert cli._round_size(7, git("rev-parse", "main"), head, before).since_last == Size(1, 1, 0)
+
+
+def test_the_replay_finds_renames_with_the_largest_limit_git_takes_which_merge_ort_reads_as_none(fork, monkeypatch):
+    previous = commit("a.txt", "1\n", "add a")
+    git("checkout", "-q", "main")
+    commit("main.txt", "m\n", "on main")
+    git("checkout", "-q", "feat")
+    head = merge("main")
+    ran = []
+    monkeypatch.setattr(measure, "run_bytes", lambda cmd, **kw: ran.append(cmd) or run_bytes(cmd, **kw))
+    assert _round_size(head, [_reviewed(previous, fork)]).since_last == Size(0, 0, 0)
+    limits = [cmd[cmd.index("-c") + 1] for cmd in ran if "merge-tree" in cmd]
+    assert limits and set(limits) == {"merge.renameLimit=2147483647"}
+    git("-c", "merge.renameLimit=2147483647", "merge-tree", "--write-tree", "main", "feat")
 
 
 @pytest.mark.parametrize(
