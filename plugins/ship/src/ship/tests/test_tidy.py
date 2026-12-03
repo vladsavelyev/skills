@@ -52,7 +52,7 @@ def repo(tmp_path, monkeypatch):
 
     head = _git("rev-parse", "HEAD", cwd=checkout)
     state = new_state(branch="feat", base="main", updated="2026-11-23T00:00:00Z")
-    state["pr"] = 5
+    state["pr"], state["status"] = 5, "merged"
     monkeypatch.setattr(feature, "load_state", lambda branch: (7, state, ""))
     monkeypatch.setattr(feature, "pr_merged", lambda state: True)
     monkeypatch.setattr(github, "pr_head_sha", lambda number: head)
@@ -368,7 +368,7 @@ def test_a_submodule_goes_once_the_user_accepts_it(repo, tmp_path, monkeypatch):
 
 
 def _t3_db() -> Path:
-    return roots.t3_database(*roots.t3_homes())
+    return roots.t3_database(*roots.t3_homes(roots.Processes.read()))
 
 
 def _t3_project(project: str, root: Path | str, *, deleted: bool = False) -> None:
@@ -476,7 +476,7 @@ def test_a_t3_home_without_its_database_fails_naming_where_it_looked(repo):
     main, checkout = repo
     db = _t3_db()
     db.unlink()
-    with pytest.raises(FileNotFoundError, match=f"its state database isn't at {db}"):
+    with pytest.raises(roots.Unknown, match=f"its state database isn't at {db}"):
         cli.main(["tidy", "--branch", "feat"])
     _kept(main, checkout)
 
@@ -493,7 +493,7 @@ def test_a_machine_without_t3_has_no_threads(repo, monkeypatch, tmp_path):
     monkeypatch.delenv("T3CODE_HOME")
     monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setattr(roots, "_t3_server_homes", lambda: [])
+    monkeypatch.setattr(roots, "_t3_server_homes", lambda processes: [])
     cli.main(["tidy", "--branch", "feat"])
     assert not checkout.exists()
 
@@ -503,8 +503,8 @@ def test_inside_a_t3_thread_a_missing_database_fails(repo, monkeypatch, tmp_path
     monkeypatch.delenv("T3CODE_HOME")
     monkeypatch.setenv("T3CODE_THREAD_ID", "mcp:this-one")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setattr(roots, "_t3_server_homes", lambda: [])
-    with pytest.raises(FileNotFoundError, match="set T3CODE_HOME"):
+    monkeypatch.setattr(roots, "_t3_server_homes", lambda processes: [])
+    with pytest.raises(roots.Unknown, match="set T3CODE_HOME"):
         cli.main(["tidy", "--branch", "feat"])
     _kept(main, checkout)
 
@@ -536,7 +536,7 @@ def test_the_t3_home_is_the_base_dir_of_the_running_t3_server(repo, monkeypatch,
     _t3_thread("mcp:ship-feat", checkout)
     monkeypatch.delenv("T3CODE_HOME")
     t3_server(str(home), cwd=home)
-    assert home in roots.t3_homes()
+    assert home in roots.t3_homes(roots.Processes.read())
     assert "mcp:ship-feat" in _refused()
     _kept(main, checkout)
 
@@ -548,7 +548,9 @@ def test_a_t3_servers_relative_base_dir_is_taken_from_the_servers_own_cwd(repo, 
     _t3_thread("mcp:ship-feat", checkout)
     monkeypatch.delenv("T3CODE_HOME")
     t3_server(home.name, cwd=home.parent)
-    assert home in roots.t3_homes() and main / home.name not in roots.t3_homes()
+    assert home in roots.t3_homes(roots.Processes.read()) and main / home.name not in roots.t3_homes(
+        roots.Processes.read()
+    )
     assert "mcp:ship-feat" in _refused()
 
 
@@ -560,7 +562,7 @@ def test_a_t3_server_without_a_base_dir_keeps_its_state_in_its_own_t3code_home(r
     monkeypatch.delenv("T3CODE_HOME")
     t3_server(cwd=main, env={"T3CODE_HOME": str(home), "HOME": str(main)})
     t3_server(cwd=main, env={"HOME": str(home.parent)})
-    assert {home, home.parent / ".t3"} <= set(roots.t3_homes())
+    assert {home, home.parent / ".t3"} <= set(roots.t3_homes(roots.Processes.read()))
 
 
 def test_the_command_line_and_environment_macos_gives_keep_each_argument_whole():
@@ -633,7 +635,9 @@ def test_keeps_a_checkout_a_live_agent_session_started_in_after_it_left(repo, ag
 def test_a_sessions_pwd_counts_only_as_an_absolute_path(repo, agent_process, pwd):
     main, _ = repo
     proc = agent_process("claude", cwd=main, pwd=pwd)
-    folders = [root.folder for root in roots.agent_sessions() if root.who.endswith(f" {proc.pid}")]
+    folders = [
+        root.folder for root in roots.agent_sessions(roots.Processes.read()) if root.who.endswith(f" {proc.pid}")
+    ]
     assert folders == [str(main)] + ([os.fsdecode(pwd)] if pwd.startswith(b"/") else [])
 
 
@@ -675,7 +679,7 @@ def test_a_process_whose_name_isnt_utf8_is_read_as_any_other(repo, tmp_path):
     try:
         while Path(f"/proc/{proc.pid}/comm").read_bytes() != b"abcdefghijklmn\xc3\n":
             pass
-        roots.agent_sessions()
+        roots.agent_sessions(roots.Processes.read())
     finally:
         proc.kill()
         proc.wait()
@@ -688,7 +692,7 @@ def test_an_agent_turned_zombie_has_no_folder_and_no_environment(agent_process, 
     while Path(f"/proc/{proc.pid}/stat").read_text().split(") ")[1][0] != "Z":
         pass
     assert roots._Linux.args(proc.pid) is None and roots._Linux.cwds([proc.pid]) == {}
-    assert all(not root.who.endswith(f" {proc.pid}") for root in roots.agent_sessions())
+    assert all(not root.who.endswith(f" {proc.pid}") for root in roots.agent_sessions(roots.Processes.read()))
 
 
 def test_keeps_the_checkout_this_command_runs_in(repo, monkeypatch):
@@ -751,6 +755,7 @@ def test_the_merged_sweep_removes_what_no_one_is_rooted_in_and_keeps_the_rest(fe
     assert checkouts["free"].exists() and checkouts["feat"].exists() and checkouts["open"].exists()
     assert "feat" in _branches(main)
     assert "Skipped 1 checkout(s) a live session, a T3 thread or this command is rooted in" in out
+    assert "Left 1 checkout(s) of features whose PRs haven't merged." in out
     assert str(checkouts["feat"]) not in out and str(checkouts["open"]) not in out
     assert sorted(judged) == ["free", "open"]
 
@@ -811,7 +816,7 @@ def test_the_merged_sweep_reports_each_worktree_it_cant_judge_or_remove_goes_on_
     with pytest.raises(SystemExit) as failed:
         cli.main(["tidy", "--merged"])
     out = capsys.readouterr().out
-    assert f"Couldn't tidy {stale}, the checkout of stale: Feature state is schema 1" in out
+    assert f"Couldn't tidy {stale}, the checkout of stale: StaleSchema: Feature state is schema 1" in out
     assert f"Couldn't tidy {blockless}, the checkout of blockless:" in out
     assert f"Couldn't tidy {gh_down}, the checkout of gh-down:" in out and "no-such-branch" in out
     assert str(failed.value.code).startswith("Couldn't tidy 3 checkout(s)")
@@ -908,3 +913,67 @@ def test_the_merged_sweep_keeps_the_worktree_it_is_run_from_and_goes_on(features
 def test_the_merged_sweep_takes_no_branch_or_accepted_path(repo):
     with pytest.raises(SystemExit, match="takes no --branch or --accept"):
         cli.main(["tidy", "--merged", "--branch", "feat"])
+
+
+def test_tidy_keeps_a_merged_feature_not_yet_closed_out_for_the_close_skill(repo, monkeypatch):
+    main, checkout = repo
+    _, state, _ = feature.load_state("feat")
+    monkeypatch.setattr(feature, "load_state", lambda branch: (7, state | {"status": "in-review"}, ""))
+    refusal = _refused()
+    assert "its PR merged, but the feature isn't closed out yet" in refusal and "`Skill(ship:close)`" in refusal
+    _kept(main, checkout)
+
+
+def test_the_merged_sweep_reads_the_processes_once_for_each_read_of_who_is_rooted_where(monkeypatch, tmp_path):
+    listings = []
+    monkeypatch.setattr(roots, "_system", lambda: roots._Linux)
+    monkeypatch.setattr(roots._Linux, "mine", classmethod(lambda cls: listings.append(1) or []))
+    monkeypatch.delenv("T3CODE_HOME")
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    roots.live()
+    assert listings == [1]
+
+
+def test_the_merged_sweep_stops_before_asking_github_when_who_is_rooted_where_cant_be_read(features, capsys):
+    main, checkouts, judged = features
+    _t3_db().unlink()
+    with pytest.raises(roots.Unknown, match="its state database isn't at"):
+        cli.main(["tidy", "--merged"])
+    assert judged == [] and all(path.exists() for path in checkouts.values())
+
+
+def test_the_merged_sweep_stops_when_who_is_rooted_where_cant_be_read_again_before_a_removal(
+    features, monkeypatch, capsys
+):
+    main, checkouts, _ = features
+    threads, reads = roots.t3_threads, []
+
+    def then_the_database_goes(processes):
+        reads.append(1)
+        if len(reads) == 3:  # up front, before the first removal, then before the second
+            _t3_db().unlink()
+        return threads(processes)
+
+    monkeypatch.setattr(roots, "t3_threads", then_the_database_goes)
+    with pytest.raises(roots.Unknown):
+        cli.main(["tidy", "--merged"])
+    assert "Couldn't tidy" not in capsys.readouterr().out
+    assert [checkouts[b].exists() for b in ("feat", "free")].count(True) == 1
+
+
+def test_the_merged_sweep_names_an_error_it_didnt_word_by_its_type_and_goes_on(features, monkeypatch, capsys):
+    main, checkouts, _ = features
+    head_of = github.pr_head_sha
+
+    def pr_head_sha(number):
+        if number == 6:
+            raise RuntimeError("gh: HTTP 502")
+        return head_of(number)
+
+    monkeypatch.setattr(github, "pr_head_sha", pr_head_sha)
+    with pytest.raises(SystemExit, match=r"Couldn't tidy 1 checkout\(s\)"):
+        cli.main(["tidy", "--merged"])
+    out = capsys.readouterr().out
+    assert f"Couldn't tidy {checkouts['free']}, the checkout of free: RuntimeError: gh: HTTP 502" in out
+    assert not checkouts["feat"].exists() and checkouts["free"].exists()

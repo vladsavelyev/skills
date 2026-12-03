@@ -15,8 +15,10 @@ checkout goes.
   database fails, naming where it looked, rather than reading as no threads.
 - This command is rooted in its own cwd: removing it would leave the command, and the shell that ran it, nowhere.
 
-A process is read from `/proc` on Linux, and on macOS with `ps`, `lsof` and the kernel's `KERN_PROCARGS2`. One that
-ended since it was listed has no folder; one still running whose folder can't be read fails.
+This user's processes are listed once per read, from `/proc` on Linux and on macOS with `ps`, and each one's folder
+and arguments read from there, or with `lsof` and the kernel's `KERN_PROCARGS2`. One that ended since it was listed has
+no folder; one still running whose folder can't be read fails. Any failure to read who is rooted where is `Unknown`,
+which stops whatever was deciding on checkouts rather than freeing them all.
 """
 
 import ctypes
@@ -215,9 +217,22 @@ def _system() -> type[_Linux] | type[_MacOS]:
     raise NotImplementedError(f"reading the processes of {sys.platform}")
 
 
-def agent_sessions() -> list[Root]:
-    system = _system()
-    agents = {proc.pid: min(agent) for proc in system.mine() if (agent := proc.names & AGENTS.keys())}
+@dataclass(frozen=True)
+class Processes:
+    """This user's processes, listed once, and the platform's reader of each one's folder and arguments."""
+
+    system: type[_Linux] | type[_MacOS]
+    mine: list[Process]
+
+    @classmethod
+    def read(cls) -> "Processes":
+        system = _system()
+        return cls(system, system.mine())
+
+
+def agent_sessions(processes: Processes) -> list[Root]:
+    system = processes.system
+    agents = {proc.pid: min(agent) for proc in processes.mine if (agent := proc.names & AGENTS.keys())}
     cwds = system.cwds(list(agents))
     roots = []
     for pid, agent in agents.items():
@@ -242,9 +257,9 @@ def _serving(argv: list[str]) -> bool:
     return len(argv) > 1 and os.path.basename(argv[0]) == "t3" and argv[1] == "serve"
 
 
-def _t3_server_homes() -> list[Path]:
-    system, homes = _system(), []
-    for proc in system.mine():
+def _t3_server_homes(processes: Processes) -> list[Path]:
+    system, homes = processes.system, []
+    for proc in processes.mine:
         if "t3" not in proc.names or (args := system.args(proc.pid)) is None or not _serving(args.argv):
             continue
         home = _base_dir(args.argv) or args.environ.get("T3CODE_HOME")
@@ -258,11 +273,11 @@ def _t3_server_homes() -> list[Path]:
     return homes
 
 
-def t3_homes() -> list[Path]:
+def t3_homes(processes: Processes) -> list[Path]:
     """The homes T3 keeps its state in on this machine, none without T3 (see the module docstring)."""
     if home := os.environ.get("T3CODE_HOME"):
         return [Path(os.path.abspath(home))]
-    if servers := _t3_server_homes():
+    if servers := _t3_server_homes(processes):
         return sorted(set(servers))
     default = Path.home() / ".t3"
     return [default] if default.exists() or "T3CODE_THREAD_ID" in os.environ else []
@@ -272,9 +287,9 @@ def t3_database(home: Path) -> Path:
     return home / "userdata" / "statev2.sqlite"
 
 
-def _t3_databases() -> list[Path]:
+def _t3_databases(processes: Processes) -> list[Path]:
     found = []
-    for home in t3_homes():
+    for home in t3_homes(processes):
         if not (db := t3_database(home)).exists():
             raise FileNotFoundError(
                 f"T3 runs on this machine, but its state database isn't at {db}: set T3CODE_HOME to the folder T3 "
@@ -323,11 +338,11 @@ _LIVE_THREADS = """
 """
 
 
-def t3_threads() -> list[Root]:
+def t3_threads(processes: Processes) -> list[Root]:
     """One root per folder and live owning thread: a shipping thread starts a thread for each reviewer and round, all
     in its folder, and archiving the thread that started them is what ends them all."""
     rows: list[tuple[str, str, str | None]] = []
-    for db in _t3_databases():
+    for db in _t3_databases(processes):
         with closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as conn:
             rows += conn.execute(_LIVE_THREADS).fetchall()
     roots = []
@@ -338,9 +353,19 @@ def t3_threads() -> list[Root]:
     return roots
 
 
+class Unknown(Exception):
+    """Who is rooted where couldn't be read. It is no one checkout's failure: read as nobody, it would free every
+    checkout, so whatever was deciding on checkouts stops."""
+
+
 def live() -> list[Root]:
-    """Everyone rooted anywhere, read now: who is rooted in each checkout is `rooted_in` of this."""
-    return [*agent_sessions(), *t3_threads(), Root(os.getcwd(), "this `feature` command")]
+    """Everyone rooted anywhere, read now from one listing of the processes: who is rooted in each checkout is
+    `rooted_in` of this. Any failure to read it is `Unknown`."""
+    try:
+        processes = Processes.read()
+        return [*agent_sessions(processes), *t3_threads(processes), Root(os.getcwd(), "this `feature` command")]
+    except Exception as error:  # whichever source failed, the answer is unknown, never "nobody"
+        raise Unknown(f"Couldn't read who is rooted where, so no checkout can be taken as free: {error}") from error
 
 
 def rooted_in(checkout: str, everyone: list[Root]) -> list[Root]:

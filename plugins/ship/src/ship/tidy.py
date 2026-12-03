@@ -22,16 +22,23 @@ slow scan, so that the removal follows it as closely as it can: nothing stops a 
 Every folder must also be one we can empty: a container that ran as root leaves root-owned files on a Linux host,
 and `git worktree remove` unregisters the checkout before it fails on them, leaving the rest on disk. Those are
 found first, and nothing is removed while any remain.
+
+Each feature is one decision (`judge`), whether `feature tidy --branch` asks for it or the sweep (`sweep`) for each
+worktree: is it closed out, what keeps its checkout, then remove what nothing keeps. It returns an outcome, never
+raises one; what it raises is what it couldn't judge by, which the sweep turns into that worktree's `Failed` and goes
+on, unless it is who is rooted where (`roots.Unknown`), which no worktree can be judged without.
 """
 
 import os
 import pwd
 import stat
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import gitwiring, roots
-from .gitwiring import ListedWorktree, probe, status
+from . import account, feature, github, gitwiring, roots
+from .errors import Refusal
+from .gitwiring import ListedWorktree, feature_issue, probe, status
 from .shell import run, try_run
 
 # Folder names whose contents any checkout rebuilds: environments, dependency trees, bytecode, tool caches.
@@ -298,3 +305,116 @@ def delete_branch(branch: str, cwd: str) -> None:
     run(["git", "branch", "-D", branch], cwd=cwd)
     if try_run(["git", "config", "--get", f"git-town-branch.{branch}.parent"], cwd=cwd) is not None:
         run(["git", "config", "--unset", f"git-town-branch.{branch}.parent"], cwd=cwd)
+
+
+@dataclass(frozen=True)
+class Removed:
+    """The checkout is gone, and the branch with it unless another is stacked on it."""
+
+
+@dataclass(frozen=True)
+class Kept:
+    """What stays, and `why`: what keeps the checkout, or the branch once the checkout went."""
+
+    why: str
+
+
+@dataclass(frozen=True)
+class InUse:
+    """Someone the sweep read as rooted in the checkout before it asked GitHub about the feature."""
+
+
+@dataclass(frozen=True)
+class Open:
+    """The feature's PR hasn't merged: its checkout is still the work."""
+
+
+@dataclass(frozen=True)
+class Failed:
+    """The sweep couldn't judge or remove the worktree: `error` is what stopped it."""
+
+    error: Exception
+
+
+type Outcome = Removed | Kept | InUse | Open | Failed
+
+
+def judge(
+    branch: str,
+    tree: ListedWorktree | None,
+    main: str,
+    did: Callable[[str], None],
+    *,
+    accept: frozenset[str] = frozenset(),
+    in_use: list[roots.Root] | None = None,
+) -> Removed | Kept | InUse | Open:
+    """The one decision on the feature of `branch` and its checkout `tree` (None when it has none): what keeps them,
+    else remove them, telling `did` each removal as it is made, so one made before a failure is still told.
+
+    Only a closed-out feature is tidied: its PR merged and its state says `merged`. Deleting the branch deletes its
+    `feature-issue` wiring, so one merged but not closed out would lose its undecided problems and unwritten record.
+    `in_use` is who a sweep read as rooted where, once for all its worktrees, so one in use is passed over before
+    GitHub is asked about it; `check` reads who is rooted there again, last, either way.
+    """
+    if in_use is not None and tree is not None and roots.rooted_in(tree.path, in_use):
+        return InUse()
+    _, state, _ = feature.load_state(branch)
+    if not feature.pr_merged(state):
+        return Open()
+    where = f"{tree.path} and the branch {branch}" if tree is not None else f"the branch {branch}"
+    if state["status"] != "merged":
+        return Kept(
+            f"Keeping {where}: its PR merged, but the feature isn't closed out yet. `Skill(ship:close)` for {branch} "
+            "decides its open problems, records it and tidies it."
+        )
+    head = github.pr_head_sha(state["pr"])
+    if tree is not None and tree.path == main:
+        return Kept(
+            f"{branch} is checked out in the main checkout, which stays: check out {state['base']} there and pull it, "
+            f"then run `feature tidy --branch {branch}` again to delete the branch."
+        )
+    if tree is not None:
+        found = check(tree, main, head, set(accept))
+        if not found.clear:
+            return Kept(f"Keeping {where}:\n{found}")
+        # Git's own refusal of a modified or untracked file stays the last guard, for an edit made since the check.
+        # Only a submodule, which git refuses outright however clean, takes --force: the check had the user accept it.
+        force = ["--force"] if holds_submodule(tree.path) else []
+        run(["git", "worktree", "remove", *force, tree.path], cwd=main)
+        did(f"Removed the checkout {tree.path}")
+    if try_run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=main) is None:
+        return Removed()
+    tip = run(["git", "rev-parse", f"refs/heads/{branch}"], cwd=main)
+    if tip != head:
+        return Kept(f"Keeping the branch {branch}: it is at {tip[:9]}, not the PR's head {head[:9]}.")
+    if stacked := stacked_on(branch, main):
+        did(f"Keeping the branch {branch}: {', '.join(stacked)} is stacked on it.")
+        return Removed()
+    delete_branch(branch, main)
+    did(f"Deleted the branch {branch}")
+    return Removed()
+
+
+def sweep(main: str, did: Callable[[str], None]) -> Iterator[tuple[ListedWorktree, Outcome]]:
+    """Judge every linked worktree of a tracked feature, each as it comes, whatever became of the ones before.
+
+    Who is rooted where is read once up front and the GitHub account picked once, before any worktree: either
+    failing is every worktree's, so it stops the sweep, as `roots.Unknown` does when `check` reads it again.
+    """
+    everyone = roots.live()
+    account.before_github()
+    for tree in gitwiring.worktrees(cwd=main):
+        if tree.path == main or tree.branch is None or feature_issue(tree.branch, cwd=main) is None:
+            continue
+        try:
+            outcome: Outcome = judge(tree.branch, tree, main, did, in_use=everyone)
+        except roots.Unknown:
+            raise
+        except Exception as error:  # the one boundary: whatever stops one worktree's decision is that worktree's
+            outcome = Failed(error)
+        yield tree, outcome
+
+
+def failure(error: Exception) -> str:
+    """`error` as the sweep prints it: a refusal is worded for people; anything else is named by its type."""
+    return str(error) if isinstance(error, Refusal) else f"{type(error).__name__}: {error}"
