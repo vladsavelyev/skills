@@ -78,14 +78,14 @@ class Session:
 
 @dataclass(frozen=True)
 class Running:
-    """Another process of this user's, `command` naming it to people, with `parents` its line of parent processes."""
+    """Another process of this user's, `name` naming it to people, with `parents` its line of parent processes."""
 
     pid: int
-    command: str
+    name: str
     parents: tuple[int, ...]
 
     def __str__(self) -> str:
-        return f"process {self.pid} (`{self.command}`)"
+        return f"process {self.pid} (`{self.name}`)"
 
 
 @dataclass(frozen=True)
@@ -145,13 +145,14 @@ class Root:
 @dataclass(frozen=True)
 class Process:
     """A process of this user's, by the names it runs as: on Linux its kernel name and its first argument's (T3's
-    server is named for its main thread), on macOS its executable's. `command` is its command line, to name it to
-    people."""
+    server is named for its main thread), on macOS its executable's. `name` names it to people: its kernel name on
+    Linux, which is a script's own rather than its interpreter's, its executable's on macOS. Its arguments, which can
+    hold a secret (a token, a password), are kept from them."""
 
     pid: int
     names: frozenset[str]
     ppid: int
-    command: str
+    name: str
 
 
 @dataclass(frozen=True)
@@ -197,7 +198,7 @@ class _Linux:
             stat = (proc / "stat").read_bytes()
             ppid = int(stat[stat.rindex(b")") + 2 :].split()[1])
             names = frozenset(name for name in (comm, os.path.basename(argv[0])) if name)
-            return Process(int(proc.name), names, ppid, " ".join(arg for arg in argv if arg) or f"[{comm}]")
+            return Process(int(proc.name), names, ppid, comm)
 
         listed = [proc for proc in Path("/proc").iterdir() if proc.name.isdigit()]
         return [found for proc in listed if (found := cls._read(int(proc.name), process)) is not None]
@@ -249,13 +250,11 @@ class _MacOS:
 
     @classmethod
     def mine(cls) -> list[Process]:
-        ps = ["ps", "-ww", "-x", "-U", str(os.getuid()), "-o", "pid="]
-        commands = dict(line.split(None, 1) for line in run([*ps, "-o", "command="]).splitlines())
-        listed = (line.split(None, 2) for line in run([*ps, "-o", "ppid=", "-o", "comm="]).splitlines())
+        ps = ["ps", "-ww", "-x", "-U", str(os.getuid()), "-o", "pid=", "-o", "ppid=", "-o", "comm="]
+        listed = (line.split(None, 2) for line in run(ps).splitlines())
         return [
-            Process(int(pid), frozenset({cls.name(executable)}), int(ppid), commands[pid])
+            Process(int(pid), frozenset({name := cls.name(executable)}), int(ppid), name)
             for pid, ppid, executable in listed
-            if pid in commands  # else it ended between the two listings
         ]
 
     @classmethod
@@ -376,7 +375,7 @@ def running_processes(processes: Processes, sessions: list[Root]) -> list[Root]:
     others = [proc for proc in processes.mine if proc.pid not in skipped]
     cwds = processes.system.cwds([proc.pid for proc in others])
     return [
-        Root(cwd, Running(proc.pid, proc.command, processes.parents(proc.pid)))
+        Root(cwd, Running(proc.pid, proc.name, processes.parents(proc.pid)))
         for proc in others
         if (cwd := cwds.get(proc.pid)) is not None
     ]

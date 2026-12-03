@@ -637,14 +637,13 @@ def test_the_command_line_and_environment_macos_gives_keep_each_argument_whole()
 def test_on_macos_a_claude_session_of_the_native_installer_is_found_by_its_executable(monkeypatch):
     versions = Path.home() / ".local" / "share" / "claude" / "versions"
     ps = f"  101 1 {versions}/2.1.332\n  102 1 /opt/homebrew/bin/codex\n"
-    ps += "  103 1 /Applications/T3 Code.app/Contents/Resources/t3\n  104 103 /bin/zsh\n  105 104 /bin/sleep\n"
-    commands = "  101 claude --resume\n  102 codex -C /work\n  103 t3 serve\n  104 -zsh\n"  # 105 ended meanwhile
-    monkeypatch.setattr(roots, "run", lambda cmd: commands if cmd[-1] == "command=" else ps)
+    ps += "  103 1 /Applications/T3 Code.app/Contents/Resources/t3\n  104 103 /bin/zsh\n"
+    monkeypatch.setattr(roots, "run", lambda cmd: ps)
     assert roots._MacOS.mine() == [
-        roots.Process(101, frozenset({"claude"}), 1, "claude --resume"),
-        roots.Process(102, frozenset({"codex"}), 1, "codex -C /work"),
-        roots.Process(103, frozenset({"t3"}), 1, "t3 serve"),
-        roots.Process(104, frozenset({"zsh"}), 103, "-zsh"),
+        roots.Process(101, frozenset({"claude"}), 1, "claude"),
+        roots.Process(102, frozenset({"codex"}), 1, "codex"),
+        roots.Process(103, frozenset({"t3"}), 1, "t3"),
+        roots.Process(104, frozenset({"zsh"}), 103, "zsh"),
     ]
 
 
@@ -791,11 +790,16 @@ class Running:
         self.started: dict[int, subprocess.Popen] = {}
 
     def __call__(
-        self, script: str, cwd: Path, *, prints: int = 0, binary: str = sys.executable
+        self, script: str, cwd: Path, *args: str, prints: int = 0, binary: str = sys.executable
     ) -> tuple[int, list[int]]:
-        """Start `script` in `cwd`, waiting on its stdin, and give its pid and the pids it prints."""
+        """Start `script` in `cwd` with `args`, waiting on its stdin, and give its pid and the pids it prints."""
         proc = subprocess.Popen(
-            [binary, "-c", script], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, process_group=0
+            [binary, "-c", script, *args],
+            cwd=cwd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            process_group=0,
         )
         self.started[proc.pid] = proc
         return proc.pid, [int(proc.stdout.readline()) for _ in range(prints)]
@@ -817,6 +821,7 @@ def running():
 
 
 WAIT = "import sys; sys.stdin.read()"
+PYTHON = os.path.basename(sys.executable)[:15]  # the kernel's name for it
 START_A_CHILD = "import subprocess, sys; print(subprocess.Popen(['sleep', '600']).pid, flush=True); sys.stdin.read()"
 
 
@@ -824,11 +829,10 @@ def test_keeps_a_checkout_a_process_still_runs_from_until_it_ends(repo, running)
     """`nstack rio up` in a worktree, the PR closed out without `nstack rio down`: the server would go on serving
     from a deleted folder."""
     main, checkout = repo
-    server, _ = running(WAIT, checkout / "logs")
+    server, _ = running(WAIT, checkout / "logs", "--token", "dummy-secret")
     refused = _refused()
-    assert (
-        f"process {server} (`{sys.executable} -c {WAIT}`) (in {checkout / 'logs'}): `kill {server}` stops it" in refused
-    )
+    assert f"process {server} (`{PYTHON}`) (in {checkout / 'logs'}): `kill {server}` stops it" in refused
+    assert "dummy-secret" not in refused, "a process's arguments can hold a secret"
     _kept(main, checkout)
     running.end(server)
     cli.main(["tidy", "--branch", "feat"])
@@ -840,8 +844,8 @@ def test_names_the_processes_a_process_started_with_it(repo, running):
     main, checkout = repo
     server, [worker] = running(START_A_CHILD, checkout, prints=1)
     refused = _refused()
-    started = f"with the processes it started: process {worker} (`sleep 600`) (in {checkout})"
-    assert f"process {server} (`{sys.executable} -c {START_A_CHILD}`), {started}" in refused
+    started = f"with the processes it started: process {worker} (`sleep`) (in {checkout})"
+    assert f"process {server} (`{PYTHON}`), {started}" in refused
     assert f"`kill {server} {worker}` stops them" in refused and refused.count(f"process {worker} (`") == 1
     _kept(main, checkout)
 
@@ -852,7 +856,7 @@ def test_names_the_processes_a_session_started_with_the_session(repo, running, t
     claude.symlink_to(sys.executable)
     session, [child] = running(START_A_CHILD, checkout, prints=1, binary=str(claude))
     refused = _refused()
-    started = f"with the processes it started: process {child} (`sleep 600`) (in {checkout})"
+    started = f"with the processes it started: process {child} (`sleep`) (in {checkout})"
     assert f"the Claude session of process {session}, {started}" in refused
     assert f"kill {child}" not in refused
     _kept(main, checkout)
