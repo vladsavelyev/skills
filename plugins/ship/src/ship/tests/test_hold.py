@@ -85,14 +85,14 @@ def test_the_held_texts_ways_out_quote_the_branch_so_they_run_as_written():
     ]
 
 
-def _write_holds(entries: list[dict]) -> None:
+def _write_hold_file(payload: object) -> None:
     path = hold.holds_dir() / "s1.json"
     path.parent.mkdir(parents=True)
-    path.write_text(json.dumps(entries))
+    path.write_text(json.dumps(payload))
 
 
 @pytest.mark.parametrize(
-    "entries",
+    "payload",
     [
         {"branch": "b"},
         [{"branch": "b"}],
@@ -101,20 +101,18 @@ def _write_holds(entries: list[dict]) -> None:
         [{"repo": 1, "branch": "b", "checkout": "/app"}],
     ],
 )
-def test_a_file_that_isnt_holds_fails_loudly(entries):
-    _write_holds(entries)
+def test_a_file_that_isnt_holds_fails_loudly(payload):
+    _write_hold_file(payload)
     with pytest.raises(ValueError, match="not a"):
         hold.held("s1")
 
 
 def test_a_hold_written_before_it_named_its_repo_is_of_its_checkouts_origin(tmp_path):
-    """Holds written before #630 name no repo, and every hold-reading command of a session with one on
-    disk failed once the plugin updated."""
     subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
     subprocess.run(
         ["git", "remote", "add", "origin", "https://github.com/vladsavelyev/skills.git"], cwd=tmp_path, check=True
     )
-    _write_holds([{"branch": "fix-it", "checkout": str(tmp_path)}])
+    _write_hold_file([{"branch": "fix-it", "checkout": str(tmp_path)}])
     assert hold.held("s1") == [hold.Hold(Run(SKILLS, "fix-it"), str(tmp_path))]
     hold.hold("s1", Run(NAVARI, "other"), checkout="/navari")
     assert json.loads((hold.holds_dir() / "s1.json").read_text())[0] == {
@@ -125,7 +123,7 @@ def test_a_hold_written_before_it_named_its_repo_is_of_its_checkouts_origin(tmp_
 
 
 def test_a_hold_that_names_no_repo_and_no_checkout_to_tell_it_by_fails_loudly(tmp_path):
-    _write_holds([{"branch": "fix-it", "checkout": str(tmp_path / "gone")}])
+    _write_hold_file([{"branch": "fix-it", "checkout": str(tmp_path / "gone")}])
     with pytest.raises(ValueError, match="names no repository"):
         hold.held("s1")
 
