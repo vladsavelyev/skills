@@ -1368,7 +1368,7 @@ class _Owners:
         )
 
     def unreadable_list(self) -> str:
-        return "; ".join(f"#{number}: {why}" for number, why in self.unreadable)
+        return "; ".join(f"#{number}: {why.rstrip('.')}" for number, why in self.unreadable)
 
     def still_held(self) -> bool:
         """Whether a feature issue that linked the PR still does, its issue read again now: the claims come from
