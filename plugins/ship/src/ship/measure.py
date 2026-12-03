@@ -125,6 +125,8 @@ def previous_pin(history: list[dict]) -> Reviewed | Unmeasured | None:
     if not rounds:
         return None
     last = rounds[-1]
+    # A round recorded before the schema-2 upgrade or before ship measured its rounds. Kept ON PURPOSE: those rounds
+    # are already written into feature issues, which `review record` reads back.
     if "sha" not in last or "measured" not in last:
         return Unmeasured.UNRECORDED
     return Reviewed(last["sha"], Measured.parse(last["measured"]).size.fork)
