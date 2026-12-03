@@ -300,7 +300,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    - Not caused by this PR → not a problem of this PR, so don't `problem add` it and it doesn't hold
      the gate. If it survives the same verification, list it under `Pre-existing` in the report,
      with the merged PR that brought it in if `git log -L` or `git blame` on its lines finds one
-     (`gh pr list --state merged --search <commit>`): the ship run records it as escaping that PR's
+     (`gh pr list --repo <OWNER/NAME> --state merged --search <commit>`): the ship run records it as escaping that PR's
      review.
    - Re-judge severity yourself, whatever a reviewer said: `high` = data loss, security hole, crash, or
      silently wrong result on a realistic path; `med` = real bug on a narrower path; `low` =

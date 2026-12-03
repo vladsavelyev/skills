@@ -163,14 +163,17 @@ Without T3's tools, end `STOPPED` with the refusal's message.
 
 - Never lower a severity, or the reviewers' grade, to buy a cheaper review.
 - Pre-existing bugs (ones the review lists, a check that fails on the base too) aren't this PR's
-  and don't hold its gate. Ask the user, for each, whether to fix it in a separate PR
-  (`Skill(ship:start)` off the base branch) or file an issue for it (`gh issue create --repo
-  <OWNER/NAME>`, with the failure scenario, `file:line` and the root-cause fix). Either way the
-  bug gets an issue of its own from `gh issue create`, even when a fix PR's feature will close it:
-  that feature's tracking issue is not the bug's. If a merged PR brought it in (`git log -L` or
-  `git blame` on its lines, then `gh pr list --state merged --search <commit>`), record that bug
-  issue on the PR's feature: `feature escaped <issue#> --pr <that PR> --sev <sev> --reason "<the
-  commit and lines>"`. The review stats count it against that PR's review.
+  and don't hold its gate. First look for the bug's issue (`gh issue list --repo <OWNER/NAME>
+  --state all --search "<its file or symbol>"`): one an earlier review or run filed is the bug's
+  issue, so reuse it, and don't record it again if it's recorded as escaping already. Else ask the
+  user whether to fix it in a separate PR (`Skill(ship:start)` off the base branch) or file an
+  issue for it (`gh issue create --repo <OWNER/NAME>`, with the failure scenario, `file:line` and
+  the root-cause fix). Either way the bug gets an issue of its own, even when a fix PR's feature
+  will close it: that feature's tracking issue is not the bug's. If a merged PR brought it in (`git
+  log -L` or `git blame` on its lines, then `gh pr list --repo <OWNER/NAME> --state merged --search
+  <commit>`), record that bug issue on the PR's feature: `feature escaped <issue#> --pr <that PR>
+  --sev <sev> --reason "<the commit and lines>"`. The review stats count it against that PR's
+  review.
 - At `NEEDS_DECISION`, splitting the PR is one of the user's options. If they choose it, move the
   parts to new PRs (`Skill(ship:start)`, stacked where one needs another), then `feature split
   --into <PR#>… --reason "<what went where>"` on this PR's branch, which records it for the stats.
