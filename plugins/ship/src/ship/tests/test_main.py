@@ -192,6 +192,34 @@ def test_adopt_refuses_a_pr_another_feature_issue_already_links(monkeypatch):
     assert did["issue"] is None
 
 
+def _linking(number: int, pr: int, *, status: str = "in-review", issue_state: str = "OPEN") -> dict:
+    state = new_state(branch="child", base="main", updated="t") | {"pr": pr, "status": status}
+    return {"number": number, "title": "Child", "state": issue_state, "body": render_block(state)}
+
+
+def test_adopt_names_every_feature_issue_that_links_the_pr_and_wires_to_none(monkeypatch):
+    did = _stub_adopt(monkeypatch, parent="main", pr=25, pr_base="main")
+    did["other_features"] += [_linking(9, 25), _linking(10, 25)]
+    with pytest.raises(SystemExit) as refused:
+        cli.cmd_adopt(_adopt_args())
+    assert str(refused.value.code).startswith(
+        "PR #25 is already linked to feature issues #9 (in-review), #10 (in-review), so there is no one live record "
+        "to wire this branch to."
+    )
+    assert "feature-issue 9`" not in str(refused.value.code) and did["issue"] is None
+
+
+def test_adopt_does_not_wire_the_branch_to_a_finished_feature_that_links_the_pr(monkeypatch):
+    did = _stub_adopt(monkeypatch, parent="main", pr=25, pr_base="main")
+    did["other_features"].append(_linking(9, 25, status="abandoned", issue_state="CLOSED"))
+    with pytest.raises(SystemExit) as refused:
+        cli.cmd_adopt(_adopt_args())
+    assert str(refused.value.code).startswith(
+        "PR #25 is already linked to feature issue #9 (abandoned, issue closed), so there is no one live record"
+    )
+    assert did["issue"] is None
+
+
 def test_adopt_refuses_while_another_feature_issues_block_cannot_say_whose_the_pr_is(monkeypatch):
     did = _stub_adopt(monkeypatch, parent="main", pr=25, pr_base="main")
     did["other_features"].append(

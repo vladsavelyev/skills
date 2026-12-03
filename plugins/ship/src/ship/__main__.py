@@ -159,11 +159,7 @@ def _adopt(args: argparse.Namespace, name: str) -> None:
     # no visible connection back to the feature. Mirror cmd_pr's state transition here.
     pr = github.open_pr_for_branch(name)
     if pr is not None and (claims := _Claims(github.feature_issues).on(pr)):
-        owner = claims[0].issue
-        sys.exit(
-            f"PR #{pr} is already linked to feature issue #{owner}. Wire this branch to it "
-            f"(`git config branch.{name}.feature-issue {owner}`) instead of adopting it again."
-        )
+        sys.exit(_already_linked(pr, name, claims))
 
     # An explicit --base is authoritative and must win everywhere, including the git-town
     # parent pointer that status/gate read first. Without --base, fall back to the existing
@@ -1278,6 +1274,13 @@ class _Claim:
     status: str
     open: bool
 
+    @property
+    def live(self) -> bool:
+        return self.open and self.status not in TERMINAL_STATUS
+
+    def __str__(self) -> str:
+        return f"#{self.issue} ({self.status}{'' if self.open else ', issue closed'})"
+
 
 class _Claims:
     """Which feature issues' state blocks link each PR, read from every feature issue once, when first asked.
@@ -1313,6 +1316,22 @@ class _Claims:
                 f"read: " + "; ".join(f"#{number}: {why}" for number, why in unknown)
             )
         return claims
+
+
+def _already_linked(pr: int, branch: str, claims: list[_Claim]) -> str:
+    wire = f"`git config branch.{branch}.feature-issue"
+    if len(claims) == 1 and claims[0].live:
+        owner = claims[0].issue
+        return (
+            f"PR #{pr} is already linked to feature issue #{owner}. Wire this branch to it ({wire} {owner}`) "
+            f"instead of adopting it again."
+        )
+    issues = "feature issue" if len(claims) == 1 else "feature issues"
+    return (
+        f"PR #{pr} is already linked to {issues} {', '.join(map(str, claims))}, so there is no one live record to "
+        f"wire this branch to. Settle by hand which issue tracks it (reopened, at a live status, if it's finished), "
+        f"unlink the PR from the others' state blocks, then wire this branch to it ({wire} <issue>`)."
+    )
 
 
 class Outcome(Enum):
