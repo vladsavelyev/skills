@@ -589,10 +589,12 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     # once. (A duplicated timeline comment, the one thing a retry can repeat, is harmless noise; a
     # half-recorded round is not.) Reporting the verdict here is the point of the command — it's when
     # the agent learns whether to fix and review again or to stop and escalate.
+    # The round is complete in memory before anything goes out, so the publish's check sizes the state `_save`
+    # writes.
     blocking = problems.blocking(subs)
-    published = _publish_block(change)
     decision = feature.decide(branch, state, subs, feature.pr_merged(state))
     record_measured(state, measure.Measured(size, decision.verdict).stored())
+    published = _publish_block(change)
     github.comment(
         issue,
         f"🔍 Review run {run_num} ({args.sha}): {new_serious} new high/med, {new_low} new low, "

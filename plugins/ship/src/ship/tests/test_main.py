@@ -952,6 +952,19 @@ def test_review_record_says_what_went_out_when_the_state_changes_while_it_publis
     assert did == ["block", "comment"] and parse_block(github.get_issue_body(7))["review_runs"] == 0
 
 
+def test_review_record_refuses_before_publishing_anything_a_round_whose_measure_takes_the_body_past_the_limit(
+    monkeypatch,
+):
+    stored, _ = _stub_review_record(monkeypatch)
+    before = stored["body"]
+    cli.main(_RECORD)
+    monkeypatch.setattr(feature, "ISSUE_BODY_LIMIT", len(stored["body"]) - 1)
+    stored, did = _stub_review_record(monkeypatch)
+    with pytest.raises(SystemExit, match="so nothing was written"):
+        cli.main(_RECORD)
+    assert did == [] and stored["body"] == before
+
+
 _A_NOTE_IN_THE_ROUNDS_MARKERS = f"{ROUNDS_BEGIN}\n\nMy note.\n\n{ROUNDS_END}\n\n"
 
 
