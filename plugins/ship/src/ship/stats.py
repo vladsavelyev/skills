@@ -95,6 +95,9 @@ class Roster:
 
     reviewers: tuple[Reviewer, ...]
 
+    def found_by(self, number: int) -> tuple[Reviewer, ...]:
+        return ()
+
 
 @dataclass(frozen=True)
 class Credited:
