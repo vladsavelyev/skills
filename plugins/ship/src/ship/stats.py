@@ -210,9 +210,7 @@ def feature_record(
     history = state["review_history"]
     subs = problems_among(issue, state, {n: issues[n] for n in named_in(history)})
     filed_at = {n: sev for entry in history for sev, numbers in (found(entry) or {}).items() for n in numbers}
-    # A problem a finding a round dropped repeated, which no round filed (from a PR comment, a failing check), is at
-    # the severity its issue has.
-    matched_at = {n: _labelled(subs[n]) for n in assess.matched_in(history) - filed_at.keys()}
+    unfiled_at = {n: _labelled(subs[n]) for n in assess.matched_in(history) - filed_at.keys()}
     entries = [e for e in history if "event" not in e]
     runs = [e["run"] for e in entries]
     redesigned = {r["run"] for r in redesigns(state)}
@@ -228,7 +226,7 @@ def feature_record(
         outcome=outcome,
         pr=linked,
         redesigns=tuple(Redesign(r["run"], r["reason"]) for r in redesigns(state)),
-        problems=tuple(_problem(n, sev, subs[n]) for n, sev in sorted((filed_at | matched_at).items())),
+        problems=tuple(_problem(n, sev, subs[n]) for n, sev in sorted((filed_at | unfiled_at).items())),
         rounds=tuple(_round(e, after=_after(k, runs, redesigned, outcome)) for k, e in enumerate(entries)),
     )
 
