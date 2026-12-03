@@ -15,6 +15,7 @@ from pathlib import Path
 from . import account
 from .errors import Refusal
 from .gitwiring import main_checkout_root, new_worktree_path, probe, worktree_for_branch
+from .paths import within
 from .shell import run
 
 # An enterprise-managed user's login has an underscore (`kbww511_AZU`).
@@ -73,10 +74,6 @@ def checkout_repo(path: str) -> Repo | None:
     """The GitHub repository the checkout at `path` is of, its origin's, or None when `path` is no git checkout or
     its origin isn't on GitHub."""
     return _origin(path) if _is_checkout(path) else None
-
-
-def _within(path: str, folder: str) -> bool:
-    return Path(os.path.realpath(path)).is_relative_to(os.path.realpath(folder))
 
 
 @dataclass(frozen=True)
@@ -153,7 +150,7 @@ class Outside:
         if self.worktree.exists:
             where = f"Ship it from a thread on {'its worktree' if self.worktree.linked else 'the project root'} "
             where += f"{self.worktree.path}."
-        elif _within(on_disk, self.root):
+        elif within(on_disk, self.root):
             where = f"Ship it from a thread on the project root {self.root}."
         else:
             where = (
@@ -195,7 +192,7 @@ def place(run: Run, inside: str) -> Placement:
         return Stale(inside, run, root, existing)
     else:
         worktree = Worktree(existing, exists=True, linked=os.path.realpath(existing) != os.path.realpath(root))
-    if _within(worktree.path, inside):
+    if within(worktree.path, inside):
         return Here(root, worktree)
     return Outside(inside, run, root, worktree)
 

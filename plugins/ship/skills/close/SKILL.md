@@ -38,6 +38,9 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
    - `feature tidy --branch <branch>` removes the checkout and the local branch, once they hold
      nothing the PR doesn't. It removes nothing while the checkout holds any of these, and lists
      them:
+     - a live session (Claude Code's or Codex's) or T3 thread rooted in it, yours included when
+       it is the folder your session or thread started in, or the folder tidy itself runs in:
+       removing it would leave them no folder to run in;
      - a modified or untracked file;
      - a HEAD that isn't the PR's head, or a file assume-unchanged or skip-worktree hides from
        `status`;
@@ -50,16 +53,26 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
      checkout has them too) and caches (`.venv`, `node_modules`) go without asking. A
      branch another is stacked on stays; tidy says so.
 
-     When it refuses, act on what it lists: commit and push work, or ask the user about an
+     When all it lists is sessions and threads rooted in the checkout, the checkout and the
+     branch stay: that's expected, not a problem to fix. Say in the report that they stayed and
+     why, and go on; `feature tidy --merged` removes them once those sessions end and threads are
+     archived. When it lists anything else, act on it: commit and push work, or ask the user about an
      ignored path or a repository, with your recommendation, and pass each one they OK deleting
      as `--accept <path>`. A registered worktree can't be accepted: close it out first. A folder you can't empty was made by something running as root, a
      container usually: fix where it's made so it's made as the user, and never reach for sudo.
      When the branch is checked out in the main checkout, tidy leaves the checkout: check out the
      base branch there, pull it, then run `feature tidy --branch <branch>` again, which deletes the
      branch.
+   - `feature tidy --merged` then sweeps the worktrees earlier close-outs had to leave: it removes
+     each one whose feature was closed out and that no live session or T3 thread is rooted in any
+     more, with the same refusals. It counts the ones in use and the ones still open, and prints
+     each other one it kept and why, or couldn't judge. Don't act on what it keeps of other
+     features: name it in the report (the ones in use or open by their count). When it stops
+     because it can't read who is rooted where, it has removed nothing more: report its error.
 6. **Report** in two or three lines: the feature closed, what shipped outstanding, what happened to
    each open problem (handed off to a fix PR, kept as an issue, or wontfix), any fix PR you
-   started, and what you removed or left.
+   started, and what you removed or left, with why (a checkout kept because a session or thread
+   is rooted in it is named with them).
 
 `feature reconcile [--dry-run]` closes out every merged feature in the repo at once, for features
 whose branch is long gone; it refuses the same way while a feature has an undecided problem.
