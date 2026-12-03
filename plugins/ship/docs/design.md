@@ -490,7 +490,12 @@ and in each folder it bind-mounts, stopped or running, since a stopped project h
 volumes as much as a running one. Nothing in it is about RIO: any server, watcher or container a
 checkout runs keeps it. A refusal names each with how to end it (`kill <pid>`, `docker compose -p
 <project> down`), and a process started by another rooted in the same checkout, by its line of
-parents, is named with it: a session's with the session, a server's workers with the server. The
+parents, is named with the nearest such one: a session's with the session, a server's workers with
+the server. A session is named on its own, never as a shell's to kill. A Compose project's name can
+be pinned (navari's stack is), so containers other worktrees made can be the same project's: a
+refusal names only the checkout's own, with `docker rm -f` for them, and offers `down` only when
+the whole project is the checkout's (with `--remove-orphans` when `docker compose run` left
+one-off containers, which `down` alone leaves). The
 command's own parents are its root, not processes, or the shell that ran it would keep every folder
 it ran in. Without `docker` installed there are no containers; a `docker` that fails, its daemon
 down, fails the read rather than reading as none. A process that made itself undumpable (`sshd`,

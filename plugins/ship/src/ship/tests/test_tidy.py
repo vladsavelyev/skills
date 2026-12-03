@@ -701,9 +701,7 @@ def test_keeps_the_checkout_a_codex_session_was_started_on_with_its_folder_flag(
 def test_a_sessions_pwd_counts_only_as_an_absolute_path(repo, agent_process, pwd):
     main, _ = repo
     proc = agent_process("claude", cwd=main, pwd=pwd)
-    folders = [
-        root.folder for root in roots.agent_sessions(roots.Processes.read()) if root.who.endswith(f" {proc.pid}")
-    ]
+    folders = [root.folder for root in roots.agent_sessions(roots.Processes.read()) if root.holder.pid == proc.pid]
     assert folders == [str(main)] + ([os.fsdecode(pwd)] if pwd.startswith(b"/") else [])
 
 
@@ -758,7 +756,7 @@ def test_an_agent_turned_zombie_has_no_folder_and_no_environment(agent_process, 
     while Path(f"/proc/{proc.pid}/stat").read_text().split(") ")[1][0] != "Z":
         pass
     assert roots._Linux.args(proc.pid) is None and roots._Linux.cwds([proc.pid]) == {}
-    assert all(not root.who.endswith(f" {proc.pid}") for root in roots.agent_sessions(roots.Processes.read()))
+    assert all(root.holder.pid != proc.pid for root in roots.agent_sessions(roots.Processes.read()))
 
 
 def test_on_linux_an_agent_reaped_while_its_end_is_read_has_no_folder(monkeypatch):
@@ -842,10 +840,9 @@ def test_names_the_processes_a_process_started_with_it(repo, running):
     main, checkout = repo
     server, [worker] = running(START_A_CHILD, checkout, prints=1)
     refused = _refused()
-    assert (
-        f"process {server} (`{sys.executable} -c {START_A_CHILD}`), with the processes it started ({worker})" in refused
-    )
-    assert f"`kill {server} {worker}` stops them" in refused and f"process {worker} (`" not in refused
+    started = f"with the processes it started: process {worker} (`sleep 600`) (in {checkout})"
+    assert f"process {server} (`{sys.executable} -c {START_A_CHILD}`), {started}" in refused
+    assert f"`kill {server} {worker}` stops them" in refused and refused.count(f"process {worker} (`") == 1
     _kept(main, checkout)
 
 
@@ -855,14 +852,34 @@ def test_names_the_processes_a_session_started_with_the_session(repo, running, t
     claude.symlink_to(sys.executable)
     session, [child] = running(START_A_CHILD, checkout, prints=1, binary=str(claude))
     refused = _refused()
-    assert f"the Claude session of process {session} (in {checkout})" in refused and f"process {child}" not in refused
+    started = f"with the processes it started: process {child} (`sleep 600`) (in {checkout})"
+    assert f"the Claude session of process {session}, {started}" in refused
+    assert f"kill {child}" not in refused
     _kept(main, checkout)
+
+
+def test_a_process_is_named_with_the_nearest_of_its_parents_rooted_there_and_a_session_on_its_own():
+    """A shell in the checkout started a session, which started a server there with its worker, and the shell a job
+    of its own: the session's are the session's, not the shell's to kill, and the shell's job is the shell's."""
+    shell = roots.Running(10, "bash", (1,))
+    session = roots.Session(11, roots.AGENTS["claude"], (10, 1))
+    server = roots.Running(12, "node", (11, 10, 1))
+    job = roots.Running(13, "sleep", (10, 1))
+    worker = roots.Running(14, "node", (12, 11, 10, 1))
+    elsewhere = roots.Running(15, "vim", (10, 1))
+    everyone = [roots.Root("/w", holder) for holder in (shell, session, server, job, worker)]
+    everyone.append(roots.Root("/elsewhere", elsewhere))
+    assert [str(held) for held in roots.rooted_in("/w", everyone)] == [
+        "process 10 (`bash`), with the processes it started: process 13 (`sleep`) (in /w): `kill 10 13` stops them",
+        "the Claude session of process 11, with the processes it started: process 12 (`node`), process 14 (`node`) "
+        "(in /w)",
+    ]
 
 
 def test_this_command_and_the_shell_that_ran_it_are_its_own_root_not_processes(repo):
     """In another checkout, they keep nothing here; in this one, this command's root keeps it."""
     processes = roots.Processes.read()
-    pids = {root.pid for root in roots.running_processes(processes, roots.agent_sessions(processes))}
+    pids = {root.holder.pid for root in roots.running_processes(processes, roots.agent_sessions(processes))}
     assert os.getpid() not in pids and os.getppid() not in pids
 
 
@@ -910,7 +927,7 @@ def test_keeps_a_checkout_a_docker_compose_project_runs_from_until_it_is_down(re
         f"com.docker.compose.project.working_dir={checkout / 'logs'}",
     )
     refused = _refused()
-    assert f"the Docker Compose project {project} ({name} created) (in {checkout / 'logs'})" in refused
+    assert f"the Docker Compose project {project} ({name} (created)) (in {checkout / 'logs'})" in refused
     assert f"`docker compose -p {project} down` removes its containers and networks" in refused
     _kept(main, checkout)
     _docker("rm", name)
@@ -963,9 +980,76 @@ def test_a_container_removed_after_docker_listed_it_is_left_out(tmp_path, monkey
     container) echo '{json.dumps([found])}'; echo 'Error response from daemon: No such container: bbb' >&2; exit 1 ;;
 esac""",
     )
-    assert roots.containers() == [
-        roots.Root("/work", "the Docker container kept (running)", "`docker rm -f kept` removes it")
+    assert roots.containers() == [roots.Root("/work", roots.Container("kept", "running", None))]
+
+
+def _compose_container(name: str, project: str, folder: str, *, oneoff: bool = False) -> dict:
+    labels = {"com.docker.compose.project": project, "com.docker.compose.project.working_dir": folder}
+    labels["com.docker.compose.oneoff"] = str(oneoff)
+    return {"Name": f"/{name}", "State": {"Status": "exited"}, "Config": {"Labels": labels}, "Mounts": []}
+
+
+def _fake_containers(tmp_path, monkeypatch, *found: dict) -> None:
+    _fake_docker(
+        tmp_path,
+        monkeypatch,
+        f"""case "$1" in
+    ps) printf '{"".join(f"{c['Name'][1:]}\\n" for c in found)}' ;;
+    container) echo '{json.dumps(list(found))}' ;;
+esac""",
+    )
+
+
+def test_names_only_the_containers_of_a_compose_project_that_are_from_the_checkout(tmp_path, monkeypatch):
+    """A project whose name is pinned, as navari's stack is, has containers other worktrees made: taking it down
+    from one would take theirs down too."""
+    _fake_containers(
+        tmp_path,
+        monkeypatch,
+        _compose_container("stack-rio-1", "stack", "/w"),
+        _compose_container("stack-db-1", "stack", "/other"),
+        _compose_container("stack-web-1", "stack", "/third"),
+    )
+    assert [str(held) for held in roots.rooted_in("/w", roots.containers())] == [
+        "the Docker Compose project stack's containers stack-rio-1 (exited), and not its others (stack-db-1, "
+        "stack-web-1), which aren't from here (in /w): `docker rm -f stack-rio-1` removes it"
     ]
+
+
+def test_takes_down_a_compose_project_all_from_the_checkout_with_its_one_off_containers(tmp_path, monkeypatch):
+    _fake_containers(
+        tmp_path,
+        monkeypatch,
+        _compose_container("p-app-1", "p", "/w"),
+        _compose_container("p-app-run-1", "p", "/w/sub", oneoff=True),
+    )
+    assert [str(held) for held in roots.rooted_in("/w", roots.containers())] == [
+        "the Docker Compose project p (p-app-1 (exited), p-app-run-1 (exited)) (in /w, /w/sub): "
+        "`docker compose -p p down --remove-orphans` removes its containers and networks (`--volumes` its volumes too)"
+    ]
+
+
+@docker
+def test_the_stop_named_for_a_compose_project_removes_its_one_off_containers_too(repo, tmp_path, monkeypatch):
+    """`docker compose run` without `--rm` leaves a container that `down` alone leaves too."""
+    main, checkout = repo
+    monkeypatch.setattr(roots, "containers", CONTAINERS)
+    project, compose = f"tidy-test-{os.getpid()}", tmp_path / "compose"
+    compose.mkdir()
+    (compose / "compose.yaml").write_text(
+        f"services:\n  app:\n    image: alpine\n    command: 'true'\n    volumes: ['{checkout / 'logs'}:/d']\n"
+    )
+    down = ["docker", "compose", "-p", project, "down", "--remove-orphans"]
+    try:
+        subprocess.run(["docker", "compose", "-p", project, "run", "app"], cwd=compose, check=True, capture_output=True)
+        refused = _refused()
+        assert f"`{' '.join(down)}` removes its containers" in refused
+        _kept(main, checkout)
+        subprocess.run(down, cwd=tmp_path, check=True, capture_output=True)
+        cli.main(["tidy", "--branch", "feat"])
+        assert not checkout.exists()
+    finally:
+        subprocess.run(down, cwd=tmp_path, check=True, capture_output=True)
 
 
 def test_reads_who_is_rooted_in_the_checkout_after_its_slow_scan(repo, monkeypatch):

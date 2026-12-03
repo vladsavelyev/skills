@@ -16,12 +16,13 @@ run from it, and this command, which lose it if the checkout goes.
   home without the database fails, naming where it looked, rather than reading as no threads.
 - Any other process of this user is rooted in its cwd: a server started from the checkout (`nstack rio up`'s
   uvicorn) would go on serving from a deleted folder. A process that another one rooted in the same checkout started
-  (by its line of parent processes) is named with it: a session's with the session, a server's workers with the
-  server. This command's own processes, its parents and what it runs, are this command's root, below.
+  (by its line of parent processes) is named with the nearest such one: a session's with the session, a server's
+  workers with the server. This command's own processes, its parents and what it runs, are this command's root, below.
 - A Docker container is rooted in the folder of its Compose project (its `com.docker.compose.project.working_dir`
   label: the folder Compose ran from) and in each folder it bind-mounts, running or stopped: removing the checkout
-  would leave the project's containers, network and volumes for no one to take down. Without `docker` installed
-  there are none; a `docker` that fails, its daemon down say, fails the read.
+  would leave the project's containers, network and volumes for no one to take down. A project is taken down whole
+  only when all its containers are the checkout's, its one-off ones (`docker compose run`'s) with it. Without
+  `docker` installed there are none; a `docker` that fails, its daemon down say, fails the read.
 - This command is rooted in its own cwd: removing it would leave the command, and the shell that ran it, nowhere.
 
 This user's processes are listed once per read, from `/proc` on Linux and on macOS with `ps`, and each one's folder
@@ -33,7 +34,6 @@ than freeing them all.
 """
 
 import ctypes
-import dataclasses
 import json
 import os
 import pwd
@@ -42,10 +42,10 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-from collections import Counter
 from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 from .paths import within
@@ -65,19 +65,81 @@ AGENTS = {"claude": Agent("Claude"), "codex": Agent("Codex", ("-C", "--cd"))}
 
 
 @dataclass(frozen=True)
-class Root:
-    """`folder` is the folder of `who`, someone live there, and `stop` how to end them, where that is the user's to do
-    rather than a session's or a thread's own. One that is a process is `pid`, with `parents` its line of parents."""
+class Session:
+    """A live session of `agent`: the process `pid`, with `parents` its line of parent processes."""
 
-    folder: str
-    who: str
-    stop: str | None = None
-    pid: int | None = None
-    parents: tuple[int, ...] = ()
+    pid: int
+    agent: Agent
+    parents: tuple[int, ...]
 
     def __str__(self) -> str:
-        here = f"{self.who} (in {self.folder})"
-        return f"{here}: {self.stop}" if self.stop else here
+        return f"the {self.agent.title} session of process {self.pid}"
+
+
+@dataclass(frozen=True)
+class Running:
+    """Another process of this user's, `command` naming it to people, with `parents` its line of parent processes."""
+
+    pid: int
+    command: str
+    parents: tuple[int, ...]
+
+    def __str__(self) -> str:
+        return f"process {self.pid} (`{self.command}`)"
+
+
+@dataclass(frozen=True)
+class Thread:
+    """A live T3 thread: its subagents' threads, and theirs, are rooted as it."""
+
+    id: str
+    title: str | None
+
+    def __str__(self) -> str:
+        return (
+            f"the T3 thread {json.dumps(self.title)} ({self.id})"
+            if self.title is not None
+            else f"the T3 thread {self.id}"
+        )
+
+
+@dataclass(frozen=True)
+class Project:
+    """A Docker Compose project: `containers` names every container of it, `oneoff` says whether one of them is a
+    `docker compose run`'s, which `down` leaves unless told to remove orphans too."""
+
+    name: str
+    containers: frozenset[str]
+    oneoff: bool
+
+
+@dataclass(frozen=True)
+class Container:
+    """A Docker container, running or stopped as `state` says, of its Compose `project` if it has one."""
+
+    name: str
+    state: str
+    project: Project | None
+
+    def __str__(self) -> str:
+        return f"{self.name} ({self.state})"
+
+
+@dataclass(frozen=True)
+class ThisCommand:
+    def __str__(self) -> str:
+        return "this `feature` command"
+
+
+type Holder = Session | Running | Thread | Container | ThisCommand
+
+
+@dataclass(frozen=True)
+class Root:
+    """`holder` is live in `folder`: a root for each folder it is live in, and a thread one for each of its threads."""
+
+    folder: str
+    holder: Holder
 
 
 @dataclass(frozen=True)
@@ -273,6 +335,17 @@ class Processes:
         system = _system()
         return cls(system, system.mine())
 
+    @cached_property
+    def _parent(self) -> dict[int, int]:
+        return {proc.pid: proc.ppid for proc in self.mine}
+
+    def parents(self, pid: int) -> tuple[int, ...]:
+        """The line of parent processes of `pid`, nearest first, as far up as they are this user's."""
+        line: list[int] = []
+        while (pid := self._parent.get(pid, 0)) and pid not in line:
+            line.append(pid)
+        return tuple(line)
+
 
 def agent_sessions(processes: Processes) -> list[Root]:
     system = processes.system
@@ -289,37 +362,28 @@ def agent_sessions(processes: Processes) -> list[Root]:
         for flag in agent.folder_flags:
             if (folder := _option(args.argv, flag)) is not None:
                 folders.append(os.path.normpath(os.path.join(cwd, folder)))
-        who = f"the {agent.title} session of process {pid}"
-        roots += [Root(folder, who, pid=pid) for folder in dict.fromkeys(folders)]
+        session = Session(pid, agent, processes.parents(pid))
+        roots += [Root(folder, session) for folder in dict.fromkeys(folders)]
     return roots
-
-
-def _parents(pid: int, parent: Mapping[int, int]) -> tuple[int, ...]:
-    """The line of parent processes of `pid`, nearest first, as far up as they are this user's."""
-    line: list[int] = []
-    while (pid := parent.get(pid, 0)) and pid not in line:
-        line.append(pid)
-    return tuple(line)
 
 
 def running_processes(processes: Processes, sessions: list[Root]) -> list[Root]:
     """Every other process of this user's, rooted in its cwd: not the agent `sessions`, nor this command and its
     parents (the shell that ran it), which its own root stands for. What it runs while it reads is `ps` alone, on
     macOS, which has ended by the time its folder is read."""
-    parent = {proc.pid: proc.ppid for proc in processes.mine}
-    lines = {proc.pid: _parents(proc.pid, parent) for proc in processes.mine}
     me = os.getpid()
-    skipped = {me, *lines.get(me, ()), *(root.pid for root in sessions)}
+    skipped = {me, *processes.parents(me), *(root.holder.pid for root in sessions if isinstance(root.holder, Session))}
     others = [proc for proc in processes.mine if proc.pid not in skipped]
     cwds = processes.system.cwds([proc.pid for proc in others])
     return [
-        Root(cwd, f"process {proc.pid} (`{proc.command}`)", f"`kill {proc.pid}` stops it", proc.pid, lines[proc.pid])
+        Root(cwd, Running(proc.pid, proc.command, processes.parents(proc.pid)))
         for proc in others
         if (cwd := cwds.get(proc.pid)) is not None
     ]
 
 
 _COMPOSE_PROJECT, _COMPOSE_FOLDER = "com.docker.compose.project", "com.docker.compose.project.working_dir"
+_COMPOSE_ONEOFF = "com.docker.compose.oneoff"
 
 
 def _inspect(ids: list[str]) -> list[dict]:
@@ -334,30 +398,31 @@ def _inspect(ids: list[str]) -> list[dict]:
 
 
 def containers() -> list[Root]:
-    """Each Docker container's folders (see the module docstring), a Compose project's containers named as one."""
+    """Each Docker container's folders (see the module docstring)."""
     if shutil.which("docker") is None:
         return []
     ids = run(["docker", "ps", "--all", "--quiet", "--no-trunc"]).split()
     if not ids:
         return []
-    projects: dict[str, tuple[list[str], list[str]]] = {}
-    roots = []
+    found = []
+    members: dict[str, list[tuple[str, bool]]] = {}
     for container in _inspect(ids):
-        name, state = container["Name"].removeprefix("/"), container["State"]["Status"]
-        labels = container["Config"]["Labels"] or {}
+        name, labels = container["Name"].removeprefix("/"), container["Config"]["Labels"] or {}
         folders = [mount["Source"] for mount in container["Mounts"] if mount["Type"] == "bind"]
-        if (project := labels.get(_COMPOSE_PROJECT)) is None:
-            who, stop = f"the Docker container {name} ({state})", f"`docker rm -f {name}` removes it"
-            roots += [Root(folder, who, stop) for folder in dict.fromkeys(folders)]
-            continue
-        names, project_folders = projects.setdefault(project, ([], []))
-        names.append(f"{name} {state}")
-        project_folders += [folder for folder in (labels.get(_COMPOSE_FOLDER), *folders) if folder]
-    for project, (names, folders) in projects.items():
-        who = f"the Docker Compose project {project} ({', '.join(names)})"
-        stop = f"`docker compose -p {project} down` removes its containers and networks (`--volumes` its volumes too)"
-        roots += [Root(folder, who, stop) for folder in dict.fromkeys(folders)]
-    return roots
+        if (project := labels.get(_COMPOSE_PROJECT)) is not None:
+            members.setdefault(project, []).append((name, labels.get(_COMPOSE_ONEOFF) == "True"))
+            folders.insert(0, labels.get(_COMPOSE_FOLDER))
+        found.append((name, container["State"]["Status"], project, folders))
+    projects = {
+        project: Project(project, frozenset(name for name, _ in them), any(oneoff for _, oneoff in them))
+        for project, them in members.items()
+    }
+    return [
+        Root(folder, Container(name, state, None if project is None else projects[project]))
+        for name, state, project, folders in found
+        for folder in dict.fromkeys(folders)
+        if folder
+    ]
 
 
 def _option(argv: list[str], flag: str) -> str | None:
@@ -458,18 +523,13 @@ _LIVE_THREADS = """
 
 
 def t3_threads(processes: Processes) -> list[Root]:
-    """One root per folder and live owning thread: a shipping thread starts a thread for each reviewer and round, all
-    in its folder, and archiving the thread that started them is what ends them all."""
+    """A root for each live thread, as the thread that owns it: a shipping thread starts a thread for each reviewer
+    and round, all in its folder, and archiving the thread that started them is what ends them all."""
     rows: list[tuple[str, str, str | None]] = []
     for db in _t3_databases(processes):
         with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
             rows += conn.execute(_LIVE_THREADS).fetchall()
-    roots = []
-    for (folder, thread, title), n in Counter(rows).items():
-        name = f"the T3 thread {json.dumps(title)} ({thread})" if title is not None else f"the T3 thread {thread}"
-        here = f"{n} of its threads (it, or its subagents) are" if n > 1 else "it, or a subagent of it, is"
-        roots.append(Root(folder, f"{name}, until it's archived: {here} here"))
-    return roots
+    return [Root(folder, Thread(owner, title)) for folder, owner, title in rows]
 
 
 class Unknown(Exception):
@@ -488,28 +548,99 @@ def live() -> list[Root]:
             *running_processes(processes, sessions),
             *t3_threads(processes),
             *containers(),
-            Root(os.getcwd(), "this `feature` command"),
+            Root(os.getcwd(), ThisCommand()),
         ]
     except Exception as error:
         raise Unknown(f"Couldn't read who is rooted where, so no checkout can be taken as free: {error}") from error
 
 
-def rooted_in(checkout: str, everyone: list[Root]) -> list[Root]:
-    """Those of `everyone` whose folder is `checkout` or a folder inside it, each once. A process another one rooted
-    there started is named with it: a session's is the session's, and a process's is stopped with it."""
-    here = [root for root in everyone if within(root.folder, checkout)]
-    pids = {root.pid for root in here if root.pid is not None}
-    found: dict[str, Root] = {}
-    for root in here:
-        if root.who in found or pids.intersection(root.parents):
-            continue
-        children = {other.pid for other in here if other.pid is not None and root.pid in other.parents}
-        started = [str(pid) for pid in sorted(children)]
-        if started and root.stop is not None:
-            root = dataclasses.replace(
-                root,
-                who=f"{root.who}, with the processes it started ({', '.join(started)})",
-                stop=f"`kill {root.pid} {' '.join(started)}` stops them",
-            )
-        found[root.who] = root
-    return list(found.values())
+@dataclass(frozen=True)
+class Held:
+    """Someone rooted in a checkout, as a refusal names them: `who`, in `folders` inside it, and `stop`, how the user
+    ends them, None for a session, a thread or this command, which end on their own."""
+
+    who: str
+    folders: tuple[str, ...]
+    stop: str | None = None
+
+    def __str__(self) -> str:
+        here = f"{self.who} (in {', '.join(self.folders)})"
+        return f"{here}: {self.stop}" if self.stop else here
+
+
+def rooted_in(checkout: str, everyone: list[Root]) -> list[Held]:
+    """Those of `everyone` whose folder is `checkout` or a folder inside it, each once.
+
+    A process is named with the nearest of its parents rooted there too, and so with whatever started that one, up to
+    a session or a process nothing rooted there started: a session's are named as the session's, and a process's are
+    stopped with it. A session is named on its own, whoever started it. A Compose project's containers are named
+    together, and taken down as a project only when all of them are rooted there: a project's name can be pinned, so
+    containers another checkout made can be the project's too.
+    """
+    here: dict[Holder, list[str]] = {}
+    for root in everyone:
+        if within(root.folder, checkout):
+            here.setdefault(root.holder, []).append(root.folder)
+    processes = {holder.pid: holder for holder in here if isinstance(holder, Session | Running)}
+
+    def lead(holder: Holder) -> Holder:
+        while isinstance(holder, Running) and (
+            up := next((processes[p] for p in holder.parents if p in processes), None)
+        ):
+            holder = up
+        return holder
+
+    started: dict[Holder, list[Running]] = {}
+    projects: dict[Project, list[Container]] = {}
+    for holder in here:
+        if (top := lead(holder)) != holder:
+            started.setdefault(top, []).append(holder)
+        elif isinstance(holder, Container) and holder.project is not None:
+            projects.setdefault(holder.project, []).append(holder)
+
+    def folders(*holders: Holder) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(folder for holder in holders for folder in here[holder]))
+
+    found = []
+    for holder in here:
+        match holder:
+            case Session() | Running() if lead(holder) == holder:
+                found.append(_process(holder, started.get(holder, []), folders(holder, *started.get(holder, []))))
+            case Thread():
+                n = len(here[holder])
+                its = f"{n} of its threads (it, or its subagents) are" if n > 1 else "it, or a subagent of it, is"
+                found.append(Held(f"{holder}, until it's archived: {its} here", folders(holder)))
+            case Container(project=None):
+                stop = f"`docker rm -f {holder.name}` removes it"
+                found.append(Held(f"the Docker container {holder}", folders(holder), stop))
+            case Container(project=Project() as project) if projects[project][0] == holder:
+                found.append(_project(project, projects[project], folders(*projects[project])))
+            case ThisCommand():
+                found.append(Held(str(holder), folders(holder)))
+    return found
+
+
+def _process(lead: Session | Running, started: list[Running], folders: tuple[str, ...]) -> Held:
+    who = f"{lead}, with the processes it started: {', '.join(map(str, started))}" if started else str(lead)
+    if isinstance(lead, Session):
+        return Held(who, folders)
+    pids = " ".join(str(proc.pid) for proc in (lead, *started))
+    return Held(who, folders, f"`kill {pids}` stops {'them' if started else 'it'}")
+
+
+def _project(project: Project, here: list[Container], folders: tuple[str, ...]) -> Held:
+    names = [container.name for container in here]
+    if project.containers == set(names):
+        orphans = " --remove-orphans" if project.oneoff else ""
+        return Held(
+            f"the Docker Compose project {project.name} ({', '.join(map(str, here))})",
+            folders,
+            f"`docker compose -p {project.name} down{orphans}` removes its containers and networks (`--volumes` its "
+            "volumes too)",
+        )
+    return Held(
+        f"the Docker Compose project {project.name}'s containers {', '.join(map(str, here))}, and not its others "
+        f"({', '.join(sorted(project.containers - set(names)))}), which aren't from here",
+        folders,
+        f"`docker rm -f {' '.join(names)}` removes {'them' if len(names) > 1 else 'it'}",
+    )
