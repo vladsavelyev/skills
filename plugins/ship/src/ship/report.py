@@ -1,14 +1,13 @@
 import html
 import statistics
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 from itertools import combinations
-from operator import attrgetter
 
 from . import assess, problems, stats
-from .assess import Reviewer
+from .assess import Door, Level, Reviewer
 from .stats import Credited, Decision, Feature, Grade, Round, Unrecorded
 
 
@@ -146,7 +145,7 @@ def tables(features: list[Feature]) -> list[Table]:
         *_reviewer_sets(credited),
         _by_round(rounds),
         _by_size(judged),
-        *(_by_grade(judged, field, read) for field, read in _GRADED.items()),
+        *(_by_grade(judged, field, values) for field, values in _GRADED.items()),
     ]
 
 
@@ -408,25 +407,20 @@ def _by_size(features: list[_Feature]) -> Table:
     )
 
 
-_GRADED: dict[str, Callable[[Grade], str | None]] = {
-    "risk": attrgetter("risk"),
-    "complexity": attrgetter("complexity"),
-    "door": attrgetter("door"),
-}
+_GRADED: dict[str, type[Level] | type[Door]] = {"risk": Level, "complexity": Level, "door": Door}
 
 
-def _by_grade(features: list[_Feature], field: str, read: Callable[[Grade], str | None]) -> Table:
+def _by_grade(features: list[_Feature], field: str, values: type[Level] | type[Door]) -> Table:
     groups = defaultdict(list)
     for f in features:
         graded = [r.grade for r in _recorded(f.rounds) if r.grade is not None]
-        if graded and (value := read(graded[-1])) is not None:
+        if graded and (value := getattr(graded[-1], field)) is not None:
             groups[value].append(f)
-    order = (*assess.LEVELS, *assess.DOORS)
     return Table(
         f"By {field}",
         f"Graded features by the {field} their last round graded.",
         (field.capitalize(), *_OUTCOME_COLUMNS),
-        [_outcome_row(value, groups[value]) for value in sorted(groups, key=order.index)],
+        [_outcome_row(value, groups[value]) for value in values if groups[value]],
     )
 
 

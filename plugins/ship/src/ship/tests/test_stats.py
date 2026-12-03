@@ -2,12 +2,13 @@ import errno
 import os
 import subprocess
 import sys
+from dataclasses import replace
 
 import pytest
 
 from ship import __main__ as cli
 from ship import github, stats
-from ship.assess import Reviewer
+from ship.assess import Door, Level, Reviewer
 from ship.problems import HANDED_OFF
 from ship.state import found_in, migrate, new_state, render_block
 from ship.assess import Credit
@@ -87,7 +88,7 @@ def test_a_find_carries_its_severity_and_every_reviewer_credited_with_it_and_its
     )
     assert (round_.attribution, round_.grade) == (
         Credited((Credit(SOL, frozenset({20, 21})), Credit(OPUS, frozenset({20})))),
-        Grade("low", "med", "…", door="two-way", blast_radius="ship's PR bodies"),
+        Grade(Level.LOW, Level.MED, "…", door=Door.TWO_WAY, blast_radius="ship's PR bodies"),
     )
     assert [round_.attribution.found_by(f.number) for f in round_.finds] == [(SOL, OPUS), (SOL,), ()]
     assert round_.attribution.reviewers == (SOL, OPUS)
@@ -145,7 +146,7 @@ def test_a_round_with_its_two_models_only_names_its_reviewers_but_credits_nobody
 def test_a_round_from_before_finds_credits_and_the_split_risk_has_none_of_them():
     grade = {"risk": "high", "complexity": "low", "why": "…"}
     (round_,) = _record([_round(1, grade=grade)]).rounds
-    old_grade = Grade("high", "low", "…", door=None, blast_radius=None)
+    old_grade = Grade(Level.HIGH, Level.LOW, "…", door=None, blast_radius=None)
     assert (round_.finds, round_.attribution, round_.grade) == (None, Roster(()), old_grade)
 
 
@@ -432,3 +433,26 @@ def test_an_export_whose_decision_this_cli_does_not_know_is_refused():
     line = stats.dumps(_record([_round(1)])).replace('"merge"', '"merged"')
     with pytest.raises(ValueError, match="'merged' is not a valid Decision"):
         stats.loads(line)
+
+
+def test_export_aborts_on_a_grade_it_doesnt_know_naming_its_feature_issue(monkeypatch, tmp_path):
+    state = {
+        **new_state(branch="b", base="main", updated="t"),
+        "review_history": [_round(1, grade={**GRADE, "risk": "critical"})],
+    }
+    issue = {"number": 4242, "title": "T", "state": "OPEN", "body": render_block(state)}
+    out, export = _export_issues(monkeypatch, tmp_path, [issue])
+    with pytest.raises(ValueError, match="'critical' is not a valid Level") as exc:
+        export()
+    assert "in feature issue #4242" in exc.value.__notes__
+    assert not out.exists()
+
+
+def test_an_export_whose_grade_this_cli_does_not_know_is_refused_naming_its_line(tmp_path):
+    export = tmp_path / "o-r.jsonl"
+    graded = _record([_round(1, grade=GRADE)])
+    unknown = stats.dumps(replace(graded, issue=8)).replace('"two-way"', '"x"')
+    export.write_text(f"{stats.dumps(graded)}\n{unknown}\n")
+    with pytest.raises(ValueError, match="'x' is not a valid Door") as exc:
+        stats.read([str(export)])
+    assert f"in {export}, line 2" in exc.value.__notes__

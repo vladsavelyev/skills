@@ -10,6 +10,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence, Sized
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
+from enum import StrEnum
 from fnmatch import fnmatch
 from functools import partial
 from typing import NamedTuple
@@ -17,10 +18,19 @@ from typing import NamedTuple
 from . import budget, problems
 from .state import found, found_in
 
-LEVELS = ("low", "med", "high")
-# Whether reverting the PR undoes what a bug in it did: a two-way door can be walked back through,
-# a one-way door can't (stored data rewritten, data sent out, a cutover others now depend on).
-DOORS = ("one-way", "two-way")
+
+class Level(StrEnum):
+    LOW = "low"
+    MED = "med"
+    HIGH = "high"
+
+
+class Door(StrEnum):
+    """Whether reverting the PR undoes what a bug in it did: a two-way door can be walked back through, a one-way
+    door can't (stored data rewritten, data sent out, a cutover others now depend on)."""
+
+    ONE_WAY = "one-way"
+    TWO_WAY = "two-way"
 
 
 class SizeCeiling(NamedTuple):
@@ -269,7 +279,7 @@ class Review:
 
 
 def door(grade: dict) -> str | None:
-    """The door `grade` says the PR is (`DOORS`). A grade recorded before the door and blast radius existed carries
+    """The door `grade` says the PR is (`Door`). A grade recorded before the door and blast radius existed carries
     neither, and has None: kept ON PURPOSE, as those are already written into feature issues of PRs in flight."""
     return grade.get("door")
 

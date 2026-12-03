@@ -5,7 +5,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from . import assess, problems
-from .assess import Credit, Reviewer
+from .assess import Credit, Door, Level, Reviewer
 from .errors import Refusal
 from .feature import problems_among
 from .state import found, found_in, redesigns, repeats
@@ -26,18 +26,23 @@ class Decision(StrEnum):
 
 @dataclass(frozen=True)
 class Grade:
-    risk: str
-    complexity: str
+    risk: Level
+    complexity: Level
     why: str
     # Both None for a grade recorded before the door and blast radius existed (`assess.door`).
-    door: str | None
+    door: Door | None
     blast_radius: str | None
 
     @classmethod
     def parse(cls, stored: dict) -> "Grade":
         door = assess.door(stored)
-        blast_radius = None if door is None else stored["blast_radius"]
-        return cls(stored["risk"], stored["complexity"], stored["why"], door, blast_radius)
+        return cls(
+            Level(stored["risk"]),
+            Level(stored["complexity"]),
+            stored["why"],
+            None if door is None else Door(door),
+            None if door is None else stored["blast_radius"],
+        )
 
 
 @dataclass(frozen=True)
@@ -275,8 +280,12 @@ def read(exports: Iterable[str]) -> list[Feature]:
     features: list[Feature] = []
     seen: dict[tuple[str, int], str] = {}
     for path in exports:
-        for line in Path(path).read_text(encoding="utf-8").splitlines():
-            feature = loads(line)
+        for number, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), start=1):
+            try:
+                feature = loads(line)
+            except Exception as exc:
+                exc.add_note(f"in {path}, line {number}")
+                raise
             if (where := seen.get((feature.repo, feature.issue))) is not None:
                 raise Refusal(
                     f"Feature {feature.repo}#{feature.issue} is in {where} and in {path}: pass each repo's export once."
@@ -309,8 +318,20 @@ def _load_round(stored: dict) -> Round | Unrecorded:
         **{
             **fields,
             "attribution": _load_attribution(fields["attribution"]),
-            "grade": None if fields["grade"] is None else Grade(**fields["grade"]),
+            "grade": None if fields["grade"] is None else _load_grade(fields["grade"]),
             "finds": None if finds is None else tuple(Find(**f) for f in finds),
+        }
+    )
+
+
+def _load_grade(stored: dict) -> Grade:
+    door = stored["door"]
+    return Grade(
+        **{
+            **stored,
+            "risk": Level(stored["risk"]),
+            "complexity": Level(stored["complexity"]),
+            "door": None if door is None else Door(door),
         }
     )
 
