@@ -24,7 +24,7 @@ def making(path: str) -> Iterator[Callable[[str], None]]:
     meanwhile still gets the file, and the staging file is removed once: as `path` is made, or as the command
     stops."""
     name, directory = os.path.basename(path), os.path.dirname(path) or "."
-    at = _opened_directory(path, name, directory)
+    at = _checked_directory_fd(path, name, directory)
     staging = f".stats.{secrets.token_hex(4)}.partial"
     made = False
     try:
@@ -57,9 +57,7 @@ def making(path: str) -> Iterator[Callable[[str], None]]:
         os.close(at)
 
 
-def _opened_directory(path: str, name: str, directory: str) -> int:
-    """The directory `path` would be made in, opened, once `path` is refused if it names a directory, exists, sits
-    in a directory that doesn't, or has a name its directory doesn't take."""
+def _checked_directory_fd(path: str, name: str, directory: str) -> int:
     if name in ("", ".", ".."):
         raise Refusal(f"Refusing to write to {path}: it names a directory, not a file. Pass a file's path.")
     if os.path.lexists(path):
