@@ -156,6 +156,13 @@ def _adopt(args: argparse.Namespace, name: str) -> None:
     # the tracking issue sits at pr:null until someone remembers `feature pr`, and the PR has
     # no visible connection back to the feature. Mirror cmd_pr's state transition here.
     pr = github.open_pr_for_branch(name)
+    # The branch's PR may be tracked already, by an issue adopted from another checkout (whose git
+    # config this one doesn't share): a second issue linking it would be two records of one feature.
+    if pr is not None and (owner := _claimant(pr)) is not None:
+        sys.exit(
+            f"PR #{pr} is already linked to feature issue #{owner}. Wire this branch to it "
+            f"(`git config branch.{name}.feature-issue {owner}`) instead of adopting it again."
+        )
 
     # An explicit --base is authoritative and must win everywhere, including the git-town
     # parent pointer that status/gate read first. Without --base, fall back to the existing
@@ -1187,8 +1194,8 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
     A feature whose PR was closed *unmerged* is the same orphan seen from the other side — an open
     tracking issue for work that will never land — so it closes too, as `abandoned` rather than
     `merged`, since the record must not claim a merge that never happened. The one exception is a
-    branch that has since been re-proposed under a new PR: that feature is alive, and it gets handed
-    back with the number to link instead of being buried.
+    branch that has since been re-proposed under a new PR no other feature links: that feature is
+    alive, and it gets handed back with the number to link instead of being buried.
 
     Deliberately git-free: it reads GitHub only, so it works from any checkout long after the
     feature's branch and worktree are gone. It also repairs the link on still-open PRs, which is
@@ -1263,6 +1270,27 @@ def _swept_state(row: dict, unreadable: list[tuple[int, str]]) -> dict | None:
     return state
 
 
+def _claimant(pr: int, other_than: int | None = None) -> int | None:
+    """The feature issue, other than `other_than`, whose state block links PR `pr`, or None if none does.
+
+    The state block's `pr` is the one record of which feature a PR belongs to: a branch name says
+    nothing, since one is reused by a later feature, and the PR body's `closes #<issue>` only shows
+    on GitHub for a PR into the default branch. Refuses, naming them, when no readable block links
+    `pr` but some block can't be read (`_swept_state`), since that one might.
+    """
+    unreadable: list[tuple[int, str]] = []
+    for row in github.feature_issues():
+        if row["number"] != other_than and (state := _swept_state(row, unreadable)) is not None:
+            if state.get("pr") == pr:
+                return row["number"]
+    if unreadable:
+        raise Refusal(
+            f"Can't tell whether PR #{pr} is another feature's, as these feature issues' state blocks can't be "
+            f"read: " + "; ".join(f"#{number}: {why}" for number, why in unreadable)
+        )
+    return None
+
+
 class Outcome(Enum):
     REPAIRED = auto()
     HUMAN = auto()
@@ -1291,14 +1319,25 @@ def _decide(row: dict, state: dict, pr_state: str) -> _Decision:
         # Closed unmerged: the work never landed, so this ends as `abandoned`, never `merged`.
         # First rule out the one case where the feature is alive anyway — the branch was
         # re-proposed under a new PR the state block doesn't know about. Closing that feature
-        # would bury work in flight, so hand it back with the number to link instead.
+        # would bury work in flight, so hand it back with the number to link instead. An open PR
+        # on the branch is that only if no other feature links it: a branch name gets reused, and
+        # a later feature's PR on it is that feature's, not this one's come back.
         successor = github.open_pr_for_branch(state["branch"])
         if successor is not None:
-            return _Decision(
-                Outcome.HUMAN,
-                f"{subject}: PR #{pr} was closed unmerged, but branch '{state['branch']}' has open PR "
-                f"#{successor} — run `feature pr {successor}`",
-            )
+            try:
+                owner = _claimant(successor, other_than=row["number"])
+            except Refusal as unknown:
+                return _Decision(
+                    Outcome.HUMAN,
+                    f"{subject}: PR #{pr} was closed unmerged, and branch '{state['branch']}' has open PR "
+                    f"#{successor}. {unknown}",
+                )
+            if owner is None:
+                return _Decision(
+                    Outcome.HUMAN,
+                    f"{subject}: PR #{pr} was closed unmerged, but branch '{state['branch']}' has open PR "
+                    f"#{successor} — run `feature pr {successor}`",
+                )
     blocking = _blocking(row["number"], state)
     # Every open problem needs a decision first, merged or abandoned alike: once the feature is
     # closed nothing would ever come back to an undecided one.

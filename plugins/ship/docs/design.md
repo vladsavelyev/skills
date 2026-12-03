@@ -437,7 +437,14 @@ tracked PR closed unmerged) and says how to correct the record if the work resum
 feature's still-open problem sub-issues are *named, not closed*, since whether a finding was moot or
 pre-existing is a reviewer's call. One case is exempted: if the branch has since been re-proposed
 under a new open PR, the feature is alive, so the sweep hands back the number to `feature pr`
-instead of burying work in flight.
+instead of burying work in flight. An open PR on the branch counts as that only when no other
+feature issue's state block links it: a branch name gets reused, and a later feature's PR on it is
+that feature's, not the old one come back. (Comparing the PR's `createdAt` with the old PR's
+`closedAt` would not do: a reused name's PR is opened after the old one closed, just as a
+re-proposal is.) A PR nobody links still goes to a human, and so does one whose owner can't be told
+because some feature issue's block is unreadable. `adopt` checks the same link: it refuses a branch
+whose open PR another feature issue links already (adopted from a checkout with other git config),
+and names that issue to wire the branch to.
 
 `feature merge` verifies that the PR *actually merged* before writing `merged` into the record,
 since the gate opens before the merge, not after it, and `feature status` flags a merged PR whose
@@ -479,7 +486,7 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | --- | --- |
 | `feature start <name> --body <motivation> [--base <branch>] [--title <t>] [--allow-local-base]` | Create the branch (git-town parent `--base`, else main) off the freshly fetched `origin/<base>` (the base must be on origin), a worktree under `.claude/worktrees/<name>/`, an empty first commit pushed with upstream, and a draft PR against the base. No tracking issue: that waits for `adopt` at ship time. Aborts if the base has local-only commits (they'd leak into the PR diff, which is against the *remote* base) unless `--allow-local-base` is given, in which case it branches off the local base. |
 | `feature describe --body-file <f\|-> [--title <t>] [--branch <b>]` | Replace the PR description (and optionally the title). The input may carry ship's block or not; the body gets exactly one, rendered fresh (see "The PR body"). `ship` runs it on a branch's first ship, because `feature start` wrote the description before any code existed. |
-| `feature adopt [--branch <b>] [--base <branch>] [--title <t>]` | Wire an *existing* branch into tracking (no new branch/worktree): opens the tracking issue, titled `--title`, else the open PR's title, else words from the branch name, and links the open PR. The `review` skill runs it on a feature's first ship, and it works the same for a branch never started with `feature start`. |
+| `feature adopt [--branch <b>] [--base <branch>] [--title <t>]` | Wire an *existing* branch into tracking (no new branch/worktree): opens the tracking issue, titled `--title`, else the open PR's title, else words from the branch name, and links the open PR, unless another feature issue links it already, which it names instead. The `review` skill runs it on a feature's first ship, and it works the same for a branch never started with `feature start`. |
 | `feature worktree --repo <OWNER/NAME> --branch <b> --inside <checkout>` | Print the worktree a review round reads the branch in: the one that has it checked out, else the one to make, flat under the main checkout as `feature start` makes them. Refuses with exit 3, changing nothing, where `<checkout>`, the thread's, where every reviewer starts, can't hold the PR: it isn't a git checkout on disk, its `origin`, where every git and gh call of the run goes, isn't the PR's repository `<OWNER/NAME>` (a GitHub URL of any shape, an SSH `Host` alias for GitHub), the branch's worktree is registered but gone (`git worktree prune` drops it), or the worktree isn't on disk inside it (both through `realpath`, which follows a symlinked `.claude`; whole components, so `~/skills-old/x` isn't in `~/skills`). The refusal names the checkout a thread can ship the PR from, when this clone has one. |
 | `feature handover --repo <OWNER/NAME> --branch <b> --inside <checkout> --projects-file <f\|->` | When the thread's checkout can't hold the PR: from every T3 project (a JSON array of `t3_project_list`'s projects, all pages), print as JSON the `t3_thread_launch` arguments for a thread on a project's checkout that can (`projectId`, `workspaceStrategy`, a `clientRequestId` for retries, `checkout`), never the thread's own: the one whose repo tracks the branch first, its worktree before a root. Refuses when none can. |
 | `feature pr <number>` | Link an existing PR number to the current branch: record it in the state block and move status to `in-review`. (Open the PR yourself with `gh`/`git town propose`; `adopt` auto-links an already-open PR.) |

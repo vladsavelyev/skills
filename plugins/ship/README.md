@@ -202,7 +202,8 @@ A PR **closed without merging** leaves the same orphan seen from the other side 
 issue for work that will never land — so those close too, with status `abandoned` rather than
 `merged`: the record must not claim a merge that never happened. The exception is a branch since
 re-proposed under a new PR; that feature is alive, so the sweep hands it back with the number to
-`feature pr` instead of burying it.
+`feature pr` instead of burying it. A new PR that another feature issue links is that feature's,
+on a reused branch name, and doesn't count.
 
 `reconcile` reads GitHub only — no git, no branch, no worktree — so it works on features whose
 branch was deleted months ago. `feature status` also flags a merged PR whose feature never closed
