@@ -4,13 +4,15 @@ listed, and its folder and environment when asked for.
 They are listed from `/proc` on Linux and on macOS with `ps` and the kernel's `KERN_PROCARGS2`, and each one's folder
 and environment read from `/proc` again, or with `proc_pidinfo` and `KERN_PROCARGS2`. One that ended since it was
 listed has no folder; one still running whose folder can't be read fails, an undumpable one (Linux gives its `/proc`
-entries to root) among them, but for those that run from `/` by design (`sshd`'s for each
+entries to root) among them, but for a privileged program and those that run from `/` by design (`sshd`'s for each
 connection, systemd's `(sd-pam)`, a daemonized `ssh-agent`), which have no folder either.
 """
 
 import ctypes
 import errno
 import os
+import shutil
+import stat
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -92,11 +94,20 @@ def option(argv: tuple[str, ...], flag: str) -> str | None:
     return None
 
 
+def _file_capabilities(path: str) -> bool:
+    try:
+        return bool(os.getxattr(path, "security.capability"))
+    except OSError as error:
+        if error.errno in (errno.ENODATA, errno.ENOTSUP):
+            return False
+        raise
+
+
 # The undumpable processes, by kernel name, that run from `/` by design, so never from a checkout: OpenSSH's for each
 # of the user's connections (`sshd-session` from OpenSSH 9.8), the PAM helper of systemd's service manager for the
 # user, and `ssh-agent`, which chdirs to `/` when it daemonizes. Failing on them would stop every tidy on a Linux
 # machine the user reaches over ssh. Matched by name alone, a foreground `ssh-agent -D` started in a checkout counts as
-# in no folder too: that is rare, and the name is all the kernel lets this user read of an undumpable process.
+# in no folder too: that is rare, and nothing else the kernel lets this user read tells it from a daemonized one.
 _UNDUMPABLE_IN_SLASH = frozenset({"sshd", "sshd-session", "(sd-pam)", "ssh-agent"})
 _PF_EXITING = 0x4  # the kernel's flag (the ninth field of `/proc/<pid>/stat`) of a process that has begun to exit
 
@@ -192,10 +203,15 @@ class _Linux:
                 # An undumpable process's entries are root's: the kernel won't say where it is.
                 if (name := cls._unless_gone(lambda: cls._comm(pid))) is None or name in _UNDUMPABLE_IN_SLASH:
                     continue
+                # Deliberately in no folder: a privileged program the user ran (`ping`, `crontab -e`,
+                # `gnome-keyring-daemon`), which the kernel made undumpable at exec, is a system tool, not a dev
+                # server, and failing on it would stop every tidy while anyone pings, from any folder.
+                if (privileged := cls._unless_gone(lambda: cls._privileged(pid, name))) is None or privileged:
+                    continue
                 raise RuntimeError(
-                    f"Linux won't tell this user which folder process {pid} (`{name}`) runs in, since it is "
-                    "undumpable: it runs a setuid, setgid or file-capability program, or made itself undumpable. It "
-                    "may run from any checkout until it ends."
+                    f"Linux won't tell this user which folder process {pid} (`{name}`) runs in, since it made itself "
+                    "undumpable: it holds no raised privileges and runs no setuid, setgid or file-capability "
+                    "program. It may run from any checkout until it ends."
                 ) from None
             if folder is not None:
                 found[pid] = folder
@@ -204,6 +220,29 @@ class _Linux:
     @classmethod
     def environ(cls, pid: int) -> dict[str, str] | None:
         return cls._read(pid, lambda task: _environ(_strings((task / "environ").read_bytes())))
+
+    @staticmethod
+    def _status(pid: int) -> str:
+        """The process's `/proc/<pid>/status`, which Linux lets anyone read, an undumpable process's too."""
+        return Path(f"/proc/{pid}/status").read_text()
+
+    @classmethod
+    def _privileged(cls, pid: int, name: str) -> bool:
+        """Whether the process runs a privileged program, which the kernel makes undumpable at exec: its credentials
+        raised (an effective or saved uid or gid other than its real one, a permitted or effective capability), or
+        the program its first argument names, by which the kernel named it (`name`), setuid, setgid or with file
+        capabilities, for one that gave up its privileges once it had used them (Ubuntu's `ping` drops `cap_net_raw`
+        once its socket is open)."""
+        fields = dict(line.split(":", 1) for line in cls._status(pid).splitlines())
+        uids, gids = fields["Uid"].split()[:3], fields["Gid"].split()[:3]
+        if len(set(uids)) > 1 or len(set(gids)) > 1 or int(fields["CapPrm"], 16) or int(fields["CapEff"], 16):
+            return True
+        argv = _strings(Path(f"/proc/{pid}/cmdline").read_bytes())
+        program = os.fsdecode(argv[0]) if argv else ""
+        path = program if os.path.isabs(program) else shutil.which(program) if program and "/" not in program else None
+        if path is None or os.path.basename(path)[:15] != name or not os.path.isfile(path):
+            return False
+        return bool(os.stat(path).st_mode & (stat.S_ISUID | stat.S_ISGID)) or _file_capabilities(path)
 
 
 @dataclass(frozen=True)

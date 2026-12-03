@@ -1352,34 +1352,58 @@ UNDUMPABLE = "import ctypes, sys; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); {}prin
 
 @pytest.mark.skipif(sys.platform != "linux", reason="only Linux keeps an undumpable process's folder from its user")
 def test_a_process_that_made_itself_undumpable_fails_the_read_naming_it(repo, running):
-    """A hardened server started in the checkout: Linux gives its `/proc` entries to root, so where it runs can't be
-    read, and it may run from the checkout."""
+    """A hardened server started in the checkout (KeePassXC calls `prctl` so): Linux gives its `/proc` entries to
+    root, so where it runs can't be read, and it may run from the checkout."""
     main, checkout = repo
     undumpable, _ = running(UNDUMPABLE.format(""), checkout, prints=1)
-    with pytest.raises(roots.Unknown, match=rf"which folder process {undumpable} \(`{PYTHON}`\) runs in.*undumpable"):
+    made = rf"which folder process {undumpable} \(`{PYTHON}`\) runs in, since it made itself undumpable: it holds no"
+    with pytest.raises(roots.Unknown, match=made):
         cli.main(["tidy", "--branch", "feat"])
     _kept(main, checkout)
 
 
-def _has_file_capabilities(path: str) -> bool:
-    try:
-        return bool(os.getxattr(path, "security.capability"))
-    except OSError:
-        return False
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux keeps an undumpable process's folder from its user")
+@pytest.mark.parametrize(
+    "raised",
+    [
+        {"Uid": "1000\t0\t0\t0"},  # a setuid-root program
+        {"Gid": "1000\t107\t107\t107"},  # a setgid program, as `crontab` is to its group
+        {"CapPrm": "0000000000004000"},  # a file-capability program that kept `cap_ipc_lock` (gnome-keyring-daemon)
+        {"CapEff": "0000000000002000"},
+    ],
+)
+def test_an_undumpable_process_with_raised_privileges_has_no_folder(repo, running, monkeypatch, raised):
+    """The kernel made it undumpable when it ran a privileged program: a system tool, not a dev server. A process can't
+    raise its own privileges, so its status is faked."""
+    _, checkout = repo
+    undumpable, _ = running(UNDUMPABLE.format(""), checkout, prints=1)
+    status = procs._Linux._status
+    plain = {"Uid": "1000\t1000\t1000\t1000", "Gid": "1000\t1000\t1000\t1000", "CapPrm": "0" * 16, "CapEff": "0" * 16}
+    with_raised = "".join(f"{key}:\t{value}\n" for key, value in (plain | raised).items())
+    monkeypatch.setattr(procs._Linux, "_status", lambda pid: with_raised if pid == undumpable else status(pid))
+    assert procs._Linux.cwds([undumpable]) == {}
 
 
-@pytest.mark.skipif(not _has_file_capabilities("/usr/bin/ping"), reason="needs a ping with file capabilities")
-def test_a_file_capability_program_fails_the_read_naming_why_the_kernel_hides_its_folder(repo, running):
-    """`ping` with `cap_net_raw=ep`: the kernel makes it undumpable at exec, and it never asked to be."""
+@pytest.mark.skipif(
+    sys.platform != "linux" or not os.path.isfile("/usr/bin/ping") or not procs._file_capabilities("/usr/bin/ping"),
+    reason="needs a ping with file capabilities",
+)
+def test_a_file_capability_program_run_anywhere_leaves_tidy_free(repo, tmp_path):
+    """`setsid ping` from `/tmp`: `ping` with `cap_net_raw=ep`, which the kernel makes undumpable at exec. Ubuntu's
+    drops the capability once its socket is open, so only its program on disk says it is privileged."""
     main, checkout = repo
-    ping = subprocess.Popen(["/usr/bin/ping", "-i", "5", "127.0.0.1"], cwd=checkout, stdout=subprocess.DEVNULL)
+    ping = subprocess.Popen(["setsid", "ping", "-i", "5", "127.0.0.1"], cwd=tmp_path, stdout=subprocess.DEVNULL)
     try:
-        with pytest.raises(roots.Unknown, match=rf"process {ping.pid} \(`ping`\).*runs a setuid, setgid or file-cap"):
-            cli.main(["tidy", "--branch", "feat"])
+        while (
+            "CapEff:\t0000000000000000" not in (status := procs._Linux._status(ping.pid)) or "Name:\tping" not in status
+        ):
+            pass  # until it has run `ping` and dropped its capability
+        assert procs._Linux.cwds([ping.pid]) == {}
+        cli.main(["tidy", "--branch", "feat"])
     finally:
         ping.kill()
         ping.wait()
-    _kept(main, checkout)
+    assert not checkout.exists() and "feat" not in _branches(main)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="only Linux keeps an undumpable process's folder from its user")
