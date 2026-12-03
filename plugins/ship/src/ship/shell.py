@@ -46,15 +46,6 @@ def run(
     return result.stdout.strip()
 
 
-def run_bytes(cmd: list[str], *, cwd: str | None = None) -> bytes:
-    """Run a command, return its stdout as the bytes it wrote: for output that holds paths, which git keeps as
-    bytes that need not be text. Raises CommandFailed as `run` does."""
-    result = subprocess.run(cmd, cwd=cwd, capture_output=True)
-    if result.returncode != 0:
-        raise CommandFailed(result.returncode, cmd, result.stdout, result.stderr.decode(errors="replace"))
-    return result.stdout
-
-
 def try_run(cmd: list[str], *, cwd: str | None = None) -> str | None:
     """Run a command that is *expected* to sometimes have no result (e.g. a git-config key
     that isn't set yet). Returns None only on exit code 1 (git config's "not found").

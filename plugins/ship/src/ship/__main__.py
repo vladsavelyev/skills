@@ -320,6 +320,7 @@ def cmd_handover(args: argparse.Namespace) -> None:
 
 
 def cmd_reviewer(args: argparse.Namespace) -> None:
+    measure.require_git()
     pinned = _pin_round(args.branch or current_branch())
     for brief in reviewer.BRIEF:
         print(f"Default reviewer: {_pin(brief)}")
@@ -473,6 +474,7 @@ def cmd_review_record(args: argparse.Namespace) -> None:
 
 
 def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft) -> None:
+    measure.require_git()
     issue, state = change.issue, change.state
     if state["pr"] is None:
         sys.exit(
@@ -555,7 +557,7 @@ def _round_size(issue: int, base: str, sha: str, history: list[dict]) -> measure
     fork = merge_base(base, sha)
     if fork is None:
         sys.exit(f"Refusing to record a review for #{issue}: {sha} has no commit in common with its base {base}.")
-    return measure.round_size(fork, sha, measure.round_before(history))
+    return measure.round_size(fork, sha, measure.previous_pin(history))
 
 
 # GitHub refuses a 101st sub-issue on one parent.

@@ -1,8 +1,45 @@
+import os
+import re
+import subprocess
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from enum import StrEnum
+from pathlib import Path
 
+from .errors import Refusal
 from .gate import Verdict
-from .gitwiring import Size, commit_sha, diff_size, replayed_tree
+from .shell import CommandFailed, run
+
+# `git merge-tree -X ours`, with which a round's measure replays the round before's patch, came in git 2.43.
+MINIMUM_GIT = (2, 43)
+
+
+def require_git() -> None:
+    version = run(["git", "version"])
+    found = re.match(r"git version (\d+)\.(\d+)", version)
+    if found is None or (int(found[1]), int(found[2])) < MINIMUM_GIT:
+        need = ".".join(map(str, MINIMUM_GIT))
+        raise Refusal(
+            f"ship needs git {need} or later, to measure a review round with `git merge-tree -X ours`, but the "
+            f"git on PATH says {version!r}. Upgrade it (on a Mac, Apple's git is older: `brew install git`, with "
+            f"Homebrew's bin ahead of /usr/bin on PATH), then run the command again."
+        )
+
+
+@dataclass(frozen=True)
+class Size:
+    """How much a diff changes, as GitHub counts a PR: the files it touches, a renamed one once, and the lines it adds
+    and deletes (a binary file's none)."""
+
+    files: int
+    additions: int
+    deletions: int
+
+    @property
+    def lines(self) -> int:
+        return self.additions + self.deletions
 
 
 class Unmeasured(StrEnum):
@@ -14,6 +51,10 @@ class Unmeasured(StrEnum):
     # The round before kept no head or no such commit: a round from before the schema-2 upgrade, or from before
     # ship measured its rounds.
     UNRECORDED = "unrecorded"
+    # Replaying the round before's patch onto this round's fork leaves a path git can't merge line by line: one side
+    # deleted, renamed or replaced what the other changed. Neither side is then what the branch had before it wrote
+    # its resolution, so there is nothing to measure that resolution from.
+    CONFLICTED = "conflicted"
 
 
 @dataclass(frozen=True)
@@ -73,27 +114,113 @@ class Reviewed:
     fork: str
 
 
-def round_before(history: list[dict]) -> Reviewed | Unmeasured | None:
-    """The last round of a feature's review history, None when it has none."""
+def previous_pin(history: list[dict]) -> Reviewed | Unmeasured | None:
     rounds = [entry for entry in history if "event" not in entry]
     if not rounds:
         return None
     last = rounds[-1]
     if "sha" not in last or "measured" not in last:
         return Unmeasured.UNRECORDED
-    return Reviewed(last["sha"], last["measured"]["fork"])
+    return Reviewed(last["sha"], Measured.parse(last["measured"]).size.fork)
 
 
-def round_size(fork: str, head: str, before: Reviewed | Unmeasured | None) -> RoundSize:
-    """The size of a round at `head`, whose PR left its base at `fork`, after the round `before`."""
-    since = _written_since(before, head, fork) if isinstance(before, Reviewed) else before
-    return RoundSize(fork, diff_size(fork, head), since)
+def round_size(fork: str, head: str, before: Reviewed | Unmeasured | None, clone: str | None = None) -> RoundSize:
+    """The size of a round at `head`, whose PR left its base at `fork`, after the round `before`, measured from the
+    objects of `clone` alone."""
+    with _sealed(clone) as git:
+        since = git.written_since(before, head, fork) if isinstance(before, Reviewed) else before
+        return RoundSize(fork, git.size(fork, head), since)
 
 
-def _written_since(before: Reviewed, head: str, fork: str) -> Size | Unmeasured:
-    """The diff to `head` from the round before's own patch, its fork to its head, replayed onto `fork`: what the base
-    brought in is left out however the branch took it in (a merge, a rebase, a parent squash-merged into the base),
-    and what was written resolving its conflicts counts."""
-    if commit_sha(before.head) is None or commit_sha(before.fork) is None:
-        return Unmeasured.GONE
-    return diff_size(replayed_tree(before.fork, before.head, fork), head)
+def _git(args: list[str], *, env: dict[str, str], cwd: str | None = None, ok: tuple[int, ...] = (0,)):
+    """The one way this module runs git: in an environment built from nothing but `env`, so no `GIT_*` variable,
+    `-c` passed down, or user or system config or attributes file reaches it, and read as bytes, which hold paths
+    that need not be text."""
+    cmd = ["git", *args]
+    result = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True)
+    if result.returncode not in ok:
+        raise CommandFailed(result.returncode, cmd, result.stdout, result.stderr.decode(errors="replace"))
+    return result.returncode, result.stdout
+
+
+@contextmanager
+def _sealed(clone: str | None) -> Iterator["_Sealed"]:
+    """A throwaway bare repository over the objects of `clone` and nothing else of it: no config, no attributes, no
+    refs (so no replace refs), no worktree. What it writes (a replayed tree) stays out of the clone."""
+    with tempfile.TemporaryDirectory(prefix="ship-measure-") as home:
+        env = {
+            "PATH": os.environ["PATH"],
+            "HOME": home,
+            "LC_ALL": "C",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_ATTR_NOSYSTEM": "1",
+        }
+        _, objects = _git(["rev-parse", "--path-format=absolute", "--git-path", "objects"], env=env, cwd=clone)
+        _, object_format = _git(["rev-parse", "--show-object-format"], env=env, cwd=clone)
+        gitdir = Path(home) / "measure.git"
+        _git(
+            ["init", "-q", "--bare", "--template=", f"--object-format={object_format.decode().strip()}", str(gitdir)],
+            env=env,
+        )
+        (gitdir / "objects" / "info").mkdir(parents=True, exist_ok=True)
+        (gitdir / "objects" / "info" / "alternates").write_bytes(objects.rstrip(b"\n") + b"\n")
+        yield _Sealed(env | {"GIT_DIR": str(gitdir)})
+
+
+@dataclass(frozen=True)
+class _Sealed:
+    env: dict[str, str]
+
+    def __call__(self, *args: str, ok: tuple[int, ...] = (0,)) -> tuple[int, bytes]:
+        return _git(list(args), env=self.env, ok=ok)
+
+    def has_commit(self, sha: str) -> bool:
+        code, _ = self("rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}", ok=(0, 1))
+        return code == 0
+
+    def size(self, old: str, new: str) -> Size:
+        """The size of the diff between two commits or trees. No rename limit: `-l0` finds every rename."""
+        _, out = self(
+            "diff-tree", "-r", "-z", "--numstat", "--find-renames", "-l0", "--ignore-submodules=none", old, new
+        )
+        records = iter(out.split(b"\0"))
+        files = additions = deletions = 0
+        for record in records:
+            if not record:
+                break
+            added, deleted, path = record.split(b"\t", 2)
+            if not path:
+                # A rename's old and new paths follow, each a record of its own.
+                next(records), next(records)
+            files += 1
+            additions += 0 if added == b"-" else int(added)
+            deletions += 0 if deleted == b"-" else int(deleted)
+        return Size(files, additions, deletions)
+
+    def written_since(self, before: Reviewed, head: str, fork: str) -> Size | Unmeasured:
+        """The diff to `head` from the round before's own patch, its fork to its head, replayed onto `fork`: what the
+        base brought in is left out however the branch took it in (a merge, a rebase, a parent squash-merged into the
+        base). Where the patch and the base change the same lines, the replay keeps the patch's, so what a conflict's
+        resolution changed of the branch's code counts and keeping it counts nothing."""
+        if not (self.has_commit(before.head) and self.has_commit(before.fork)):
+            return Unmeasured.GONE
+        # The merge base is the round before's fork, never one git picks, so the histories needn't share a commit.
+        # No rename limit, as for the diff.
+        code, out = self(
+            "-c",
+            "merge.renameLimit=0",
+            "merge-tree",
+            "--write-tree",
+            "-z",
+            "--no-messages",
+            "-X",
+            "ours",
+            f"--merge-base={before.fork}",
+            before.head,
+            fork,
+            ok=(0, 1),
+        )
+        if code == 1:
+            return Unmeasured.CONFLICTED
+        return self.size(out.split(b"\0", 1)[0].decode("ascii"), head)

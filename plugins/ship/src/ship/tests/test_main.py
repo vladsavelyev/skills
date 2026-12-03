@@ -15,8 +15,7 @@ import pytest
 from ship import __main__ as cli
 from ship import account, feature, github, gitwiring, handover, hold, issuebody, placement, problems, reviewer
 from ship.errors import Refusal
-from ship.gitwiring import Size
-from ship.measure import RoundSize, Unmeasured
+from ship.measure import RoundSize, Size, Unmeasured
 from ship.placement import Repo, Run
 from ship.reviewer import Reviewer
 from ship.shell import CommandFailed, run

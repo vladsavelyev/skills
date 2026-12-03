@@ -57,6 +57,9 @@ claude plugin marketplace add vladsavelyev/skills
 claude plugin install ship@vlad-skills
 ```
 
+It needs git 2.43 or later (`git merge-tree -X`, which measures a review round); on a Mac, Apple's git is older, so
+`brew install git` and put Homebrew's ahead of `/usr/bin` on PATH.
+
 The plugin ships the `start`, `ship`, `review` and `close` skills, the hooks, and the `feature` CLI. Its `bin/` is on
 the agent's PATH, and `bin/feature` runs the CLI from the plugin's own checkout via `uv run`, so
 the CLI always matches the skill it was shipped with.

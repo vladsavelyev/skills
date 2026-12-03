@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import account
-from .shell import CommandFailed, run, run_bytes, try_run
+from .shell import CommandFailed, run, try_run
 
 WORKTREE_ROOT = ".claude/worktrees"
 
@@ -73,11 +73,6 @@ def full_sha(rev: str, cwd: str | None = None) -> str:
     return run(["git", "rev-parse", "--verify", f"{rev}^{{commit}}"], cwd=cwd)
 
 
-def commit_sha(rev: str, cwd: str | None = None) -> str | None:
-    """The full sha of the commit `rev` names, or None when this clone has no such commit."""
-    return try_run(["git", "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"], cwd=cwd)
-
-
 def has_object(full_sha: str, cwd: str | None = None) -> bool:
     """Whether this clone has the object a full sha names (`cat-file -e` exits 1 when it doesn't)."""
     return try_run(["git", "cat-file", "-e", full_sha], cwd=cwd) is not None
@@ -134,50 +129,10 @@ def auto_merge_tree(first: str, second: str, cwd: str | None = None) -> str:
     return run(["git", "merge-tree", "--write-tree", first, second], cwd=cwd, ok=(0, 1)).splitlines()[0]
 
 
-def replayed_tree(base: str, head: str, onto: str, cwd: str | None = None) -> str:
-    """The tree of `onto` with the patch from `base` to `head` replayed on it by git's three-way merge, conflict
-    markers and all. The merge base is `base`, never one git picks, so the histories needn't share a commit."""
-    cmd = ["git", "merge-tree", "--write-tree", f"--merge-base={base}", head, onto]
-    return run(cmd, cwd=cwd, ok=(0, 1)).splitlines()[0]
-
-
 def changed_paths(old: str, new: str, cwd: str | None = None) -> list[str]:
     """The paths that differ between two commits or trees. A rename lists both of its paths."""
     out = run(["git", "diff", "--name-only", "--no-renames", old, new], cwd=cwd)
     return out.splitlines() if out else []
-
-
-@dataclass(frozen=True)
-class Size:
-    """How much a diff changes, as GitHub counts a PR: the files it touches, a renamed one once, and the lines it adds
-    and deletes (a binary file's none)."""
-
-    files: int
-    additions: int
-    deletions: int
-
-    @property
-    def lines(self) -> int:
-        return self.additions + self.deletions
-
-
-def diff_size(old: str, new: str, cwd: str | None = None) -> Size:
-    """The size of the diff between two commits or trees, and of nothing else: plumbing, which no `diff.*` config of
-    the clone changes, read as bytes, of which only the counts are parsed."""
-    cmd = ["git", "diff-tree", "-r", "-z", "--numstat", "--find-renames", "--ignore-submodules=none", old, new]
-    records = iter(run_bytes(cmd, cwd=cwd).split(b"\0"))
-    files = additions = deletions = 0
-    for record in records:
-        if not record:
-            break
-        added, deleted, path = record.split(b"\t", 2)
-        if not path:
-            # A rename's old and new paths follow, each a record of its own.
-            next(records), next(records)
-        files += 1
-        additions += 0 if added == b"-" else int(added)
-        deletions += 0 if deleted == b"-" else int(deleted)
-    return Size(files, additions, deletions)
 
 
 def worktree_for_branch(branch: str, cwd: str | None = None) -> str | None:

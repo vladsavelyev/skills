@@ -1,13 +1,15 @@
 import os
+import re
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from ship import __main__ as cli
+from ship import measure
+from ship.errors import Refusal
 from ship.gate import Verdict
-from ship.gitwiring import Size, diff_size
-from ship.measure import Measured, RoundSize, Unmeasured
+from ship.measure import Measured, RoundSize, Size, Unmeasured, round_size
 from ship.tests.test_coverage import commit, git, merge
 
 
@@ -26,6 +28,10 @@ def fork(tmp_path, monkeypatch):
 
 def _round_size(head: str, history: list[dict]) -> RoundSize:
     return cli._round_size(7, git("rev-parse", "main"), head, history)
+
+
+def diff_size(old: str, new: str) -> Size:
+    return round_size(old, new, None).pr
 
 
 def _reviewed(head: str, fork: str) -> dict:
@@ -52,13 +58,58 @@ def test_a_path_of_any_characters_is_one_file(fork, name):
     assert diff_size(fork, commit(name, "x\n", "an odd name")) == Size(files=1, additions=1, deletions=0)
 
 
-@pytest.mark.parametrize(("key", "value"), [("diff.ignoreSubmodules", "all"), ("diff.relative", "true")])
-def test_the_diff_size_is_the_two_commits_whatever_the_clones_diff_config(fork, monkeypatch, key, value):
+def _forty(prefix: str) -> str:
+    return "".join(f"{prefix} {i}\n" for i in range(40))
+
+
+def _in_the_clone(setting: str, monkeypatch, tmp_path) -> None:
+    """Set one thing outside the commits that would change what porcelain git, or plumbing in the clone, counts."""
+    match setting.split("=", 1):
+        case ["attributes", line]:
+            Path(".gitattributes").write_text(line + "\n")
+        case ["info/attributes", line]:
+            Path(git("rev-parse", "--git-path", "info/attributes")).write_text(line + "\n")
+        case ["home", key]:
+            home = tmp_path / "home"
+            (home / ".config" / "git").mkdir(parents=True)
+            (home / ".gitconfig").write_text(f"[{key.split('.')[0]}]\n\t{key.split('.')[1]} = 1\n")
+            (home / ".config" / "git" / "attributes").write_text("* -diff -merge\n")
+            monkeypatch.setenv("HOME", str(home))
+        case ["env", key]:
+            monkeypatch.setenv("GIT_CONFIG_PARAMETERS", f"'{key}=1'")
+        case ["relative", _]:
+            git("config", "diff.relative", "true")
+            monkeypatch.chdir("d")
+        case [key, value]:
+            git("config", key, value)
+
+
+_DIFF_SETTINGS = [
+    "diff.ignoreSubmodules=all",
+    "relative=d",
+    "diff.renameLimit=1",
+    "diff.renames=false",
+    "attributes=* -diff",
+    "info/attributes=* -diff",
+    "home=diff.renameLimit",
+    "env=diff.renameLimit",
+]
+
+
+@pytest.mark.parametrize("setting", _DIFF_SETTINGS)
+def test_the_diff_size_is_the_two_commits_whatever_the_clone_its_user_or_the_environment_set(
+    fork, monkeypatch, tmp_path, setting
+):
+    start = commit("other.txt", _forty("other"), "another file")
+    git("mv", "base.txt", "moved.txt")
+    git("mv", "other.txt", "other2.txt")
+    Path("moved.txt").write_text(Path("moved.txt").read_text() + "one more\n")
+    Path("other2.txt").write_text(Path("other2.txt").read_text() + "one more\n")
+    git("add", "moved.txt", "other2.txt")
     git("update-index", "--add", "--cacheinfo", f"160000,{fork},sub")
-    commit("d/a.txt", "1\n2\n", "a submodule, and a file in d")
-    git("config", key, value)
-    monkeypatch.chdir("d")
-    assert diff_size(fork, "HEAD") == Size(files=2, additions=3, deletions=0)
+    head = commit("d/a.txt", "1\n2\n", "two renames, a submodule, and a file in d")
+    _in_the_clone(setting, monkeypatch, tmp_path)
+    assert diff_size(start, head) == Size(files=4, additions=5, deletions=0)
 
 
 def test_what_was_written_since_leaves_out_what_a_merge_of_the_base_brought(fork):
@@ -72,16 +123,75 @@ def test_what_was_written_since_leaves_out_what_a_merge_of_the_base_brought(fork
     assert _round_size(head, [_reviewed(first, fork)]).since_last == Size(files=2, additions=2, deletions=0)
 
 
-def test_what_was_written_since_counts_a_merges_conflict_resolution(fork):
-    commit("base.txt", "changed on feat\n", "feat edit")
-    previous = git("rev-parse", "HEAD")
+def _on_main_and_feat(path: str, text: str) -> str:
     git("checkout", "-q", "main")
-    commit("base.txt", "changed on main\n", "main edit")
+    both = commit(path, text, f"add {os.fsencode(path)!r}")
     git("checkout", "-q", "feat")
-    with pytest.raises(subprocess.CalledProcessError):
-        merge("main")
-    head = commit("base.txt", "resolved by hand\n", "merge main")
-    assert _round_size(head, [_reviewed(previous, fork)]).since_last.files == 1
+    git("merge", "-q", "--ff-only", "main")
+    return both
+
+
+@pytest.mark.parametrize("style", ["merge", "diff3", "zdiff3"])
+@pytest.mark.parametrize("name", ["base.txt", os.fsdecode(b"asset-\xff.txt")])
+@pytest.mark.parametrize(
+    ("resolution", "written"),
+    [(_forty("A"), Size(0, 0, 0)), (_forty("B"), Size(1, 40, 40)), ("by hand\n" + _forty("A"), Size(1, 1, 0))],
+    ids=["keeps feat's", "takes main's", "writes a line"],
+)
+def test_a_merges_conflict_resolution_counts_what_it_changed_of_the_branchs_code_whatever_the_conflict_style(
+    fork, name, style, resolution, written
+):
+    start = _on_main_and_feat(name, _forty("x")) if name != "base.txt" else fork
+    previous = commit(name, _forty("A"), "feat rewrites it")
+    git("checkout", "-q", "main")
+    commit(name, _forty("B"), "main rewrites it")
+    git("checkout", "-q", "feat")
+    assert subprocess.run(["git", "merge", "-q", "--no-edit", "main"], capture_output=True).returncode == 1
+    head = commit(name, resolution, "merge main")
+    git("config", "merge.conflictStyle", style)
+    before = [_reviewed(previous, start)]
+    assert cli._round_size(7, git("rev-parse", "main"), head, before).since_last == written
+
+
+def test_a_round_after_a_merge_that_left_no_line_by_line_merge_of_a_path_says_so(fork):
+    previous = commit("base.txt", _forty("A"), "feat rewrites it")
+    git("checkout", "-q", "main")
+    git("rm", "-q", "base.txt")
+    git("commit", "-q", "-m", "main deletes it")
+    git("checkout", "-q", "feat")
+    assert subprocess.run(["git", "merge", "-q", "--no-edit", "main"], capture_output=True).returncode == 1
+    head = commit("base.txt", _forty("A"), "merge main, keeping it")
+    assert _round_size(head, [_reviewed(previous, fork)]).since_last == Unmeasured.CONFLICTED
+
+
+@pytest.mark.parametrize("setting", ["merge.renameLimit=1", "merge.renames=false", "attributes=* merge=binary"])
+def test_what_was_written_since_is_the_commits_whatever_the_clone_sets_for_merges(fork, monkeypatch, tmp_path, setting):
+    start = _on_main_and_feat("other.txt", _forty("other"))
+    git("mv", "base.txt", "moved.txt")
+    git("mv", "other.txt", "other2.txt")
+    Path("other2.txt").write_text(Path("other2.txt").read_text() + "one more\n")
+    git("add", "other2.txt")
+    previous = commit("moved.txt", Path("moved.txt").read_text() + "one more\n", "feat renames both, editing each")
+    git("checkout", "-q", "main")
+    commit("base.txt", "edited on main\n" + _forty("line")[len("line 0\n") :], "main edits one")
+    commit("other.txt", "edited on main\n" + _forty("other")[len("other 0\n") :], "and the other")
+    git("checkout", "-q", "feat")
+    merge("main")
+    head = commit("new.txt", "new\n", "a fix")
+    _in_the_clone(setting, monkeypatch, tmp_path)
+    before = [_reviewed(previous, start)]
+    assert cli._round_size(7, git("rev-parse", "main"), head, before).since_last == Size(1, 1, 0)
+
+
+def test_measuring_a_round_writes_nothing_into_the_clone(fork):
+    previous = commit("a.txt", "1\n", "add a")
+    git("checkout", "-q", "main")
+    commit("main.txt", "m\n", "on main")
+    git("checkout", "-q", "feat")
+    head = merge("main")
+    objects = git("count-objects", "-v")
+    assert _round_size(head, [_reviewed(previous, fork)]).since_last == Size(0, 0, 0)
+    assert git("count-objects", "-v") == objects
 
 
 def test_what_was_written_since_a_rebased_round_is_only_what_changed(fork):
@@ -200,3 +310,27 @@ def test_a_round_whose_head_shares_nothing_with_its_base_is_refused(fork):
     head = commit("x.txt", "x\n", "unrelated")
     with pytest.raises(SystemExit, match="has no commit in common with its base"):
         _round_size(head, [])
+
+
+_OLD_GITS = ["git version 2.39.5 (Apple Git-154)", "git version 2.42.1", "something else"]
+
+
+@pytest.mark.parametrize("version", _OLD_GITS)
+def test_a_round_isnt_pinned_on_a_git_too_old_to_measure_it(monkeypatch, version):
+    monkeypatch.setattr(measure, "run", lambda cmd: version)
+    monkeypatch.setattr(cli, "_pin_round", lambda branch: pytest.fail("pinned the round"))
+    with pytest.raises(SystemExit, match=f"ship needs git 2.43 or later.*says '{re.escape(version)}'.*brew install"):
+        cli.main(["reviewer", "--branch", "feat"])
+
+
+@pytest.mark.parametrize("version", _OLD_GITS)
+def test_a_round_isnt_recorded_on_a_git_too_old_to_measure_it(fork, monkeypatch, version):
+    monkeypatch.setattr(measure, "run", lambda cmd: version)
+    with pytest.raises(Refusal, match="ship needs git 2.43 or later"):
+        cli._record_review(_recorded("HEAD", "HEAD"), "feat", None)
+
+
+@pytest.mark.parametrize("version", ["git version 2.43.0", "git version 2.45.1.windows.1", "git version 3.0.0"])
+def test_ship_runs_on_a_git_new_enough_to_measure_a_round(monkeypatch, version):
+    monkeypatch.setattr(measure, "run", lambda cmd: version)
+    measure.require_git()

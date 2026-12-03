@@ -4,8 +4,7 @@ from ship import report
 from ship.assess import Credit, Door, DropReason, Level, Reviewer, SizeCeiling
 from ship.report import Mean, Median, Share
 from ship.gate import Verdict
-from ship.gitwiring import Size
-from ship.measure import Measured, RoundSize, Unmeasured
+from ship.measure import Measured, RoundSize, Size, Unmeasured
 from ship.stats import PR, Credited, Feature, Find, Grade, Problem, Redesign, Repo, Roster, Round
 
 SOL, OPUS, GEMINI = Reviewer("sol", False), Reviewer("opus", True), Reviewer("gemini", False)

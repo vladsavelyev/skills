@@ -536,16 +536,24 @@ counted every problem as high/med, and the round it writes has the keys of any r
 only the rounds that kept their finds split by severity, and the others count where the total is
 enough. Each round keeps what ship measured of it (`measure.Measured`): the PR's size when it
 reviewed it, the diff from where the PR left the base its reviewers read (`fork`, which the round
-keeps), renames counted once as GitHub counts them, measured with plumbing so no diff config of the
-clone changes it; what was written since the round before, the diff to the round's head from the
-round before's own patch, its fork to its head, replayed onto this round's fork (`git merge-tree
---merge-base`), so what the base brought in doesn't count as the fix round's work however the branch
-took it in (a merge, a rebase, a parent squash-merged into the base), but the conflicts it resolved
-do; and the gate's verdict after it. When the round before can't be compared (`measure.Unmeasured`:
-its head or fork gone from the clone, force-pushed away, or a round before that kept neither, from
-before the schema-2 upgrade or before ship measured rounds), the round says why and the report
-leaves it out; `None` means only a first round. A round from before then has none of it, and the
-per-feature tables size it by the PR's size now.
+keeps), renames counted once as GitHub counts them; what was written since the round before, the
+diff to the round's head from the round before's own patch, its fork to its head, replayed onto this
+round's fork (`git merge-tree --merge-base -X ours`), so what the base brought in doesn't count as
+the fix round's work however the branch took it in (a merge, a rebase, a parent squash-merged into
+the base); where the patch and the base changed the same lines the replay keeps the patch's, so a
+conflict's resolution counts what it changed of the branch's code, and keeping the branch's side
+counts nothing; and the gate's verdict after it. Every number is a fact of the commits alone:
+`measure` runs git in a throwaway bare repository over the clone's objects (`_sealed`), in an
+environment built from nothing, so no config or attributes of the clone, the user or the system,
+and no `GIT_*` variable, reaches it; git's output is read as bytes, and only counts and object ids
+are decoded, never a path; and nothing it writes lands in the clone. That needs git 2.43, for
+`merge-tree -X`; `feature reviewer` and `feature review record` refuse an older one, naming it.
+When the round before can't be compared (`measure.Unmeasured`: its head or fork gone from the
+clone, force-pushed away; a round before that kept neither, from before the schema-2 upgrade or
+before ship measured rounds; or a path the replay can't merge line by line, one side having deleted,
+renamed or replaced what the other changed), the round says why and the report leaves it out;
+`None` means only a first round. A round from before then has none of it, and the per-feature
+tables size it by the PR's size now.
 What came after a round is read back from the history (a round after it, a redesign it answered)
 and, for the last round, from the feature's outcome.
 

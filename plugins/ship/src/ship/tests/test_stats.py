@@ -13,8 +13,7 @@ from ship import github, report, stats
 from ship.assess import Credit, Door, DropReason, Level, Reviewer
 from ship.problems import HANDED_OFF
 from ship.gate import Verdict
-from ship.gitwiring import Size
-from ship.measure import Measured, RoundSize
+from ship.measure import Measured, RoundSize, Size
 from ship.state import found_in, migrate, new_state, render_block
 from ship.stats import Credited, Find, Grade, Problem, Redesign, Roster, Unrecorded
 from ship.tests.factories import problem

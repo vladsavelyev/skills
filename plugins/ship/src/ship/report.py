@@ -9,7 +9,7 @@ from itertools import combinations
 from . import assess, problems, stats
 from .assess import Door, DropReason, Level, Reviewer
 from .gate import Verdict
-from .gitwiring import Size
+from .measure import Size
 from .stats import AFTER_ROUND, Credited, Feature, Outcome, Round, Unrecorded
 
 
