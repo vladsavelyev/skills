@@ -181,9 +181,24 @@ def test_a_change_of_the_holds_waits_for_the_one_under_way():
     assert hold.held("s1") == []
 
 
-@pytest.mark.parametrize("origin", [None, "https://gitlab.com/someone/thing.git", "gone"])
+def _folder_in_another_repo(tmp_path) -> str:
+    """What's left of a checkout re-created empty, its `.git` gone, inside a clone of another repository."""
+    enclosing = _checkout(tmp_path / "enclosing", "https://github.com/other/enclosing")
+    (folder := tmp_path / "enclosing" / "app").mkdir()
+    assert placement.checkout_repo(str(folder)) == Repo("other", "enclosing") and enclosing
+    return str(folder)
+
+
+@pytest.mark.parametrize(
+    "origin", [None, "https://gitlab.com/someone/thing.git", "gone", "inside another repo"]
+)
 def test_a_hold_without_its_repo_whose_checkout_cant_tell_it_fails_naming_the_file_and_the_way_out(tmp_path, origin):
-    checkout = str(tmp_path / "gone") if origin == "gone" else _checkout(tmp_path / "app", origin)
+    if origin == "gone":
+        checkout = str(tmp_path / "gone")
+    elif origin == "inside another repo":
+        checkout = _folder_in_another_repo(tmp_path)
+    else:
+        checkout = _checkout(tmp_path / "app", origin)
     path = _old_holds({"branch": "b", "checkout": checkout})
     before = path.read_text()
     with pytest.raises(ValueError) as failed:

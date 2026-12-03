@@ -31,7 +31,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .gitwiring import feature_issue
+from .gitwiring import feature_issue, probe
 from .placement import Repo, Run, checkout_repo
 from .statedir import ship_state_dir
 
@@ -96,7 +96,10 @@ _LEGACY_KEYS = {"branch", "checkout"}
 
 
 def _legacy_repo(entry: dict, path: Path) -> Repo:
-    repo = checkout_repo(entry["checkout"])
+    checkout = entry["checkout"]
+    # Only the checkout's own root tells its repository: a folder left inside another clone would take that one's.
+    root = probe(["git", "rev-parse", "--show-toplevel"], cwd=checkout) if Path(checkout).is_dir() else None
+    repo = checkout_repo(checkout) if root is not None and os.path.samefile(root, checkout) else None
     if repo is None:
         raise ValueError(
             f"{path} holds {entry!r}, a hold an earlier ship wrote without its repository, and its checkout "
