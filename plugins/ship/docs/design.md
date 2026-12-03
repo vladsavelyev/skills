@@ -99,7 +99,7 @@ are `UnreadableBody`, a `Refusal`, so the CLI says it in one line.
 Every reader takes the body from GitHub with its line ends made `\n` (`github._issue`: GitHub's web
 editor saves `\r\n`), and every command reads and checks the whole body when it reads the feature
 (`feature.read`), before it writes anything, so a body ship can't read stops it with nothing written,
-and the status, the gate and the merge guard refuse it too. Each write re-reads the body (`_current`)
+and the status, the gate and the merge guard refuse it too. Each write re-reads the body (`_unchanged_body`)
 and refuses, naming what already went out, if it changed meanwhile: its state, or into a body ship
 can't read. Before a command publishes the PR's block it checks the body it will write, with the new
 state and table, against GitHub's size limit (`feature.check`).

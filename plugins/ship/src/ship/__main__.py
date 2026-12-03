@@ -78,7 +78,7 @@ def _reconcile_block(change: feature.Draft, number: int, *, done: str | None) ->
     """Re-render the PR's ship block from the feature of `change` as GitHub has it now, once a command has changed
     problem `number` (`done` names how, for a refusal to say), if a review round found it: that round's row shows
     only once every problem it found is closed (`assess.render`)."""
-    change = feature.again(change, done=done)
+    change = feature.refreshed(change, done=done)
     if change.state["pr"] is None or number not in found_in(change.state["review_history"]):
         return
     _publish_block(change, done=done)

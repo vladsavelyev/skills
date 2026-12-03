@@ -160,7 +160,7 @@ def _unreadable_now(change: Draft, exc: issuebody.UnreadableBody, *, written: st
     )
 
 
-def again(change: Draft, *, done: str | None) -> Draft:
+def refreshed(change: Draft, *, done: str | None) -> Draft:
     """`change`'s feature read again under its lock, for a command going on after it changed the feature's problems:
     a change another machine made meanwhile is the feature's now (#241). `done` names what the command did, for the
     refusal of a body ship can't read any more to say."""
@@ -170,7 +170,7 @@ def again(change: Draft, *, done: str | None) -> Draft:
         raise _unreadable_now(change, exc, written=_unwritten(done)) from exc
 
 
-def _current(change: Draft, *, written: str) -> issuebody.Body:
+def _unchanged_body(change: Draft, *, written: str) -> issuebody.Body:
     """`change`'s issue body as it is now, refused if it changed since the read: its state, by another machine or by
     hand, which a write would undo, or into a body ship can't read."""
     try:
@@ -201,7 +201,7 @@ def check(change: Draft, *, rounds: list[str] | None = None, done: str | None = 
     read, or it would be past GitHub's limit with `change`'s state and, when given, the issue's `rounds` table. `done`
     names what the command did before, for the refusal to say."""
     written = _unwritten(done)
-    current = _current(change, written=written)
+    current = _unchanged_body(change, written=written)
     after = replace(current, state=change.state, rounds=current.rounds if rounds is None else tuple(rounds))
     _sized(change, after.render(), written=written)
 
@@ -213,7 +213,7 @@ def save(change: Draft, *, updated: str, published: str | None = None) -> None:
     refuse after the command had done the rest. `published` names what the command published before, for the
     refusal to say."""
     written = "nothing was written" if published is None else f"the state wasn't written, though {published} went out"
-    current = _current(change, written=written)
+    current = _unchanged_body(change, written=written)
     change.state["updated"] = updated
     github.set_issue_body(change.issue, _sized(change, replace(current, state=change.state).render(), written=written))
     change.baseline_json = _canonical(change.state)
@@ -224,7 +224,7 @@ def save_rounds(change: Draft, table: list[str], *, published: str) -> None:
     if that changes it. Refuses as `save` does. `published` names what the command published before, for the
     refusal to say."""
     written = f"the issue's rounds table wasn't written, though {published} went out"
-    current = _current(change, written=written)
+    current = _unchanged_body(change, written=written)
     if current.rounds == tuple(table):
         return
     github.set_issue_body(change.issue, _sized(change, replace(current, rounds=tuple(table)).render(), written=written))
