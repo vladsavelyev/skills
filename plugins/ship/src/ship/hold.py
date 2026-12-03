@@ -21,9 +21,13 @@ one file check when nothing is held.
 `bin/feature-stop-hook` reads the same directory before it starts Python.
 """
 
+import fcntl
 import json
 import os
 import shlex
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -86,12 +90,12 @@ _KEYS = {"repo", "branch", "checkout"}
 # Deliberate legacy support, not cruft: ship before #630 wrote each hold as `{branch, checkout}`, without its
 # repository. A holds file outlives the plugin version that wrote it: a session mid-run when the plugin updates
 # reads its holds with the new version (navari#8341 stopped dead on one). The repository is the hold's checkout's
-# origin, as `placement.checkout_repo` resolves a run's anyway, and `held` writes it back, so each file migrates
-# once. Remove once no session from before #630 can still be running.
+# origin, as `placement.checkout_repo` resolves a run's anyway, and the next `hold` or `release` writes it back, so
+# each file migrates once. Remove once no session from before #630 can still be running.
 _LEGACY_KEYS = {"branch", "checkout"}
 
 
-def _migrate(entry: dict, path: Path) -> dict:
+def _legacy_repo(entry: dict, path: Path) -> Repo:
     repo = checkout_repo(entry["checkout"])
     if repo is None:
         raise ValueError(
@@ -99,32 +103,46 @@ def _migrate(entry: dict, path: Path) -> dict:
             f"{entry['checkout']} isn't a checkout of a GitHub repository to tell it from: add "
             '"repo": "OWNER/NAME" (the PR\'s repository) to the hold, or delete the file to drop the session\'s holds.'
         )
-    return {"repo": str(repo), **entry}
+    return repo
 
 
-def _decode(entry: object, path: Path) -> Hold:
-    if not (isinstance(entry, dict) and entry.keys() == _KEYS and all(isinstance(v, str) for v in entry.values())):
-        raise ValueError(f"{path} holds {entry!r}, not a hold: {{repo, branch, checkout}}")
-    return Hold(Run(Repo.parse(entry["repo"]), entry["branch"]), entry["checkout"])
+def _decode(entry: object, path: Path) -> tuple[Hold, bool]:
+    """The hold `entry` records, and whether it is in the shape before #630, to write back in today's."""
+    if isinstance(entry, dict) and all(isinstance(v, str) for v in entry.values()):
+        if entry.keys() == _KEYS:
+            return Hold(Run(Repo.parse(entry["repo"]), entry["branch"]), entry["checkout"]), False
+        if entry.keys() == _LEGACY_KEYS:
+            return Hold(Run(_legacy_repo(entry, path), entry["branch"]), entry["checkout"]), True
+    raise ValueError(f"{path} holds {entry!r}, not a hold: {{repo, branch, checkout}}")
 
 
-def _is_legacy(entry: object) -> bool:
-    return isinstance(entry, dict) and entry.keys() == _LEGACY_KEYS and all(isinstance(v, str) for v in entry.values())
+def _read(session: str) -> tuple[list[Hold], bool]:
+    """The holds of `session`, oldest first, and whether any is in the shape before #630."""
+    path = _path(session)
+    if not path.exists():
+        return [], False
+    entries = json.loads(path.read_text())
+    if not isinstance(entries, list):
+        raise ValueError(f"{path} holds {entries!r}, not a list of holds")
+    decoded = [_decode(entry, path) for entry in entries]
+    return [h for h, _ in decoded], any(legacy for _, legacy in decoded)
 
 
 def held(session: str) -> list[Hold]:
     """The holds of `session`, oldest first."""
-    path = _path(session)
-    if not path.exists():
-        return []
-    entries = json.loads(path.read_text())
-    if not isinstance(entries, list):
-        raise ValueError(f"{path} holds {entries!r}, not a list of holds")
-    migrated = [_migrate(e, path) if _is_legacy(e) else e for e in entries]
-    holds = [_decode(entry, path) for entry in migrated]
-    if migrated != entries:
-        _write(session, holds)
-    return holds
+    return _read(session)[0]
+
+
+@contextmanager
+def _locked() -> Iterator[None]:
+    """This machine's lock on the holds files, held by each read-modify-write of one: the Stop hook and the commands
+    of one session can change its holds at once. Kept outside the holds folder, which the Stop hook expects empty
+    when nothing is held."""
+    path = ship_state_dir() / "locks" / "holds.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 def _write(session: str, holds: list[Hold]) -> None:
@@ -133,17 +151,19 @@ def _write(session: str, holds: list[Hold]) -> None:
         path.unlink(missing_ok=True)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps([_encode(h) for h in holds], indent=2) + "\n")
-    tmp.replace(path)
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=f".{session}.", suffix=".tmp", delete=False) as tmp:
+        tmp.write(json.dumps([_encode(h) for h in holds], indent=2) + "\n")
+    os.replace(tmp.name, path)
 
 
 def hold(session: str, run: Run, checkout: str) -> Hold:
     """Hold `run` for `session` by `checkout`, its repository's main checkout, in place of the run's hold before."""
     new = Hold(run, checkout)
-    before = held(session)
-    if new not in before:
-        _write(session, [*(h for h in before if h.run != run), new])
+    with _locked():
+        before, legacy = _read(session)
+        after = before if new in before else [*(h for h in before if h.run != run), new]
+        if after != before or legacy:
+            _write(session, after)
     return new
 
 
@@ -154,9 +174,10 @@ def of_run(session: str, run: Run) -> Hold | None:
 
 def release(session: str, run: Run) -> bool:
     """Drop `session`'s hold of `run`. Returns whether there was one."""
-    before = held(session)
-    kept = [h for h in before if h.run != run]
-    _write(session, kept)
+    with _locked():
+        before, _ = _read(session)
+        kept = [h for h in before if h.run != run]
+        _write(session, kept)
     return len(kept) != len(before)
 
 

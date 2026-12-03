@@ -1,11 +1,13 @@
+import fcntl
 import json
 import re
 import shlex
 import subprocess
+import threading
 
 import pytest
 
-from ship import hold
+from ship import hold, placement, statedir
 from ship.placement import Repo, Run
 
 SKILLS = Repo("vladsavelyev", "skills")
@@ -119,20 +121,54 @@ def _old_holds(*entries: dict):
 
 
 def test_a_hold_an_earlier_ship_wrote_without_its_repo_is_held_as_its_checkouts_origin(tmp_path):
-    """A ship run on navari crashed once the plugin updated under it: the new ship read the holds file the old one
-    wrote, `{branch, checkout}`, and refused it for having no repo."""
     navari = _checkout(tmp_path / "navari", "git@github.com:azu-oncology-rd/navari.git")
     path = _old_holds({"branch": "rio-told-left", "checkout": navari})
+    before = path.read_text()
     assert hold.held("s1") == [hold.Hold(Run(NAVARI, "rio-told-left"), navari)]
-    assert json.loads(path.read_text()) == [{"repo": str(NAVARI), "branch": "rio-told-left", "checkout": navari}]
+    assert path.read_text() == before  # reading writes nothing: the next change of the holds writes it back
 
 
-def test_a_migrated_hold_keeps_its_repo_once_its_checkouts_origin_moves(tmp_path):
+def test_the_next_change_of_the_holds_writes_a_hold_without_its_repo_back_with_it(tmp_path):
     navari = _checkout(tmp_path / "navari", "https://github.com/azu-oncology-rd/navari")
-    _old_holds({"branch": "b", "checkout": navari})
-    hold.held("s1")
-    subprocess.run(["git", "remote", "set-url", "origin", "https://github.com/vladsavelyev/skills"], cwd=navari)
-    assert hold.held("s1") == [hold.Hold(Run(NAVARI, "b"), navari)]
+    path = _old_holds({"branch": "b", "checkout": navari})
+    hold.hold("s1", Run(SKILLS, "other"), checkout="/skills")
+    assert json.loads(path.read_text()) == [
+        {"repo": str(NAVARI), "branch": "b", "checkout": navari},
+        {"repo": str(SKILLS), "branch": "other", "checkout": "/skills"},
+    ]
+    subprocess.run(
+        ["git", "remote", "set-url", "origin", "https://github.com/vladsavelyev/skills"], cwd=navari, check=True
+    )
+    assert placement.checkout_repo(navari) == SKILLS
+    assert hold.of_run("s1", Run(NAVARI, "b")) == hold.Hold(Run(NAVARI, "b"), navari)
+
+
+def test_holding_a_run_already_held_writes_back_a_hold_without_its_repo_in_its_place(tmp_path):
+    navari = _checkout(tmp_path / "navari", "https://github.com/azu-oncology-rd/navari")
+    path = _old_holds({"branch": "b", "checkout": navari}, {"repo": str(SKILLS), "branch": "c", "checkout": "/skills"})
+    hold.hold("s1", Run(NAVARI, "b"), checkout=navari)
+    assert [entry["branch"] for entry in json.loads(path.read_text())] == ["b", "c"]
+    assert "repo" in json.loads(path.read_text())[0]
+
+
+def test_a_write_of_the_holds_never_meets_another_writers_temporary_file():
+    (hold.holds_dir() / "s1.tmp").mkdir(parents=True)  # what a fixed temporary path would collide with
+    hold.hold("s1", Run(SKILLS, "b"), checkout="/skills")
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "b"), "/skills")]
+
+
+def test_a_change_of_the_holds_waits_for_the_one_under_way():
+    hold.hold("s1", Run(SKILLS, "b"), checkout="/skills")
+    lock = statedir.ship_state_dir() / "locks" / "holds.lock"
+    with lock.open("a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        releasing = threading.Thread(target=hold.release, args=("s1", Run(SKILLS, "b")))
+        releasing.start()
+        releasing.join(timeout=0.5)
+        assert releasing.is_alive() and hold.held("s1")
+        fcntl.flock(other, fcntl.LOCK_UN)
+    releasing.join()
+    assert hold.held("s1") == []
 
 
 @pytest.mark.parametrize("origin", [None, "https://gitlab.com/someone/thing.git", "gone"])
