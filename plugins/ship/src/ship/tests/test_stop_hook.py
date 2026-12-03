@@ -143,6 +143,33 @@ def test_a_hold_an_earlier_ship_wrote_whose_checkout_is_gone_is_dropped_and_the_
     assert [entry["branch"] for entry in json.loads(path.read_text())] == ["feat", "fix-it"]
 
 
+def test_a_held_checkout_removed_while_the_hook_judges_another_hold_is_dropped_out_loud(monkeypatch, capsys, tmp_path):
+    """Its close-out's tidy removes the second hold's checkout while the hook asks GitHub for the first's gate."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    hold.hold("s1", Run(SKILLS, "feat"), checkout=str(first))
+    hold.hold("s1", Run(SKILLS, "fix-it"), checkout=str(second))
+    decision = GateDecision(verdict=Verdict.REVIEW_AGAIN, reasons=[], next_step="", rounds_used=1, budget=2)
+
+    def gate_for(branch):
+        if branch == "feat":
+            second.rmdir()
+        return 39, {"pr": 5355}, [], decision
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(account, "use_origin", lambda: None)
+    monkeypatch.setattr(hold, "feature_issue", lambda branch, cwd: 39)
+    monkeypatch.setattr(stop_hook.feature, "gate_for", gate_for)
+    monkeypatch.setattr("sys.stdin", _payload("s1"))
+    stop_hook.main()
+    out = json.loads(capsys.readouterr().out)
+    assert f"stopped holding `fix-it`: its checkout {second} is gone" in out["systemMessage"]
+    assert out["decision"] == "block" and "`feat`" in out["reason"]
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "feat"), str(first))]
+
+
 def test_a_gate_github_cant_answer_keeps_the_hold_and_holds_the_stop_once(monkeypatch, capsys, tmp_path):
     """#147: a 503 used to drop the hold, ending the run with its problems open."""
     _two_holds(monkeypatch, tmp_path, feat_error=Refusal("gh: HTTP 503"))

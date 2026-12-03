@@ -29,10 +29,14 @@ def _why(run: Run, issue: int, state: dict, blocking: list[dict], decision) -> s
     )
 
 
+def _dropped_gone(session: str) -> list[str]:
+    return [f"ship: stopped holding `{g.branch}`: its checkout {g.checkout} is gone." for g in hold.drop_gone(session)]
+
+
 def main() -> None:
     payload = json.load(sys.stdin)
     session = payload["session_id"]
-    gone = [f"ship: stopped holding `{g.branch}`: its checkout {g.checkout} is gone." for g in hold.drop_gone(session)]
+    gone = _dropped_gone(session)
     blocks: list[str] = []
     failed: list[str] = []
     own_token = "GH_TOKEN" in os.environ
@@ -47,7 +51,11 @@ def main() -> None:
             continue
         if held.round_running(payload["background_tasks"]):
             continue
-        os.chdir(checkout)
+        try:
+            os.chdir(checkout)
+        except FileNotFoundError:  # removed since the holds were read, as its close-out's tidy does
+            gone += _dropped_gone(session)
+            continue
         if not own_token:
             # Holds may be in repos of different accounts; each picks its own (`use_origin`).
             os.environ.pop("GH_TOKEN", None)
