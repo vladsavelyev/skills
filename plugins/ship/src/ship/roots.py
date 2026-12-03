@@ -93,12 +93,10 @@ class Running:
 
 @dataclass(frozen=True)
 class Thread:
-    """A live T3 thread, as it is rooted in one folder: its subagents' threads, and theirs, are rooted as it, and
-    `threads` of them, it among them, are in that folder."""
+    """A live T3 thread: its subagents' threads, and theirs, are rooted as it."""
 
     id: str
     title: str | None
-    threads: int
 
     def __str__(self) -> str:
         return (
@@ -155,10 +153,12 @@ type Holder = Session | Running | Thread | Container | ThisCommand | CommandPare
 
 @dataclass(frozen=True)
 class Root:
-    """`holder` is live in `folder`: a root for each folder it is live in."""
+    """`holder` is live in `folder`: a root for each folder it is live in, standing for `threads` of its threads there
+    (a T3 thread's subagents' are its own), one for any other holder."""
 
     folder: str
     holder: Holder
+    threads: int = 1
 
 
 @dataclass(frozen=True)
@@ -607,7 +607,7 @@ def t3_threads(processes: Processes) -> list[Root]:
     for db in _t3_databases(processes):
         with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
             rows += conn.execute(_LIVE_THREADS).fetchall()
-    return [Root(folder, Thread(owner, title, n)) for (folder, owner, title), n in Counter(rows).items()]
+    return [Root(folder, Thread(owner, title), n) for (folder, owner, title), n in Counter(rows).items()]
 
 
 class Unknown(Exception):
@@ -681,8 +681,8 @@ type Held = Passing | LeftRunning
 
 
 def rooted_in(checkout: str, everyone: Everyone) -> list[Held]:
-    """Those of `everyone` whose folder is `checkout` or a folder inside it, each once: a thread once for each folder
-    its threads are in.
+    """Those of `everyone` whose folder is `checkout` or a folder inside it, each once: a thread with all its threads
+    in the folders inside it.
 
     A process is named with the nearest of its parents rooted there too, and so with whatever started that one, up to
     a session or a process nothing rooted there started: a session's are named as the session's, and a process's are
@@ -691,8 +691,10 @@ def rooted_in(checkout: str, everyone: Everyone) -> list[Held]:
     containers another checkout made can be the project's too.
     """
     here: dict[Holder, list[str]] = {}
+    threads: Counter[Holder] = Counter()
     for root in everyone.within(checkout):
         here.setdefault(root.holder, []).append(root.folder)
+        threads[root.holder] += root.threads
     processes = {holder.pid: holder for holder in here if isinstance(holder, Session | Running)}
 
     def lead(holder: Holder) -> Holder:
@@ -718,7 +720,8 @@ def rooted_in(checkout: str, everyone: Everyone) -> list[Held]:
         match holder:
             case Session() | Running() if lead(holder) == holder:
                 found.append(_process(holder, started.get(holder, []), folders(holder, *started.get(holder, []))))
-            case Thread(threads=n):
+            case Thread():
+                n = threads[holder]
                 its = f"{n} of its threads (it, or its subagents) are" if n > 1 else "it, or a subagent of it, is"
                 found.append(Passing(f"{holder}, until it's archived: {its} here", folders(holder)))
             case Container(project=None):

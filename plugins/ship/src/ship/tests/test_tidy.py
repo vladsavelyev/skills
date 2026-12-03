@@ -480,10 +480,23 @@ def test_the_threads_one_thread_owns_in_one_folder_are_one_root_counting_them(re
     _t3_thread("review:main", main, parent="mcp:ship-feat", relationship="subagent")
     found = roots.t3_threads(roots.Processes.read())
     assert sorted(found, key=lambda root: root.folder) == [
-        roots.Root(str(main), roots.Thread("mcp:ship-feat", "Ship mcp:ship-feat", 1)),
-        roots.Root(str(checkout), roots.Thread("mcp:ship-feat", "Ship mcp:ship-feat", 51)),
+        roots.Root(str(main), roots.Thread("mcp:ship-feat", "Ship mcp:ship-feat"), 1),
+        roots.Root(str(checkout), roots.Thread("mcp:ship-feat", "Ship mcp:ship-feat"), 51),
     ]
     assert "until it's archived: 51 of its threads (it, or its subagents) are here" in _refused()
+
+
+@pytest.mark.parametrize("counts", [(1, 1), (2, 2), (1, 2)], ids=["one and one", "two and two", "one and two"])
+def test_a_thread_whose_threads_are_in_two_folders_of_a_checkout_is_named_once_with_them_all(counts):
+    _t3_thread("T", Path("/w"))
+    for folder, n in zip(("/w", "/w/sub"), counts):
+        for i in range(n - (folder == "/w")):
+            _t3_thread(f"T:{folder}:{i}", Path(folder), parent="T", relationship="subagent")
+    everyone = roots.Everyone(roots.t3_threads(roots.Processes.read()))
+    assert [str(held) for held in roots.rooted_in("/w", everyone)] == [
+        f'the T3 thread "Ship T" (T), until it\'s archived: {sum(counts)} of its threads (it, or its subagents) are '
+        "here (in /w, /w/sub)"
+    ]
 
 
 def test_a_subagent_whose_thread_is_gone_from_the_table_keeps_its_checkout(repo):
