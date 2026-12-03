@@ -83,7 +83,7 @@ To ask a colleague of mine at AstraZeneca to review a PR, take their GitHub logi
 
 ### Issue tracker
 
-In every project, Matt Pocock's engineering skills track work in the GitHub Issues of the project's own repo, with `gh`: the `mattpocock-skills:wayfinder` skill (Claude Code only: its plugin's only copy is the version Claude Code installs, which Codex can't keep a link to), the `mattpocock-skills:to-tickets` skill (Claude Code only: the same plugin), the `mattpocock-skills:to-spec` skill (Claude Code only: the same plugin) and the `mattpocock-skills:triage` skill (Claude Code only: the same plugin). That is the tracker they say you were given, so no per-repo `/setup-matt-pocock-skills` is needed. A project whose `CLAUDE.md` or `AGENTS.md` has its own `## Agent skills` block follows that block instead.
+In every project, Matt Pocock's engineering skills track work in the GitHub Issues of the project's own repo, with `gh`: the `mattpocock-skills:to-tickets`, `mattpocock-skills:to-spec` and `mattpocock-skills:triage` skills (Claude Code only: their plugin's only copy is the version Claude Code installs, which Codex can't keep a link to). That is the tracker they say you were given, so no per-repo `/setup-matt-pocock-skills` is needed. A project whose `CLAUDE.md` or `AGENTS.md` has its own `## Agent skills` block follows that block instead.
 
 **Label every issue you file**, in any project, with these skills or without. Take the labels from the repo's own (`gh label list`), and create one only when none fits. A project's own rules may name its labels; they win over this list.
 
@@ -94,7 +94,7 @@ In every project, Matt Pocock's engineering skills track work in the GitHub Issu
 - **No priority label.** A milestone says when an issue is due, and triage ranks the rest; a priority label beside them says the same thing twice and drifts.
 - **`in-progress` goes with the assignee**, where the repo has the label: add both when an open PR or a running agent works on the issue, and take both off when the work stops.
 
-Tools own their labels, and only they set or remove them: ship's `feature`, `problem`, `sev:*`, `ship` and `handed-off` (and its older `deferred`, `follow-up`, `rejected`), wayfinder's `wayfinder:*`. An issue labelled `ship` is ship's bookkeeping for an open PR: leave it out of triage, milestones and ranking.
+Ship owns its labels, and only it sets or removes them: `feature`, `problem`, `sev:*`, `ship` and `handed-off`, and its older `deferred`, `follow-up` and `rejected`. An issue labelled `ship` is ship's bookkeeping for an open PR: leave it out of triage, milestones and ranking.
 
 ### Fleet of machines
 
