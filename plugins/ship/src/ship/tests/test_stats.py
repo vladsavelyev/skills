@@ -286,7 +286,9 @@ def test_export_reads_a_closed_pr_whose_branch_is_proposed_again_as_reconcile_do
         monkeypatch.setattr(github, "pr_facts", lambda numbers: {12: {**PR, "state": "CLOSED"}})
         monkeypatch.setattr(github, "open_pr_for_branch", lambda branch: successor if branch == "b" else None)
         export()
-        return stats.loads(out.read_text()).outcome
+        outcome = stats.loads(out.read_text()).outcome
+        out.unlink()
+        return outcome
 
     assert exported("in-review", 13) == "pending"
     assert exported("in-review", None) == "close"
@@ -356,20 +358,43 @@ def test_report_refuses_exports_that_repeat_a_feature_naming_the_files(tmp_path)
     assert not out.exists()
 
 
-def test_report_refuses_to_write_over_one_of_its_exports(tmp_path, monkeypatch):
+def _export_file(tmp_path):
     export = tmp_path / "o-r.jsonl"
-    line = f"{stats.dumps(_record([_round(1)]))}\n"
-    export.write_text(line)
-    monkeypatch.chdir(tmp_path)
-    with pytest.raises(SystemExit, match="o-r.jsonl is one of the exports it reads"):
-        cli.main(["stats", "report", str(export), "--out", "./o-r.jsonl"])
-    assert export.read_text() == line
-
-
-def test_a_report_whose_write_fails_leaves_the_file_it_would_replace(tmp_path, monkeypatch):
-    export, out = tmp_path / "o-r.jsonl", tmp_path / "r.html"
     export.write_text(f"{stats.dumps(_record([_round(1)]))}\n")
-    out.write_text("yesterday's report")
+    return export
+
+
+def _a_file(tmp_path, export):
+    out = tmp_path / "out"
+    out.write_text("yesterday's")
+    return out, out
+
+
+def _a_link_to_a_file(tmp_path, export):
+    real, out = _a_file(tmp_path, export)[0], tmp_path / "link"
+    out.symlink_to(real)
+    return real, out
+
+
+def _the_export(tmp_path, export):
+    return export, export
+
+
+@pytest.mark.parametrize("existing", [_a_file, _a_link_to_a_file, _the_export])
+@pytest.mark.parametrize("command", ["export", "report"])
+def test_stats_refuse_an_out_that_exists_and_leave_it_as_it_was(monkeypatch, tmp_path, command, existing):
+    export = _export_file(tmp_path)
+    real, out = existing(tmp_path, export)
+    held = real.read_text()
+    monkeypatch.setattr(github, "current_repo", lambda: pytest.fail("swept GitHub for an export it can't write"))
+    read = [str(export)] if command == "report" else []
+    with pytest.raises(SystemExit, match=f"Refusing to write to {out}: it exists"):
+        cli.main(["stats", command, *read, "--out", str(out)])
+    assert (real.read_text(), out.is_symlink()) == (held, existing is _a_link_to_a_file)
+
+
+def test_a_report_whose_write_fails_leaves_no_file(tmp_path, monkeypatch):
+    export, out = _export_file(tmp_path), tmp_path / "r.html"
     fdopen = os.fdopen
 
     class DiskFull:
@@ -382,9 +407,6 @@ def test_a_report_whose_write_fails_leaves_the_file_it_would_replace(tmp_path, m
         def __exit__(self, *exc):
             self.f.close()
 
-        def fileno(self) -> int:
-            return self.f.fileno()
-
         def write(self, text: str):
             self.f.write(text[:10])
             raise OSError(errno.ENOSPC, "No space left on device")
@@ -393,21 +415,7 @@ def test_a_report_whose_write_fails_leaves_the_file_it_would_replace(tmp_path, m
     with pytest.raises(OSError, match="No space left on device"):
         cli.main(["stats", "report", str(export), "--out", str(out)])
     monkeypatch.undo()
-    assert out.read_text() == "yesterday's report"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["o-r.jsonl", "r.html"]
-
-
-def test_a_rewrite_of_out_keeps_its_mode(tmp_path):
-    export, out = tmp_path / "o-r.jsonl", tmp_path / "r.html"
-    export.write_text(f"{stats.dumps(_record([_round(1)]))}\n")
-    out.write_text("yesterday's report")
-    out.chmod(0o600)
-    umask = os.umask(0o022)
-    try:
-        cli.main(["stats", "report", str(export), "--out", str(out)])
-    finally:
-        os.umask(umask)
-    assert out.stat().st_mode & 0o777 == 0o600
+    assert [p.name for p in tmp_path.iterdir()] == [export.name]
 
 
 def test_the_report_is_utf8_under_a_locale_that_is_not(tmp_path):

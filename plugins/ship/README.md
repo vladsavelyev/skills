@@ -171,8 +171,8 @@ feature gate                                   # exit 0 = safe to merge, 20 = as
 | `feature merge [--branch <b>] [--force]` | Mark merged and close the issue (checks that the PR really merged and records what the gate still had outstanding; refuses while an open problem hasn't been handed off). |
 | `feature tidy [--branch <b>] [--accept <path> …]` | Once the PR has merged, remove the feature's checkout and local branch, if they hold nothing the PR doesn't: no modified or untracked file, no commit the PR lacks, no repository inside it and no ignored path that neither the main checkout has nor a cache explains (unless `--accept`ed), and no folder you can't empty (checked before anything is removed). Keeps a branch another is stacked on. |
 | `feature reconcile [--branch <b>] [--dry-run]` | Sweep the repo: close out every feature whose PR already merged, close as `abandoned` the ones whose PR was closed unmerged, and repair ship's block on still-open PRs (stale link, duplicate blocks). |
-| `feature stats export --out <file>` | Write every feature of this repo, its PR's size and outcome and each review round's finds, reviewers and decision after it, as JSON lines. |
-| `feature stats report <export> … --out <file.html>` | Render one HTML report from the exports of one repo or several: reviewers, reviewer subsets, rounds, PR size and grade against what review found. |
+| `feature stats export --out <file>` | Write every feature of this repo, its PR's size and outcome and each review round's finds, reviewers and decision after it, as JSON lines, to a new file. |
+| `feature stats report <export> … --out <file.html>` | Render one HTML report from the exports of one repo or several: reviewers, reviewer subsets, rounds, PR size and grade against what review found, to a new file. |
 | `feature migrate [--branch <b>]` | Upgrade a repo for this CLI version: (re-)create the workflow labels and the feature issue's state block. Run it once per repo after upgrading. |
 
 ## PR ↔ issue linkage
