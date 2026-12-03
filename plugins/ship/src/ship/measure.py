@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .errors import Refusal
 from .gate import Verdict
-from .shell import run, run_bytes
+from .shell import nul_fields, run, run_bytes
 
 # `git merge-tree -X ours`, with which a round's measure replays the round before's patch, came in git 2.43.
 MINIMUM_GIT = (2, 43)
@@ -149,28 +149,9 @@ def round_size(
             return None
         if isinstance(before, Reviewed) and not (git.has_commit(before.head) and git.has_commit(before.fork)):
             before = Unmeasured.GONE
-        _fetch_missing(clone, fork, head, *((before.fork, before.head) if isinstance(before, Reviewed) else ()))
+        git.fetch_trees(fork, head, *((before.fork, before.head) if isinstance(before, Reviewed) else ()))
         since = git.written_since(before, head, fork) if isinstance(before, Reviewed) else before
         return RoundSize(fork, git.size(fork, head), since)
-
-
-def _fetch_missing(clone: str | None, *commits: str) -> None:
-    """Have a partial clone fetch the objects of the trees of `commits` it lacks: the sealed repository reads the
-    clone's objects but has no remote to fetch from. Packing them is what makes git fetch them, all at once, from
-    the clone's promisor remotes; the pack itself is thrown away. The trees go first, then the blobs: asked for a
-    tree and a blob in it at once, a promisor remote, which leaves blobs out of what it sends, leaves that one out."""
-    with tempfile.TemporaryDirectory(prefix="ship-fetch-") as scratch:
-        for only_trees in (True, False):
-            if missing := _missing(clone, commits, only_trees=only_trees):
-                run_bytes(["git", "pack-objects", "-q", str(Path(scratch) / "fetched")], cwd=clone, input_bytes=missing)
-
-
-def _missing(clone: str | None, commits: tuple[str, ...], *, only_trees: bool) -> bytes:
-    trees = ["--filter=blob:none"] if only_trees else []
-    out = run_bytes(
-        ["git", "rev-list", "--objects", *trees, "--no-walk", "--missing=print", *commits], cwd=clone
-    ).stdout
-    return b"".join(line[1:] + b"\n" for line in out.splitlines() if line.startswith(b"?"))
 
 
 @contextmanager
@@ -178,9 +159,10 @@ def _sealed(clone: str | None) -> Iterator["_Sealed"]:
     """A throwaway bare repository over the objects of `clone` and nothing else of it: no config, no attributes, no
     refs (so no replace refs), no worktree. Its git runs in an environment built from nothing, so no `GIT_*`
     variable, `-c` passed down, or user or system config or attributes file reaches it either. What it writes (a
-    replayed tree) stays out of the clone. Only the clone is asked where its objects are, by git as the user runs it,
-    which trusts the clone as the user's config says (`safe.directory`). A shallow clone's history is cut where the
-    clone's is: the seal reads its `shallow` file too."""
+    replayed tree) stays out of the clone. The clone's git, as the user runs it (trusting the clone as their config
+    says, `safe.directory`, with their credentials), is asked only where its objects are and to fetch those the seal
+    names (`_Sealed`). A shallow clone's history is cut where the clone's is: the seal reads its `shallow` file
+    too."""
     asked = ["--path-format=absolute", "--git-path", "objects", "--git-path", "shallow", "--show-object-format"]
     objects, shallow, object_format = run_bytes(["git", "rev-parse", *asked], cwd=clone).stdout.splitlines()
     cut = Path(os.fsdecode(shallow))
@@ -202,17 +184,76 @@ def _sealed(clone: str | None) -> Iterator["_Sealed"]:
         (gitdir / "objects" / "info" / "alternates").write_bytes(objects + b"\n")
         if is_shallow := cut.exists():
             shutil.copyfile(cut, gitdir / "shallow")
-        yield _Sealed(env | {"GIT_DIR": str(gitdir)}, shallow=is_shallow)
+        yield _Sealed(env | {"GIT_DIR": str(gitdir)}, shallow=is_shallow, clone=clone)
+
+
+@dataclass(frozen=True)
+class _Change:
+    """A path a diff changes, by its status letter (`A`dded, `D`eleted, …), and its blob on each side: None where
+    there is none (the side lacks the path, or holds a submodule's commit there)."""
+
+    status: str
+    old: str | None
+    new: str | None
+
+
+def _blob(mode: str, oid: str) -> str | None:
+    return None if mode in ("000000", "160000") else oid
 
 
 @dataclass(frozen=True)
 class _Sealed:
+    """The sealed repository. A partial clone lacks objects the measure reads, and the seal has no remote to fetch
+    them from, so the seal works out which it reads, from the history it sees, and has the clone fetch those it
+    lacks before reading them."""
+
     env: dict[str, str]
     shallow: bool
+    clone: str | None
 
-    def __call__(self, *args: str, ok: tuple[int, ...] = (0,)) -> tuple[int, bytes]:
-        code, out, _ = run_bytes(["git", *args], env=self.env, ok=ok)
+    def __call__(self, *args: str, ok: tuple[int, ...] = (0,), input: bytes | None = None) -> tuple[int, bytes]:
+        code, out, _ = run_bytes(["git", *args], env=self.env, ok=ok, input_bytes=input)
         return code, out
+
+    def fetch_trees(self, *commits: str) -> None:
+        """Have the clone fetch the trees of `commits` it lacks (a treeless clone). A tree a promisor remote sends
+        comes with the trees under it, so the topmost missing ones are all it asks for."""
+        _, out = self("rev-list", "--objects", "--filter=blob:none", "--no-walk", "--missing=print", *commits)
+        self._fetch([line[1:] for line in out.splitlines() if line.startswith(b"?")])
+
+    def _fetch_blobs(self, blobs: set[str | None]) -> None:
+        """Have the clone fetch those of `blobs` it lacks (a blobless clone)."""
+        asked = "".join(f"{blob}\n" for blob in sorted(blobs - {None}))
+        if not asked:
+            return
+        _, out = self("cat-file", "--batch-check", input=asked.encode())
+        self._fetch([line.split(b" ", 1)[0] for line in out.splitlines() if line.endswith(b" missing")])
+
+    def _fetch(self, missing: list[bytes]) -> None:
+        """Packing objects in the clone is what makes git fetch those it lacks, all at once, from its promisor
+        remotes; the pack itself is thrown away. Replace refs are off, so what is packed is what was asked for."""
+        if not missing:
+            return
+        with tempfile.TemporaryDirectory(prefix="ship-fetch-") as scratch:
+            run_bytes(
+                ["git", "--no-replace-objects", "pack-objects", "-q", str(Path(scratch) / "fetched")],
+                cwd=self.clone,
+                input_bytes=b"".join(oid + b"\n" for oid in missing),
+            )
+
+    def _changes(self, old: str, new: str) -> dict[str, _Change]:
+        _, out = self("diff-tree", "-r", "-z", "--no-renames", "--ignore-submodules=none", old, new)
+        fields = nul_fields(out)
+        changes = {}
+        for meta, path in zip(fields[0::2], fields[1::2], strict=True):
+            old_mode, new_mode, old_oid, new_oid, status = meta.removeprefix(":").split(" ")
+            changes[path] = _Change(status, _blob(old_mode, old_oid), _blob(new_mode, new_oid))
+        return changes
+
+    def _attributes_files(self, commit: str) -> set[str | None]:
+        _, out = self("ls-tree", "-r", "-z", "--format=%(objecttype) %(objectname) %(path)", commit)
+        entries = (entry.split(" ", 2) for entry in nul_fields(out))
+        return {oid for kind, oid, path in entries if kind == "blob" and path.rpartition("/")[2] == ".gitattributes"}
 
     def merge_base(self, a: str, b: str) -> str | None:
         code, out = self("merge-base", a, b, ok=(0, 1))
@@ -223,6 +264,7 @@ class _Sealed:
         return code == 0
 
     def size(self, old: str, new: str) -> Size:
+        self._fetch_blobs({blob for change in self._changes(old, new).values() for blob in (change.old, change.new)})
         _, out = self(
             "diff-tree", "-r", "-z", "--numstat", "--find-renames", "-l0", "--ignore-submodules=none", old, new
         )
@@ -248,6 +290,7 @@ class _Sealed:
         # The merge base is the round before's fork, never one git picks, so the histories needn't share a commit.
         # The attributes are those committed in the round before's head, as a merge in its checkout reads them (a
         # merge driver), and no rename limit, as for the diff.
+        self._fetch_blobs(self._replay_reads(before, fork))
         code, out = self(
             f"--attr-source={before.head}",
             "-c",
@@ -266,3 +309,36 @@ class _Sealed:
         if code == 1:
             return Unmeasured.CONFLICTED
         return self.size(out.split(b"\0", 1)[0].decode("ascii"), head)
+
+    def _replay_reads(self, before: Reviewed, fork: str) -> set[str | None]:
+        """The blobs the replay of `before`'s patch onto `fork` may read: those of each path both sides change, which
+        git merges by content, those its rename detection may compare, and the attributes files it reads merge
+        drivers from. A path only one side changes merges by its object id alone."""
+        patch, base = self._changes(before.fork, before.head), self._changes(before.fork, fork)
+        both = {
+            blob for path in patch.keys() & base.keys() for blob in (patch[path].old, patch[path].new, base[path].new)
+        }
+        renames = _rename_reads(patch, base) | _rename_reads(base, patch)
+        return both | renames | self._attributes_files(before.head)
+
+
+def _top(path: str) -> str | None:
+    return path.split("/", 1)[0] if "/" in path else None
+
+
+def _rename_reads(side: dict[str, _Change], other: dict[str, _Change]) -> set[str | None]:
+    """The blobs git may compare to find what `side` of a merge renamed. It looks for a rename only of a deleted path
+    the merge needs it for: one `other` changed too, or one under a directory `other` added to, which a directory
+    renamed on `side` carries along (and an added path carried may land on one `side` added). It compares those
+    with every path `side` added. Any directory above a path may be the one renamed, so sharing its top directory
+    stands for being under one."""
+    added = {path for path, change in other.items() if change.status == "A"}
+    sources = {
+        path
+        for path, change in side.items()
+        if change.status == "D" and (path in other or _top(path) in {_top(a) for a in added} - {None})
+    }
+    if not sources:
+        return set()
+    carried = {other[path].new for path in added if _top(path) in {_top(source) for source in sources} - {None}}
+    return {side[path].old for path in sources} | {c.new for c in side.values() if c.status == "A"} | carried

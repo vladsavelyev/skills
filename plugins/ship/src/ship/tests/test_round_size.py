@@ -219,6 +219,21 @@ def test_a_merge_the_commits_own_attributes_resolve_counts_nothing_written(fork)
     assert _round_size(head, [_reviewed(previous, start)]).since_last == Size(0, 0, 0)
 
 
+def _partial_clone(tmp_path, monkeypatch, partial: str = "blob:none") -> None:
+    git("push", "-q", "origin", "main", "feat")
+    git("-C", str(tmp_path / "origin.git"), "config", "uploadpack.allowFilter", "true")
+    git("-C", str(tmp_path / "origin.git"), "config", "uploadpack.allowAnySHA1InWant", "true")
+    url = f"file://{tmp_path / 'origin.git'}"
+    git("clone", "-q", "--no-checkout", f"--filter={partial}", url, str(tmp_path / "partial"))
+    monkeypatch.chdir(tmp_path / "partial")
+    git("fetch", "-q", "origin", "feat")
+
+
+def _missing(*commits: str) -> set[str]:
+    out = git("rev-list", "--objects", "--no-walk", "--missing=print", *commits)
+    return {line[1:] for line in out.splitlines() if line.startswith("?")}
+
+
 @pytest.mark.parametrize("partial", ["blob:none", "tree:0"])
 def test_a_round_is_measured_in_a_partial_clone_as_in_a_full_one(fork, monkeypatch, tmp_path, partial):
     start = _on_main_and_feat("a.txt", _forty("x"))
@@ -230,21 +245,78 @@ def test_a_round_is_measured_in_a_partial_clone_as_in_a_full_one(fork, monkeypat
     head = commit("a.txt", "by hand\n" + Path("a.txt").read_text(), "a fix")
     history = [_reviewed(previous, start)]
     full = _round_size(head, history)
-    git("push", "-q", "origin", "main", "feat")
-    git("-C", str(tmp_path / "origin.git"), "config", "uploadpack.allowFilter", "true")
-    git("-C", str(tmp_path / "origin.git"), "config", "uploadpack.allowAnySHA1InWant", "true")
-    git(
-        "clone",
-        "-q",
-        "--no-checkout",
-        f"--filter={partial}",
-        f"file://{tmp_path / 'origin.git'}",
-        str(tmp_path / "partial"),
-    )
-    monkeypatch.chdir(tmp_path / "partial")
-    git("fetch", "-q", "origin", "feat")
+    _partial_clone(tmp_path, monkeypatch, partial)
     assert full == RoundSize(git("rev-parse", "main"), Size(1, 2, 1), Size(1, 1, 0))
     assert _round_size(head, history) == full
+
+
+def _feat_renames_a_file_main_edits(fork: str) -> tuple[str, str]:
+    git("mv", "base.txt", "moved.txt")
+    previous = commit("moved.txt", Path("moved.txt").read_text() + "one more\n", "feat renames base, editing it")
+    git("checkout", "-q", "main")
+    commit("base.txt", "edited on main\n" + _forty("line")[len("line 0\n") :], "main edits it")
+    return fork, previous
+
+
+def _main_renames_a_directory_feat_adds_to(fork: str) -> tuple[str, str]:
+    start = _on_main_and_feat("d/x.txt", _forty("x"))
+    previous = commit("d/new.txt", "new\n", "feat adds to d")
+    git("checkout", "-q", "main")
+    git("mv", "d", "e")
+    commit("e/x.txt", _forty("x") + "one more\n", "main renames d, editing what is in it")
+    return start, previous
+
+
+@pytest.mark.parametrize("renames", [_feat_renames_a_file_main_edits, _main_renames_a_directory_feat_adds_to])
+def test_a_round_in_a_partial_clone_finds_renames_as_in_a_full_one(fork, monkeypatch, tmp_path, renames):
+    start, previous = renames(fork)
+    git("checkout", "-q", "feat")
+    if subprocess.run(["git", "merge", "-q", "--no-edit", "main"], capture_output=True).returncode:
+        git("add", "-A")
+        git("commit", "-q", "--no-edit")
+    head = commit("fix.txt", "fix\n", "a fix")
+    history = [_reviewed(previous, start)]
+    full = _round_size(head, history)
+    _partial_clone(tmp_path, monkeypatch)
+    assert _round_size(head, history) == full
+
+
+def test_a_round_in_a_partial_clone_fetches_only_the_blobs_its_measure_reads(fork, monkeypatch, tmp_path):
+    start = _on_main_and_feat("other.txt", "other\n")
+    previous = commit("a.txt", "1\n", "add a")
+    git("checkout", "-q", "main")
+    commit("other.txt", "other, edited on main\n", "main edits other")
+    git("checkout", "-q", "feat")
+    merge("main")
+    head = commit("a.txt", "1\n2\n", "fix a")
+    history = [_reviewed(previous, start)]
+    full = _round_size(head, history)
+    _partial_clone(tmp_path, monkeypatch)
+    edited = git("rev-parse", "main:other.txt")
+    assert edited in _missing(head)
+    assert _round_size(head, history) == full == RoundSize(git("rev-parse", "main"), Size(1, 2, 0), Size(1, 1, 0))
+    assert edited in _missing(head) and git("rev-parse", f"{head}:a.txt") not in _missing(head)
+
+
+def test_a_round_in_a_partial_clone_replays_by_the_attributes_committed_in_the_round_before(
+    fork, monkeypatch, tmp_path
+):
+    _on_main_and_feat(".gitattributes", "entries.txt merge=union\n")
+    start = _on_main_and_feat("entries.txt", "start\n")
+    previous = commit("entries.txt", "start\nbranch entry\n", "feat adds an entry")
+    git("checkout", "-q", "main")
+    commit("entries.txt", "start\nbase entry\n", "main adds one")
+    git("checkout", "-q", "feat")
+    head = merge("main")
+    _partial_clone(tmp_path, monkeypatch)
+    assert _round_size(head, [_reviewed(previous, start)]).since_last == Size(0, 0, 0)
+
+
+def test_a_round_in_a_partial_clone_is_measured_whatever_replace_ref_the_clone_keeps(fork, monkeypatch, tmp_path):
+    head = commit("a.txt", "1\n", "add a")
+    _partial_clone(tmp_path, monkeypatch)
+    git("replace", head, git("rev-parse", "origin/main"))
+    assert _round_size(head, []) == RoundSize(fork, pr=Size(files=1, additions=1, deletions=0), since_last=None)
 
 
 def _shallow_clone(tmp_path, monkeypatch, depth: int) -> None:

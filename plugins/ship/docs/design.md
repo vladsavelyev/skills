@@ -695,11 +695,16 @@ counts nothing; and the gate's verdict after it. Every number is a fact of the c
 the fork too, which no replace ref of the clone can move: `measure` runs git in a throwaway bare
 repository over the clone's objects (`_sealed`), in an
 environment built from nothing, so no config or attributes of the clone, the user or the system,
-and no `GIT_*` variable, reaches it; the clone is only asked where its objects are, by git as the
-user runs it, so it is trusted as the user's config says (`safe.directory`); git's output is read as
-bytes, and only counts and object ids are decoded, never a path; and nothing it writes lands in the
-clone. A partial clone first fetches, through its own promisor remote, the objects of the measured
-commits' trees it lacks, as git would when it read them: the sealed repository has no remote. That needs git 2.43, for
+and no `GIT_*` variable, reaches it; the clone is only asked where its objects are and to fetch
+the ones the sealed repository names, by git as the user runs it, so it is trusted as the user's
+config says (`safe.directory`); git's output is read as bytes, and only counts and object ids are
+decoded, never a path; and nothing it writes lands in the clone. A shallow clone's history is cut
+for the sealed repository where it is for the clone (its `shallow` file), and a fork beyond the cut
+is refused as such. A partial clone fetches, through its own promisor remote, only the objects the
+measure reads that it lacks: the measured commits' trees, then the blobs of the paths each diff
+changes, and for the replay those of the paths both sides changed, its rename candidates and the
+attributes files; the sealed repository, which has no remote, works them out from the history it
+sees, so no replace ref of the clone picks them. That needs git 2.43, for
 `merge-tree -X`; `feature reviewer` and `feature review record` refuse an older one, naming it.
 When the round before can't be compared (`measure.Unmeasured`: its head or fork gone from the
 clone, force-pushed away; a round before that kept neither, from before the schema-2 upgrade or
