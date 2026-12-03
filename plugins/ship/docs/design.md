@@ -450,6 +450,85 @@ after another review or `--force`, and the skill forbade `--force`, so an agent 
 reasons it would have given, and `feature merge` writes those reasons into the record. Closing out
 is its own skill, `close`, which never reviews; `ship` hands a merged PR to it.
 
+### Tidying a checkout someone is rooted in
+
+`feature tidy` removed a worktree a T3 thread had been opened in: the thread shipped its PR from
+there and closed it out, the close skill's "leave the feature's checkout" had nowhere to go, since
+the folder was the thread's own root, and T3 couldn't open the thread's next turn ("This thread's
+workspace folder no longer exists"). So tidy keeps a checkout that is the folder of a live session,
+an unarchived T3 thread or the command itself, listed with what else keeps a checkout, and the branch stays with it. Close
+goes on: the feature is closed out before tidy runs, and the report says what stayed and why.
+
+Who is rooted where (`roots.py`) is read, not tracked. A `claude` or `codex` process of the user's
+is a live agent session, rooted in the folder it started in (`PWD` in its environment, when it is an
+absolute path; Claude Code's `CLAUDE_PROJECT_DIR`), in its cwd, and in the folder its command line
+names for it to work in (Codex's `-C`/`--cd`, which leaves its cwd where it was started). Linux names it in `/proc`; macOS
+names a process for the file the kernel ran, and Claude Code's native installer runs
+`~/.local/share/claude/versions/<version>`, so there a session is found by its executable (`ps`), its
+cwd by `lsof` and its environment by `KERN_PROCARGS2`. A process that ended while it was read has no
+folder; one still running whose folder can't be read fails the read, rather than reading as free.
+A T3 thread is bound to its folder whether or not its agent ever `cd`'d
+there: its own worktree (`worktreePath` in its row of `orchestration_v2_projection_threads`), else
+its project's folder (`workspace_root` in `projection_projects`), as T3 runs it. A thread is live
+until it, or the thread it is a subagent of (followed up through subagents of subagents), is
+archived or deleted: archiving a thread leaves its subagents' threads unarchived, and a shipping
+thread has one in its worktree for each reviewer and round, so a refusal names the owning thread
+once, the one to archive (a line of subagents that loops back on itself owns each of its threads,
+so corrupt lineage can't read as no thread). A fork is a thread of its own: archiving the thread it was forked from
+leaves it working, so only its own archiving frees its folder. The command itself is rooted in its
+cwd, which a shell, or a session's Bash, has as its folder too.
+
+T3's state database is `userdata/statev2.sqlite` in T3's home: the home of each running `t3 serve`
+(T3 doesn't pass its home to its agents), as the server takes it: its `--base-dir`, else the
+`T3CODE_HOME` of its own environment, else `~/.t3`, a relative one from the server's cwd. A
+`$T3CODE_HOME` set for the command (T3 reads it too) adds its home to theirs rather than replacing
+them, which would read the other servers' threads as none; an empty one is unset, for the command as
+for a server. With neither, it is `~/.t3`. A machine with no T3 server, no `~/.t3` and no T3 thread running the command has no
+threads; any other home without the database fails naming where it looked, since reading it as no
+threads would remove the worktrees of a T3 that keeps its state elsewhere. A schema T3 changes under
+us fails the query, loudly, the same way.
+
+The roots are read last in `tidy.check`, after the scan of ignored paths, and after them the branch
+and commit the checkout has checked out, so the removal follows the reads as closely as it can: git's
+own guard refuses only modified and untracked files, so a commit made or a branch switched during
+the scan would go with the worktree. Nothing stops a thread opening in the checkout between them, but
+the window is a few git calls, and a new thread in a merged feature's worktree is rare.
+
+What stays is swept later by `feature tidy --merged`: every linked worktree of the repo whose
+feature was closed out, with the same refusals. Closed out means its PR merged and its state says
+`merged`, for `feature tidy --branch` as for the sweep: deleting a branch deletes its `feature-issue`
+wiring, so a feature merged but not yet closed out would leave its problems undecided and its record
+unwritten (the close skill stops at an untracked branch); tidy keeps it, naming `Skill(ship:close)`.
+Whether a feature merged comes from its state and its PR, not the whole gate, whose questions tidy
+doesn't need and which can refuse for reasons that have nothing to do with tidying (a stacked PR's
+base gone from origin).
+
+The first sweep reused the single-branch tidy, whose outcomes were exceptions raised from deep inside
+(a refusal, a failing `git` or `gh`, a state block it couldn't read), so the sweep couldn't tell one
+worktree's failure from everyone's, and each fix caught one more exception type. So each feature is
+one decision, `tidy.judge`, whichever command asks: the feature's branch and its worktree as
+`gitwiring.worktrees` lists it (path, branch, lock, git's prunable reason), checked in one place
+(whether the feature is closed out, the PR's head, then `tidy.check`: its registration, its work, and
+last who is rooted there and the branch and commit it has checked out), and an outcome returned,
+never raised: tidied (the checkout gone, and the branch unless another is stacked on it), kept with
+why (nothing removed), or open. What it raises is what it couldn't judge by. `feature tidy
+--branch` lets that end the command; the sweep catches it at one boundary around each worktree's whole
+decision, its wiring included, prints it as that worktree's failure, goes on, and fails at the end. Two things are every
+worktree's and are read before any: who is rooted where, once for the sweep, and the GitHub account.
+Either failing stops the sweep, and so does who is rooted where failing when `tidy.check` reads it
+again (`roots.Unknown`): read as nobody, it would free every checkout.
+
+The sweep passes over a worktree someone is rooted in itself, before GitHub is asked about it, and only counts it: most
+of a busy repo's are open PRs that tidy won't remove when their threads end, so naming each with
+removal advice would be false. Those of features still open are counted too. What keeps each other
+one is printed, so running it again removes only what has come free since: work in it, a folder git
+can't follow (`prunable`: `git worktree prune` when the folder is gone, `git worktree repair` when only
+its `.git` link is broken), a lock, or a branch switched in it while the sweep asked GitHub (tidy
+checks the branch as well as the commit). The close skill runs it after its own tidy, so each close-out sweeps
+up the worktrees earlier ones had to leave. Not `feature reconcile`, which is git-free on purpose,
+and not a session-start hook, which would ask GitHub about every worktree whenever any session
+starts.
+
 ## Session bootstrap
 
 A `SessionStart` hook runs `feature status` for the current branch and injects the result into
@@ -500,7 +579,8 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature migrate [--branch <b>]` | The upgrade path for a repo onboarded on an older CLI: (re-)creates the workflow labels (`wontfix` is newer than the original set, and `gh issue edit --add-label` hard-fails on a label the repo lacks) and upgrades the state block one-way. |
 | `feature gate [--branch <b>]` | Print the verdict and the next step. Exit 0 = `OPEN`, 10 = `REVIEW_AGAIN`, 20 = `NEEDS_DECISION`, 30 = `MERGED` (1 and 2 stay "the command itself failed"). |
 | `feature merge [--branch <b>] [--force]` | Final transition: verify **that the PR actually merged**, record what the gate still had outstanding, set status `merged`, close the feature issue (or just comment, if the PR's `Closes` reference already closed it). Does not merge the PR itself; `--force` records a feature that shipped without its PR merging. |
-| `feature tidy [--branch <b>] [--accept <path> …]` | Once the PR has merged, remove the feature's checkout and local branch, if they hold nothing the PR doesn't: no modified or untracked file, no commit the PR lacks, no repository inside it and no ignored path that neither the main checkout has nor a cache explains (unless `--accept`ed), and no folder you can't empty (checked before anything is removed). Keeps a branch another is stacked on. |
+| `feature tidy [--branch <b>] [--accept <path> …]` | Once the feature is closed out (its PR merged and `feature merge` recorded it), remove the feature's checkout and local branch, if they hold nothing the PR doesn't: no modified or untracked file, no commit the PR lacks, no repository inside it and no ignored path that neither the main checkout has nor a cache explains (unless `--accept`ed), and no folder you can't empty (checked before anything is removed). Keeps a checkout that is the folder of a live session, an unarchived T3 thread or the command itself, and its branch. Keeps a branch another is stacked on. |
+| `feature tidy --merged` | Tidy every linked worktree of the repo whose feature was closed out and that no live session or unarchived T3 thread is rooted in, with the same refusals; counts those in use and those still open, prints each other it kept and why (work in it, a folder git can't follow, a lock, merged but not closed out) or couldn't judge, goes on, and fails at the end if any failed; stops before going further when who is rooted where or the repository's account can't be read. |
 | `feature reconcile [--branch <b>] [--dry-run]` | Repo-wide sweep for features the close-out never reached: closes out every feature whose PR merged, closes as `abandoned` those whose PR was closed unmerged (unless the branch has a newer open PR, which it reports instead), and repairs ship's block on still-open PRs (a stale reference, or duplicate blocks merged into one). GitHub-only (no git), so it reaches features whose branch is long deleted. |
 | `feature sync [--branch <b>] [--stack]` | Sync the branch with its base via `git town sync` (recursive over ancestors; `--stack` for the whole stack). If a merge of the base since the last review resolved code by hand (rerun it after resolving a conflict it stopped at), invalidates that review so the gate reopens and a fresh review + `review record` is required. Delegates to git-town; does not auto-resolve conflicts. |
 
