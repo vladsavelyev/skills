@@ -10,11 +10,11 @@ import pytest
 
 from ship import __main__ as cli
 from ship import github, report, stats
-from ship.assess import Credit, Door, DropReason, Level, Reviewer
+from ship.assess import Credit, Door, DropReason, Drops, Level, Reviewer
 from ship.problems import HANDED_OFF
 from ship.gate import Verdict
 from ship.measure import Measured, RoundSize, Size
-from ship.state import found_in, migrate, new_state, render_block
+from ship.state import migrate, new_state, render_block
 from ship.stats import Credited, Find, Grade, Problem, Redesign, Roster, Unrecorded
 from ship.tests.factories import problem
 
@@ -61,7 +61,7 @@ def _record(
         title="T",
         state=state,
         pr=pr,
-        issues={n: None for n in found_in(history)}
+        issues={n: None for n in stats.named_in(history)}
         | {s["number"]: {"parent": 7, "closed_at": None, **s} for s in subs},
         reproposed=reproposed,
     )
@@ -225,10 +225,15 @@ def test_the_pr_is_its_size_and_dates_and_none_before_one_is_linked():
     assert _record([], pr=None).pr is None
 
 
-_NONE_DROPPED = {"unconfirmed": 0, "tracked": 0, "wontfix": 0, "pre-existing": 0}
+_NONE_DROPPED = {"matched": [], "unconfirmed": 0, "pre-existing": 0}
 _DROPPING = [
     {"model": "sol", "code_review": False, "found": [], "dropped": {**_NONE_DROPPED, "unconfirmed": 2}},
-    {"model": "opus", "code_review": True, "found": [], "dropped": {**_NONE_DROPPED, "pre-existing": 1}},
+    {
+        "model": "opus",
+        "code_review": True,
+        "found": [],
+        "dropped": {**_NONE_DROPPED, "matched": [40], "pre-existing": 1},
+    },
 ]
 _MEASURED = {
     "measured": {
@@ -242,18 +247,33 @@ _MEASURED = {
 
 def test_a_round_keeps_each_reviewers_drops_its_size_and_the_gates_verdict():
     (round_,) = _record([_round(1, found={}, reviewers=_DROPPING, **_MEASURED)]).rounds
+    none = dict.fromkeys(DropReason, 0)
     assert [(c.reviewer.heading, c.dropped) for c in round_.attribution.credits] == [
-        ("sol", {**dict.fromkeys(DropReason, 0), DropReason.UNCONFIRMED: 2}),
-        ("opus /code-review", {**dict.fromkeys(DropReason, 0), DropReason.PRE_EXISTING: 1}),
+        ("sol", Drops(frozenset(), {**none, DropReason.UNCONFIRMED: 2})),
+        ("opus /code-review", Drops(frozenset({40}), {**none, DropReason.PRE_EXISTING: 1})),
     ]
-    assert all(type(r) is DropReason for c in round_.attribution.credits for r in c.dropped)
+    assert all(type(r) is DropReason for c in round_.attribution.credits for r in c.dropped.counts)
     assert round_.measured == Measured(RoundSize("f0rk", Size(4, 120, 30), Size(1, 5, 1)), Verdict.OPEN)
 
 
-def test_a_round_that_dropped_a_finding_for_no_known_reason_fails_to_load():
-    reviewers = [{"model": "sol", "code_review": False, "found": [], "dropped": {"duplicate": 1}}]
-    with pytest.raises(ValueError, match="'duplicate' is not a valid DropReason"):
+@pytest.mark.parametrize(
+    ("dropped", "error"),
+    [
+        ({"matched": [], "duplicate": 1}, "'duplicate' is not a valid DropReason"),
+        ({"matched": [], "tracked": 1}, "'tracked' is not a valid DropReason"),
+        ({"unconfirmed": 1}, "'matched'"),
+    ],
+)
+def test_a_round_that_dropped_a_finding_for_no_known_reason_or_kept_no_matched_problems_fails_to_load(dropped, error):
+    reviewers = [{"model": "sol", "code_review": False, "found": [], "dropped": dropped}]
+    with pytest.raises((ValueError, KeyError), match=error):
         _record([_round(1, found={}, reviewers=reviewers)])
+
+
+def test_a_problem_a_dropped_finding_repeated_that_no_round_filed_is_judged_at_its_issues_severity():
+    reviewers = [{"model": "sol", "code_review": True, "found": [], "dropped": {**_NONE_DROPPED, "matched": [40]}}]
+    record = _record([_round(1, found={}, reviewers=reviewers)], subs=[problem(40, "sev:med", closed="wontfix")])
+    assert record.problems == (Problem(40, "med", "wontfix", closed_at=None, handed_off=False),)
 
 
 def test_a_round_from_before_ship_counted_drops_and_sized_rounds_has_none_of_them():

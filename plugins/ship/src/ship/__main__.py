@@ -445,7 +445,13 @@ def _round_finds(issue: int, linked: list[dict], numbers: list[int]) -> tuple[di
     return found, len(set(numbers)) - new_low, new_low
 
 
-def _checked_reviewers(issue: int, credits: list[assess.Credit], found: list[int]) -> list[assess.Credit]:
+def _numbered(numbers: list[int]) -> str:
+    return ", ".join(f"#{n}" for n in numbers)
+
+
+def _checked_reviewers(
+    issue: int, credits: list[assess.Credit], found: list[int], subs: list[dict]
+) -> list[assess.Credit]:
     refuse = f"Refusing to record a review for #{issue}:"
     if (runs := sum(c.reviewer.code_review for c in credits)) != 1:
         sys.exit(f"{refuse} a round runs /code-review once, but --code-review is given {runs} times.")
@@ -456,12 +462,31 @@ def _checked_reviewers(issue: int, credits: list[assess.Credit], found: list[int
     for credit in credits:
         if stray := sorted(credit.found - numbers):
             sys.exit(
-                f"{refuse} {credit.reviewer.heading} is credited with {', '.join(f'#{n}' for n in stray)}, which is "
+                f"{refuse} {credit.reviewer.heading} is credited with {_numbered(stray)}, which is "
                 f"not in --found, the problems this round filed or brought back."
+            )
+    closes = {sub["number"]: problems.closed_as(sub) for sub in subs}
+    for credit in credits:
+        matched = credit.dropped.matched
+        if credited := sorted(matched & numbers):
+            sys.exit(
+                f"{refuse} {credit.reviewer.heading} has {_numbered(credited)} as {assess.MATCHED}, but this round "
+                f"filed or brought it back (--found): credit it there instead."
+            )
+        if strangers := sorted(matched - closes.keys()):
+            sys.exit(
+                f"{refuse} {credit.reviewer.heading} has {_numbered(strangers)} as {assess.MATCHED}, which is no "
+                f"problem of this feature."
+            )
+        if fixed := sorted(n for n in matched if closes[n] == problems.FIXED):
+            sys.exit(
+                f"{refuse} {credit.reviewer.heading} has {_numbered(fixed)} as {assess.MATCHED}, but it closed as "
+                f"fixed: a finding the same as a fixed problem is a regression. `feature problem block` it and pass "
+                f"it in --found and --regressions."
             )
     if orphans := sorted(numbers - {n for c in credits for n in c.found}):
         sys.exit(
-            f"{refuse} no reviewer found {', '.join(f'#{n}' for n in orphans)} in --found. Name each problem "
+            f"{refuse} no reviewer found {_numbered(orphans)} in --found. Name each problem "
             f"after the model of every reviewer whose finding went into it."
         )
     return credits
@@ -500,7 +525,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     linked = github.sub_issues(issue)
     subs = feature.with_unlinked(linked, state)
     found, new_serious, new_low = _round_finds(issue, linked, args.found)
-    reviewers = _checked_reviewers(issue, args.reviewers, args.found)
+    reviewers = _checked_reviewers(issue, args.reviewers, args.found, subs)
     serious = problems.serious(found)
     regressed = sorted(set(args.regressions))
     if stray := [n for n in regressed if n not in serious]:
@@ -1229,9 +1254,9 @@ def _export() -> tuple[stats.Repo, list[stats.Feature], list[tuple[int, str]]]:
             except NoStateBlock as exc:
                 skipped.append((row["number"], str(exc)))
                 continue
-            tracked.append(_Tracked(row, state, state["pr"], found_in(state["review_history"])))
+            tracked.append(_Tracked(row, state, state["pr"], stats.named_in(state["review_history"])))
     prs = github.pr_facts([t.pr for t in tracked if t.pr is not None])
-    issues = github.problems_by_number([n for t in tracked for n in t.found])
+    issues = github.problems_by_number([n for t in tracked for n in t.named])
     records: list[stats.Feature] = []
     for t in sorted(tracked, key=lambda t: t.row["number"]):
         with _of_feature_issue(t.row["number"]):
@@ -1253,7 +1278,7 @@ class _Tracked(NamedTuple):
     row: dict
     state: dict
     pr: int | None
-    found: set[int]
+    named: set[int]
 
 
 @contextmanager
@@ -1528,16 +1553,24 @@ class _AppendCredit(argparse.Action):
         numbers = [v for v in rest if "=" not in v]
         if bad := [n for n in numbers if not _is_number(n)]:
             raise argparse.ArgumentError(self, f"a problem is its issue number, not {bad[0]!r}")
-        dropped = dict.fromkeys(assess.DropReason, 0)
-        for reason, _, count in (v.partition("=") for v in rest if "=" in v):
-            if reason not in assess.DropReason or not _is_number(count):
+        counts = dict.fromkeys(assess.DropReason, 0)
+        matched: set[int] = set()
+        for key, _, value in (v.partition("=") for v in rest if "=" in v):
+            if key == assess.MATCHED and _is_number(value):
+                matched.add(int(value))
+            elif key in assess.DropReason and _is_number(value):
+                counts[assess.DropReason(key)] += int(value)
+            else:
                 raise argparse.ArgumentError(
                     self,
-                    f"a drop is <reason>=<count>, the reason one of {', '.join(assess.DropReason)}: not "
-                    f"{reason}={count}",
+                    f"a drop is {assess.MATCHED}=<problem>, or <reason>=<count> with the reason one of "
+                    f"{', '.join(assess.DropReason)}: not {key}={value}",
                 )
-            dropped[assess.DropReason(reason)] += int(count)
-        credit = assess.Credit(assess.Reviewer(name, self.code_review), frozenset(int(n) for n in numbers), dropped)
+        credit = assess.Credit(
+            assess.Reviewer(name, self.code_review),
+            frozenset(int(n) for n in numbers),
+            assess.Drops(frozenset(matched), counts),
+        )
         setattr(namespace, self.dest, [*(getattr(namespace, self.dest) or []), credit])
 
 
@@ -1696,11 +1729,12 @@ def build_parser() -> argparse.ArgumentParser:
             code_review=code_review,
             nargs="+",
             required=True,
-            metavar=("MODEL", "PROBLEM|REASON=COUNT"),
+            metavar=("MODEL", "PROBLEM|matched=PROBLEM|REASON=COUNT"),
             help=f"{who}: the model it ran, as T3 lists it (its label, else its id), which names its column in "
-            f"the PR body's rounds table, then the problems of --found its findings went into, and how many of its "
-            f"findings the round dropped instead of filing, as <reason>=<count> with the reason one of "
-            f"{_DROP_REASONS_HELP}",
+            f"the PR body's rounds table, then the problems of --found its findings went into, and its findings "
+            f"the round dropped instead of filing: each problem of the feature one repeated, open or closed as not "
+            f"relevant, as {assess.MATCHED}=<problem>, and how many of the others it dropped, as <reason>=<count> "
+            f"with the reason one of {_DROP_REASONS_HELP}",
         )
     r.add_argument("--branch")
     r.set_defaults(func=cmd_review_record)

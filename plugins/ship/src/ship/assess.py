@@ -110,11 +110,9 @@ class Reviewer:
 
 
 class DropReason(StrEnum):
-    """Why the review dropped a reviewer's finding instead of filing it."""
+    """Why the review dropped a reviewer's finding that repeats no problem of the feature instead of filing it."""
 
     UNCONFIRMED = "unconfirmed"
-    TRACKED = "tracked"
-    WONTFIX = "wontfix"
     PRE_EXISTING = "pre-existing"
 
     @property
@@ -124,20 +122,39 @@ class DropReason(StrEnum):
 
 _DROP_MEANINGS = {
     DropReason.UNCONFIRMED: "didn't hold up against the code, or its citation doesn't say what it claims",
-    DropReason.TRACKED: "an open problem already",
-    DropReason.WONTFIX: "a problem closed as wontfix, its reason unanswered",
     DropReason.PRE_EXISTING: "real, but not caused by the PR",
 }
+
+# A finding dropped as the same as a problem of the feature, open or closed as not relevant, is that problem's:
+# judged by how it closes, as a filed finding is.
+MATCHED = "matched"
+
+
+@dataclass(frozen=True)
+class Drops:
+    """A reviewer's findings a round dropped instead of filing: the problems of the feature they repeated
+    (`matched`), and how many of the others it dropped, by reason."""
+
+    matched: frozenset[int]
+    counts: Mapping[DropReason, int]
+
+    @classmethod
+    def parse(cls, stored: dict) -> "Drops":
+        counts = {key: count for key, count in stored.items() if key != MATCHED}
+        return cls(frozenset(stored[MATCHED]), {DropReason(reason): count for reason, count in counts.items()})
+
+    def stored(self) -> dict:
+        return {MATCHED: sorted(self.matched), **{reason.value: count for reason, count in self.counts.items()}}
 
 
 @dataclass(frozen=True)
 class Credit:
-    """A reviewer of a round, the problems of the round's `found` its findings went into, and how many of its
-    findings the round dropped, by reason."""
+    """A reviewer of a round, the problems of the round's `found` its findings went into, and those of its findings
+    the round dropped."""
 
     reviewer: Reviewer
     found: frozenset[int]
-    dropped: Mapping[DropReason, int] | None
+    dropped: Drops | None
 
     @classmethod
     def parse(cls, stored: dict) -> "Credit":
@@ -147,14 +164,19 @@ class Credit:
         return cls(
             Reviewer(stored["model"], stored["code_review"]),
             frozenset(stored["found"]),
-            None if dropped is None else {DropReason(reason): count for reason, count in dropped.items()},
+            None if dropped is None else Drops.parse(dropped),
         )
 
     def stored(self) -> dict:
         stored = {"model": self.reviewer.model, "code_review": self.reviewer.code_review, "found": sorted(self.found)}
         if self.dropped is not None:
-            stored["dropped"] = {reason.value: count for reason, count in self.dropped.items()}
+            stored["dropped"] = self.dropped.stored()
         return stored
+
+
+def matched_in(history: list[dict]) -> set[int]:
+    """Every problem a finding the recorded rounds of `history` dropped repeated."""
+    return {n for entry in history for c in credits(entry) or () if c.dropped is not None for n in c.dropped.matched}
 
 
 def _refs(numbers: list[int]) -> str:

@@ -1,7 +1,9 @@
 from dataclasses import replace
 
+import pytest
+
 from ship import report
-from ship.assess import Credit, Door, DropReason, Level, Reviewer, SizeCeiling
+from ship.assess import Credit, Door, DropReason, Drops, Level, Reviewer, SizeCeiling
 from ship.report import Mean, Median, Share
 from ship.gate import Verdict
 from ship.measure import Measured, RoundSize, Size, Unmeasured
@@ -30,9 +32,11 @@ def _round(
     grade=None,
     credited=True,
     filed: int = 0,
-    dropped: dict[Reviewer, dict[DropReason, int]] | None = None,
+    dropped: dict[Reviewer, Drops] | None = None,
+    matched: tuple[Problem, ...] = (),
     measured: Measured | None = None,
 ) -> tuple[Round, list[Problem]]:
+    """A round, and the problems it names: those it found and the `matched` ones its `dropped` findings repeated."""
     credits = tuple(
         Credit(r, frozenset(p.number for p, by in finds or () if r in by), None if dropped is None else dropped[r])
         for r in reviewers
@@ -47,7 +51,7 @@ def _round(
         measured=measured,
         after=after,
     )
-    return round_, [p for p, _ in finds or ()]
+    return round_, [*(p for p, _ in finds or ()), *matched]
 
 
 def _feature(rounds: list[tuple[Round, list[Problem]]], *, files=3, lines=50, outcome="merge", redesigns=()) -> Feature:
@@ -302,25 +306,40 @@ def test_the_finds_of_a_round_with_one_reviewer_are_none_of_them_unique():
     assert (row[0], row[1], row[6], row[7]) == ("opus /code-review", 2, 1, Share(1, 1))
 
 
-def _drops(**counts: int) -> dict[DropReason, int]:
-    return {r: counts.get(r.name.lower(), 0) for r in DropReason}
+def _drops(*matched: Problem, **counts: int) -> Drops:
+    return Drops(frozenset(p.number for p in matched), {r: counts.get(r.name.lower(), 0) for r in DropReason})
 
 
-def test_a_reviewers_findings_held_up_unless_dropped_as_unconfirmed_or_a_wontfix_again():
-    dropped = {SOL: _drops(unconfirmed=1, pre_existing=1), OPUS: _drops(wontfix=1, tracked=2)}
+def _problem(number: int, closed: str) -> Problem:
+    return _find(number, closed=closed)[0]
+
+
+def test_a_reviewers_findings_hold_up_by_how_the_problem_they_went_into_or_repeated_closed():
+    wontfix, still_open, fixed_since = _problem(5, "wontfix"), _problem(6, "open"), _problem(7, "fixed")
+    dropped = {SOL: _drops(unconfirmed=1, pre_existing=1), OPUS: _drops(wontfix, still_open, fixed_since)}
     finds = [_find(1, by=(SOL, OPUS)), _find(2, by=(SOL,))]
-    rows = _table([_feature([_round(1, finds, dropped=dropped)])], "Findings dropped").rows
+    round_ = _round(1, finds, dropped=dropped, matched=(wontfix, still_open, fixed_since))
+    rows = _table([_feature([round_])], "Findings dropped").rows
     assert rows == [
-        ("sol", 1, 4, 2, 1, 0, 0, 1, Share(3, 4)),
-        ("opus /code-review", 1, 4, 1, 0, 2, 1, 0, Share(3, 4)),
+        ("sol", 1, 4, 2, 0, 1, 1, Share(3, 4)),
+        ("opus /code-review", 1, 4, 1, 3, 0, 0, Share(2, 3)),
     ]
+
+
+@pytest.mark.parametrize(("closed", "held_up"), [("wontfix", Share(0, 1)), ("open", Share(0, 0))])
+def test_a_finding_dropped_as_repeating_a_problem_holds_up_as_the_finding_filed_as_it_does(closed, held_up):
+    filed = _find(1, closed=closed, by=(SOL,))
+    first = _round(1, [filed], dropped={SOL: _drops(), OPUS: _drops()})
+    again = _round(2, [], dropped={SOL: _drops(), OPUS: _drops(filed[0])}, matched=(filed[0],))
+    rows = _table([_feature([first, again])], "Findings dropped").rows
+    assert [(row[0], row[-1]) for row in rows] == [("sol", held_up), ("opus /code-review", held_up)]
 
 
 def test_a_filed_finding_holds_up_by_how_its_problem_closed_and_an_open_one_isnt_judged_yet():
     finds = [_find(1, closed="wontfix"), _find(2, closed="open"), _find(3)]
     round_ = _round(1, finds, reviewers=(SOL,), dropped={SOL: _drops(pre_existing=1)})
     rows = _table([_feature([round_])], "Findings dropped").rows
-    assert rows == [("sol", 1, 4, 3, 0, 0, 0, 1, Share(2, 3))]
+    assert rows == [("sol", 1, 4, 3, 0, 0, 1, Share(2, 3))]
 
 
 def test_a_round_from_before_drops_were_counted_is_left_out_of_the_drops():

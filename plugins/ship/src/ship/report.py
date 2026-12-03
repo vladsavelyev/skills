@@ -69,6 +69,8 @@ class _Find:
 class _RoundWithFinds:
     round: Round
     finds: tuple[_Find, ...]
+    # The problems the round's dropped findings repeated, each with the reviewers whose finding it was.
+    matched: tuple[_Find, ...]
 
     @property
     def reviewers(self) -> tuple[Reviewer, ...]:
@@ -105,7 +107,11 @@ def _judged(feature: Feature) -> _Judged:
         for p in feature.problems
     }
     with_finds = tuple(
-        _RoundWithFinds(r, tuple(_Find(judged[f.number], r.attribution.found_by(f.number)) for f in r.finds))
+        _RoundWithFinds(
+            r,
+            tuple(_Find(judged[f.number], r.attribution.found_by(f.number)) for f in r.finds),
+            tuple(_Find(judged[n], by) for n, by in r.attribution.matched().items()),
+        )
         for r in feature.rounds
         if isinstance(r, Round) and r.finds is not None
     )
@@ -399,7 +405,9 @@ def _by_size(features: list[_Judged]) -> Table:
 
 def _drops(credited: list[_RoundWithFinds]) -> Table:
     ran: Counter[Reviewer] = Counter()
-    filed: dict[Reviewer, Counter[_Verdict | None]] = defaultdict(Counter)
+    filed: Counter[Reviewer] = Counter()
+    matched: Counter[Reviewer] = Counter()
+    judged: dict[Reviewer, Counter[_Verdict | None]] = defaultdict(Counter)
     dropped: dict[Reviewer, Counter[DropReason]] = defaultdict(Counter)
     for round_ in credited:
         credits = round_.round.attribution.credits
@@ -407,30 +415,35 @@ def _drops(credited: list[_RoundWithFinds]) -> Table:
             continue
         for c in credits:
             ran[c.reviewer] += 1
-            filed[c.reviewer].update(f.problem.verdict for f in round_.finds if c.reviewer in f.found_by)
-            dropped[c.reviewer].update(c.dropped)
+            filed[c.reviewer] += sum(c.reviewer in f.found_by for f in round_.finds)
+            matched[c.reviewer] += len(c.dropped.matched)
+            judged[c.reviewer].update(
+                f.problem.verdict for f in (*round_.finds, *round_.matched) if c.reviewer in f.found_by
+            )
+            dropped[c.reviewer].update(c.dropped.counts)
     rows = []
     for reviewer in sorted(ran, key=lambda r: -ran[r]):
-        verdicts, drops = filed[reviewer], dropped[reviewer]
-        held_drops = drops.total() - drops[DropReason.UNCONFIRMED] - drops[DropReason.WONTFIX]
-        judged = verdicts[_Verdict.CONFIRMED] + verdicts[_Verdict.DISMISSED] + drops.total()
+        verdicts, drops = judged[reviewer], dropped[reviewer]
+        confirmed = verdicts[_Verdict.CONFIRMED] + drops[DropReason.PRE_EXISTING]
         rows.append(
             (
                 reviewer.heading,
                 ran[reviewer],
-                verdicts.total() + drops.total(),
-                verdicts.total(),
+                filed[reviewer] + matched[reviewer] + drops.total(),
+                filed[reviewer],
+                matched[reviewer],
                 *(drops[reason] for reason in DropReason),
-                Share(verdicts[_Verdict.CONFIRMED] + held_drops, judged),
+                Share(confirmed, confirmed + verdicts[_Verdict.DISMISSED] + drops[DropReason.UNCONFIRMED]),
             )
         )
     return Table(
         "Findings dropped before filing",
         "Rounds that count each reviewer's dropped findings. Reported: its findings in the round, filed or "
-        f"dropped. {' '.join(f'{r.capitalize()}: {r.meaning}.' for r in DropReason)} Held up: of what it reported, "
-        "leaving out a filed finding not judged yet (its problem still open), the share filed and confirmed, or "
-        "dropped for another reason than unconfirmed or a wontfix again.",
-        ("Reviewer", "Rounds", "Reported", "Filed", *(r.capitalize() for r in DropReason), "Held up"),
+        "dropped. Matched: dropped as the same as a problem of the feature, open or closed as not relevant. "
+        f"{' '.join(f'{r.capitalize()}: {r.meaning}.' for r in DropReason)} Held up: of what it reported, the "
+        "share that held up: a finding filed, or matched to a problem, by how that problem closed (confirmed if "
+        "fixed), left out while it is open; one dropped as pre-existing held up, one dropped as unconfirmed didn't.",
+        ("Reviewer", "Rounds", "Reported", "Filed", "Matched", *(r.capitalize() for r in DropReason), "Held up"),
         rows,
     )
 

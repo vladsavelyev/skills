@@ -710,7 +710,7 @@ _SOL, _GEMINI, _OPUS = ("--reviewer", "Sol 6.1"), ("--reviewer", "Gemini 4 Neon"
 def test_review_record_stores_each_reviewer_with_the_problems_its_findings_went_into(monkeypatch):
     stored, _ = _stub_review_record(monkeypatch, subs=[problem(8, "sev:med"), problem(9, "sev:low")])
     cli.main(_recording(("8", "9"), (*_SOL, "8", "9"), (*_GEMINI, "8"), (*_OPUS, "9")))
-    none = {"unconfirmed": 0, "tracked": 0, "wontfix": 0, "pre-existing": 0}
+    none = {"matched": [], "unconfirmed": 0, "pre-existing": 0}
     assert parse_block(stored["body"])["review_history"][-1]["reviewers"] == [
         {"model": "Sol 6.1", "code_review": False, "found": [8, 9], "dropped": none},
         {"model": "Gemini 4 Neon", "code_review": False, "found": [8], "dropped": none},
@@ -718,22 +718,43 @@ def test_review_record_stores_each_reviewer_with_the_problems_its_findings_went_
     ]
 
 
-def test_review_record_stores_how_many_of_each_reviewers_findings_the_round_dropped_and_why(monkeypatch):
-    stored, _ = _stub_review_record(monkeypatch)
-    cli.main(_recording(("8",), (*_GEMINI, "unconfirmed=2", "8", "pre-existing=1"), (*_OPUS, "8", "tracked=1")))
+def test_review_record_stores_each_reviewers_dropped_findings_the_problems_they_repeated_and_why_the_rest(
+    monkeypatch,
+):
+    subs = [problem(8, "sev:med"), problem(5, "sev:med"), problem(6, "sev:low", closed="wontfix")]
+    stored, _ = _stub_review_record(monkeypatch, subs=subs)
+    gemini = (*_GEMINI, "unconfirmed=2", "8", "pre-existing=1", "matched=6")
+    cli.main(_recording(("8",), gemini, (*_OPUS, "8", "matched=5", "matched=6", "matched=5")))
     dropped = [r["dropped"] for r in parse_block(stored["body"])["review_history"][-1]["reviewers"]]
     assert dropped == [
-        {"unconfirmed": 2, "tracked": 0, "wontfix": 0, "pre-existing": 1},
-        {"unconfirmed": 0, "tracked": 1, "wontfix": 0, "pre-existing": 0},
+        {"matched": [6], "unconfirmed": 2, "pre-existing": 1},
+        {"matched": [5, 6], "unconfirmed": 0, "pre-existing": 0},
     ]
 
 
-@pytest.mark.parametrize("value", ["wrong=1", "unconfirmed=two", "unconfirmed=", "=1"])
-def test_review_record_refuses_a_drop_that_is_no_reason_and_count(monkeypatch, capsys, value):
+@pytest.mark.parametrize("value", ["wrong=1", "unconfirmed=two", "unconfirmed=", "=1", "tracked=1", "matched=#5"])
+def test_review_record_refuses_a_drop_that_is_no_problem_matched_or_reason_and_count(monkeypatch, capsys, value):
     stored, did = _stub_review_record(monkeypatch)
     with pytest.raises(SystemExit):
         cli.main(_recording(("8",), (*_GEMINI, "8", value), _OPUS))
-    assert "argument --reviewer: a drop is <reason>=<count>" in capsys.readouterr().err
+    assert "argument --reviewer: a drop is matched=<problem>, or <reason>=<count>" in capsys.readouterr().err
+    assert did == [] and parse_block(stored["body"])["review_runs"] == 0
+
+
+@pytest.mark.parametrize(
+    ("matched", "refusal"),
+    [
+        ("8", "has #8 as matched, but this round filed or brought it back (--found): credit it there instead"),
+        ("99", "has #99 as matched, which is no problem of this feature"),
+        ("5", "has #5 as matched, but it closed as fixed: a finding the same as a fixed problem is a regression"),
+    ],
+)
+def test_review_record_refuses_a_dropped_finding_matched_to_a_problem_it_cant_have_repeated(
+    monkeypatch, matched, refusal
+):
+    stored, did = _stub_review_record(monkeypatch, subs=[problem(8, "sev:med"), problem(5, "sev:med", closed="fixed")])
+    with pytest.raises(SystemExit, match=re.escape(refusal)):
+        cli.main(_recording(("8",), (*_GEMINI, "8", f"matched={matched}"), _OPUS))
     assert did == [] and parse_block(stored["body"])["review_runs"] == 0
 
 

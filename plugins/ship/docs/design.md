@@ -184,7 +184,8 @@ rounds table, `problem list`, `--repeats`, the gate and the recurrence check ali
 user, who compares the reviewers across PRs: which finds what the others miss, and whose problems
 turn out not to be real. How a problem closed is the part to trust, because a fix is a later,
 separate judgement: the review's own verification is one agent's call, and a problem it filed can
-still close as `wontfix`. What it dropped before filing isn't counted. A problem unlinked at
+still close as `wontfix`. What it dropped before filing is counted per reviewer per round, by
+reason (see "Review stats"). A problem unlinked at
 GitHub's sub-issue limit stays the feature's: `_make_room` unlinks only a closed one, and records it
 in the state as it is then, keeping only what readers use (its number, severity, how it closed and
 title: the block's records count toward GitHub's limit on the issue body, which `feature.save`
@@ -485,7 +486,7 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature pr <number>` | Link an existing PR number to the current branch: record it in the state block and move status to `in-review`. (Open the PR yourself with `gh`/`git town propose`; `adopt` auto-links an already-open PR.) |
 | `feature status [--branch <b>] [--json]` | Print reconstructed state for a branch (used by the SessionStart hook). |
 | `feature prompt <text>` | Record the latest prompt into the state block. |
-| `feature review record --sha <sha> --base <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary <text> --risk <r> --door <one-way\|two-way> --blast-radius <text> --complexity <c> --why <text> --reviewer <model> [<problem#> ...] [<reason>=<count> ...] [--reviewer …] --code-review <model> [<problem#> ...] [<reason>=<count> ...]` | Record a review run with the brief reviewers' combined grade (written into the PR body) and each reviewer: its model as T3 lists it, the problems of `--found` credited to it (shown in the round's row in the PR body; see "The PR body") and how many of its findings the round dropped, by reason (`unconfirmed`, `tracked`, `wontfix`, `pre-existing`): append to `review_history` with what it measured of the round (`measured`): the PR's size at `--sha`, its diff from where it left `--base` (the head and base `feature reviewer` pinned, so the diff the reviewers read), what was written since the round before, and the resulting gate verdict; set `last_review`, post a timeline comment, and print that verdict + next step. Refuses if no PR is linked or the PR's base branch ≠ the feature's tracked parent (each means a wrongly-scoped review), if `--sha` or `--base` names no single commit of this clone (each is stored as the full sha it names), or if `--sha` has no commit in common with `--base`. See "The in-session review". |
+| `feature review record --sha <sha> --base <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary <text> --risk <r> --door <one-way\|two-way> --blast-radius <text> --complexity <c> --why <text> --reviewer <model> [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...] [--reviewer …] --code-review <model> [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...]` | Record a review run with the brief reviewers' combined grade (written into the PR body) and each reviewer: its model as T3 lists it, the problems of `--found` credited to it (shown in the round's row in the PR body; see "The PR body") and the findings the round dropped: the problems of the feature they repeated (`matched`), and how many of the others, by reason (`unconfirmed`, `pre-existing`): append to `review_history` with what it measured of the round (`measured`): the PR's size at `--sha`, its diff from where it left `--base` (the head and base `feature reviewer` pinned, so the diff the reviewers read), what was written since the round before, and the resulting gate verdict; set `last_review`, post a timeline comment, and print that verdict + next step. Refuses if no PR is linked or the PR's base branch ≠ the feature's tracked parent (each means a wrongly-scoped review), if `--sha` or `--base` names no single commit of this clone, if `--sha` has no commit in common with `--base`, if a `matched` problem is in `--found` (credit it there), isn't the feature's, or closed as fixed (a regression, to block), or if git is older than 2.43. `--sha` is stored as the full sha it names (the round's `sha`); `--base` is resolved to the commit the PR's diff is measured from, and what the round stores is that diff's start, `measured.fork`, where the PR left `--base`, not `--base` itself, which has moved past it whenever the base did. See "The in-session review". |
 | `feature problem add --title <t> --sev <high\|med\|low> [--body <b> \| --body-file <path\|->] [--repeats <number>]` | Create a problem sub-issue linked to the feature. It blocks the gate until closed, at any severity. `--body-file -` reads the detail from stdin (multi-line failure scenarios with code snippets survive intact); mutually exclusive with `--body`. `--repeats` names a fixed problem this one is the same kind of bug as: its body says so, and a round that finds it (high/med) tells the gate to recommend a redesign. Refuses a problem that is open or closed any other way than fixed, naming how it closed. |
 | `feature problem resolve <number> [--commit <sha> …]` | Close a problem sub-issue, recording its fix commits in `fixes`. If a review round found it, rewrite the PR's ship block, which shows that round's row once all its problems are closed. |
 | `feature problem wontfix <number> --reason <why>` | Not relevant (false positive, by design, out of this PR's scope): creates the workflow labels if the repo lacks them, labels it `wontfix` and closes it as not planned with the reason. The only way besides a fix to close a problem. Rewrites the PR's ship block like `resolve`; run again on a problem it already closed, it only rewrites the block. |
@@ -519,9 +520,12 @@ its reviewers would have found alone: the finds credited to at least one of them
 report can weigh dropping a reviewer, or keeping one, without running a round to find out. A
 reviewer's false positives mostly never reach a problem: the review drops a finding that doesn't
 hold up against the code before filing it, so wontfix is rare and every confirmed share sits near
-100%. That is why each round counts, per reviewer, the findings it dropped and why
-(`assess.DropReason`), which the report reads as how much of what each reviewer reported held up;
-a round from before then has no counts and is left out of that table. What the report still can't
+100%. That is why each round keeps, per reviewer, the findings it dropped (`assess.Drops`): the
+problem each one that repeated a problem of the feature matched, which the report judges by how
+that problem closes, as it does a filed finding (and leaves out while it's open), and how many of
+the others it dropped and why (`assess.DropReason`: unconfirmed didn't hold up, pre-existing did),
+which the report reads as how much of what each reviewer reported held up; a round from before
+then has none of it and is left out of that table. What the report still can't
 weigh is the bugs every reviewer missed. Its shares are of what the reviewers found between them, never of the bugs in the PR. A
 feature closed unmerged closes its open problems as `wontfix` because they never landed, not because
 someone judged them, so a `wontfix` it closed once its PR had counts as neither confirmed nor dismissed;
@@ -765,21 +769,24 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
       every reviewer's final message read to the end from its child thread
    4. NOW load tracked state, merge the reviewers' findings (the same defect from several is one),
       and for each finding decide (real code + problems):
-       ├─ traced or ran?     no ─▶ drop (only cited: a false positive until shown)
-       ├─ caused by THIS PR? no ─▶ not a problem: reported as pre-existing; the user picks a
+       ├─ traced or ran?     no ─▶ drop (only cited: a false positive until shown): unconfirmed
+       ├─ caused by THIS PR? no ─▶ not a problem: reported as pre-existing (dropped as that); the user picks a
        │                           separate fix PR or a plain issue
        └─ duplicate of a tracked problem? (judged by MEANING)
-              ├─ matches an OPEN issue      ─▶ skip (already tracked)
+              ├─ matches an OPEN issue      ─▶ skip (already tracked): `matched=<#>`
               ├─ matches a CLOSED fixed one ─▶ REGRESSION: `problem block` + name it
               ├─ new, but a root-cause fix of a CLOSED fixed one would have prevented it
               │                             ─▶ `feature problem add --repeats <that one>`
-              ├─ matches a WONTFIX one      ─▶ skip, unless the repro answers its reason
+              ├─ matches a WONTFIX one      ─▶ skip (`matched=<#>`), unless the repro answers its reason
               └─ distinct                   ─▶ `feature problem add --sev high|med|low`
                                                     (spec, design and comment findings: always low)
    5. `feature review record --sha <the head feature reviewer printed> --base <the base sha it printed>
                              --found <problems filed & regressed>
                              --regressions <high/med reopened #s> --risk --door --blast-radius --complexity --why
-                             --reviewer <model> <#s> … --code-review <model> <#s>`
+                             --reviewer <model> <#s> [matched=<#> …] [<reason>=<count> …] …
+                             --code-review <model> <#s> [matched=<#> …] [<reason>=<count> …]`
+                             (each finding dropped: the problem it repeated as matched=<#>, else
+                             unconfirmed (only cited, or it didn't hold up) or pre-existing)
                              (refuses if no PR linked;
                              it writes state last, so a failed call records nothing and a retry records once)
    6. report ─▶ the ship run: the verdict and every open problem, which it fixes before the next round

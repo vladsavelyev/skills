@@ -62,8 +62,8 @@ class Grade:
 
 @dataclass(frozen=True)
 class Problem:
-    """A problem the feature's rounds found, judged once for all of them: its severity is the one the last round
-    that found it filed it at."""
+    """A problem the feature's rounds found, or dropped a finding as repeating, judged once for all of them: its
+    severity is the one the last round that found it filed it at, else its issue's."""
 
     number: int
     severity: str
@@ -98,6 +98,9 @@ class Roster:
     def found_by(self, number: int) -> tuple[Reviewer, ...]:
         return ()
 
+    def matched(self) -> dict[int, tuple[Reviewer, ...]]:
+        return {}
+
 
 @dataclass(frozen=True)
 class Credited:
@@ -109,6 +112,14 @@ class Credited:
 
     def found_by(self, number: int) -> tuple[Reviewer, ...]:
         return tuple(c.reviewer for c in self.credits if number in c.found)
+
+    def matched(self) -> dict[int, tuple[Reviewer, ...]]:
+        """Each problem a dropped finding repeated, with the reviewers whose finding it was."""
+        by: dict[int, list[Reviewer]] = {}
+        for c in self.credits:
+            for n in () if c.dropped is None else sorted(c.dropped.matched):
+                by.setdefault(n, []).append(c.reviewer)
+        return {n: tuple(reviewers) for n, reviewers in sorted(by.items())}
 
 
 @dataclass(frozen=True)
@@ -197,8 +208,11 @@ def feature_record(
     None while no PR is linked), the issues of the problems its rounds found (`github.problems_by_number`), and
     whether an open PR proposes its branch again after its PR closed unmerged (`feature.reproposed`)."""
     history = state["review_history"]
-    subs = problems_among(issue, state, {n: issues[n] for n in found_in(history)})
+    subs = problems_among(issue, state, {n: issues[n] for n in named_in(history)})
     filed_at = {n: sev for entry in history for sev, numbers in (found(entry) or {}).items() for n in numbers}
+    # A problem a finding a round dropped repeated, which no round filed (from a PR comment, a failing check), is at
+    # the severity its issue has.
+    matched_at = {n: _labelled(subs[n]) for n in assess.matched_in(history) - filed_at.keys()}
     entries = [e for e in history if "event" not in e]
     runs = [e["run"] for e in entries]
     redesigned = {r["run"] for r in redesigns(state)}
@@ -214,9 +228,18 @@ def feature_record(
         outcome=outcome,
         pr=linked,
         redesigns=tuple(Redesign(r["run"], r["reason"]) for r in redesigns(state)),
-        problems=tuple(_problem(n, filed_at[n], subs[n]) for n in sorted(filed_at)),
+        problems=tuple(_problem(n, sev, subs[n]) for n, sev in sorted((filed_at | matched_at).items())),
         rounds=tuple(_round(e, after=_after(k, runs, redesigned, outcome)) for k, e in enumerate(entries)),
     )
+
+
+def named_in(history: list[dict]) -> set[int]:
+    """Every problem the recorded rounds of `history` found, or dropped a finding as repeating."""
+    return found_in(history) | assess.matched_in(history)
+
+
+def _labelled(sub: dict | None) -> str:
+    return (problems.UNKNOWN_SEV if sub is None else problems.severity(sub)).removeprefix("sev:")
 
 
 def _pr(pr: dict) -> PR:
