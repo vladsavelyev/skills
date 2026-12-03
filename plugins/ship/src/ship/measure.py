@@ -12,7 +12,7 @@ from .errors import Refusal
 from .gate import Verdict
 from .shell import nul_fields, run, run_bytes
 
-# `git merge-tree -X ours`, with which a round's measure replays the round before's patch, came in git 2.43.
+# `git merge-tree -X`, with which a round's measure replays the round before's patch, came in git 2.43.
 MINIMUM_GIT = (2, 43)
 
 
@@ -22,7 +22,7 @@ def require_git() -> None:
     if found is None or (int(found[1]), int(found[2])) < MINIMUM_GIT:
         need = ".".join(map(str, MINIMUM_GIT))
         raise Refusal(
-            f"ship needs git {need} or later, to measure a review round with `git merge-tree -X ours`, but the "
+            f"ship needs git {need} or later, to measure a review round with `git merge-tree -X`, but the "
             f"git on PATH says {version!r}. Upgrade it (on a Mac, Apple's git is older: `brew install git`, with "
             f"Homebrew's bin ahead of /usr/bin on PATH), then run the command again."
         )
@@ -286,13 +286,25 @@ class _Sealed:
         """The diff to `head` from the round before's own patch, its fork to its head, replayed onto `fork`: what the
         base brought in is left out however the branch took it in (a merge, a rebase, a parent squash-merged into the
         base). Where the patch and the base change the same lines, the replay keeps the patch's, so what a conflict's
-        resolution changed of the branch's code counts and keeping it counts nothing."""
-        # The merge base is the round before's fork, never one git picks, so the histories needn't share a commit.
-        # The attributes are those committed in the round before's head, as a merge in its checkout reads them (a
-        # merge driver), and no rename limit, as for the diff.
+        resolution changed of the branch's code counts and keeping it counts nothing. A merge driver's result depends
+        on which side it merges into (a union puts that side's lines first), and a merge takes the base into the
+        patch where a rebase takes the patch onto the base, so the replay is made both ways and the smaller diff
+        counts: either is what git would have written itself."""
         self._fetch_blobs(self._replay_reads(before, fork))
+        merged = self._replay(before, into=before.head, taken=fork, keep="ours")
+        rebased = self._replay(before, into=fork, taken=before.head, keep="theirs")
+        if merged is None or rebased is None:
+            return Unmeasured.CONFLICTED
+        return min(self.size(merged, head), self.size(rebased, head), key=lambda size: (size.lines, size.files))
+
+    def _replay(self, before: Reviewed, *, into: str, taken: str, keep: str) -> str | None:
+        """The tree of `taken` merged into `into` from the round before's fork, keeping the patch's side, `keep`, of
+        each conflicting hunk; None where a path can't be merged line by line."""
+        # The merge base is the round before's fork, never one git picks, so the histories needn't share a commit.
+        # The attributes are those committed in `into`, as a merge in its checkout reads them (a merge driver), and
+        # no rename limit, as for the diff.
         code, out = self(
-            f"--attr-source={before.head}",
+            f"--attr-source={into}",
             "-c",
             "merge.renameLimit=0",
             "merge-tree",
@@ -300,15 +312,13 @@ class _Sealed:
             "-z",
             "--no-messages",
             "-X",
-            "ours",
+            keep,
             f"--merge-base={before.fork}",
-            before.head,
-            fork,
+            into,
+            taken,
             ok=(0, 1),
         )
-        if code == 1:
-            return Unmeasured.CONFLICTED
-        return self.size(out.split(b"\0", 1)[0].decode("ascii"), head)
+        return None if code == 1 else out.split(b"\0", 1)[0].decode("ascii")
 
     def _replay_reads(self, before: Reviewed, fork: str) -> set[str | None]:
         """The blobs the replay of `before`'s patch onto `fork` may read: those of each path both sides change, which
@@ -319,7 +329,7 @@ class _Sealed:
             blob for path in patch.keys() & base.keys() for blob in (patch[path].old, patch[path].new, base[path].new)
         }
         renames = _rename_reads(patch, base) | _rename_reads(base, patch)
-        return both | renames | self._attributes_files(before.head)
+        return both | renames | self._attributes_files(before.head) | self._attributes_files(fork)
 
 
 def _top(path: str) -> str | None:

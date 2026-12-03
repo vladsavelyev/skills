@@ -207,15 +207,26 @@ def test_what_was_written_since_is_the_commits_whatever_the_clone_sets_for_merge
     assert cli._round_size(7, git("rev-parse", "main"), head, before).since_last == Size(1, 1, 0)
 
 
-def test_a_merge_the_commits_own_attributes_resolve_counts_nothing_written(fork):
+@pytest.mark.parametrize(
+    ("takes_the_base", "entries"),
+    [("merge", "start\nbranch entry\nbase entry\n"), ("rebase", "start\nbase entry\nbranch entry\n")],
+    ids=["merge", "rebase"],
+)
+def test_the_base_taken_in_as_the_commits_own_attributes_resolve_it_counts_nothing_written(
+    fork, takes_the_base, entries
+):
     _on_main_and_feat(".gitattributes", "entries.txt merge=union\n")
     start = _on_main_and_feat("entries.txt", "start\n")
     previous = commit("entries.txt", "start\nbranch entry\n", "feat adds an entry")
     git("checkout", "-q", "main")
     commit("entries.txt", "start\nbase entry\n", "main adds one")
     git("checkout", "-q", "feat")
-    head = merge("main")
-    assert Path("entries.txt").read_text() == "start\nbranch entry\nbase entry\n"
+    if takes_the_base == "merge":
+        merge("main")
+    else:
+        git("rebase", "-q", "main")
+    head = git("rev-parse", "HEAD")
+    assert Path("entries.txt").read_text() == entries
     assert _round_size(head, [_reviewed(previous, start)]).since_last == Size(0, 0, 0)
 
 
