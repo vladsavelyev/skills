@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from ship import assess
+from ship import assess, issuebody
 from ship.errors import Refusal
 from ship.issuebody import (
     ROUNDS_BEGIN,
@@ -87,6 +87,13 @@ def test_a_section_ship_wrote_reads_and_every_table_ship_renders_is_one_it_reads
         review = assess.Review({"risk": "low", "why": "w", "complexity": "low"}, "S", 1, 1, history, {7: "fixed"})
         table = assess.issue_rounds(review)
         assert table and parse(_with_rounds(_BODY, table)).rounds == tuple(table)
+
+
+def test_parse_reads_by_the_frames_render_writes_from_whatever_their_size(monkeypatch):
+    monkeypatch.setattr(issuebody, "_BLOCK", ((STATE_BEGIN, "", "```json"), ("```", "", STATE_END)))
+    monkeypatch.setattr(issuebody, "_SECTION", ((ROUNDS_BEGIN, "", ""), ("", ROUNDS_END)))
+    written = Body(_INTRO, _TABLE, _STATE, "\n\nbelow\n")
+    assert parse(written.render()) == written
 
 
 def test_ship_refuses_to_write_a_table_it_would_not_read_back():

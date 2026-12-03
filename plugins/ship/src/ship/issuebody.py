@@ -87,9 +87,20 @@ class Body:
         return self.above + "\n".join([*section, *_block_lines(self.state)]) + self.below
 
 
-def _framed(frame: tuple[tuple[str, ...], tuple[str, ...]], inner: Sequence[str]) -> list[str]:
+type _Frame = tuple[tuple[str, ...], tuple[str, ...]]
+
+
+def _framed(frame: _Frame, inner: Sequence[str]) -> list[str]:
     opening, closing = frame
     return [*opening, *inner, *closing]
+
+
+def _unframed(frame: _Frame, lines: list[str], first: int, last: int) -> list[str] | None:
+    """The lines `frame` holds between its opening at `lines[first]` and its closing ending at `lines[last]`, None
+    unless those lines are `frame`'s."""
+    opening, closing = frame
+    inner = lines[first + len(opening) : last + 1 - len(closing)]
+    return inner if lines[first : last + 1] == _framed(frame, inner) else None
 
 
 def _block_lines(state: dict) -> list[str]:
@@ -115,8 +126,8 @@ def parse(text: str) -> Body:
         state_markers = [m for m in shape if m.rstrip() in (STATE_BEGIN, STATE_END)]
         raise MalformedBody(_ROUNDS_MALFORMED if state_markers == [STATE_BEGIN, STATE_END] else _STATE_MALFORMED)
     *section, begin, end = marked
-    inner = lines[begin + 2 : end - 1]
-    if lines[begin : end + 1] != _framed(_BLOCK, inner):
+    inner = _unframed(_BLOCK, lines, begin, end)
+    if inner is None:
         raise MalformedBody(_STATE_MALFORMED)
     try:
         state = json.loads("\n".join(inner))
@@ -128,13 +139,10 @@ def parse(text: str) -> Body:
     start, rounds = begin, ()
     if section:
         start, last = section
-        rounds = tuple(lines[start + 2 : last - 1])
-        if (
-            lines[start : last + 1] != _framed(_SECTION, rounds)
-            or any(line.strip() for line in lines[last + 1 : begin])
-            or not assess.is_rounds_table(rounds)
-        ):
+        table = _unframed(_SECTION, lines, start, last)
+        if table is None or any(line.strip() for line in lines[last + 1 : begin]) or not assess.is_rounds_table(table):
             raise MalformedBody(_ROUNDS_MALFORMED)
+        rounds = tuple(table)
     above = "\n".join(lines[:start]) + "\n" if start else ""
     below = "\n" + "\n".join(lines[end + 1 :]) if end + 1 < len(lines) else ""
     return Body(above, rounds, state, below)
