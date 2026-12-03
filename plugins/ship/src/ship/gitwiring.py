@@ -5,11 +5,13 @@ All per-branch wiring lives in git config so a fresh session reconstructs it exa
   branch.<branch>.feature-issue     -> feature issue number (owned by us)
 """
 
+import os
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import account
-from .shell import run, try_run
+from .shell import CommandFailed, run, try_run
 
 WORKTREE_ROOT = ".claude/worktrees"
 
@@ -26,6 +28,18 @@ def current_branch(cwd: str | None = None) -> str:
 
 def repo_root(cwd: str | None = None) -> str:
     return run(["git", "rev-parse", "--show-toplevel"], cwd=cwd)
+
+
+def probe(cmd: list[str], cwd: str | None = None) -> str | None:
+    """Run a git command where there may be no repository: its output, or None when git says there is none (a folder
+    outside any repository, or a `.git` file pointing nowhere). Any other failure raises. In the C locale, since git
+    words that answer in the user's language."""
+    result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=os.environ | {"LC_ALL": "C"})
+    if result.returncode == 0:
+        return result.stdout.strip()
+    if result.returncode == 128 and ("not a git repository" in result.stderr or "invalid gitfile" in result.stderr):
+        return None
+    raise CommandFailed(result.returncode, cmd, result.stdout, result.stderr)
 
 
 def main_checkout_root(cwd: str | None = None) -> str:

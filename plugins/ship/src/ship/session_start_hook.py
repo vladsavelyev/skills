@@ -33,7 +33,7 @@ def main() -> None:
 
     if feature_issue(branch) is None:
         return  # not a tracked feature; nothing to inject
-    account.use_owner_account()
+    account.use_origin()
 
     buf = io.StringIO()
     try:
@@ -84,7 +84,8 @@ def main() -> None:
         "after its fix: redesign in a fix round without asking, closing the problems the redesign "
         "fixes, `feature redesign --reason '<cause>'`, then review it; NEEDS_DECISION means STOP "
         "reviewing, still close the open problems (the budget limits reviews, not fixes), and "
-        "`feature escalate --reason '<recommendation>'` for a human. Nothing ships as debt: "
+        "`feature escalate --repo <OWNER/NAME> --branch <b> --reason '<recommendation>'` for a human. "
+        "Nothing ships as debt: "
         "every open problem blocks, at every severity, until it is fixed (`feature problem "
         "resolve <#> --commit <sha>`) or closed as not relevant (`feature problem wontfix <#> "
         "--reason '<why>'`)."

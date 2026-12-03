@@ -50,7 +50,8 @@ _NEXT_MERGED = "Don't review: the PR has merged. Close the feature out with `Ski
 _NEXT_DECISION = (
     "STOP reviewing, but still close every open problem (`Skill(ship:fix)`: it fixes each, or closes it "
     "as `wontfix` if it isn't relevant). The budget limits review rounds, not fixes, and nothing "
-    "ships as debt. Then `feature escalate --reason '<what you recommend>'`, and a human decides "
+    "ships as debt. Then `feature escalate --repo <OWNER/NAME> --branch <b> --reason '<what you recommend>'`, "
+    "and a human decides "
     "whether to review the fixes in another round (`feature budget --set <n>`), merge with them "
     "unreviewed, or split/redesign the PR."
 )
@@ -70,7 +71,8 @@ _NEXT_REDESIGN_FAILED = (
     "STOP reviewing, but first close every open problem (`Skill(ship:fix)`: it fixes each at its root cause, "
     "or closes it as `wontfix` if it isn't relevant). The run already redesigned, and the round that reviewed "
     "the redesign found the same kind of bug again, so its diagnosis of the cause missed. Then `feature "
-    "escalate --reason '<what the redesign missed, and what you recommend>'`. A human decides: redesign again, "
+    "escalate --repo <OWNER/NAME> --branch <b> --reason '<what the redesign missed, and what you recommend>'`. "
+    "A human decides: redesign again, "
     "review the fixes in another round (`feature budget --set <n>` buys the round either way), or split the PR."
 )
 

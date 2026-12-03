@@ -268,7 +268,7 @@ def check(call: MergeCall) -> str | None:
     """Why `call` must not run, or None if it may: its PR isn't ship's, its gate is OPEN, or the
     user's reason for merging past it is now on the record."""
     os.chdir(call.cwd)
-    account.use_owner_account()
+    account.use_origin()
     pr = github.pr_view(call.target, repo=call.repo)
     issue = prbody.tracking_issue(pr["body"])
     if issue is None:

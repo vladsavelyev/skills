@@ -1,5 +1,6 @@
 """`fleet`: what of CLAUDE.md and the settings it copies, and what each machine keeps."""
 
+import os
 import re
 import subprocess
 import tomllib
@@ -9,8 +10,8 @@ import pytest
 
 from fleet import sync as fleet
 from fleet.codex import Codex, Target, Unusable, skill_target
-from fleet.machine import Dir, File, Link, Machine, Missing
-from fleet.tests.conftest import Host
+from fleet.machine import Dir, File, Link, Locked, Machine, Missing, Unreachable
+from fleet.tests.conftest import SKIP_AS_ROOT, Host
 
 CODEX_AGENTS_MD = ".codex/AGENTS.md"
 CODEX_FLEET_SKILLS = ".codex/skills/claude-code"
@@ -194,13 +195,14 @@ def test_agents_md_generates_codex_rules_with_the_machine_part(tmp_path, monkeyp
     assert _sync(apply=False).unresolved == 0
 
 
-def test_agents_md_regenerates_codex_rules_when_either_half_changes(tmp_path, monkeypatch):
+def test_agents_md_regenerates_codex_rules_when_either_half_changes(tmp_path, monkeypatch, capsys):
     home = _home(tmp_path, monkeypatch)
     (home / ".codex").mkdir()
     _sync(apply=True)
     _publish(tmp_path, "new rules\n")
-    # The clone is behind; its Codex copy waits for the fast-forward.
-    assert _sync(apply=False).unresolved == 1
+    assert _sync(apply=False).unresolved == 2
+    assert "+new rules" in capsys.readouterr().out
+    assert _codex(home).endswith("\n\nrules\n\nmine\n")
     _sync(apply=True)
     (home / fleet.CLAUDE_MD).write_text(f"@~/{AGENTS}\n" + fleet.MARKER + "\nmoved\n")
     assert _sync(apply=False).unresolved == 1
@@ -468,10 +470,10 @@ def test_links_through_names_every_link_a_path_resolves_through(tmp_path, monkey
     machine = Machine(None)
     assert machine.links_through("a/b/x") == [f"{tmp_path}/a", f"{tmp_path}/real/b", f"{tmp_path}/a"]
     assert machine.links_through("real/dir/../dir") == []
-    with pytest.raises(RuntimeError, match="too many levels of links"):
-        machine.links_through("loop/x")
+    assert machine.links_through("loop/x") == [f"{tmp_path}/loop"] * 41
 
 
+@SKIP_AS_ROOT
 def test_codex_skills_an_unreadable_folder_of_links_raises(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch)
     (home / ".codex").mkdir()
@@ -638,7 +640,6 @@ def test_codex_home_on_a_host_is_the_one_its_login_profile_exports(tmp_path, mon
     host = tmp_path / "host"
     host.mkdir()
     (host / ".profile").write_text('echo "Welcome to the host"\nexport CODEX_HOME="$HOME/codex"\n')
-    monkeypatch.setenv("SHELL", "/bin/sh")
     assert Codex.on(Host("u@h", host)).home == "codex"
 
 
@@ -661,7 +662,7 @@ def test_config_refuses_a_codex_skill_that_isnt_a_folder_name():
 @pytest.mark.parametrize(
     ("synced_skills", "verdict"),
     [
-        ({"foo"}, "DRIFT   u@h: no ~/.claude/skills/foo for Codex yet, which --apply brings"),
+        ({"foo"}, "DRIFT   u@h: Codex gets skill foo once --apply links ~/.claude/skills/foo"),
         (set(), "PROBLEM u@h: codex_skills names foo, but there is no ~/.claude/skills/foo here"),
     ],
 )
@@ -679,6 +680,21 @@ def test_codex_skills_a_host_without_one_on_a_check_is_drift_only_if_apply_bring
     assert verdict in capsys.readouterr().out
     assert report.unresolved == 1
     assert (host / CODEX_FLEET_SKILLS / "foo").is_symlink()
+
+
+def test_codex_skills_a_host_whose_link_leads_nowhere_on_a_check_is_drift_apply_brings(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch)
+    _linked_skill(home, tmp_path, "foo")
+    host = tmp_path / "host"
+    (host / ".codex").mkdir(parents=True)
+    (host / fleet.SKILLS_DIR).mkdir(parents=True)
+    (host / fleet.SKILLS_DIR / "foo").symlink_to(tmp_path / "deleted")
+    report = fleet.Report()
+    config = fleet.Config(hosts=["u@h"], codex_skills=["foo"])
+    fleet.sync_codex([Machine(None), Host("u@h", host)], config, {}, frozenset({"foo"}), False, report)
+    out = capsys.readouterr().out
+    assert "DRIFT   u@h: Codex gets skill foo once --apply links ~/.claude/skills/foo" in out
+    assert "PROBLEM" not in out
 
 
 def _for_every_agent(rules: str) -> set[str]:
@@ -719,14 +735,48 @@ def test_entry_tells_each_kind_of_path_apart_with_cdpath_exported(tmp_path, monk
     (home / "file").write_text("x")
     (home / "link").symlink_to(home / "dir")
     (home / "dangling").symlink_to(home / "gone")
+    (home / "-dangling").symlink_to(home / "gone")
+    (home / "to-file").symlink_to(home / "file")
+    (home / "loop").symlink_to(home / "loop")
+    (home / "through-file").symlink_to(home / "file" / "x")
+    (home / "through-dangling").symlink_to(home / "dangling" / "x")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("CDPATH", f"{home}:.")
     machine = Machine(None)
     assert machine.entry("dir") == Dir(str(home / "dir"))
     assert machine.entry("file") == File()
-    assert machine.entry("link") == Link(str(home / "dir"), str(home / "dir"))
-    assert machine.entry("dangling") == Link(str(home / "gone"), None)
     assert machine.entry("missing") == Missing()
+    assert machine.entry("missing/below") == Missing()
+    assert machine.entry("link") == Link(str(home / "dir"), Dir(str(home / "dir")))
+    assert machine.entry("link/../file") == File()
+    for path in ("dangling", "-dangling", str(home / "dangling"), "through-dangling"):
+        assert machine.entry(path) == Link(
+            str(home / ("dangling/x" if path == "through-dangling" else "gone")), Missing()
+        )
+    assert machine.entry("to-file") == Link(str(home / "file"), File())
+    assert machine.entry("loop") == Link(str(home / "loop"), Unreachable("a loop of links"))
+    unreachable_file = Unreachable(f"{home}/file isn't a folder")
+    assert machine.entry("through-file") == Link(str(home / "file" / "x"), unreachable_file)
+    assert machine.entry("file/below") == unreachable_file
+    assert machine.entry("dangling/below") == Unreachable(f"nothing is at {home}/gone")
+
+
+@SKIP_AS_ROOT
+def test_entry_of_a_folder_it_may_not_enter_says_so(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / "locked").mkdir(parents=True, mode=0o000)
+    (home / "to-locked").symlink_to(home / "locked")
+    (home / "through-locked").symlink_to(home / "locked" / "gone")
+    monkeypatch.setenv("HOME", str(home))
+    machine = Machine(None)
+    try:
+        assert machine.entry("locked") == Locked()
+        assert machine.entry("to-locked") == Link(str(home / "locked"), Locked())
+        unreachable = Unreachable(f"{home}/locked is a folder fleet may not enter")
+        assert machine.entry("through-locked") == Link(str(home / "locked" / "gone"), unreachable)
+        assert machine.entry("locked/gone") == unreachable
+    finally:
+        (home / "locked").chmod(0o755)
 
 
 def test_skill_target_with_cdpath_exported_is_the_skills_real_folder(tmp_path, monkeypatch):
@@ -743,3 +793,271 @@ def test_skill_target_names_a_nested_skill_whose_path_holds_a_newline(tmp_path, 
     assert skill_target(Machine(None), f"{fleet.SKILLS_DIR}/parent") == Unusable(
         f"its folder {real} holds other skills too ({real}/two\nlines/SKILL.md), which Codex would get with it"
     )
+
+
+def _fake_codex(tmp_path, monkeypatch) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "codex").write_text("#!/bin/sh\n")
+    (bin_dir / "codex").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+
+@pytest.mark.parametrize(
+    ("profile", "on_path", "found"),
+    [
+        ("", True, True),
+        ("codex() { :; }\nalias codex=:\n", False, False),
+        ('PATH="$HOME/plain:$PATH"\n', False, False),
+        ('PATH="$HOME/folder:$PATH"\n', False, False),
+        ('PATH=":$PATH"\n', False, True),
+        ('PATH="$PATH:"\n', False, True),
+        ('PATH="$PATH::$HOME/plain"\n', False, True),
+    ],
+)
+def test_codex_counts_as_on_path_only_as_an_executable_file_there(tmp_path, monkeypatch, profile, on_path, found):
+    host = tmp_path / "host"
+    (host / "plain").mkdir(parents=True)
+    (host / "plain" / "codex").write_text("#!/bin/sh\n")
+    (host / "folder" / "codex").mkdir(parents=True)
+    (host / "folder" / "codex").chmod(0o755)
+    (host / "codex").write_text("#!/bin/sh\n")
+    (host / "codex").chmod(0o755)
+    (host / ".profile").write_text(profile)
+    if on_path:
+        _fake_codex(tmp_path, monkeypatch)
+    assert Codex.on(Host("u@h", host)).on_path is found
+
+
+def test_codex_installed_but_never_run_gets_its_home_rules_and_links(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch)
+    real = _linked_skill(home, tmp_path, "navari-stack")
+    _fake_codex(tmp_path, monkeypatch)
+    assert _sync(apply=False, codex_skills=["navari-stack"]).unresolved == 2
+    out = capsys.readouterr().out
+    assert "DRIFT   this machine: ~/.codex/AGENTS.md is missing" in out
+    assert "DRIFT   this machine: Codex skill navari-stack isn't linked to" in out
+    assert not (home / ".codex").exists()
+    assert _sync(apply=True, codex_skills=["navari-stack"]).unresolved == 0
+    assert _codex(home).endswith("\n\nrules\n\nmine\n")
+    assert _codex_link(home, "navari-stack").readlink() == real
+    assert _sync(apply=False, codex_skills=["navari-stack"]).unresolved == 0
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        fleet.Config(hosts=["u@h"]),
+        fleet.Config(hosts=["u@h"], agents_md=AGENTS),
+        fleet.Config(hosts=["u@h"], codex_skills=["dev-browser"], machine_skills=["dev-browser"]),
+    ],
+)
+def test_codex_on_path_with_nothing_for_its_home_needs_nothing(tmp_path, monkeypatch, capsys, config):
+    host = tmp_path / "host"
+    host.mkdir()
+    _fake_codex(tmp_path, monkeypatch)
+    for apply in (False, True):
+        report = fleet.Report()
+        fleet.sync_codex([Host("u@h", host)], config, {}, frozenset(), apply, report)
+        assert report.unresolved == 0
+    out = capsys.readouterr().out
+    assert "u@h: Codex is installed but has no ~/.codex yet, which --apply makes only to put something there" in out
+    assert "DRIFT" not in out and "fixed" not in out
+    assert not (host / ".codex").exists()
+
+
+def test_codex_never_run_on_a_check_waits_for_rules_apply_brings(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch)
+    _fake_codex(tmp_path, monkeypatch)
+    _publish(tmp_path, "new rules\n")
+    assert _sync(apply=False).unresolved == 2
+    assert "DRIFT   this machine: ~/.codex/AGENTS.md is missing" in capsys.readouterr().out
+    assert not (home / ".codex").exists()
+    assert _sync(apply=True).unresolved == 0
+    assert _codex(home).endswith("\n\nnew rules\n\nmine\n")
+
+
+def test_codex_never_run_on_a_check_shows_the_problems_apply_would(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch)
+    host = tmp_path / "host"
+    _git("clone", "-q", str(tmp_path / "origin"), str((host / AGENTS).parent.parent), cwd=tmp_path)
+    _link_claude_skill(host, _skill(tmp_path / "skill-folders", "bare", "no frontmatter\n"))
+    _link_claude_skill(home, tmp_path / "skill-folders" / "bare")
+    _fake_codex(tmp_path, monkeypatch)
+    machines = [Machine(None), Host("u@h", host)]
+    problems = []
+    for apply in (False, True):
+        _sync(apply=apply, codex_skills=["bare"], machines=machines)
+        problems.append([line for line in capsys.readouterr().out.splitlines() if line.startswith("  PROBLEM u@h")])
+    assert problems[0] == problems[1]
+    assert any("has Codex but no ~/.claude/CLAUDE.md" in line for line in problems[0])
+    assert any("Codex can't get skill bare" in line for line in problems[0])
+    assert not (host / ".codex").exists()
+
+
+@pytest.mark.parametrize(
+    ("make", "verdict"),
+    [
+        (lambda path, tmp_path: path.write_text("x\n"), "is a file"),
+        (
+            lambda path, tmp_path: path.symlink_to(tmp_path / "unmounted" / "codex"),
+            "is a link to {tmp_path}/unmounted/codex, which leads to nothing",
+        ),
+        (
+            lambda path, tmp_path: path.symlink_to(path),
+            "is a link to {tmp_path}/home/.codex, which leads to nowhere fleet can reach (a loop of links)",
+        ),
+    ],
+)
+def test_codex_on_path_whose_home_isnt_a_folder_is_a_problem_left_alone(tmp_path, monkeypatch, capsys, make, verdict):
+    home = _home(tmp_path, monkeypatch)
+    _fake_codex(tmp_path, monkeypatch)
+    make(home / ".codex", tmp_path)
+    for apply in (False, True):
+        assert _sync(apply=apply).unresolved == 1
+        assert (
+            f"PROBLEM this machine: Codex is on PATH, but its home ~/.codex {verdict.format(tmp_path=tmp_path)}"
+            in capsys.readouterr().out
+        )
+    assert (home / ".codex").is_symlink() or (home / ".codex").read_text() == "x\n"
+
+
+def test_codex_home_below_a_file_is_a_problem_and_the_run_goes_on(tmp_path, monkeypatch, capsys):
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "folder").write_text("x\n")
+    (host / ".profile").write_text('export CODEX_HOME="$HOME/folder/codex"\n')
+    _fake_codex(tmp_path, monkeypatch)
+    for apply in (False, True):
+        report = fleet.Report()
+        config = fleet.Config(hosts=["u@h"], codex_skills=["x"])
+        fleet.sync_codex([Host("u@h", host)], config, {}, frozenset(), apply, report)
+        assert report.unresolved == 1
+        assert (
+            f"PROBLEM u@h: Codex is on PATH, but its home ~/folder/codex is nowhere fleet can reach ({host}/folder "
+            "isn't a folder)"
+        ) in capsys.readouterr().out
+    assert (host / "folder").read_text() == "x\n"
+
+
+@SKIP_AS_ROOT
+def test_codex_home_fleet_may_not_enter_is_a_problem_and_the_run_goes_on(tmp_path, monkeypatch, capsys):
+    host = tmp_path / "host"
+    (host / ".codex").mkdir(parents=True, mode=0o000)
+    try:
+        for apply in (False, True):
+            report = fleet.Report()
+            fleet.sync_codex([Host("u@h", host)], fleet.Config(hosts=["u@h"]), {}, frozenset(), apply, report)
+            assert report.unresolved == 1
+            assert "PROBLEM u@h: Codex's home ~/.codex is a folder fleet may not enter" in capsys.readouterr().out
+    finally:
+        (host / ".codex").chmod(0o755)
+
+
+def _source(home) -> fleet.SkillSource:
+    (home / "skills-repo" / "navari-stack").mkdir(parents=True)
+    (home / "skills-repo" / "navari-stack" / "SKILL.md").write_text("---\nname: navari-stack\n---\n")
+    return fleet.SkillSource("navari-stack", "skills-repo", "navari-stack", "url")
+
+
+def test_skill_link_on_a_host_that_leads_nowhere_is_drift_apply_replaces(tmp_path, capsys):
+    host = tmp_path / "host"
+    source = _source(host)
+    (host / fleet.SKILLS_DIR).mkdir(parents=True)
+    (host / fleet.SKILLS_DIR / "navari-stack").symlink_to(tmp_path / "deleted")
+    report = fleet.Report()
+    fleet.sync_skill_link(Host("u@h", host), source, False, report)
+    assert report.unresolved == 1
+    assert f"is a link to {tmp_path / 'deleted'}, which leads to nothing" in capsys.readouterr().out
+    report = fleet.Report()
+    fleet.sync_skill_link(Host("u@h", host), source, True, report)
+    assert report.unresolved == 0
+    assert (host / fleet.SKILLS_DIR / "navari-stack" / "SKILL.md").is_file()
+
+
+def test_skill_link_on_a_host_that_isnt_a_link_is_a_problem_left_alone(tmp_path, capsys):
+    host = tmp_path / "host"
+    source = _source(host)
+    (host / fleet.SKILLS_DIR).mkdir(parents=True)
+    (host / fleet.SKILLS_DIR / "navari-stack").write_text("hand-written\n")
+    report = fleet.Report()
+    fleet.sync_skill_link(Host("u@h", host), source, True, report)
+    assert report.unresolved == 1
+    assert "skill navari-stack isn't a link: move it out of the way" in capsys.readouterr().out
+    assert (host / fleet.SKILLS_DIR / "navari-stack").read_text() == "hand-written\n"
+
+
+@pytest.mark.parametrize(
+    ("target", "leads_to"),
+    [
+        ("notes.md", "a file"),
+        ("loop", "nowhere fleet can reach (a loop of links)"),
+        ("notes.md/x", "nowhere fleet can reach ({tmp_path}/notes.md isn't a folder)"),
+        pytest.param("locked", "a folder fleet may not enter", marks=SKIP_AS_ROOT),
+        pytest.param(
+            "locked/x",
+            "nowhere fleet can reach ({tmp_path}/locked is a folder fleet may not enter)",
+            marks=SKIP_AS_ROOT,
+        ),
+    ],
+)
+def test_skill_link_on_a_host_to_no_folder_fleet_can_use_is_a_problem_left_alone(tmp_path, capsys, target, leads_to):
+    host = tmp_path / "host"
+    source = _source(host)
+    (host / fleet.SKILLS_DIR).mkdir(parents=True)
+    (tmp_path / "notes.md").write_text("x\n")
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    (tmp_path / "locked").mkdir(mode=0o000)
+    (host / fleet.SKILLS_DIR / "navari-stack").symlink_to(tmp_path / target)
+    report = fleet.Report()
+    try:
+        fleet.sync_skill_link(Host("u@h", host), source, True, report)
+    finally:
+        (tmp_path / "locked").chmod(0o755)
+    assert report.unresolved == 1
+    assert (
+        f"skill navari-stack is a link to {tmp_path / target}, which leads to {leads_to.format(tmp_path=tmp_path)}, "
+        "not ~/skills-repo/navari-stack"
+    ) in capsys.readouterr().out
+    assert (host / fleet.SKILLS_DIR / "navari-stack").readlink() == tmp_path / target
+
+
+def _write_file(path, tmp_path) -> None:
+    path.write_text("written meanwhile\n")
+
+
+def _make_folder(path, tmp_path) -> None:
+    path.mkdir()
+    (path / "SKILL.md").write_text("written meanwhile\n")
+
+
+def _link_elsewhere(path, tmp_path) -> None:
+    path.symlink_to(tmp_path / "elsewhere")
+
+
+@pytest.mark.parametrize("dangling", [False, True])
+@pytest.mark.parametrize("appears", [_write_file, _make_folder, _link_elsewhere])
+def test_skill_link_on_a_host_changed_since_the_probe_is_left_alone(tmp_path, capsys, dangling, appears):
+    class Racing(Host):
+        def entry(self, path):
+            found = super().entry(path)
+            (self.home / path).unlink(missing_ok=True)
+            appears(self.home / path, tmp_path)
+            return found
+
+    host = tmp_path / "host"
+    source = _source(host)
+    link = host / fleet.SKILLS_DIR / "navari-stack"
+    link.parent.mkdir(parents=True)
+    if dangling:
+        link.symlink_to(tmp_path / "deleted")
+    report = fleet.Report()
+    fleet.sync_skill_link(Racing("u@h", host), source, True, report)
+    assert report.unresolved == 1
+    assert "skill navari-stack changed while fleet was linking it, so fleet left it" in capsys.readouterr().out
+    if appears is _link_elsewhere:
+        assert link.readlink() == tmp_path / "elsewhere"
+    elif appears is _make_folder:
+        assert [p.name for p in link.iterdir()] == ["SKILL.md"]
+    else:
+        assert not link.is_symlink() and link.read_text() == "written meanwhile\n"
