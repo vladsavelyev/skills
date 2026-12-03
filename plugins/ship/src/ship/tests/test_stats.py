@@ -1,4 +1,5 @@
 import errno
+import json
 import os
 import subprocess
 import sys
@@ -308,7 +309,7 @@ def _export_issues(monkeypatch, tmp_path, issues: list[dict]):
 def test_export_aborts_on_a_malformed_state_block_naming_its_issue_and_writes_nothing(monkeypatch, tmp_path):
     body = render_block({**new_state(branch="b", base="main", updated="t")}).replace('"schema": 2,', '"schema": 2,,')
     out, export = _export_issues(monkeypatch, tmp_path, [{"number": 9, "title": "T", "state": "OPEN", "body": body}])
-    with pytest.raises(ValueError, match="its JSON doesn.t parse") as exc:
+    with pytest.raises(json.JSONDecodeError) as exc:
         export()
     assert "in feature issue #9" in exc.value.__notes__
     assert not out.exists()
