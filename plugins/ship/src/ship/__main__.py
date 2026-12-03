@@ -1348,6 +1348,11 @@ class _Owners:
     def unreadable_list(self) -> str:
         return "; ".join(f"#{number}: {why}" for number, why in self.unreadable)
 
+    def still_held(self) -> bool:
+        """Whether a feature issue that linked the PR still does, its issue read again now: the claims come from
+        one read of every feature issue, and one relinked since may have left the PR to nobody."""
+        return any((now := _claim(github.get_issue(claim.issue), [])) and now.pr == self.pr for claim in self.claims)
+
 
 class _Claims:
     """Which feature issues' state blocks link each PR, read from every feature issue once, when first asked.
@@ -1442,6 +1447,14 @@ def _decide(row: dict, state: dict, pr_state: str, claims: _Claims) -> _Decision
                 return _Decision(
                     Outcome.HUMAN,
                     f"{subject}: PR #{pr} was closed unmerged, and {branch} has open {_prs(open_prs)}. {unknown.unknown()}",
+                )
+            # Every open PR is another feature's as the sweep read them, before this feature's lock: confirm it of
+            # the few claimants now, since closing this feature on a claim since dropped would bury work in flight.
+            if moved := [each.pr for each in owners if not each.still_held()]:
+                return _Decision(
+                    Outcome.HUMAN,
+                    f"{subject}: PR #{pr} was closed unmerged, and {branch} has open {_prs(moved)}, which another "
+                    f"feature issue linked when the sweep read it but no longer does — run `feature reconcile` again",
                 )
     blocking = _blocking(row["number"], state)
     # Every open problem needs a decision first, merged or abandoned alike: once the feature is

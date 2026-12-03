@@ -2471,6 +2471,22 @@ def test_reconcile_closes_a_feature_as_abandoned_when_another_feature_reuses_its
     assert "#7 (A feature): closed as abandoned — PR #123 never merged\n" in out and "feature pr 130" not in out
 
 
+def test_reconcile_leaves_a_feature_open_when_the_feature_that_linked_its_branchs_pr_relinked_meanwhile(
+    monkeypatch, capsys
+):
+    repo = _Repo(monkeypatch, _merged_state(), {123: "CLOSED", 130: "OPEN", 140: "OPEN"})
+    repo.open_prs = [130]
+    repo.other_features = [_another_feature(9, render_block(_merged_state() | {"pr": 130}))]
+    relinked = render_block(_merged_state() | {"pr": 140})
+    repo.before_lock(monkeypatch, lambda: repo.other_features[0].update(body=relinked))
+    cli.main(["reconcile"])
+    assert (repo.state["status"], repo.issue["state"], repo.notes) == ("in-review", "OPEN", [])
+    assert (
+        "#7 (A feature): PR #123 was closed unmerged, and branch 'add-oauth' has open PR #130, which another feature "
+        "issue linked when the sweep read it but no longer does — run `feature reconcile` again\n"
+    ) in capsys.readouterr().out
+
+
 def test_reconcile_hands_back_a_feature_when_another_features_block_cannot_say_whose_the_new_pr_is(monkeypatch, capsys):
     repo = _Repo(monkeypatch, _merged_state(), {123: "CLOSED"})
     repo.open_prs = [130]
