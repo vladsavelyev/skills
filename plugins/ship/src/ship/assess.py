@@ -179,7 +179,8 @@ _DIDNT_RUN = "—"
 
 def credits(entry: dict) -> list[Credit] | None:
     """The reviewers of a round, each with the problems credited to it, or None for a round recorded before the
-    credits existed, which `reviewers` still names."""
+    credits existed, which `reviewers` still names. Kept ON PURPOSE: those rounds are already written into feature
+    issues of PRs in flight, and the stats read every feature issue."""
     return [Credit.parse(r) for r in entry["reviewers"]] if "reviewers" in entry else None
 
 

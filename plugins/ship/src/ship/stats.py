@@ -118,6 +118,8 @@ class Round:
     # How many problems the round filed. Only its finds split them by severity: a round recorded before them
     # can't be told from the one the schema-1 migration rebuilt, which counted every problem as high/med.
     filed: int
+    # None for a round recorded before rounds were graded. Kept ON PURPOSE: those rounds are already written into
+    # feature issues, which the stats read in full.
     grade: Grade | None
     attribution: Roster | Credited
     # None for a round recorded before ship kept its finds. Kept ON PURPOSE: those rounds are already written into
