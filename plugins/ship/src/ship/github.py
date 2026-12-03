@@ -89,8 +89,13 @@ def create_issue(title: str, body: str, labels: list[str]) -> int:
 
 
 def open_pr_for_branch(branch: str) -> int | None:
-    """The number of the open PR whose head is this repo's `branch`, or None if there is none."""
-    return next((pr["number"] for pr in _prs_for_branch(branch, "open")), None)
+    """The number of the newest open PR whose head is this repo's `branch`, or None if there is none."""
+    return next(iter(open_prs_for_branch(branch)), None)
+
+
+def open_prs_for_branch(branch: str) -> list[int]:
+    """The numbers of every open PR whose head is this repo's `branch`, newest first: one per base it's proposed to."""
+    return [pr["number"] for pr in _prs_for_branch(branch, "open")]
 
 
 def merged_pr_for_branch(branch: str) -> int | None:
@@ -365,8 +370,14 @@ def remove_label(number: int, label: str) -> None:
     _gh(["gh", "issue", "edit", str(number), "--remove-label", label])
 
 
+def _issue(fields: dict) -> dict:
+    """`fields` of an issue, its body with `\\n` line ends, read once here for every reader of a body (`issuebody`,
+    `problems.repeated`): GitHub's web editor saves `\\r\\n`."""
+    return fields | {"body": fields["body"].replace("\r\n", "\n").replace("\r", "\n")}
+
+
 def get_issue_body(number: int) -> str:
-    return _gh(["gh", "issue", "view", str(number), "--json", "body", "--jq", ".body"])
+    return _issue(json.loads(_gh(["gh", "issue", "view", str(number), "--json", "body"])))["body"]
 
 
 def issue_labels(number: int) -> list[str]:
@@ -376,7 +387,7 @@ def issue_labels(number: int) -> list[str]:
 def get_issue(number: int) -> dict:
     """{number, title, state, body} for one issue — the same shape `feature_issues` yields, so a
     single-feature reconcile runs through the same code as the repo-wide sweep."""
-    return json.loads(_gh(["gh", "issue", "view", str(number), "--json", "number,title,state,body"]))
+    return _issue(json.loads(_gh(["gh", "issue", "view", str(number), "--json", "number,title,state,body"])))
 
 
 def feature_issues() -> list[dict]:
@@ -414,7 +425,7 @@ def feature_issues() -> list[dict]:
     for page in out.splitlines():
         page = page.strip()
         if page:
-            issues.extend(json.loads(page))
+            issues.extend(_issue(fields) for fields in json.loads(page))
     return issues
 
 
@@ -424,6 +435,22 @@ def set_issue_body(number: int, body: str) -> None:
 
 def comment(number: int, text: str) -> None:
     _gh(["gh", "issue", "comment", str(number), "--body", text])
+
+
+def add_comment(number: int, text: str) -> int:
+    """Comment `text` on issue `number`, and return the comment's id."""
+    owner, name = _owner_repo()
+    path = f"repos/{owner}/{name}/issues/{number}/comments"
+    return int(_gh(["gh", "api", path, "--input", "-", "--jq", ".id"], input_text=json.dumps({"body": text})))
+
+
+def issue_comments(number: int) -> list[dict]:
+    """Every comment on issue `number`, each as `{"id", "body"}`, oldest first. Paginated: a long feature's issue
+    holds far more than a page of them."""
+    owner, name = _owner_repo()
+    path = f"repos/{owner}/{name}/issues/{number}/comments?per_page=100"
+    out = _gh(["gh", "api", "--paginate", path, "--jq", ".[] | {id, body}"])
+    return [json.loads(line) for line in out.splitlines() if line.strip()]
 
 
 def close_issue(number: int, comment_text: str, *, not_planned: bool = False) -> None:

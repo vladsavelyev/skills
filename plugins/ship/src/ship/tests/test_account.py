@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from ship import account, github, gitwiring
+from ship import account, github, gitwiring, shell
 from ship.errors import Refusal
 from ship.shell import CommandFailed
 
@@ -42,6 +42,7 @@ def test_remote_repo_takes_github_whatever_the_port_or_case_of_its_host(url):
         "git@git.example.org:github.com/another/project.git",
         "https://github.com/vladsavelyev",
         "/home/ubuntu/skills",
+        "https://[github.com/vladsavelyev/skills.git",
     ],
 )
 def test_remote_repo_refuses_other_hosts_even_when_their_url_contains_github_com(url):
@@ -153,6 +154,9 @@ def test_gh_output_parses_and_the_picked_account_reaches_gh_with_colour_forced(m
     (bin_dir / "gh").write_text(_COLOURING_GH)
     (bin_dir / "gh").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    # The `gh` on the PATH is this fake, so the calls may go out for real.
+    monkeypatch.setattr(account, "run_gh", shell.run_gh)
+    monkeypatch.setattr(github, "run_gh", shell.run_gh)
     monkeypatch.setenv("CLICOLOR_FORCE", "1")
     monkeypatch.delenv("GH_TOKEN", raising=False)
     monkeypatch.delenv("GH_REPO", raising=False)

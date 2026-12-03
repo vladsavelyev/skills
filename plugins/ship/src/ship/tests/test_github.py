@@ -2,11 +2,12 @@
 
 import json
 import re
+import subprocess
 from urllib.parse import unquote
 
 import pytest
 
-from ship import github
+from ship import github, problems
 
 
 REPO = "me/skills"
@@ -324,3 +325,25 @@ def test_set_pr_description_uploads_each_attachment(monkeypatch):
     [(cmd, body)] = calls
     assert cmd == ["gh", "pr", "edit", "7", "--body-file", "-", "--attach", "./before.png", "--attach", "./demo.mp4"]
     assert body.startswith("Why.\n\n**After**: ![](./demo.mp4)")
+
+
+def test_every_reader_of_an_issue_body_gets_it_with_its_line_ends_normalised(monkeypatch):
+    # As GitHub's web editor saves a body: `\r\n` line ends, text below the Repeats line, a space before the first.
+    body = " Problem text\r\n\r\nRepeats #42: the same kind of bug, back after its fix.\r\n\r\nAdditional notes."
+    issue = {"number": 7, "title": "A feature", "state": "OPEN", "body": body}
+
+    def gh(cmd, **kwargs):
+        assert kwargs["text"] and kwargs["capture_output"], kwargs
+        if cmd[:3] == ["gh", "issue", "view"]:
+            out = json.dumps({field: issue[field] for field in cmd[cmd.index("--json") + 1].split(",")})
+        elif cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
+            out = "o\tr"
+        else:
+            assert cmd[:3] == ["gh", "api", "graphql"], cmd
+            out = json.dumps([issue])
+        return subprocess.CompletedProcess(cmd, 0, f"{out}\n", "")
+
+    monkeypatch.setattr(subprocess, "run", gh)
+    read = {github.get_issue_body(7), github.get_issue(7)["body"], github.feature_issues()[0]["body"]}
+    assert read == {body.replace("\r\n", "\n")}
+    assert problems.repeated(github.get_issue_body(7)) == 42

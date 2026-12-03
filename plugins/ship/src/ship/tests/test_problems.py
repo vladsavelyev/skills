@@ -2,6 +2,7 @@
 
 import pytest
 
+from ship.errors import Refusal
 from ship.problems import (
     HANDED_OFF,
     blocking,
@@ -28,7 +29,7 @@ def test_a_problem_reads_as_closed_the_way_it_was():
 
 
 def test_a_closed_problem_github_gives_no_reason_for_is_refused():
-    with pytest.raises(ValueError, match="#7 is closed, but GitHub gives no reason"):
+    with pytest.raises(Refusal, match="#7 is closed, but GitHub gives no reason"):
         closed_as({"number": 7, "state": "CLOSED", "state_reason": None, "labels": ["problem"]})
 
 

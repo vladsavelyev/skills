@@ -7,11 +7,11 @@ All per-branch wiring lives in git config so a fresh session reconstructs it exa
 
 import os
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import account
-from .shell import CommandFailed, run, try_run
+from .shell import CommandFailed, nul_fields, run, run_raw, try_run
 
 WORKTREE_ROOT = ".claude/worktrees"
 
@@ -135,32 +135,52 @@ def changed_paths(old: str, new: str, cwd: str | None = None) -> list[str]:
     return out.splitlines() if out else []
 
 
+@dataclass(frozen=True)
+class ListedWorktree:
+    """A worktree as `git worktree list` lists it: its absolute path, the branch it has checked out (None for a
+    detached HEAD), and, when git marks it so, why it is locked or prunable (`""` when no reason is given). Git
+    can't follow a prunable one's registration: its folder is gone, or the folder's `.git` link is broken."""
+
+    path: str
+    branch: str | None = None
+    locked: str | None = None
+    prunable: str | None = None
+
+
+def worktrees(cwd: str | None = None) -> list[ListedWorktree]:
+    """Every worktree of the repository, the main checkout first. `git worktree list --porcelain` emits
+    `worktree <path>`, then `branch refs/heads/<name>` or `detached`, and `locked [<reason>]` and
+    `prunable [<reason>]` when they apply, per entry."""
+    out = run(["git", "worktree", "list", "--porcelain"], cwd=cwd)
+    found: list[ListedWorktree] = []
+    for line in out.splitlines():
+        key, _, value = line.partition(" ")
+        if key == "worktree":
+            found.append(ListedWorktree(value))
+        elif key == "branch":
+            found[-1] = replace(found[-1], branch=value.removeprefix("refs/heads/"))
+        elif key in ("locked", "prunable"):
+            found[-1] = replace(found[-1], **{key: value})
+    return found
+
+
 def worktree_for_branch(branch: str, cwd: str | None = None) -> str | None:
     """Absolute path of the worktree that has `branch` checked out, or None if none does.
 
     A reviewer must read the branch's code from ITS worktree — the feature worktree lives under
     the main checkout (`.claude/worktrees/<name>`), so the main checkout's path is a prefix of it
     and holds the SAME files on a DIFFERENT branch. Reading from the wrong one reviews the wrong
-    code. `git worktree list --porcelain` emits `worktree <path>` then `branch refs/heads/<name>`
-    per entry."""
-    out = run(["git", "worktree", "list", "--porcelain"], cwd=cwd)
-    path: str | None = None
-    for line in out.splitlines():
-        if line.startswith("worktree "):
-            path = line[len("worktree ") :]
-        elif line == f"branch refs/heads/{branch}":
-            return path
-    return None
+    code."""
+    return next((tree.path for tree in worktrees(cwd=cwd) if tree.branch == branch), None)
 
 
 def status(checkout: str, *flags: str) -> list[tuple[str, str]]:
     """`git status` entries as (kind, path), kind one of changed, untracked, ignored.
 
-    Porcelain v2 with NUL separators: no path is quoted or split, and no record starts with a space for the stripped
-    output to eat (v1's " M" would lose it).
+    Porcelain v2 with NUL separators, read as bytes: no path is quoted, split or rewritten.
     """
-    out = run(["git", "-C", checkout, "status", "--porcelain=v2", "-z", *flags])
-    entries, records = [], iter(out.split("\0"))
+    out = run_raw(["git", "-C", checkout, "status", "--porcelain=v2", "-z", *flags])
+    entries, records = [], iter(nul_fields(out))
     for record in records:
         match record[:1]:
             case "1":
@@ -240,16 +260,23 @@ def remote_tip(branch: str, cwd: str | None = None) -> str | None:
     return next((sha for sha, name in (line.split("\t") for line in out.splitlines()) if name == ref), None)
 
 
+def fetch_tip(branch: str, cwd: str | None = None) -> str | None:
+    """Fetch `branch` from origin into `origin/<branch>` and return the full sha it was fetched at, or None if origin
+    doesn't have it. A shallow clone stays shallow. The refspec names the destination explicitly: a plain `git fetch
+    origin <branch>` only updates `origin/<branch>` when the configured fetch refspec covers it, which a
+    single-branch clone's doesn't."""
+    if remote_tip(branch, cwd=cwd) is None:
+        return None
+    ref = f"refs/remotes/origin/{branch}"
+    _remote(["git", "fetch", "--quiet", "origin", f"+refs/heads/{branch}:{ref}"], cwd=cwd)
+    return full_sha(ref, cwd=cwd)
+
+
 def remote_ref(branch: str, cwd: str | None = None) -> str | None:
     """Fetch `branch` from origin and return `origin/<branch>`, or None if origin doesn't have it.
     Branching off the fetched ref means a stale local base can't put an old starting point under
-    the new branch, and the main checkout isn't touched. The refspec names the destination
-    explicitly: a plain `git fetch origin <branch>` only updates `origin/<branch>` when the
-    configured fetch refspec covers it, which a single-branch clone's doesn't."""
-    if remote_tip(branch, cwd=cwd) is None:
-        return None
-    _remote(["git", "fetch", "--quiet", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"], cwd=cwd)
-    return f"origin/{branch}"
+    the new branch, and the main checkout isn't touched."""
+    return None if fetch_tip(branch, cwd=cwd) is None else f"origin/{branch}"
 
 
 def start_commit_and_push(name: str, worktree: str) -> None:
