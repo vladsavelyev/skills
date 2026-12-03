@@ -1548,9 +1548,7 @@ def _the_run(args: argparse.Namespace) -> placement.Run:
     return placement.Run(args.repo, args.branch)
 
 
-def _commit(rev: str) -> str:
-    """The full sha of the commit `rev` names, so a round stores the commit it reviewed, never a name that moves on
-    (`HEAD`) or turns ambiguous (a short sha)."""
+def _full_commit_sha(rev: str) -> str:
     try:
         return full_sha(rev)
     except CommandFailed as failed:
@@ -1648,12 +1646,15 @@ def build_parser() -> argparse.ArgumentParser:
     rsub = c.add_subparsers(dest="review_command", required=True)
     r = rsub.add_parser("record", help="Record an in-session review run (moves the gate)")
     r.add_argument(
-        "--sha", required=True, type=_commit, help="The head `feature reviewer` printed, which the round reviewed"
+        "--sha",
+        required=True,
+        type=_full_commit_sha,
+        help="The head `feature reviewer` printed, which the round reviewed",
     )
     r.add_argument(
         "--base",
         required=True,
-        type=_commit,
+        type=_full_commit_sha,
         help="The base sha `feature reviewer` printed, which the round's diff is from",
     )
     r.add_argument(
