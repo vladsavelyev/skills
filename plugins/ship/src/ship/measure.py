@@ -1,6 +1,5 @@
 import os
 import re
-import subprocess
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -10,7 +9,7 @@ from pathlib import Path
 
 from .errors import Refusal
 from .gate import Verdict
-from .shell import CommandFailed, run
+from .shell import run, run_bytes
 
 # `git merge-tree -X ours`, with which a round's measure replays the round before's patch, came in git 2.43.
 MINIMUM_GIT = (2, 43)
@@ -155,30 +154,15 @@ def _fetch_missing(clone: str | None, *commits: str) -> None:
     with tempfile.TemporaryDirectory(prefix="ship-fetch-") as scratch:
         for only_trees in (True, False):
             if missing := _missing(clone, commits, only_trees=only_trees):
-                _git(["pack-objects", "-q", str(Path(scratch) / "fetched")], env=None, cwd=clone, input=missing)
+                run_bytes(["git", "pack-objects", "-q", str(Path(scratch) / "fetched")], cwd=clone, input_bytes=missing)
 
 
 def _missing(clone: str | None, commits: tuple[str, ...], *, only_trees: bool) -> bytes:
     trees = ["--filter=blob:none"] if only_trees else []
-    _, out = _git(["rev-list", "--objects", *trees, "--no-walk", "--missing=print", *commits], env=None, cwd=clone)
+    out = run_bytes(
+        ["git", "rev-list", "--objects", *trees, "--no-walk", "--missing=print", *commits], cwd=clone
+    ).stdout
     return b"".join(line[1:] + b"\n" for line in out.splitlines() if line.startswith(b"?"))
-
-
-def _git(
-    args: list[str],
-    *,
-    env: dict[str, str] | None,
-    cwd: str | None = None,
-    input: bytes | None = None,
-    ok: tuple[int, ...] = (0,),
-):
-    """Run git in `env`, or the caller's environment when None, and read its output as bytes, which hold paths that
-    need not be text."""
-    cmd = ["git", *args]
-    result = subprocess.run(cmd, cwd=cwd, env=env, input=input, capture_output=True)
-    if result.returncode not in ok:
-        raise CommandFailed(result.returncode, cmd, result.stdout, result.stderr.decode(errors="replace"))
-    return result.returncode, result.stdout
 
 
 @contextmanager
@@ -188,8 +172,8 @@ def _sealed(clone: str | None) -> Iterator["_Sealed"]:
     variable, `-c` passed down, or user or system config or attributes file reaches it either. What it writes (a
     replayed tree) stays out of the clone. Only the clone is asked where its objects are, by git as the user runs it,
     which trusts the clone as the user's config says (`safe.directory`)."""
-    _, objects = _git(["rev-parse", "--path-format=absolute", "--git-path", "objects"], env=None, cwd=clone)
-    _, object_format = _git(["rev-parse", "--show-object-format"], env=None, cwd=clone)
+    objects = run_bytes(["git", "rev-parse", "--path-format=absolute", "--git-path", "objects"], cwd=clone).stdout
+    object_format = run_bytes(["git", "rev-parse", "--show-object-format"], cwd=clone).stdout
     with tempfile.TemporaryDirectory(prefix="ship-measure-") as home:
         env = {
             "PATH": os.environ["PATH"],
@@ -200,8 +184,9 @@ def _sealed(clone: str | None) -> Iterator["_Sealed"]:
             "GIT_ATTR_NOSYSTEM": "1",
         }
         gitdir = Path(home) / "measure.git"
-        _git(
-            ["init", "-q", "--bare", "--template=", f"--object-format={object_format.decode().strip()}", str(gitdir)],
+        run_bytes(
+            ["git", "init", "-q", "--bare", "--template=", f"--object-format={object_format.decode().strip()}"]
+            + [str(gitdir)],
             env=env,
         )
         (gitdir / "objects" / "info").mkdir(parents=True, exist_ok=True)
@@ -214,7 +199,8 @@ class _Sealed:
     env: dict[str, str]
 
     def __call__(self, *args: str, ok: tuple[int, ...] = (0,)) -> tuple[int, bytes]:
-        return _git(list(args), env=self.env, ok=ok)
+        code, out, _ = run_bytes(["git", *args], env=self.env, ok=ok)
+        return code, out
 
     def merge_base(self, a: str, b: str) -> str | None:
         code, out = self("merge-base", a, b, ok=(0, 1))
