@@ -4,9 +4,10 @@ What a checkout holds beyond its commits is either work, which removing it would
 running the project made there. Work blocks the removal: a modified or untracked file, a commit the PR doesn't have,
 a file hidden from `status` by assume-unchanged or skip-worktree, a repository inside it. An ignored path is what the project made when the main checkout has it too (`.env`, a local config, logs: every
 checkout that runs the project carries them), when it is a cache any checkout rebuilds (`.venv`, `node_modules`,
-`__pycache__`), or when the repository says running it makes that path: its `.gitattributes` gives the path the
-`run-artifact` attribute (`mcp/rio/data run-artifact`), for what only some checkouts make, such as an app one runs
-in the feature's worktree alone, so the main checkout never has it. Any other ignored path, eval results say, may be
+`__pycache__`), or when the repository says running it makes that path: the `.gitattributes` of the feature or of
+the main checkout gives the path the `run-artifact` attribute (`mcp/rio/data run-artifact`), for what only some
+checkouts make, such as an app one runs in the feature's worktree alone, so the main checkout never has it. The main
+checkout's counts too, so a mark the repository took after the feature merged still speaks for it. Any other ignored path, eval results say, may be
 the user's, so it blocks until they accept it.
 
 A repository inside the checkout (a clone, a worktree, a submodule, a bare repo) blocks wherever it sits, whatever
@@ -112,8 +113,9 @@ RUN_ARTIFACT = "run-artifact"
 
 
 def run_artifacts(checkout: str, paths: list[str]) -> set[str]:
-    """Those of `paths` the checkout's own `.gitattributes` marks as made by running the project. A folder is marked
-    by its own path (`mcp/rio/data`): a gitattributes pattern never matches a folder by a trailing slash."""
+    """Those of `paths` (relative to the checkout's root) the `.gitattributes` of `checkout` marks as made by running
+    the project. A folder is marked by its own path (`mcp/rio/data`): a gitattributes pattern never matches a folder
+    by a trailing slash."""
     if not paths:
         return set()
     names = [path.rstrip("/") for path in paths]
@@ -134,7 +136,7 @@ def unexpected_ignored(checkout: str, main: str, accepted: set[str]) -> list[str
         for path in ignored
         if not rebuildable(path) and not (Path(main) / path).exists() and path.rstrip("/") not in accepted
     ]
-    made = run_artifacts(checkout, unexplained)
+    made = run_artifacts(checkout, unexplained) | run_artifacts(main, unexplained)
     return [path for path in unexplained if path not in made]
 
 

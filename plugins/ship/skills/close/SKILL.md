@@ -49,8 +49,8 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
 
      Ignored files that running the project makes (`.env`, a local config, logs: the main
      checkout has them too), caches (`.venv`, `node_modules`) and what the repository marks
-     `run-artifact` in its `.gitattributes` (`mcp/rio/data run-artifact`: a folder by its own
-     path, no trailing slash) go without asking. When tidy lists a path that running the project
+     `run-artifact` in the feature's or the main checkout's `.gitattributes` (`mcp/rio/data
+     run-artifact`: a folder by its own path, no trailing slash) go without asking. When tidy lists a path that running the project
      makes in some checkouts only, mark it there in a PR to the repository, so no later tidy asks. A
      branch another is stacked on stays; tidy says so.
 

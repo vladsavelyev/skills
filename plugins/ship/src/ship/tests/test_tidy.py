@@ -162,6 +162,17 @@ def test_removes_ignored_paths_the_repository_marks_as_made_by_running_it(repo, 
     assert not checkout.exists()
 
 
+def test_removes_ignored_paths_the_main_checkout_marks_after_the_feature_merged(repo):
+    main, checkout = repo
+    (main / ".gitattributes").write_text("results run-artifact\n")
+    _git("add", ".gitattributes", cwd=main)
+    _git("commit", "-q", "-m", "attributes", cwd=main)
+    (checkout / "results" / "app").mkdir(parents=True)
+    (checkout / "results" / "app" / "db.json").write_text("{}\n")
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists()
+
+
 def test_keeps_an_ignored_path_beside_one_the_repository_marks(repo, monkeypatch):
     main, checkout = repo
     _declare(checkout, monkeypatch, "results/app run-artifact\n")
