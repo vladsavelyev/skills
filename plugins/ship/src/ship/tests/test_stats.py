@@ -184,15 +184,25 @@ def test_the_round_a_schema_1_migration_rebuilt_counts_its_problems_without_find
 def test_a_placeholder_round_is_unrecorded_and_base_advance_markers_are_not_rounds():
     history = [{"run": 1, "placeholder": True, "summary": "…"}, {"event": "base-advanced", "sha": "x"}, _round(2)]
     rounds = _record(history).rounds
-    assert rounds[0] == Unrecorded(1, "review again")
+    assert rounds[0] == Unrecorded(1, "review again", redesigned=False)
     assert [r.run for r in rounds] == [1, 2]
 
 
-def test_each_round_is_followed_by_another_review_a_redesign_or_the_features_outcome():
+def test_each_round_is_followed_by_another_review_or_the_features_outcome_and_says_whether_a_redesign_answered_it():
     history = [_round(1), _round(2), _round(3)]
     record = _record(history, redesigns=[{"run": 2, "chains": [5], "reason": "why"}])
-    assert [r.after for r in record.rounds] == ["review again", "redesign", "merge"]
+    assert [(r.after, r.redesigned) for r in record.rounds] == [
+        ("review again", False),
+        ("review again", True),
+        ("merge", False),
+    ]
     assert record.redesigns == (Redesign(2, "why"),)
+
+
+def test_a_last_round_answered_by_a_redesign_still_carries_the_features_outcome():
+    closed = replace(PR, state="CLOSED")
+    record = _record([_round(1), _round(2)], status="in-review", pr=closed, redesigns=[{"run": 2, "reason": "why"}])
+    assert [(r.after, r.redesigned) for r in record.rounds] == [("review again", False), ("close", True)]
 
 
 def test_the_features_outcome_reads_its_prs_state_before_its_status():
@@ -631,9 +641,7 @@ def test_the_report_is_utf8_under_a_locale_that_is_not(tmp_path):
 
 def test_an_export_whose_after_round_this_cli_does_not_know_is_refused():
     line = stats.dumps(_record([_round(1)])).replace('"after": "merge"', '"after": "merged"')
-    with pytest.raises(
-        ValueError, match="'merged' is not what can come after a round: one of review again, redesign, merge"
-    ):
+    with pytest.raises(ValueError, match="'merged' is not what can come after a round: one of review again, merge"):
         stats.loads(line)
 
 

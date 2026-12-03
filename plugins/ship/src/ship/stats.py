@@ -23,7 +23,6 @@ class Outcome(StrEnum):
 
 class Rework(StrEnum):
     REVIEW_AGAIN = "review again"
-    REDESIGN = "redesign"
 
 
 AfterRound = Rework | Outcome
@@ -129,6 +128,7 @@ class Round:
     # feature issues, which the stats read in full.
     finds: tuple[Find, ...] | None
     after: AfterRound
+    redesigned: bool
 
 
 @dataclass(frozen=True)
@@ -137,6 +137,7 @@ class Unrecorded:
 
     run: int
     after: AfterRound
+    redesigned: bool
 
 
 @dataclass(frozen=True)
@@ -199,7 +200,9 @@ def feature_record(
         pr=pr,
         redesigns=tuple(Redesign(r["run"], r["reason"]) for r in redesigns(state)),
         problems=tuple(_problem(n, filed_at[n], subs[n], records) for n in sorted(filed_at)),
-        rounds=tuple(_round(e, after=_after(k, runs, redesigned, outcome)) for k, e in enumerate(entries)),
+        rounds=tuple(
+            _round(e, after=_after(k, runs, outcome), redesigned=e["run"] in redesigned) for k, e in enumerate(entries)
+        ),
     )
 
 
@@ -215,17 +218,13 @@ def _outcome(status: str, pr: PullRequest | None, *, reproposed: bool) -> Outcom
     return Outcome.PENDING
 
 
-def _after(index: int, runs: list[int], redesigned: set[int], outcome: Outcome) -> AfterRound:
-    if runs[index] in redesigned:
-        return Rework.REDESIGN
-    if index + 1 < len(runs):
-        return Rework.REVIEW_AGAIN
-    return outcome
+def _after(index: int, runs: list[int], outcome: Outcome) -> AfterRound:
+    return Rework.REVIEW_AGAIN if index + 1 < len(runs) else outcome
 
 
-def _round(entry: dict, *, after: AfterRound) -> Round | Unrecorded:
+def _round(entry: dict, *, after: AfterRound, redesigned: bool) -> Round | Unrecorded:
     if entry.get("placeholder"):
-        return Unrecorded(entry["run"], after)
+        return Unrecorded(entry["run"], after, redesigned)
     by_severity = found(entry)
     credits = assess.credits(entry)
     if credits is not None and by_severity is None:
@@ -238,6 +237,7 @@ def _round(entry: dict, *, after: AfterRound) -> Round | Unrecorded:
         attribution=_attribution(entry, credits),
         finds=None if by_severity is None else _finds(entry, by_severity),
         after=after,
+        redesigned=redesigned,
     )
 
 
