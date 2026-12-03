@@ -211,3 +211,16 @@ def test_set_pr_description_uploads_each_attachment(monkeypatch):
     [(cmd, body)] = calls
     assert cmd == ["gh", "pr", "edit", "7", "--body-file", "-", "--attach", "./before.png", "--attach", "./demo.mp4"]
     assert body.startswith("Why.\n\n**After**: ![](./demo.mp4)")
+
+
+def test_every_reader_of_an_issue_body_gets_it_as_github_holds_it(monkeypatch):
+    issue = {"number": 7, "title": "A feature", "state": "OPEN", "body": " <!--FEATURE-STATE:BEGIN-->\nnote\n"}
+
+    def fake_gh(cmd):
+        assert cmd[:3] == ["gh", "issue", "view"], cmd
+        selected = {field: issue[field] for field in cmd[cmd.index("--json") + 1].split(",")}
+        # As `shell.run` does, which strips what gh prints.
+        return (selected["body"] if "--jq" in cmd else json.dumps(selected)).strip()
+
+    monkeypatch.setattr(github, "run", fake_gh)
+    assert github.get_issue_body(7) == github.get_issue(7)["body"] == issue["body"]

@@ -348,7 +348,7 @@ def remove_label(number: int, label: str) -> None:
 
 
 def get_issue_body(number: int) -> str:
-    return _gh(["gh", "issue", "view", str(number), "--json", "body", "--jq", ".body"])
+    return json.loads(_gh(["gh", "issue", "view", str(number), "--json", "body"]))["body"]
 
 
 def issue_labels(number: int) -> list[str]:
