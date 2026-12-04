@@ -32,7 +32,9 @@ _APPENDED = ("review_history", "redesigns", "links", "escalations", "splits")
 LOGGED = (*_APPENDED, "fixes", "unlinked", "escapes")
 _OPEN = "<!--ship-record"
 _CLOSE = "-->"
-_RECORD_RE = re.compile(re.escape(_OPEN) + r"\n(.*?)\n" + re.escape(_CLOSE), re.DOTALL)
+# The record ends the comment, and its JSON holds no line break, so only the comment's last part is read as one. A
+# web-UI edit of the comment may end its lines in CRLF.
+_RECORD_RE = re.compile(re.escape(_OPEN) + r"\r?\n([^\r\n]*)\r?\n" + re.escape(_CLOSE) + r"\s*\Z")
 
 
 def empty() -> dict:
@@ -46,17 +48,17 @@ def logged(state: dict) -> dict:
 
 def comment(note: str, record: dict) -> str:
     """The comment that records `record`: `note` for people, then the record, out of sight. JSON has a `>` only
-    inside a string, so escaping each there keeps a `-->` in the record's text from ending the comment early."""
+    inside a string, so escaping each there keeps a `-->` in the record's text from ending the comment early. A note
+    that quotes a record comment shows its opener as text, so it hides nothing and reads as no record."""
     data = json.dumps(record, ensure_ascii=False, separators=(",", ":")).replace(">", "\\u003e")
-    return f"{note}\n\n{_OPEN}\n{data}\n{_CLOSE}"
+    shown = note.replace(_OPEN, "&lt;" + _OPEN.removeprefix("<"))
+    return f"{shown}\n\n{_OPEN}\n{data}\n{_CLOSE}"
 
 
 def parse(body: str) -> dict | None:
     """The record in comment `body`, or None for a comment that holds none."""
-    found = _RECORD_RE.findall(body)
-    if len(found) > 1:
-        raise ValueError("a comment holds more than one ship record")
-    return json.loads(found[0]) if found else None
+    found = _RECORD_RE.search(body)
+    return None if found is None else json.loads(found[1])
 
 
 def chain(head: int, comments: list[dict]) -> list[dict]:

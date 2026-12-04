@@ -80,6 +80,17 @@ def test_a_record_survives_text_that_would_end_its_html_comment():
     assert records.fold(records.chain(1, [{"id": 1, "body": body}])) == records.logged(state)
 
 
+def test_a_note_quoting_a_record_comment_leaves_the_record_after_it_the_one_read():
+    state = _state()
+    _round(state, "aaa")
+    pasted = records.comment("seed", {"prev": None, "splits": [{"run": 9}]})
+    body = records.comment(
+        f"Split: {pasted}\n\nend", {"prev": None} | records.delta(records.empty(), records.logged(state))
+    )
+    assert records.fold(records.chain(1, [{"id": 1, "body": body}])) == records.logged(state)
+    assert records.parse(f"{body}\r\n") == records.parse(body)
+
+
 def test_a_write_that_changes_what_is_recorded_is_refused():
     """Records only grow: a write that rewrote a recorded round, or dropped a fix, would be lost on the next read."""
     state = _state()
