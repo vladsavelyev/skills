@@ -1060,16 +1060,16 @@ def _escalate(args: argparse.Namespace, branch: str, change: feature.Draft) -> N
     feature.check(change)
     for number in asked:
         github.comment(number, f"⏸ Waiting on the user's call: {args.reason}")
-    needs = f"Needs the user's call: {', '.join(f'#{n}' for n in asked)}\n\n" if asked else ""
-    github.comment(
-        issue,
-        f"🚧 **Escalated for a human decision.** {args.reason}\n\n"
+    needs = f"Needs the user's call: {_numbered(asked)}\n\n" if asked else ""
+    _save(
+        change,
+        published=f"the question on {_numbered(asked)}" if asked else None,
+        note=f"🚧 **Escalated for a human decision.** {args.reason}\n\n"
         f"{needs}"
         f"Gate: {decision}\n\n"
         f"Open problems, every one blocking: {len(blocking)} — {feature.blocking_refs(blocking)}\n\n"
         f"Next: {decision.next_step}",
     )
-    _save(change, published="the escalation's comments")
 
 
 def cmd_split(args: argparse.Namespace) -> None:
@@ -1094,9 +1094,7 @@ def cmd_split(args: argparse.Namespace) -> None:
         if facts[pr].state == "MERGED":
             sys.exit(f"{refusal}: PR #{pr} merged, so it went in whole.")
         outcomes.add(state, split)
-        feature.check(change)
-        github.comment(issue, f"✂️ **Split** of PR #{pr} after run {split.run} into {split.parts}. {args.reason}")
-        _save(change, published="the comment saying so")
+        _save(change, note=f"✂️ **Split** of PR #{pr} after run {split.run} into {split.parts}. {args.reason}")
     print(f"Recorded {done} on #{issue}")
 
 
@@ -1220,15 +1218,17 @@ def _withdraw_escape(args: argparse.Namespace) -> None:
             sys.exit(f"{refusal}: feature issue #{change.issue} no longer records it.")
         outcomes.remove(change.state, escape)
         feature.check(change)
-        github.comment(
-            change.issue, f"↩️ Withdrew #{args.issue} as getting past the review of #{args.pr}: {args.reason}"
-        )
-        if github.problems_by_number([args.issue])[args.issue] is not None:
+        bug_there = github.problems_by_number([args.issue])[args.issue] is not None
+        if bug_there:
             github.comment(
                 args.issue,
                 f"↩️ Withdrawn as getting past the review of #{args.pr} (feature #{change.issue}): {args.reason}",
             )
-        _save(change, published=f"the comments on #{change.issue} and #{args.issue}")
+        _save(
+            change,
+            published=f"the comment on #{args.issue}" if bug_there else None,
+            note=f"↩️ Withdrew #{args.issue} as getting past the review of #{args.pr}: {args.reason}",
+        )
     print(f"Withdrew #{args.issue} from feature #{change.issue} as escaping the review of PR #{args.pr}")
 
 

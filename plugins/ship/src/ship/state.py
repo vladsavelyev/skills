@@ -5,7 +5,7 @@ changes it."""
 from collections.abc import Callable
 
 from . import problems
-from .records import fold
+from .records import empty, fold
 
 SCHEMA = 3
 # Schema 2 kept the records in the block itself. Read ON PURPOSE: the feature issues of PRs in flight hold it, and so do
@@ -55,9 +55,11 @@ def load(block: dict, records: list[dict]) -> dict:
         raise ValueError(f"a schema-{block.get('schema')} state block points to no record comments")
     if block.get("schema") not in (INLINE, 1):
         return block
-    # Blocks from before `redesigns`, `fixes` and `unlinked` existed have none of them: kept ON PURPOSE, as they are
-    # in the feature issues of PRs in flight.
-    return {"redesigns": [], "fixes": {}, "unlinked": []} | block | {"records": None}
+    # Blocks from before `redesigns`, `fixes`, `unlinked`, `links` and the outcomes existed have none of them: kept ON
+    # PURPOSE, as they are in the feature issues of PRs in flight and in the closed ones the review stats read. Every
+    # schema-2 block has `review_history`, which `migrate` makes for a schema-1 one.
+    since = {key: none for key, none in empty().items() if key != "review_history"}
+    return since | block | {"records": None}
 
 
 def set_status(state: dict, status: str) -> None:
@@ -95,6 +97,11 @@ def new_state(*, branch: str, base: str, updated: str) -> dict:
         "fixes": {},
         # Each PR the feature moved its link off (`link`), with the last run recorded while it linked it.
         "links": [],
+        # What came of the review (`outcomes`): the feature's escalations (`feature escalate`), the splits of its PR
+        # (`feature split`), and the bugs that got past the review of a PR it reviewed (`feature escaped`).
+        "escalations": [],
+        "splits": [],
+        "escapes": [],
         # The problems unlinked at GitHub's sub-issue limit (`_make_room`), each as `record_unlinked` keeps it: still the feature's.
         "unlinked": [],
         # The comment holding the newest of the records above (`records`): the block holds all but those.
@@ -218,9 +225,8 @@ def reviewed(entry: dict, state: dict) -> int | None:
 
 def links(state: dict) -> list[dict]:
     """Every PR the feature moved its link off, oldest first, each with the last run recorded while it linked it
-    (`until`). A block without the key moved none since the link was recorded: kept ON PURPOSE, as blocks from before
-    `links` are in the feature issues of PRs in flight."""
-    recorded = state.get("links", [])
+    (`until`)."""
+    recorded = state["links"]
     if not (
         isinstance(recorded, list)
         and all(isinstance(e, dict) and e.keys() == {"pr", "until"} for e in recorded)

@@ -685,8 +685,7 @@ def test_escalate_offers_what_the_gate_says_next(monkeypatch):
     )
     _stub_gate(monkeypatch, _merged_state(), [], decision)
     monkeypatch.setattr(github, "get_issue_body", lambda number: render_block(_merged_state()))
-    monkeypatch.setattr(cli, "_save", lambda change, published=None: None)
-    monkeypatch.setattr(github, "comment", lambda number, body: posted.append(body))
+    monkeypatch.setattr(cli, "_save", lambda change, published=None, note=None: posted.append(note))
     monkeypatch.setattr(cli.placement, "checkout_repo", lambda path: SKILLS)
     cli.cmd_escalate(_run(reason="budget spent", problem=[]))
     assert "not fixes" in posted[0] and "ship the rest as debt" not in posted[0]
@@ -707,7 +706,11 @@ def _stub_escalate(
     _stub_gate(monkeypatch, _merged_state(), blocking, decision)
     monkeypatch.setattr(github, "get_issue_body", lambda number: render_block(_merged_state()))
     monkeypatch.setattr(
-        cli, "_save", lambda change, published=None: posted.append((change.issue, f"saved {change.state['status']}"))
+        cli,
+        "_save",
+        lambda change, published=None, note=None: posted.append(
+            (change.issue, f"saved {change.state['status']} with: {note}")
+        ),
     )
     monkeypatch.setattr(github, "comment", lambda number, body: posted.append((number, body)))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
@@ -742,8 +745,8 @@ def test_escalate_asks_on_each_named_problem_then_releases_the_session(monkeypat
     posted = _stub_escalate(monkeypatch, tmp_path, cli.gate.Verdict.REVIEW_AGAIN, [problem(5400, "sev:med")])
     cli.cmd_escalate(_run(reason="keep v1 or drop it?", problem=[5400]))
     assert posted[0] == (5400, "⏸ Waiting on the user's call: keep v1 or drop it?")
-    assert "Needs the user's call: #5400" in posted[1][1]
-    assert posted[2] == (7, "saved needs-decision")
+    ((issue, saved),) = posted[1:]
+    assert issue == 7 and saved.startswith("saved needs-decision with: 🚧") and "Needs the user's call: #5400" in saved
     assert hold.held("s1") == []
 
 
@@ -2770,7 +2773,8 @@ def test_a_command_refuses_to_publish_the_block_over_a_change_made_while_it_rend
 def test_linking_a_pr_writes_the_issue_s_state_and_rounds_table_in_one_write_the_size_check_measured(monkeypatch):
     subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med", closed="fixed")]
     subs.append(problem(38, "sev:low", closed="fixed"))
-    state = _graded_state() | {"pr": 101, "status": "needs-decision"}
+    # Linking no PR before, it moves no link, so the write records nothing and its block points where it did.
+    state = _graded_state() | {"pr": None, "status": "needs-decision"}
 
     def link(prose: str) -> tuple[list[str], list[str]]:
         blocks = _stub_pr_block(monkeypatch, state, list(subs))

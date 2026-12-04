@@ -103,7 +103,7 @@ def test_the_block_is_one_compact_line_per_key_and_holds_no_records():
     assert lines[-3:] == ["}", "```", STATE_END]
     assert [line.split(":", 1)[0] for line in lines[3:-3]] == [f'"{key}"' for key in state if key not in LOGGED]
     assert (
-        '"last_review": {"run":1,"sha":"aaa","new_blocking":2,"new_low":0,"regressions":0,"summary":"Naïve “quotes”"},'
+        '"last_review": {"run":1,"sha":"aaa","new_blocking":2,"new_low":0,"regressions":0,"pr":null,"summary":"Naïve “quotes”"},'
         in lines
     )
     assert "review_history" not in block and "unlinked" not in block

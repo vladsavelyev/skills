@@ -96,19 +96,18 @@ _FIELDS: dict[type, dict[str, Callable[[object], bool]]] = {
 
 
 def read[T: Outcome](state: dict, kind: type[T]) -> tuple[T, ...]:
-    """The `kind` outcomes `state` records, oldest first. A block without the key records none: kept ON PURPOSE, as
-    blocks written before the outcomes were recorded are in the feature issues."""
-    if not isinstance(stored := state.get(kind.KEY, []), list):
+    """The `kind` outcomes `state` records, oldest first."""
+    if not isinstance(stored := state[kind.KEY], list):
         raise ValueError(f"Its `{kind.KEY}` is not a list of them: {stored!r}")
     return tuple(_parse(kind, s) for s in stored)
 
 
 def add(state: dict, outcome: Outcome) -> None:
-    state[outcome.KEY] = [*state.get(outcome.KEY, []), _stored(outcome)]
+    state[outcome.KEY] = [*state[outcome.KEY], _stored(outcome)]
 
 
 def remove(state: dict, outcome: Outcome) -> None:
-    state[outcome.KEY] = [s for s in state.get(outcome.KEY, []) if _parse(type(outcome), s) != outcome]
+    state[outcome.KEY] = [s for s in state[outcome.KEY] if _parse(type(outcome), s) != outcome]
 
 
 def recorded[T: Outcome](state: dict, outcome: T) -> T | None:

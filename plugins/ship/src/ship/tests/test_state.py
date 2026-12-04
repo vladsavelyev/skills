@@ -44,19 +44,25 @@ def test_a_block_loads_with_the_records_of_the_chain_it_points_to():
     assert load(block, chain) == state | {"records": 9}
 
 
+_SINCE_SCHEMA_2 = ("fixes", "unlinked", "redesigns", "links", "escalations", "splits", "escapes")
+
+
 def test_a_schema_2_block_loads_with_its_records_in_no_comment_yet():
     """Its next write posts them all (`feature.save`), since the state points to no comment holding any. Blocks from
-    before `fixes`, `unlinked` and `redesigns` have none."""
+    before `fixes`, `unlinked`, `redesigns`, `links` and the outcomes have none."""
     state = new_state(branch="feat-x", base="main", updated="t0")
     _recorded(state, "aaa", 1)
     record_fix(state, 4, ["aaa"])
     inline = {k: v for k, v in state.items() if k != "records"} | {"schema": INLINE}
     assert load(inline, []) == state | {"schema": INLINE}
-    older = {k: v for k, v in inline.items() if k not in ("fixes", "unlinked", "redesigns")}
+    older = {k: v for k, v in inline.items() if k not in _SINCE_SCHEMA_2}
     assert load(older, []) == state | {"schema": INLINE, "fixes": {}}
     with pytest.raises(ValueError, match="points to no record comments"):
         load(inline, [{"prev": None}])
-    assert load(SCHEMA_1_STATE, []) == SCHEMA_1_STATE | {"redesigns": [], "fixes": {}, "unlinked": [], "records": None}
+    assert load(SCHEMA_1_STATE, []) == SCHEMA_1_STATE | {key: state[key] for key in _SINCE_SCHEMA_2} | {
+        "fixes": {},
+        "records": None,
+    }
     assert load({"schema": 99}, []) == {"schema": 99}
 
 
