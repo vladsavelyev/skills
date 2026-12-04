@@ -48,6 +48,7 @@ from .gitwiring import (
     create_branch_and_worktree,
     current_branch,
     feature_issue,
+    fetched_tip,
     full_sha,
     git_town_sync,
     is_ancestor,
@@ -574,7 +575,8 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
             f"Refusing to record a review for #{issue}: --regressions {', '.join(f'#{n}' for n in stray)} is not "
             f"a high/med problem in --found, and a regression is one of those."
         )
-    size = _round_size(issue, args.base, args.sha, state["review_history"])
+    base = measure.Base(pr_base, args.base)
+    size = _round_size(issue, base, args.sha, state["review_history"])
     earlier = found_in(state["review_history"])
     details = {
         "reviewers": [c.stored() for c in reviewers],
@@ -601,7 +603,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
 
     def judge(reviewed: dict) -> tuple[gate.GateDecision, dict]:
         decision = feature.decide(branch, reviewed, subs, merged)
-        return decision, {"measured": measure.Measured(size, decision.verdict).stored()}
+        return decision, {"measured": measure.Measured(base, size, decision.verdict).stored()}
 
     reviewed, decision = with_review(
         state,
@@ -647,10 +649,12 @@ def _check_round_base(issue: int, pr: int, branch: str, base: str, sha: str) -> 
         )
 
 
-def _round_size(issue: int, base: str, sha: str, history: list[dict]) -> measure.RoundSize:
-    size = measure.round_size(base, sha, measure.previous_pin(history))
+def _round_size(issue: int, base: measure.Base, sha: str, history: list[dict]) -> measure.RoundSize:
+    before = measure.previous_pin(history)
+    old_base_now = fetched_tip(before.base.branch) if isinstance(before, measure.Reviewed) else None
+    size = measure.round_size(base.tip, sha, before, old_base_now=old_base_now)
     if size is None:
-        sys.exit(f"Refusing to record a review for #{issue}: {sha} has no commit in common with its base {base}.")
+        sys.exit(f"Refusing to record a review for #{issue}: {sha} has no commit in common with its base {base.tip}.")
     return size
 
 

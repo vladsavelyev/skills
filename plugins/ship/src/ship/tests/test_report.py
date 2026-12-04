@@ -7,7 +7,7 @@ from ship.assess import Credit, Door, DropReason, Drops, Level, Reviewer, SizeCe
 from ship.report import Mean, Median, Share
 from ship.gate import Verdict
 from ship.github import PullRequest
-from ship.measure import Measured, RoundSize, Size, Unmeasured
+from ship.measure import Base, Measured, RoundSize, Size, Unmeasured
 from ship.stats import Credited, Feature, Find, Grade, Problem, Redesign, Repo, Roster, Round
 
 SOL, OPUS, GEMINI = Reviewer("sol", False), Reviewer("opus", True), Reviewer("gemini", False)
@@ -412,4 +412,4 @@ def test_a_round_after_a_change_of_binary_files_only_wrote_something():
 def _measured(
     pr: Size, *, since_last: Size | Unmeasured | None = None, verdict: Verdict = Verdict.REVIEW_AGAIN
 ) -> Measured:
-    return Measured(RoundSize("f0rk", pr, since_last), verdict)
+    return Measured(Base("main", "t1p"), RoundSize("f0rk", pr, since_last), verdict)

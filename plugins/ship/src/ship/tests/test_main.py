@@ -30,7 +30,7 @@ from ship import (
     state,
 )
 from ship.errors import Refusal
-from ship.measure import RoundSize, Size, Unmeasured
+from ship.measure import Base, RoundSize, Size, Unmeasured
 from ship.placement import Repo, Run
 from ship.reviewer import Reviewer
 from ship.shell import CommandFailed, run
@@ -1240,9 +1240,10 @@ def test_review_record_stores_what_it_measured_of_the_round_and_the_gates_verdic
         lambda issue, base, sha, history: sized.append((base, sha)) or RoundSize("f0rk", Size(3, 30, 10), since_last),
     )
     cli.main(_RECORD)
-    assert sized == [("f00", "abc")]
+    assert sized == [(Base("main", "f00"), "abc")]
     state = parse_block(issue["body"])
     assert state["review_history"][-1]["measured"] == {
+        "base": {"branch": "main", "tip": "f00"},
         "fork": "f0rk",
         "pr": {"files": 3, "additions": 30, "deletions": 10},
         "since_last": stored,

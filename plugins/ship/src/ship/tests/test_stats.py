@@ -13,7 +13,7 @@ from ship.assess import Credit, Door, DropReason, Drops, Level, Reviewer
 from ship.problems import HANDED_OFF
 from ship.gate import Verdict
 from ship.issuebody import render_block
-from ship.measure import Measured, RoundSize, Size
+from ship.measure import Base, Measured, RoundSize, Size
 from ship.state import SCHEMA, load, migrate, new_state
 from ship.stats import Credited, Find, Grade, Problem, Redesign, Roster, Unrecorded
 from ship.tests.factories import Comments, inline_block, problem
@@ -244,6 +244,7 @@ _DROPPING = [
 ]
 _MEASURED = {
     "measured": {
+        "base": {"branch": "main", "tip": "t1p"},
         "fork": "f0rk",
         "pr": {"files": 4, "additions": 120, "deletions": 30},
         "since_last": {"files": 1, "additions": 5, "deletions": 1},
@@ -260,7 +261,9 @@ def test_a_round_keeps_each_reviewers_drops_its_size_and_the_gates_verdict():
         ("opus /code-review", Drops(frozenset({40}), {**none, DropReason.PRE_EXISTING: 1})),
     ]
     assert all(type(r) is DropReason for c in round_.attribution.credits for r in c.dropped.counts)
-    assert round_.measured == Measured(RoundSize("f0rk", Size(4, 120, 30), Size(1, 5, 1)), Verdict.OPEN)
+    assert round_.measured == Measured(
+        Base("main", "t1p"), RoundSize("f0rk", Size(4, 120, 30), Size(1, 5, 1)), Verdict.OPEN
+    )
 
 
 @pytest.mark.parametrize(

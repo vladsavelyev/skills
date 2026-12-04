@@ -46,6 +46,7 @@ class Unmeasured(StrEnum):
     CONFLICTED = "conflicted"
     REBASED_MERGE = "rebased-merge"
     TANGLED = "tangled"
+    BASE_LEFT = "base-left"
 
     @property
     def meaning(self) -> str:
@@ -53,8 +54,8 @@ class Unmeasured(StrEnum):
 
 
 _UNMEASURED_MEANINGS = {
-    Unmeasured.GONE: "its head, or the commit its PR's diff was from, force-pushed away and missing from the clone "
-    "that recorded the round",
+    Unmeasured.GONE: "its head, the commit its PR's diff was from, or, once its base dropped that commit, where its "
+    "base was, force-pushed away and missing from the clone that recorded the round",
     Unmeasured.UNRECORDED: "it kept neither, recorded before the schema-2 upgrade or before ship measured its rounds",
     Unmeasured.CONFLICTED: "a merge since, made again without what the branch wrote, leaves a path git can't merge "
     "line by line, one side having deleted, renamed or replaced what the other changed, so neither side is what the "
@@ -64,6 +65,9 @@ _UNMEASURED_MEANINGS = {
     "the branch had before it wrote can't be told",
     Unmeasured.TANGLED: "a commit since joins histories that can't be told apart: more than two, two that each carry "
     "on from the round before, or two lines of where the base was; or it starts a history of its own",
+    Unmeasured.BASE_LEFT: "the PR's base dropped the commit the round before's diff was from (a parent squash-merged "
+    "and the PR retargeted, or the base rewritten), and the clone has no later head of the base the round before was "
+    "on, so a commit since that may be that base's later work can't be told from the branch's",
 }
 
 
@@ -78,12 +82,25 @@ class RoundSize:
 
 
 @dataclass(frozen=True)
+class Base:
+    """A PR's base: its branch, at `tip`."""
+
+    branch: str
+    tip: str
+
+
+@dataclass(frozen=True)
 class Measured:
+    """What ship measured of a round: its PR's base as `feature reviewer` pinned it, the round's size, and the gate's
+    verdict on it."""
+
+    base: Base
     size: RoundSize
     verdict: Verdict
 
     def stored(self) -> dict:
         return {
+            "base": asdict(self.base),
             "fork": self.size.fork,
             "pr": asdict(self.size.pr),
             "since_last": _stored_since(self.size.since_last),
@@ -93,7 +110,7 @@ class Measured:
     @classmethod
     def parse(cls, stored: dict) -> "Measured":
         size = RoundSize(stored["fork"], Size(**stored["pr"]), _parse_since(stored["since_last"]))
-        return cls(size, Verdict(stored["verdict"]))
+        return cls(Base(**stored["base"]), size, Verdict(stored["verdict"]))
 
 
 def _stored_since(since: Size | Unmeasured | None) -> dict | None:
@@ -118,10 +135,11 @@ def _parse_since(stored: dict | None) -> Size | Unmeasured | None:
 
 @dataclass(frozen=True)
 class Reviewed:
-    """A round before, at the head it reviewed, whose PR's diff was from `fork`."""
+    """A round before, at the head it reviewed, whose PR's diff was from `fork`, where it left `base`."""
 
     head: str
     fork: str
+    base: Base
 
 
 def previous_pin(history: list[dict]) -> Reviewed | Unmeasured | None:
@@ -133,14 +151,21 @@ def previous_pin(history: list[dict]) -> Reviewed | Unmeasured | None:
     # are already written into feature issues, which `review record` reads back.
     if "sha" not in last or "measured" not in last:
         return Unmeasured.UNRECORDED
-    return Reviewed(last["sha"], Measured.parse(last["measured"]).size.fork)
+    measured = Measured.parse(last["measured"])
+    return Reviewed(last["sha"], measured.size.fork, measured.base)
 
 
 def round_size(
-    base: str, head: str, before: Reviewed | Unmeasured | None, clone: str | None = None
+    base: str,
+    head: str,
+    before: Reviewed | Unmeasured | None,
+    *,
+    old_base_now: str | None = None,
+    clone: str | None = None,
 ) -> RoundSize | None:
     """The size of a round at `head`, whose PR's base is at `base`, after the round `before`, measured from the
-    objects of `clone` alone. None when `head` has no commit in common with `base`."""
+    objects of `clone` alone. `old_base_now` is where the branch of the round before's base is now, as the clone last
+    fetched it, None when it has no such branch. None when `head` has no commit in common with `base`."""
     with sealed(clone) as git:
         fork = git.merge_base(base, head)
         if fork is None and git.cut:
@@ -152,7 +177,7 @@ def round_size(
                 raise cut(f"This shallow clone lacks the round before's head {before.head} or its fork {before.fork}")
             before = Unmeasured.GONE
         git.fetch_trees(fork, head, *((before.fork, before.head) if isinstance(before, Reviewed) else ()))
-        since = _Replay(git, before, head, base).written() if isinstance(before, Reviewed) else before
+        since = _Replay(git, before, head, base, old_base_now).written() if isinstance(before, Reviewed) else before
         return RoundSize(fork, _size(git, fork, head), since)
 
 
@@ -161,6 +186,16 @@ def _size(git: Sealed, old: str, new: str) -> Size:
     for added, deleted in git.numstat(old, new):
         files, additions, deletions = files + 1, additions + added, deletions + deleted
     return Size(files, additions, deletions)
+
+
+@dataclass(frozen=True)
+class _OldBase:
+    """The base the round before was on, once the PR's base dropped the round before's fork, as far as the clone
+    tells: its commits are those `tip` holds, the head its branch is at now when `last`, else where the round before
+    pinned it."""
+
+    tip: str
+    last: bool
 
 
 class _Kind(Enum):
@@ -184,12 +219,13 @@ class _Kind(Enum):
 @dataclass(frozen=True)
 class _Replay:
     """`head` replayed as it would be had the branch written nothing since the round `before`, in `git`, whose PR's
-    base is at `base`."""
+    base is at `base`, and the branch of the round before's base at `old_base_now`."""
 
     git: Sealed
     before: Reviewed
     head: str
     base: str
+    old_base_now: str | None
 
     def written(self) -> Size | Unmeasured:
         """The diff to `head` from what it would be had the branch written nothing since the round before
@@ -202,6 +238,10 @@ class _Replay:
         heads replayed, parents first, each commit as its kind has it. A parent the round before holds stands for the
         round before's head. What is left, against the head, is what the branch wrote: its commits, and what a
         merge's resolution changed of the branch's code."""
+        if isinstance(self._old_base, Unmeasured):
+            return self._old_base
+        if self._old_base is not None and not self._old_base.last and self._maybe_the_old_bases_later_work:
+            return Unmeasured.BASE_LEFT
         unwritten: dict[str, str] = {}
         carrying = {self.before.head}
         for commit in self._since:
@@ -274,18 +314,40 @@ class _Replay:
         return {c.sha for c in self._since} - set(theirs)
 
     @cached_property
-    def _old(self) -> set[str] | None:
-        """The commits since the round before from where the base was before it dropped the round before's fork (a
-        parent squash-merged and the PR retargeted, or the base rewritten), those a merge brought in from there: after
-        that fork, off the head's first-parent line, and not after the round before's head. None while the base
-        holds the fork."""
-        git, before, head = self.git, self.before, self.head
+    def _old_base(self) -> _OldBase | Unmeasured | None:
+        """Where the base the round before was on went, once the base no longer holds the round before's fork (a
+        parent squash-merged and the PR retargeted, or the base rewritten): None while it does."""
+        git, before = self.git, self.before
         if git.ancestor(before.fork, self.base):
             return None
-        what = "the head's history since the round before's fork"
-        after_fork = set(git.rev_list_whole(what, "--ancestry-path", head, f"^{before.fork}"))
-        after_head = set(git.rev_list_whole(what, "--ancestry-path", head, f"^{before.head}"))
-        return (({c.sha for c in self._since} - self._line) & after_fork) - after_head - self._base_holds
+        if not git.has_commit(before.base.tip):
+            if git.cut:
+                raise cut(f"This shallow clone lacks where the round before's base was, {before.base.tip}")
+            return Unmeasured.GONE
+        now = self.old_base_now
+        if now is not None and git.ancestor(before.base.tip, now):
+            return _OldBase(now, last=True)
+        return _OldBase(before.base.tip, last=False)
+
+    @cached_property
+    def _old(self) -> set[str] | None:
+        """The commits since the round before that the base the round before was on holds, where `_old_base` says it
+        went; None while the base holds the round before's fork."""
+        if not isinstance(self._old_base, _OldBase):
+            return None
+        what = "the head's history since the round before"
+        theirs = self.git.rev_list_whole(what, self.head, f"^{self.before.head}", f"^{self._old_base.tip}")
+        return {c.sha for c in self._since} - set(theirs) - self._base_holds
+
+    @cached_property
+    def _maybe_the_old_bases_later_work(self) -> set[str]:
+        """The commits since the round before that the base the round before was on may have made after the round
+        pinned it: those after where it was pinned, not after the round before's head, and that no base holds."""
+        git, before, head = self.git, self.before, self.head
+        what = "the head's history since where the round before's base was"
+        after_tip = git.rev_list_whole(what, "--ancestry-path", head, f"^{before.base.tip}", f"^{before.head}")
+        after_head = git.rev_list_whole(what, "--ancestry-path", head, f"^{before.head}")
+        return set(after_tip) - set(after_head) - self._held
 
     def _merged(self, ours: str, theirs: str, *, kept: str) -> str | Unmeasured | None:
         """`theirs` merged into `ours`, as a commit of both, in the order the history merged them (`ours` its first
