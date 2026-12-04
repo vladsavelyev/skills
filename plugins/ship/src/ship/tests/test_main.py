@@ -1152,6 +1152,18 @@ def test_review_record_refuses_a_dropped_finding_matched_to_a_problem_it_cant_ha
 
 
 @pytest.mark.parametrize(
+    ("sev", "retry"),
+    [("sev:med", "pass it in --found, and #5 in --regressions too."), ("sev:low", "pass it in --found.")],
+)
+def test_review_record_tells_a_finding_matched_to_a_fixed_problem_to_come_back_as_a_regression_only_if_serious(
+    monkeypatch, sev, retry
+):
+    _stub_review_record(monkeypatch, subs=[problem(8, "sev:med"), problem(5, sev, closed="fixed")])
+    with pytest.raises(SystemExit, match=re.escape(f"is a regression. `feature problem block` it and {retry}")):
+        cli.main(_recording(("8",), (*_GEMINI, "8", "matched=5"), _OPUS))
+
+
+@pytest.mark.parametrize(
     ("since_last", "stored"),
     [
         (Size(1, 4, 2), {"files": 1, "additions": 4, "deletions": 2}),

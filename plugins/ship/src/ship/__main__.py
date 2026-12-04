@@ -495,7 +495,8 @@ def _checked_reviewers(
                 f"{refuse} {credit.reviewer.heading} is credited with {_numbered(stray)}, which is "
                 f"not in --found, the problems this round filed or brought back."
             )
-    closes = {sub["number"]: problems.closed_as(sub) for sub in subs}
+    by_number = {sub["number"]: sub for sub in subs}
+    closes = {n: problems.closed_as(sub) for n, sub in by_number.items()}
     for credit in credits:
         matched = credit.dropped.matched
         if credited := sorted(matched & numbers):
@@ -509,10 +510,12 @@ def _checked_reviewers(
                 f"problem of this feature."
             )
         if fixed := sorted(n for n in matched if closes[n] == problems.FIXED):
+            serious = [n for n in fixed if problems.severity(by_number[n]) != problems.LOW_SEV]
+            regressions = f", and {_numbered(serious)} in --regressions too" if serious else ""
             sys.exit(
                 f"{refuse} {credit.reviewer.heading} has {_numbered(fixed)} as {assess.MATCHED}, but it closed as "
                 f"fixed: a finding the same as a fixed problem is a regression. `feature problem block` it and pass "
-                f"it in --found and --regressions."
+                f"it in --found{regressions}."
             )
     if orphans := sorted(numbers - {n for c in credits for n in c.found}):
         sys.exit(
