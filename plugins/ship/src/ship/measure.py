@@ -1,10 +1,11 @@
 import re
 from dataclasses import asdict, dataclass
-from enum import StrEnum
+from enum import Enum, StrEnum, auto
+from functools import cached_property
 
 from .errors import Refusal
 from .gate import Verdict
-from .sealed import Sealed, Side, cut, sealed
+from .sealed import Commit, Sealed, Side, cut, sealed
 from .shell import run
 
 # `git merge-tree -X`, with which a round's measure replays the round before's patch, came in git 2.43.
@@ -162,6 +163,24 @@ def _size(git: Sealed, old: str, new: str) -> Size:
     return Size(files, additions, deletions)
 
 
+class _Kind(Enum):
+    """What a commit since the round before is to the replay, which leaves out what the branch wrote in it."""
+
+    # The base's: kept as it is.
+    HELD = auto()
+    # Carries on from the round before, merging nothing else: that line.
+    CARRIES_ON = auto()
+    # Carries on from the round before and merges another side in: that side replayed into the line.
+    MERGES_IN = auto()
+    # On the head's first-parent line, off the round before: the round before's commits rebuilt onto its side, as a
+    # rebase rebuilds them.
+    REBUILT = auto()
+    # Off that line and off the round before (a branch merged in): its side, without its own commits.
+    BRANCH_MERGED_IN = auto()
+    # Joins more than two sides, or two that each carry on from the round before.
+    TANGLED = auto()
+
+
 @dataclass(frozen=True)
 class _Replay:
     """`head` replayed as it would be had the branch written nothing since the round `before`, in `git`, whose PR's
@@ -180,41 +199,29 @@ class _Replay:
 
     def _unwritten(self) -> str | Unmeasured:
         """`head` as it would be had the branch written nothing since the round before: the history between the two
-        heads replayed, parents first. A commit the round before holds stands for the round before's head. A commit of
-        the base's is kept as it is. The base's are those `base` holds, and, when the base no longer holds the round
-        before's fork (a parent squash-merged and the PR retargeted, or the base rewritten), those a merge brought in
-        from where the base was: after that fork, off the head's first-parent line, and not after the round before's
-        head. Each other commit has what it wrote left out of it:
-        - one that carries on from the round before is that line, with each other side it merged replayed into it;
-        - one on the head's first-parent line that doesn't is the round before's commits rebuilt onto its side, as a
-          rebase rebuilds them;
-        - one off that line (a branch merged in) is its side, without its own commits.
-        What is left, against the head, is what the branch wrote: its commits, and what a merge's resolution changed
-        of the branch's code."""
-        git, before, head = self.git, self.before, self.head
-        since = git.commits(
-            f"the history of {head} back to {before.head}", "--topo-order", "--reverse", head, f"^{before.head}"
-        )
-        line = set(git.walk("the head's line since the round before", "--first-parent", head, f"^{before.head}"))
-        held, old = self._the_bases({commit.sha for commit in since}, line)
+        heads replayed, parents first, each commit as its kind has it. A parent the round before holds stands for the
+        round before's head. What is left, against the head, is what the branch wrote: its commits, and what a
+        merge's resolution changed of the branch's code."""
         unwritten: dict[str, str] = {}
-        carrying = {before.head}
-        for commit in since:
-            if commit.sha in held:
-                unwritten[commit.sha] = commit.sha
-                continue
-            sides = git.independent({unwritten.get(parent, before.head) for parent in commit.parents})
-            match tuple(sides & carrying), tuple(sides - carrying), commit.sha in line:
-                case (ours,), (), _:
-                    replayed = ours
-                case (ours,), (theirs,), _:
-                    replayed = self._merged(old, ours, theirs)
-                case (), (theirs,), True:
-                    replayed = self._rebase(theirs)
-                case (), (theirs,), False:
-                    unwritten[commit.sha] = theirs
+        carrying = {self.before.head}
+        for commit in self._since:
+            kind, sides = self._kind(commit, unwritten, carrying)
+            match kind:
+                case _Kind.HELD:
+                    unwritten[commit.sha] = commit.sha
                     continue
-                case _:
+                case _Kind.CARRIES_ON:
+                    (replayed,) = sides
+                case _Kind.MERGES_IN:
+                    (ours,), (theirs,) = sides & carrying, sides - carrying
+                    replayed = self._merged(ours, theirs)
+                case _Kind.REBUILT:
+                    (onto,) = sides
+                    replayed = self._rebase(onto)
+                case _Kind.BRANCH_MERGED_IN:
+                    (unwritten[commit.sha],) = sides
+                    continue
+                case _Kind.TANGLED:
                     return Unmeasured.TANGLED
             if replayed is None:
                 return Unmeasured.CONFLICTED
@@ -222,32 +229,70 @@ class _Replay:
                 return replayed
             unwritten[commit.sha] = replayed
             carrying.add(replayed)
-        return unwritten.get(head, before.head)
+        return unwritten.get(self.head, self.before.head)
 
-    def _the_bases(self, since: set[str], line: set[str]) -> tuple[set[str], set[str] | None]:
-        """Those of `since`, the commits since the round before, that are the base's, and of them those from where the
-        base was before it dropped the round before's fork: None while it holds the fork."""
+    def _kind(self, commit: Commit, unwritten: dict[str, str], carrying: set[str]) -> tuple[_Kind, set[str]]:
+        """What `commit` is to the replay, and its sides: its parents as replayed so far (`unwritten`), those no other
+        holds."""
+        if commit.sha in self._held:
+            return _Kind.HELD, set()
+        sides = self.git.independent({unwritten.get(parent, self.before.head) for parent in commit.parents})
+        match len(sides & carrying), len(sides - carrying):
+            case 1, 0:
+                return _Kind.CARRIES_ON, sides
+            case 1, 1:
+                return _Kind.MERGES_IN, sides
+            case 0, 1:
+                return _Kind.REBUILT if commit.sha in self._line else _Kind.BRANCH_MERGED_IN, sides
+            case _:
+                return _Kind.TANGLED, sides
+
+    @cached_property
+    def _since(self) -> list[Commit]:
+        """The commits since the round before, parents first."""
+        what = f"the history of {self.head} back to {self.before.head}"
+        return self.git.commits(what, "--topo-order", "--reverse", self.head, f"^{self.before.head}")
+
+    @cached_property
+    def _line(self) -> set[str]:
+        """The commits since the round before on the head's first-parent line."""
+        what = "the head's line since the round before"
+        return set(self.git.rev_list_whole(what, "--first-parent", self.head, f"^{self.before.head}"))
+
+    @cached_property
+    def _held(self) -> set[str]:
+        """The commits since the round before that are the base's: those `base` holds, and `_old`."""
+        return self._base_holds | (self._old or set())
+
+    @cached_property
+    def _base_holds(self) -> set[str]:
+        what = "the head's history since the round before"
+        theirs = self.git.rev_list_whole(what, self.head, f"^{self.before.head}", f"^{self.base}")
+        return {c.sha for c in self._since} - set(theirs)
+
+    @cached_property
+    def _old(self) -> set[str] | None:
+        """The commits since the round before from where the base was before it dropped the round before's fork (a
+        parent squash-merged and the PR retargeted, or the base rewritten), those a merge brought in from there: after
+        that fork, off the head's first-parent line, and not after the round before's head. None while the base
+        holds the fork."""
         git, before, head = self.git, self.before, self.head
-        held = since - set(
-            git.walk("the head's history since the round before", head, f"^{before.head}", f"^{self.base}")
-        )
         if git.ancestor(before.fork, self.base):
-            return held, None
+            return None
         what = "the head's history since the round before's fork"
-        after_fork = set(git.walk(what, "--ancestry-path", head, f"^{before.fork}"))
-        after_head = set(git.walk(what, "--ancestry-path", head, f"^{before.head}"))
-        old = ((since - line) & after_fork) - after_head - held
-        return held | old, old
+        after_fork = set(git.rev_list_whole(what, "--ancestry-path", head, f"^{before.fork}"))
+        after_head = set(git.rev_list_whole(what, "--ancestry-path", head, f"^{before.head}"))
+        return (({c.sha for c in self._since} - self._line) & after_fork) - after_head - self._base_holds
 
-    def _merged(self, old: set[str] | None, ours: str, theirs: str) -> str | Unmeasured | None:
+    def _merged(self, ours: str, theirs: str) -> str | Unmeasured | None:
         """`theirs` merged into `ours`, keeping `ours`'s side of each conflicting hunk, as a commit of both. The merge
         is from the merge bases git finds for them, unless the base dropped the round before's fork and `ours` holds a
         commit of where the base was (`old`, or that fork) newer than every one of them: the branch had it, and what
         `theirs` holds of it is what the base changed of it since."""
         git = self.git
         bases = git.merge_bases(ours, theirs)
-        if old is not None:
-            known = git.independent({c for c in old | {self.before.fork} if git.ancestor(c, ours)})
+        if self._old is not None:
+            known = git.independent({c for c in self._old | {self.before.fork} if git.ancestor(c, ours)})
             if len(known) > 1:
                 return Unmeasured.TANGLED
             if known:

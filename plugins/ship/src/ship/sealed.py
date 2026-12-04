@@ -36,11 +36,7 @@ def sealed(clone: str | None) -> Iterator["Sealed"]:
     config says, `safe.directory`, with their credentials), is asked only where its objects are and to fetch those the
     seal names (`Sealed`). A shallow clone's history is cut where the clone's is: the seal reads its `shallow` file
     too."""
-    objects, shallow, object_format = (
-        os.fsdecode(_rev_parse(clone, "--path-format=absolute", "--git-path", "objects")),
-        os.fsdecode(_rev_parse(clone, "--path-format=absolute", "--git-path", "shallow")),
-        os.fsdecode(_rev_parse(clone, "--show-object-format")),
-    )
+    objects, shallow, object_format = _git_path(clone, "objects"), _git_path(clone, "shallow"), _object_format(clone)
     with tempfile.TemporaryDirectory(prefix="ship-measure-") as home:
         env = {
             "PATH": os.environ["PATH"],
@@ -77,9 +73,13 @@ def sealed(clone: str | None) -> Iterator["Sealed"]:
         yield Sealed(env | {"GIT_DIR": str(gitdir)}, cut=cuts, clone=clone)
 
 
-def _rev_parse(clone: str | None, *asked: str) -> bytes:
-    """One value at a time, so a newline in a path can't be taken for the end of it."""
-    return run_bytes(["git", "rev-parse", *asked], cwd=clone).stdout.removesuffix(b"\n")
+def _git_path(clone: str | None, name: str) -> str:
+    asked = ["git", "rev-parse", "--path-format=absolute", "--git-path", name]
+    return os.fsdecode(run_bytes(asked, cwd=clone).stdout.removesuffix(b"\n"))
+
+
+def _object_format(clone: str | None) -> str:
+    return run_bytes(["git", "rev-parse", "--show-object-format"], cwd=clone).stdout.decode("ascii").strip()
 
 
 class Side(Enum):
@@ -199,15 +199,13 @@ class Sealed:
         """`rev-list`'s commits for `revs`, each with its parents and its side of a symmetric range, when asked
         (`--left-right`), refusing a shallow clone whose cut falls within them (`what`)."""
         commits = []
-        for line in self.walk(what, "--parents", *revs):
+        for line in self.rev_list_whole(what, "--parents", *revs):
             side = Side(line[0]) if line[0] in "<>" else None
             sha, *parents = line.removeprefix(line[0] if side else "").split(" ")
             commits.append(Commit(sha, tuple(parents), side))
         return commits
 
-    def walk(self, what: str, *revs: str) -> list[str]:
-        """`rev-list`'s lines for `revs`, refusing a shallow clone whose cut falls within them (`what`), where a commit
-        it hides may change the answer."""
+    def rev_list_whole(self, what: str, *revs: str) -> list[str]:
         _, out = self("rev-list", *revs)
         lines = out.decode("ascii").splitlines()
         if self.cut & {line.lstrip("<>").split(" ", 1)[0] for line in lines}:
@@ -216,7 +214,7 @@ class Sealed:
 
     def _require_whole(self, what: str, *revs: str) -> None:
         if self.cut:
-            self.walk(what, *revs)
+            self.rev_list_whole(what, *revs)
 
     def ancestor(self, ancestor: str, commit: str) -> bool:
         code, _ = self("merge-base", "--is-ancestor", ancestor, commit, ok=(0, 1))

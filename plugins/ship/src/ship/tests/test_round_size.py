@@ -599,8 +599,7 @@ def _merge_resolving(ref: str, resolved: dict[str, str | None]) -> str:
     return commit_staged(f"merge {ref}")
 
 
-def _child_of(parent_text: str) -> Reviewed:
-    """A child branch stacked on `parent`, which adds p.txt, reviewed at its own first commit."""
+def _reviewed_child_of_a_parent(parent_text: str) -> Reviewed:
     git("checkout", "-q", "-b", "parent", "main")
     parent = commit("p.txt", parent_text, "parent")
     git("checkout", "-q", "-b", "child")
@@ -608,13 +607,13 @@ def _child_of(parent_text: str) -> Reviewed:
 
 
 def test_the_round_befores_head_reviewed_again_after_its_parent_squash_merged_wrote_nothing(fork):
-    before = _child_of("p1\np2\np3\n")
+    before = _reviewed_child_of_a_parent("p1\np2\np3\n")
     _squash_merge("parent")
     assert _round_size(before.head, [_reviewed(before.head, before.fork)]).since_last == Size(0, 0, 0)
 
 
 def test_a_child_that_amends_its_commit_after_its_parent_squash_merged_wrote_the_amend(fork):
-    before = _child_of("p1\np2\np3\n")
+    before = _reviewed_child_of_a_parent("p1\np2\np3\n")
     _squash_merge("parent")
     Path("c.txt").write_text("c\nmore\n")
     git("commit", "-q", "-a", "--amend", "--no-edit")
@@ -624,7 +623,7 @@ def test_a_child_that_amends_its_commit_after_its_parent_squash_merged_wrote_the
 
 @pytest.mark.parametrize("syncs", [0, 1, 2], ids=["unsynced", "synced", "synced twice"])
 def test_a_child_that_merged_its_parents_fix_round_before_the_parent_squash_merged_wrote_nothing(fork, syncs):
-    before = _child_of("p1\np2\np3\n")
+    before = _reviewed_child_of_a_parent("p1\np2\np3\n")
     git("checkout", "-q", "parent")
     commit("p.txt", "p1\np2 fixed\np3\n", "the parent's fix round")
     git("checkout", "-q", "child")
@@ -640,7 +639,7 @@ def test_a_child_that_merged_its_parents_fix_round_before_the_parent_squash_merg
 
 @pytest.mark.parametrize("syncs", [1, 2], ids=["synced", "synced twice"])
 def test_a_child_that_takes_its_squash_merged_parents_fix_round_through_the_base_wrote_nothing(fork, syncs):
-    before = _child_of("p1\np2\np3\n")
+    before = _reviewed_child_of_a_parent("p1\np2\np3\n")
     git("checkout", "-q", "parent")
     commit("p.txt", "p1\np2 fixed\np3\n", "the parent's fix round")
     _squash_merge("parent")
@@ -771,7 +770,7 @@ def test_a_round_in_a_partial_clone_replays_the_merges_since_as_in_a_full_one(
     fork, monkeypatch, tmp_path, partial, history
 ):
     if history == "retargeted":
-        before = _child_of("p1\np2\np3\n")
+        before = _reviewed_child_of_a_parent("p1\np2\np3\n")
         git("checkout", "-q", "parent")
         commit("p.txt", "p1\np2 fixed\np3\n", "the parent's fix round")
         _squash_merge("parent")
