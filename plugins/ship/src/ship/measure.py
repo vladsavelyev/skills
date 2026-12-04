@@ -148,12 +148,12 @@ def round_size(
     objects of `clone` alone. None when `head` has no commit in common with `base`."""
     with _sealed(clone) as git:
         fork = git.merge_base(base, head)
-        if fork is None and git.shallow:
+        if fork is None and git.cut:
             raise _cut(f"{head} shares no commit with its base {base} in the history this shallow clone holds")
         if fork is None:
             return None
         if isinstance(before, Reviewed) and not (git.has_commit(before.head) and git.has_commit(before.fork)):
-            if git.shallow:
+            if git.cut:
                 raise _cut(f"This shallow clone lacks the round before's head {before.head} or its fork {before.fork}")
             before = Unmeasured.GONE
         git.fetch_trees(fork, head, *((before.fork, before.head) if isinstance(before, Reviewed) else ()))
@@ -217,7 +217,7 @@ def _sealed(clone: str | None) -> Iterator["_Sealed"]:
         if cut is not None:
             (gitdir / "shallow").write_bytes(cut)
         cuts = frozenset(cut.decode("ascii").split()) if cut else frozenset()
-        yield _Sealed(env | {"GIT_DIR": str(gitdir)}, shallow=cuts, clone=clone)
+        yield _Sealed(env | {"GIT_DIR": str(gitdir)}, cut=cuts, clone=clone)
 
 
 def _rev_parse(clone: str | None, *asked: str) -> bytes:
@@ -227,12 +227,11 @@ def _rev_parse(clone: str | None, *asked: str) -> bytes:
 
 @dataclass(frozen=True)
 class _Change:
-    """A path a diff changes, by its status letter (`A`dded, `D`eleted, …), and its blob on each side: None where
-    there is none (the side lacks the path, or holds a submodule's commit there)."""
+    """A side's blob is None where it lacks the path, or holds a submodule's commit there."""
 
     status: str
-    old: str | None
-    new: str | None
+    old_blob: str | None
+    new_blob: str | None
 
 
 def _blob(mode: str, oid: str) -> str | None:
@@ -246,8 +245,7 @@ class _Sealed:
     lacks before reading them."""
 
     env: dict[str, str]
-    shallow: frozenset[str]
-    """The commits whose parents a shallow clone's cut hides; none in a full clone."""
+    cut: frozenset[str]
     clone: str | None
 
     def __call__(self, *args: str, ok: tuple[int, ...] = (0,), input: bytes | None = None) -> tuple[int, bytes]:
@@ -285,7 +283,7 @@ class _Sealed:
 
     def _changes(self, old: str, new: str) -> dict[str, _Change]:
         _, out = self("diff-tree", "-r", "-z", "--no-renames", "--ignore-submodules=none", old, new)
-        return _changes(nul_fields(out))
+        return _parse_raw_diff(nul_fields(out))
 
     def _attributes_files(self, commit: str) -> set[str | None]:
         _, out = self("ls-tree", "-r", "-z", "--format=%(objecttype) %(objectname) %(path)", commit)
@@ -301,7 +299,9 @@ class _Sealed:
         return code == 0
 
     def size(self, old: str, new: str) -> Size:
-        self._fetch_blobs({blob for change in self._changes(old, new).values() for blob in (change.old, change.new)})
+        self._fetch_blobs(
+            {blob for change in self._changes(old, new).values() for blob in (change.old_blob, change.new_blob)}
+        )
         _, out = self(
             "diff-tree", "-r", "-z", "--numstat", "--find-renames", "-l0", "--ignore-submodules=none", old, new
         )
@@ -377,10 +377,10 @@ class _Sealed:
 
     def _require_whole(self, what: str, *revs: str) -> None:
         """Refuse a shallow clone whose cut falls within `revs`, where a commit it hides may change the answer."""
-        if not self.shallow:
+        if not self.cut:
             return
         _, out = self("rev-list", *revs)
-        if self.shallow & set(out.decode("ascii").split()):
+        if self.cut & set(out.decode("ascii").split()):
             raise _cut(f"This shallow clone's history is cut within {what}")
 
     def _fetch_patch_id_reads(self, commits: list[tuple[str, str, tuple[str, ...]]]) -> None:
@@ -400,7 +400,7 @@ class _Sealed:
                 for commit, changed in changes.items()
                 if paths[commit] in shared
                 for change in changed.values()
-                for blob in (change.old, change.new)
+                for blob in (change.old_blob, change.new_blob)
             }
         )
 
@@ -423,7 +423,7 @@ class _Sealed:
         fields = iter(nul_fields(out))
         for field in fields:
             if field.startswith(":"):
-                changed.update(_changes([field, next(fields)]))
+                changed.update(_parse_raw_diff([field, next(fields)]))
             else:
                 changed = changes[field] = {}
         return changes
@@ -460,13 +460,16 @@ class _Sealed:
         which git merges by content, those its rename detection may compare, and the attributes files it reads merge
         drivers from. A path only one side changes merges by its object id alone."""
         one, other = self._changes(base, ours), self._changes(base, theirs)
-        both = {blob for path in one.keys() & other.keys() for blob in (one[path].old, one[path].new, other[path].new)}
+        both = {
+            blob
+            for path in one.keys() & other.keys()
+            for blob in (one[path].old_blob, one[path].new_blob, other[path].new_blob)
+        }
         renames = _rename_reads(one, other) | _rename_reads(other, one)
         return both | renames | self._attributes_files(ours)
 
 
-def _changes(fields: list[str]) -> dict[str, _Change]:
-    """The paths the fields of `diff-tree -z --raw` change."""
+def _parse_raw_diff(fields: list[str]) -> dict[str, _Change]:
     changes = {}
     for meta, path in zip(fields[0::2], fields[1::2], strict=True):
         old_mode, new_mode, old_oid, new_oid, status = meta.removeprefix(":").split(" ")
@@ -492,5 +495,5 @@ def _rename_reads(side: dict[str, _Change], other: dict[str, _Change]) -> set[st
     }
     if not sources:
         return set()
-    carried = {other[path].new for path in added if _top(path) in {_top(source) for source in sources} - {None}}
-    return {side[path].old for path in sources} | {c.new for c in side.values() if c.status == "A"} | carried
+    carried = {other[path].new_blob for path in added if _top(path) in {_top(source) for source in sources} - {None}}
+    return {side[path].old_blob for path in sources} | {c.new_blob for c in side.values() if c.status == "A"} | carried

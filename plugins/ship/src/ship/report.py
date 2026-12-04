@@ -420,9 +420,7 @@ def _by_size(features: list[_Judged]) -> Table:
 
 
 @dataclass
-class _Tally:
-    """A reviewer's findings over the rounds that count its drops."""
-
+class _ReviewerDrops:
     rounds: int = 0
     filed: int = 0
     matched: int = 0
@@ -447,7 +445,7 @@ class _Tally:
 
 
 def _drops(credited: list[_RoundWithFinds]) -> Table:
-    tallies: dict[Reviewer, _Tally] = defaultdict(_Tally)
+    tallies: dict[Reviewer, _ReviewerDrops] = defaultdict(_ReviewerDrops)
     for round_ in credited:
         credits = round_.round.attribution.credits
         if any(c.dropped is None for c in credits):

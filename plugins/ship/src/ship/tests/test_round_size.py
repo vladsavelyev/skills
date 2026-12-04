@@ -11,7 +11,7 @@ from ship import __main__ as cli
 from ship import measure
 from ship.errors import Refusal
 from ship.gate import Verdict
-from ship.measure import Measured, RoundSize, Size, Unmeasured, round_size
+from ship.measure import Measured, Reviewed, RoundSize, Size, Unmeasured, round_size
 from ship.shell import CommandFailed, run_bytes
 from ship.tests.test_coverage import commit, git, merge
 
@@ -268,8 +268,7 @@ def test_an_edit_the_branch_wrote_after_merging_the_base_counts_though_a_rebase_
     assert _round_size(head, [_reviewed(previous, start)]).since_last == Size(1, 1, 1)
 
 
-def _main_cherry_picks_a_fix_and_follows_it_up() -> tuple[str, str]:
-    """feat's fix and a feature on top, the round before; main cherry-picks the fix, then changes its line again."""
+def _main_cherry_picks_the_fix_of_the_round_before_and_follows_it_up() -> Reviewed:
     start = _on_main_and_feat("conf.txt", "a\nsetting=A\nz\n")
     fix = commit("conf.txt", "a\nsetting=B\nz\n", "feat's fix")
     previous = commit("feat.txt", "feature\n", "feat's feature")
@@ -278,16 +277,16 @@ def _main_cherry_picks_a_fix_and_follows_it_up() -> tuple[str, str]:
     git("cherry-pick", fix)
     commit("conf.txt", "a\nsetting=C\nz\n", "a follow-up to the fix")
     git("checkout", "-q", "feat")
-    return start, previous
+    return Reviewed(previous, start)
 
 
 def test_a_rebase_that_skips_a_commit_the_base_cherry_picked_counts_nothing_written(fork):
-    start, previous = _main_cherry_picks_a_fix_and_follows_it_up()
+    before = _main_cherry_picks_the_fix_of_the_round_before_and_follows_it_up()
     rebased = subprocess.run(["git", "rebase", "main"], capture_output=True, text=True, check=True)
     assert "skipped previously applied commit" in rebased.stderr
     head = git("rev-parse", "HEAD")
     assert Path("conf.txt").read_text() == "a\nsetting=C\nz\n"
-    assert _round_size(head, [_reviewed(previous, start)]).since_last == Size(0, 0, 0)
+    assert _round_size(head, [_reviewed(before.head, before.fork)]).since_last == Size(0, 0, 0)
 
 
 def test_a_rebased_round_whose_round_before_merged_says_its_replay_cant_be_told(fork):
@@ -371,11 +370,11 @@ def test_a_round_in_a_partial_clone_finds_renames_as_in_a_full_one(fork, monkeyp
 def test_a_rebased_round_in_a_partial_clone_skips_what_the_base_cherry_picked_as_in_a_full_one(
     fork, monkeypatch, tmp_path, partial
 ):
-    start, previous = _main_cherry_picks_a_fix_and_follows_it_up()
-    git("push", "-q", "origin", f"{previous}:refs/heads/reviewed")
+    before = _main_cherry_picks_the_fix_of_the_round_before_and_follows_it_up()
+    git("push", "-q", "origin", f"{before.head}:refs/heads/reviewed")
     git("rebase", "-q", "main")
     head = commit("feat.txt", "feature\nmore\n", "a fix")
-    history = [_reviewed(previous, start)]
+    history = [_reviewed(before.head, before.fork)]
     full = _round_size(head, history)
     _partial_clone(tmp_path, monkeypatch, partial)
     assert full.since_last == Size(1, 1, 0)
