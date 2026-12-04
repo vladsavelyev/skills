@@ -125,8 +125,8 @@ def _judged(feature: Feature) -> _Judged:
 @dataclass(frozen=True)
 class _ReviewedPR:
     """A PR review rounds reviewed, of one feature or several that linked it, graded by the last of them that graded
-    it, with whether it was split and the bugs that got past its review, those whose issue didn't close dismissing
-    them."""
+    it (`_last_grade`), with whether it was split and the bugs that got past its review, those whose issue didn't close
+    dismissing them."""
 
     pr: PullRequest
     grade: stats.Grade | None
@@ -135,21 +135,39 @@ class _ReviewedPR:
 
 
 def _reviewed_prs(features: list[Feature]) -> list[_ReviewedPR]:
-    by: dict[tuple[str, int], _ReviewedPR] = {}
+    by: dict[tuple[str, int], list[Feature]] = defaultdict(list)
+    facts: dict[tuple[str, int], PullRequest] = {}
     for f in sorted(features, key=lambda f: (f.repo.id, f.issue)):
         for pr in f.reviewed:
-            known = by.get((f.repo.id, pr.number), _ReviewedPR(pr, None, False, ()))
-            grades = [r.grade for r in _recorded(f.rounds) if r.pr == pr.number and r.grade is not None]
-            by[f.repo.id, pr.number] = _ReviewedPR(
-                pr,
-                grades[-1] if grades else known.grade,
-                known.split or any(s.pr == pr.number for s in f.splits),
-                (
-                    *known.escapes,
-                    *(e for e in f.escapes if e.pr == pr.number and _judged_as(e.closed_as) != _Verdict.DISMISSED),
-                ),
-            )
-    return list(by.values())
+            by[f.repo.id, pr.number].append(f)
+            facts[f.repo.id, pr.number] = pr
+    return [_reviewed_pr(facts[key], of) for key, of in by.items()]
+
+
+def _reviewed_pr(pr: PullRequest, features: list[Feature]) -> _ReviewedPR:
+    graded = [(f, r) for f in features for r in _recorded(f.rounds) if r.pr == pr.number and r.grade is not None]
+    return _ReviewedPR(
+        pr,
+        _last_grade(graded),
+        any(s.pr == pr.number for f in features for s in f.splits),
+        tuple(
+            e
+            for f in features
+            for e in f.escapes
+            if e.pr == pr.number and _judged_as(e.closed_as) != _Verdict.DISMISSED
+        ),
+    )
+
+
+def _last_grade(graded: list[tuple[Feature, Round]]) -> stats.Grade | None:
+    """The grade of the last recorded of `graded`, each a feature's round in the order it recorded them. A round that
+    keeps when it was recorded came after every one that doesn't, whose order across features nothing keeps: None
+    when only those graded it, in several features."""
+    if timed := [r for _, r in graded if r.at is not None]:
+        return max(timed, key=lambda r: r.at).grade
+    if len({f.issue for f, _ in graded}) > 1:
+        return None
+    return graded[-1][1].grade if graded else None
 
 
 def tables(features: list[Feature]) -> list[Table]:
@@ -633,7 +651,8 @@ def _by_reviewed_pr(reviewed: list[_ReviewedPR]) -> Table:
         "By reviewed PR",
         "Each PR review rounds reviewed, once however many features linked it, and whichever a feature links now: "
         f"by its size now (for a merged PR, what merged), bucketed as the PR body's size label is ({_buckets()}), "
-        "and by each of the grades the last round that graded it gave. Split: the share split into other PRs "
+        "and by each of the grades the last round that graded it gave, by when the rounds were recorded (none for a "
+        "PR rounds of several features graded only before rounds kept when, as which came last can't be told). Split: the share split into other PRs "
         "(`feature split`). Bugs escaped: those recorded as getting past its review (`feature escaped`), unless "
         "their issue closed without a fix, per merged PR.",
         ("PRs", "Reviewed PRs", "Split", "Merged", "High/med bugs escaped per merged PR"),

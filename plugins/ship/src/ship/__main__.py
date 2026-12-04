@@ -583,6 +583,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
             "reviewers": [c.stored() for c in reviewers],
             "found": found,
             "regressed": regressed,
+            "at": _now(),
             "repeats": problems.repeat_links(found, earlier=earlier, body=github.get_issue_body),
             "grade": {
                 "risk": args.risk,

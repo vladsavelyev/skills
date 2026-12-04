@@ -132,6 +132,9 @@ class Round:
     # feature that links none now.
     pr: int | None
     sha: str
+    # When the round was recorded, None for one recorded before rounds kept it, and so before every round that does.
+    # Kept ON PURPOSE: those rounds are already written into feature issues, which the stats read in full.
+    at: str | None
     # How many problems the round filed. Only its finds split them by severity: a round recorded before them
     # can't be told from the one the schema-1 migration rebuilt, which counted every problem as high/med.
     filed: int
@@ -365,6 +368,7 @@ def _round(
         run=entry["run"],
         pr=pr,
         sha=entry["sha"],
+        at=entry.get("at"),
         filed=entry["new_blocking"] + entry["new_low"],
         grade=None if "grade" not in entry else Grade.parse(entry["grade"]),
         attribution=_attribution(entry, credits),

@@ -934,6 +934,14 @@ def _changed_on_the_laptop() -> None:
     github.set_issue_body(7, render_block(parse_block(github.get_issue_body(7)) | {"last_prompt": "from the laptop"}))
 
 
+def test_review_record_keeps_the_pr_the_round_reviewed_and_when_it_was_recorded(monkeypatch):
+    _stub_review_record(monkeypatch)
+    monkeypatch.setattr(cli, "_now", lambda: "2026-12-04T10:00:00Z")
+    cli.main(_RECORD)
+    (entry,) = parse_block(github.get_issue_body(7))["review_history"]
+    assert (entry["pr"], entry["at"]) == (123, "2026-12-04T10:00:00Z")
+
+
 def test_review_record_refuses_a_round_of_a_pr_the_feature_no_longer_links(monkeypatch):
     stored, did = _stub_review_record(monkeypatch)
     before = stored["body"]

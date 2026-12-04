@@ -43,6 +43,7 @@ def _round_and_problems(
     dropped: dict[Reviewer, Drops] | None = None,
     matched: tuple[Problem, ...] = (),
     measured: Measured | None = None,
+    at: str | None = None,
 ) -> tuple[Round, list[Problem]]:
     credits = tuple(
         Credit(r, frozenset(p.number for p, by in finds or () if r in by), None if dropped is None else dropped[r])
@@ -52,6 +53,7 @@ def _round_and_problems(
         run=run,
         pr=pr,
         sha="s",
+        at=at,
         filed=filed if finds is None else len(finds),
         grade=grade,
         attribution=Credited(credits) if credited and finds is not None else Roster(reviewers),
@@ -239,6 +241,30 @@ def test_a_split_and_an_escape_count_for_the_pr_they_name_by_its_size_and_grade_
     assert reviewed["Size S"] == (1, Share(0, 1), Share(1, 1), Mean(0, 1))
     assert reviewed["Risk high"] == (1, Share(1, 1), Share(0, 1), Mean(0, 0))
     assert ("Reviewed PRs split", 1) in _table([relinked], "Overview").rows
+
+
+LOW_RISK = replace(RISKY, risk=Level.LOW)
+
+
+def _graded_by_two_features(earlier: str | None, later: str | None) -> dict[str, tuple]:
+    handed_to = _feature([_round_and_problems(1, [], grade=RISKY, at=later)], issue=9)
+    handed_from = _feature([_round_and_problems(1, [], grade=LOW_RISK, at=earlier)], issue=12)
+    return _reviewed([handed_to, handed_from])
+
+
+def test_a_pr_two_features_graded_is_graded_by_the_round_recorded_last():
+    reviewed = _graded_by_two_features("2026-12-01T10:00:00Z", "2026-12-02T10:00:00Z")
+    assert "Risk high" in reviewed and "Risk low" not in reviewed
+
+
+def test_a_round_that_kept_when_it_was_recorded_came_after_one_that_didnt():
+    reviewed = _graded_by_two_features(None, "2026-12-02T10:00:00Z")
+    assert "Risk high" in reviewed and "Risk low" not in reviewed
+
+
+def test_a_pr_graded_by_two_features_only_before_rounds_kept_when_has_no_grade():
+    reviewed = _graded_by_two_features(None, None)
+    assert "Size S" in reviewed and not any(label.startswith("Risk") for label in reviewed)
 
 
 def test_a_feature_with_a_round_that_kept_no_finds_has_no_density():
