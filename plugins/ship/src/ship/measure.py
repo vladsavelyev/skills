@@ -1,6 +1,5 @@
 import os
 import re
-import shutil
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -178,10 +177,11 @@ def _sealed(clone: str | None) -> Iterator["_Sealed"]:
     says, `safe.directory`, with their credentials), is asked only where its objects are and to fetch those the seal
     names (`_Sealed`). A shallow clone's history is cut where the clone's is: the seal reads its `shallow` file
     too."""
-    asked = ["--path-format=absolute", "--git-path", "objects", "--git-path", "shallow", "--show-object-format"]
-    said = run_bytes(["git", "rev-parse", *asked], cwd=clone).stdout
-    objects, shallow, object_format = said.removesuffix(b"\n").split(b"\n")
-    cut = Path(os.fsdecode(shallow))
+    objects, shallow, object_format = (
+        _rev_parse(clone, "--path-format=absolute", "--git-path", "objects"),
+        _rev_parse(clone, "--path-format=absolute", "--git-path", "shallow"),
+        _rev_parse(clone, "--show-object-format"),
+    )
     with tempfile.TemporaryDirectory(prefix="ship-measure-") as home:
         env = {
             "PATH": os.environ["PATH"],
@@ -193,16 +193,36 @@ def _sealed(clone: str | None) -> Iterator["_Sealed"]:
         }
         gitdir = Path(home) / "measure.git"
         run_bytes(
-            ["git", "init", "-q", "--bare", "--template=", f"--object-format={object_format.decode()}", str(gitdir)],
+            [
+                "git",
+                "init",
+                "-q",
+                "--bare",
+                "--template=",
+                f"--object-format={os.fsdecode(object_format)}",
+                str(gitdir),
+            ],
             env=env,
         )
+        # git reads the alternates file line by line, and the clone's path may hold a newline, so the seal points at
+        # a link of its own, by a path relative to its objects directory.
+        (Path(home) / "clone-objects").symlink_to(os.fsdecode(objects))
         (gitdir / "objects" / "info").mkdir(parents=True, exist_ok=True)
-        (gitdir / "objects" / "info" / "alternates").write_bytes(objects + b"\n")
-        cuts = frozenset()
-        if cut.exists():
-            shutil.copyfile(cut, gitdir / "shallow")
-            cuts = frozenset(cut.read_bytes().decode("ascii").split())
+        (gitdir / "objects" / "info" / "alternates").write_text("../../clone-objects\n")
+        # Read once: another session's fetch may deepen or unshallow the clone meanwhile.
+        try:
+            cut = Path(os.fsdecode(shallow)).read_bytes()
+        except FileNotFoundError:
+            cut = None
+        if cut is not None:
+            (gitdir / "shallow").write_bytes(cut)
+        cuts = frozenset(cut.decode("ascii").split()) if cut else frozenset()
         yield _Sealed(env | {"GIT_DIR": str(gitdir)}, shallow=cuts, clone=clone)
+
+
+def _rev_parse(clone: str | None, *asked: str) -> bytes:
+    """One value at a time, so a newline in a path can't be taken for the end of it."""
+    return run_bytes(["git", "rev-parse", *asked], cwd=clone).stdout.removesuffix(b"\n")
 
 
 @dataclass(frozen=True)

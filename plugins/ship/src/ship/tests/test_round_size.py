@@ -1,3 +1,5 @@
+import builtins
+import io
 import os
 import re
 import subprocess
@@ -112,11 +114,12 @@ def test_the_diff_size_is_the_two_commits_whatever_the_clone_its_user_or_the_env
     assert diff_size(start, head) == Size(files=4, additions=5, deletions=0)
 
 
-def test_a_round_is_measured_in_a_clone_whose_path_holds_a_carriage_return(fork, monkeypatch, tmp_path):
+@pytest.mark.parametrize("separator", ["\r", "\n"], ids=["carriage return", "newline"])
+def test_a_round_is_measured_in_a_clone_whose_path_holds_a_line_separator(fork, monkeypatch, tmp_path, separator):
     head = commit("a.txt", "1\n", "add a")
     git("push", "-q", "origin", "main", "feat")
-    git("clone", "-q", "--no-checkout", str(tmp_path / "origin.git"), str(tmp_path / "a\rb"))
-    monkeypatch.chdir(tmp_path / "a\rb")
+    git("clone", "-q", "--no-checkout", str(tmp_path / "origin.git"), str(tmp_path / f"a{separator}b"))
+    monkeypatch.chdir(tmp_path / f"a{separator}b")
     assert diff_size(fork, head) == Size(files=1, additions=1, deletions=0)
 
 
@@ -434,6 +437,28 @@ def test_a_round_is_measured_in_a_shallow_clone_as_in_a_full_one(fork, monkeypat
     _shallow_clone(tmp_path, monkeypatch, depth=2)
     assert full == RoundSize(git("rev-parse", "main"), Size(1, 1, 0), None)
     assert _round_size(head, []) == full
+
+
+def test_a_round_in_a_shallow_clone_another_session_unshallows_meanwhile_is_measured(fork, monkeypatch, tmp_path):
+    git("checkout", "-q", "main")
+    for i in range(3):
+        commit("main.txt", f"{i}\n", f"main {i}")
+    git("checkout", "-q", "-B", "feat")
+    head = commit("a.txt", "1\n", "add a")
+    _shallow_clone(tmp_path, monkeypatch, depth=2)
+    shallow = Path(git("rev-parse", "--path-format=absolute", "--git-path", "shallow"))
+    opened = io.open
+
+    def unshallowed_once_read(file, *args, **kwargs):
+        handle = opened(file, *args, **kwargs)
+        if not isinstance(file, int) and Path(os.fsdecode(file)) == shallow and shallow.exists():
+            git("fetch", "-q", "--unshallow")
+        return handle
+
+    monkeypatch.setattr(io, "open", unshallowed_once_read)
+    monkeypatch.setattr(builtins, "open", unshallowed_once_read)
+    assert _round_size(head, []) == RoundSize(git("rev-parse", "main"), Size(1, 1, 0), None)
+    assert not shallow.exists()
 
 
 def test_a_shallow_clone_cut_above_where_the_round_left_its_base_is_refused_as_shallow(fork, monkeypatch, tmp_path):
