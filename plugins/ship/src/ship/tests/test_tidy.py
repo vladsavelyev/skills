@@ -1671,7 +1671,7 @@ def test_a_process_whose_main_thread_exited_runs_on_in_its_folder(repo, running)
     pid, _ = running(MAIN_THREAD_EXITS, checkout, prints=1)
     _wait_for_state(pid, "Z")
     assert procs._Linux.cwds([pid]) == {pid: str(checkout)}
-    assert procs._Linux.environ(pid) == os.environ
+    assert procs._Linux.environ(next(proc for proc in procs._Linux.mine() if proc.pid == pid)) == os.environ
     assert f"process {pid} (`{PYTHON}`) (in {checkout}): `kill {pid}` stops it" in _refused()
     _kept(main, checkout)
 
