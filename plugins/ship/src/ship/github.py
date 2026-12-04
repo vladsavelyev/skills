@@ -404,19 +404,10 @@ def pr_changed_paths(number: int, *, expected: int) -> list[str]:
     return paths
 
 
-def add_label(number: int, *labels: str) -> None:
-    """Add labels to an issue in one edit (used to stamp `wontfix`, and `never-landed`, on a problem it closes)."""
-    _gh(["gh", "issue", "edit", str(number), *(arg for label in labels for arg in ("--add-label", label))])
-
-
-def swap_label(number: int, add: str, remove: str) -> None:
-    """Add one label and remove another in one edit, so the issue never shows both or neither."""
-    _gh(["gh", "issue", "edit", str(number), "--add-label", add, "--remove-label", remove])
-
-
-def remove_label(number: int, *labels: str) -> None:
-    """Remove labels from an issue in one edit (used to clear `wontfix` and `never-landed` from a reopened problem)."""
-    _gh(["gh", "issue", "edit", str(number), *(arg for label in labels for arg in ("--remove-label", label))])
+def relabel(number: int, *, add: Iterable[str] = (), remove: Iterable[str] = ()) -> None:
+    """Add labels to an issue and remove others in one edit, so it never shows a mix of the two sets."""
+    edits = [*(("--add-label", label) for label in add), *(("--remove-label", label) for label in remove)]
+    _gh(["gh", "issue", "edit", str(number), *(arg for edit in edits for arg in edit)])
 
 
 def _issue(fields: dict) -> dict:
