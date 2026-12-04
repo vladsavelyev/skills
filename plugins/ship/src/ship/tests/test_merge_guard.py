@@ -11,6 +11,7 @@ from ship import account, github, merge_guard
 from ship.errors import Refusal
 from ship.gate import GateDecision, Verdict
 from ship.merge_guard import MergeCall, merge_calls
+from ship.state import new_state
 
 
 def test_a_bare_merge_names_the_current_branchs_pr():
@@ -57,7 +58,8 @@ def _stub_pr(
     monkeypatch.setattr(github, "current_repo", lambda: "org/app")
     monkeypatch.setattr(github, "merge_queue_enabled", lambda number, repo: queue)
     monkeypatch.setattr(merge_guard, "has_object", lambda sha: True)
-    monkeypatch.setattr(merge_guard.feature, "issue_state", lambda n: {"pr": 5355})
+    state = new_state(branch="feat", base="main", updated="t0") | {"pr": 5355}
+    monkeypatch.setattr(merge_guard.feature, "issue_state", lambda n: state)
     monkeypatch.setattr(
         github,
         "sub_issues",
