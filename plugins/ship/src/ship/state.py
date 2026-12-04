@@ -218,7 +218,7 @@ def review_entry(*, run: int, sha: str, new_blocking: int, new_low: int, regress
     }
 
 
-def record_review(
+def with_review(
     state: dict,
     *,
     sha: str,
@@ -228,8 +228,9 @@ def record_review(
     summary: str,
     details: dict | None = None,
 ) -> dict:
-    """Record a review run into `state` as a new round, with `details` (its reviewers, finds, grade…) beside its
-    counts. Always appends; never rewrites history. Returns the round's `last_review`.
+    """`state` as it is with a review run recorded as a new round, with `details` (its reviewers, finds, grade…)
+    beside its counts; `state` itself is left as it is. Always appends; never rewrites history. A caller that needs the
+    gate's verdict on the round judges this state, then records the round whole with the verdict in its `details`.
 
     The round's summary is kept in `last_review` only: the round's comment on the feature issue carries it
     (`feature review record`), as the round's record. Rounds recorded before keep theirs: it is in their records.
@@ -248,21 +249,21 @@ def record_review(
         new_low=new_low,
         regressions=regressions,
     ) | (details or {})
-    state["review_runs"] = entry["run"]
-    state["review_history"].append(entry)
-    state["last_review"] = entry | {"summary": summary}
+    reviewed = state | {
+        "review_runs": entry["run"],
+        "review_history": [*state["review_history"], entry],
+        "last_review": entry | {"summary": summary},
+    }
     # Work resumed, so a feature parked for a human decision is back in review.
     if state["status"] == "needs-decision":
-        set_status(state, "in-review")
+        set_status(reviewed, "in-review")
+    return reviewed
+
+
+def record_review(state: dict, **review) -> dict:
+    """Record a review run into `state`, as `with_review` makes it. Returns the round's `last_review`."""
+    state.update(with_review(state, **review))
     return state["last_review"]
-
-
-def record_measured(state: dict, measured: dict) -> None:
-    """Store the latest round's `measured` (its size and the gate's verdict on it) in its `review_history` entry and
-    in `last_review` alike. The verdict is only known once the round is recorded, so it can't come in with
-    `record_review`'s details."""
-    state["review_history"][-1]["measured"] = measured
-    state["last_review"]["measured"] = measured
 
 
 # A round that happened before the schema-2 upgrade: it spends budget (schema 1 counted it) but

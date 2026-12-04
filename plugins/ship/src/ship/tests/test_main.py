@@ -949,6 +949,21 @@ def _changed_on_the_laptop() -> None:
     github.set_issue_body(7, render_block(parse_block(github.get_issue_body(7)) | {"last_prompt": "from the laptop"}))
 
 
+def test_review_record_has_the_gate_judge_the_round_it_records_and_writes_it_whole_after(monkeypatch):
+    stored, _ = _stub_review_record(monkeypatch)
+    decision = cli.gate.GateDecision(cli.gate.Verdict.REVIEW_AGAIN, ["open"], "fix", 1, 2)
+    judged = []
+    monkeypatch.setattr(feature, "decide", lambda branch, state, *a, **k: judged.append(state) or decision)
+    cli.main(_RECORD)
+    (seen,) = judged
+    assert seen["last_review"] == seen["review_history"][-1] | {"summary": "s"}
+    assert "measured" not in seen["review_history"][-1]
+    recorded = parse_block(stored["body"])
+    measured = {"measured": recorded["review_history"][-1]["measured"]}
+    assert recorded["review_history"] == seen["review_history"][:-1] + [seen["review_history"][-1] | measured]
+    assert recorded["last_review"] == seen["last_review"] | measured
+
+
 def test_review_record_refuses_before_publishing_anything_when_the_state_changed_since_its_read(monkeypatch):
     _, did = _stub_review_record(monkeypatch)
     monkeypatch.setattr(github, "pr_base_branch", lambda number: _changed_on_the_laptop() or "main")

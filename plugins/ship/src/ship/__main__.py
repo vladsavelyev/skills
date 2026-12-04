@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum, auto
-from functools import cached_property
+from functools import cached_property, partial
 from pathlib import Path
 from time import monotonic, sleep
 from typing import NamedTuple
@@ -73,14 +73,13 @@ from .state import (
     migrate,
     new_state,
     record_fix,
-    record_measured,
     record_redesign,
-    record_review,
     record_unlinked,
     relink,
     set_budget,
     unlinked,
     set_status,
+    with_review,
 )
 
 SEV_LABELS = {"high": "sev:high", "med": "sev:med", "low": "sev:low"}
@@ -568,27 +567,28 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
         )
     size = _round_size(issue, args.base, args.sha, state["review_history"])
     earlier = found_in(state["review_history"])
-    run_num = record_review(
+    review = partial(
+        with_review,
         state,
         sha=args.sha,
         new_blocking=new_serious,
         new_low=new_low,
         regressions=len(regressed),
         summary=args.summary,
-        details={
-            "reviewers": [c.stored() for c in reviewers],
-            "found": found,
-            "regressed": regressed,
-            "repeats": problems.repeat_links(found, earlier=earlier, body=github.get_issue_body),
-            "grade": {
-                "risk": args.risk,
-                "door": args.door,
-                "blast_radius": args.blast_radius,
-                "complexity": args.complexity,
-                "why": args.why,
-            },
+    )
+    details = {
+        "reviewers": [c.stored() for c in reviewers],
+        "found": found,
+        "regressed": regressed,
+        "repeats": problems.repeat_links(found, earlier=earlier, body=github.get_issue_body),
+        "grade": {
+            "risk": args.risk,
+            "door": args.door,
+            "blast_radius": args.blast_radius,
+            "complexity": args.complexity,
+            "why": args.why,
         },
-    )["run"]
+    }
 
     # ORDER IS THE RETRY STRATEGY: every fallible call happens BEFORE the single state write, so a
     # failure anywhere leaves the round unrecorded and re-running the command records it exactly
@@ -597,8 +597,9 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     # verdict here is the point of the command — it's when the agent learns whether to fix and
     # review again or to stop and escalate.
     blocking = problems.blocking(subs)
-    decision = feature.decide(branch, state, subs, feature.pr_merged(state))
-    record_measured(state, measure.Measured(size, decision.verdict).stored())
+    decision = feature.decide(branch, review(details=details), subs, feature.pr_merged(state))
+    state.update(review(details=details | {"measured": measure.Measured(size, decision.verdict).stored()}))
+    run_num = state["review_runs"]
     published = _publish_block(change)
     _save(
         change,
