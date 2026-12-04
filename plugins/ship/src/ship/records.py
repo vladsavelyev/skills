@@ -22,7 +22,6 @@ import copy
 import json
 import re
 
-# The records only ever appended to.
 _APPENDED = ("review_history", "redesigns", "links", "escalations", "splits")
 LOGGED = (*_APPENDED, "fixes", "unlinked", "escapes")
 _OPEN = "<!--ship-record"

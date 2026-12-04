@@ -24,7 +24,6 @@ from collections.abc import Callable
 
 from .errors import Refusal
 
-# The severities a problem is filed at, highest first, each its `sev:<severity>` label.
 SEVERITIES = ("high", "med", "low")
 UNKNOWN_SEV = "sev:?"
 LOW_SEV = "sev:low"
