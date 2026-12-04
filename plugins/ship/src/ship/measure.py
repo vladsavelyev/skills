@@ -1,7 +1,7 @@
 import os
 import re
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from enum import StrEnum
@@ -480,6 +480,10 @@ def _top(path: str) -> str | None:
     return path.split("/", 1)[0] if "/" in path else None
 
 
+def _tops(paths: Iterable[str]) -> set[str]:
+    return {top for path in paths if (top := _top(path)) is not None}
+
+
 def _rename_reads(side: dict[str, _Change], other: dict[str, _Change]) -> set[str | None]:
     """The blobs git may compare to find what `side` of a merge renamed. It looks for a rename only of a deleted path
     the merge needs it for: one `other` changed too, or one under a directory `other` added to, which a directory
@@ -487,12 +491,12 @@ def _rename_reads(side: dict[str, _Change], other: dict[str, _Change]) -> set[st
     with every path `side` added. Any directory above a path may be the one renamed, so sharing its top directory
     stands for being under one."""
     added = {path for path, change in other.items() if change.status == "A"}
+    added_to = _tops(added)
     sources = {
-        path
-        for path, change in side.items()
-        if change.status == "D" and (path in other or _top(path) in {_top(a) for a in added} - {None})
+        path for path, change in side.items() if change.status == "D" and (path in other or _top(path) in added_to)
     }
     if not sources:
         return set()
-    carried = {other[path].new_blob for path in added if _top(path) in {_top(source) for source in sources} - {None}}
+    moved_from = _tops(sources)
+    carried = {other[path].new_blob for path in added if _top(path) in moved_from}
     return {side[path].old_blob for path in sources} | {c.new_blob for c in side.values() if c.status == "A"} | carried
