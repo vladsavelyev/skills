@@ -99,23 +99,26 @@ def _unmarked_close_out(feature: Feature, problem: stats.Problem) -> bool:
     time it against; one unlinked at the sub-issue limit, which keeps no time, is a dismissal. Whatever reopened or
     merged the PR since, as the rule had it."""
     since = feature.repo.never_landed_since
-    if problem.unlinked or (since is not None and problem.closed_at >= since):
+    if problem.source is stats.Source.RECORD or (since is not None and problem.closed_at >= since):
         return False
     return feature.outcome == Outcome.CLOSE and (feature.pr is None or problem.closed_at >= feature.pr.closed_at)
 
 
 type _Problems = dict[tuple[str, int], _Problem]
 
+_WEAKEST_FIRST = tuple(reversed(stats.Source))
+
 
 def _judge(features: list[Feature]) -> _Problems:
-    """Each problem the features found, by its repo and number, judged once: by how its issue reads live wherever a
-    feature reads it so, and by a feature's record of it, unlinked at the sub-issue limit, only where none does, as
-    the record keeps how it closed when it was that feature's; among those, by the feature of the highest issue
-    number, as a feature's own problems are by the last round that found each, so one moved by hand to a later
-    feature is that feature's. Its severity is the one the highest-numbered feature that found it filed it at."""
+    """Each problem the features found, by its repo and number, judged once: by the strongest source any feature read
+    it from (`stats.Source`), so its issue as it is now wins over a feature's record of it, and a record over a
+    feature that could read neither; among readings of one source, by the feature of the highest issue number, as a
+    feature's own problems are by the last round that found each, so one moved by hand to a later feature is that
+    feature's. Its severity is the one the highest-numbered feature that found it filed it at."""
     found = sorted(((f, p) for f in features for p in f.problems), key=lambda found: found[0].issue)
     serious = {(f.repo.id, p.number): p.serious for f, p in found}
-    read = {(f.repo.id, p.number): (f, p) for f, p in sorted(found, key=lambda found: not found[1].unlinked)}
+    weakest_first = sorted(found, key=lambda found: _WEAKEST_FIRST.index(found[1].source))
+    read = {(f.repo.id, p.number): (f, p) for f, p in weakest_first}
     return {
         key: _Problem(f.repo.id, p.number, serious[key], p.closed_as, _verdict(f, p)) for key, (f, p) in read.items()
     }

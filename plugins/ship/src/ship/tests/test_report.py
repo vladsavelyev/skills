@@ -7,7 +7,7 @@ from ship.assess import Door, Level, Reviewer, SizeCeiling
 from ship.report import Mean, Median, Share
 from ship.assess import Credit
 from ship.github import PullRequest
-from ship.stats import Credited, Feature, Find, Grade, Problem, Redesign, Repo, Roster, Round
+from ship.stats import Credited, Feature, Find, Grade, Problem, Redesign, Repo, Roster, Round, Source
 
 SOL, OPUS, GEMINI = Reviewer("sol", False), Reviewer("opus", True), Reviewer("gemini", False)
 CLOSED_AT = "2026-11-20T00:00:00Z"
@@ -19,9 +19,9 @@ def _find(
     closed: str = "fixed",
     by: tuple[Reviewer, ...] = (SOL,),
     closed_at: str | None = None,
-    unlinked: bool = False,
+    source: Source = Source.ISSUE,
 ) -> tuple[Problem, tuple[Reviewer, ...]]:
-    return Problem(number, sev, closed, closed_at=closed_at, handed_off=False, unlinked=unlinked), by
+    return Problem(number, sev, closed, closed_at=closed_at, handed_off=False, source=source), by
 
 
 def _round(
@@ -236,7 +236,7 @@ def test_a_wontfix_of_a_feature_closed_unmerged_is_a_dismissal_only_if_it_closed
         _find(30, closed="wontfix", closed_at="2026-11-10T00:00:00Z"),
         _find(31, closed="wontfix", closed_at=CLOSED_AT),
         _find(32, closed="wontfix", closed_at="2026-11-21T00:00:00Z"),
-        _find(33, closed="wontfix", unlinked=True),
+        _find(33, closed="wontfix", source=Source.RECORD),
     ]
     features = [_feature([_round(1, finds)], outcome="close")]
     assert _table(features, "Reviewers").rows[0][4] == Share(0, 2)
@@ -304,7 +304,11 @@ def test_a_never_landed_problem_reopened_leaves_every_other_wontfix_of_its_repo_
 
 def test_an_old_wontfix_of_a_feature_closed_unmerged_that_no_pr_is_linked_to_anymore_is_unjudged():
     """`adopt --as` gave its PR to another feature issue: no close to time the wontfix against."""
-    finds = [_find(30), _find(31, closed="wontfix", closed_at=AFTER_CLOSE), _find(32, closed="wontfix", unlinked=True)]
+    finds = [
+        _find(30),
+        _find(31, closed="wontfix", closed_at=AFTER_CLOSE),
+        _find(32, closed="wontfix", source=Source.RECORD),
+    ]
     features = [replace(_feature([_round(1, finds)], outcome="close"), pr=None)]
     assert _confirmed(features) == Share(1, 2)
 
@@ -365,10 +369,18 @@ def test_a_problem_two_features_found_is_one_problem_judged_by_the_later_feature
 def test_a_problem_a_later_feature_holds_only_the_unlinked_record_of_is_judged_by_its_live_issue():
     """#20 was unlinked from feature #12 as fixed, then moved by hand to feature #10, reopened and found again."""
     live = replace(_feature([_round(1, [_find(20, sev="low", closed="open")])], outcome="pending"), issue=10)
-    record = replace(_feature([_round(1, [_find(20, unlinked=True)])]), issue=12)
+    record = replace(_feature([_round(1, [_find(20, source=Source.RECORD)])]), issue=12)
     overview = dict(_table([live, record], "Overview").rows)
     assert overview["Problems confirmed (fixed, of those judged)"] == Share(0, 0)
     assert (overview["Problems still open"], overview["Problems found, high/med"]) == (1, 1)
+
+
+def test_a_problem_whose_issue_is_gone_is_judged_by_another_features_record_of_how_it_closed():
+    gone = replace(_feature([_round(1, [_find(20, closed="unknown", source=Source.GONE)])]), issue=10)
+    record = replace(_feature([_round(1, [_find(20, source=Source.RECORD)])]), issue=12)
+    for features in ([record], [gone, record], [record, gone]):
+        overview = dict(_table(features, "Overview").rows)
+        assert overview["Problems confirmed (fixed, of those judged)"] == Share(1, 1)
 
 
 def test_the_size_note_names_the_buckets_the_pr_body_labels_by(monkeypatch):

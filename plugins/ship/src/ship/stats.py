@@ -59,6 +59,17 @@ class Grade:
         )
 
 
+class Source(StrEnum):
+    """What a feature read one of its problems from, the strongest first: its issue as it is now; the feature's record
+    of it, unlinked at the sub-issue limit (`state.unlinked`), which keeps how it closed when it was that feature's but
+    no time (`_make_room` unlinks only a closed problem, so all it proves is that it had closed); or nothing, its issue
+    gone and no record kept, so it closed as `problems.UNKNOWN_CLOSE`."""
+
+    ISSUE = "issue"
+    RECORD = "record"
+    GONE = "gone"
+
+
 @dataclass(frozen=True)
 class Problem:
     """A problem the feature's rounds found, judged once for all of them: its severity is the one the last round
@@ -67,12 +78,10 @@ class Problem:
     number: int
     severity: str
     closed_as: str
-    # When its issue closed, None while it is open, and for one whose issue is gone or that is `unlinked`.
+    # When its issue closed, None while it is open, and for one read from anything but its issue (`source`).
     closed_at: str | None
     handed_off: bool
-    # Read from the feature's record of it, unlinked at the sub-issue limit (`state.unlinked`), which keeps how it
-    # closed but no time: `_make_room` unlinks only a closed problem, so all it proves is that it had closed.
-    unlinked: bool
+    source: Source
 
     @property
     def serious(self) -> bool:
@@ -260,14 +269,14 @@ def _finds(entry: dict, by_severity: dict[str, list[int]]) -> tuple[Find, ...]:
 
 def _problem(number: int, severity: str, sub: dict | None, records: list[dict]) -> Problem:
     if sub is None:
-        return Problem(number, severity, problems.UNKNOWN_CLOSE, closed_at=None, handed_off=False, unlinked=False)
+        return Problem(number, severity, problems.UNKNOWN_CLOSE, closed_at=None, handed_off=False, source=Source.GONE)
     return Problem(
         number,
         severity,
         problems.closed_as(sub) or OPEN,
         closed_at=sub["closed_at"],
         handed_off=problems.is_handed_off(sub),
-        unlinked=sub in records,
+        source=Source.RECORD if sub in records else Source.ISSUE,
     )
 
 
@@ -322,7 +331,7 @@ def loads(line: str) -> Feature:
             "outcome": Outcome(stored["outcome"]),
             "pr": None if stored["pr"] is None else PullRequest(**stored["pr"]),
             "redesigns": tuple(Redesign(**r) for r in stored["redesigns"]),
-            "problems": tuple(Problem(**p) for p in stored["problems"]),
+            "problems": tuple(Problem(**p | {"source": Source(p["source"])}) for p in stored["problems"]),
             "rounds": tuple(_load_round(r) for r in stored["rounds"]),
         }
     )

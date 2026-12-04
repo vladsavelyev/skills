@@ -14,7 +14,7 @@ from ship.problems import HANDED_OFF
 from ship.issuebody import render_block
 from ship.state import SCHEMA, found_in, load, migrate, new_state
 from ship.assess import Credit
-from ship.stats import Credited, Find, Grade, Problem, Redesign, Roster, Unrecorded
+from ship.stats import Credited, Find, Grade, Problem, Redesign, Source, Roster, Unrecorded
 from ship.tests.factories import Comments, inline_block, problem
 
 PR = github.PullRequest(
@@ -85,9 +85,9 @@ def test_a_find_carries_its_severity_and_every_reviewer_credited_with_it_and_its
     (round_,) = record.rounds
     assert round_.finds == (Find(20, "high", None), Find(21, "low", None), Find(22, "low", None))
     assert record.problems == (
-        Problem(20, "high", "fixed", closed_at=None, handed_off=False, unlinked=False),
-        Problem(21, "low", "wontfix", closed_at=None, handed_off=False, unlinked=False),
-        Problem(22, "low", "open", closed_at=None, handed_off=False, unlinked=False),
+        Problem(20, "high", "fixed", closed_at=None, handed_off=False, source=Source.ISSUE),
+        Problem(21, "low", "wontfix", closed_at=None, handed_off=False, source=Source.ISSUE),
+        Problem(22, "low", "open", closed_at=None, handed_off=False, source=Source.ISSUE),
     )
     assert (round_.attribution, round_.grade) == (
         Credited((Credit(SOL, frozenset({20, 21})), Credit(OPUS, frozenset({20})))),
@@ -128,7 +128,7 @@ def test_a_problem_found_again_at_another_severity_has_the_last_rounds_and_each_
 
 def test_a_problem_no_issue_has_any_more_closed_unknown():
     (found,) = _record([_round(1, found={"med": [40]})]).problems
-    assert found.closed_as == "unknown"
+    assert (found.closed_as, found.source) == ("unknown", Source.GONE)
 
 
 def test_a_find_unlinked_at_the_sub_issue_limit_closes_as_the_feature_recorded_it_till_linked_again():
@@ -137,10 +137,10 @@ def test_a_find_unlinked_at_the_sub_issue_limit_closes_as_the_feature_recorded_i
     reopened = {**problem(41, "sev:med"), "parent": None}
     relinked = problem(42, "sev:med", closed="fixed")
     found = _record(history, subs=[reopened, relinked], unlinked=unlinked).problems
-    assert [(p.number, p.closed_as, p.unlinked) for p in found] == [
-        (40, "fixed", True),
-        (41, "fixed", True),
-        (42, "fixed", False),
+    assert [(p.number, p.closed_as, p.source) for p in found] == [
+        (40, "fixed", Source.RECORD),
+        (41, "fixed", Source.RECORD),
+        (42, "fixed", Source.ISSUE),
     ]
 
 
