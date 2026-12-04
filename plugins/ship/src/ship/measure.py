@@ -7,6 +7,7 @@ from .errors import Refusal
 from .gate import Verdict
 from .sealed import Commit, Sealed, Side, cut, sealed
 from .shell import run
+from .state import review_rounds
 
 # `git merge-tree -X`, with which a round's measure replays the round before's patch, came in git 2.43.
 MINIMUM_GIT = (2, 43)
@@ -143,7 +144,7 @@ class Reviewed:
 
 
 def previous_pin(history: list[dict]) -> Reviewed | Unmeasured | None:
-    rounds = [entry for entry in history if "event" not in entry]
+    rounds = review_rounds(history)
     if not rounds:
         return None
     last = rounds[-1]

@@ -1,19 +1,24 @@
 import pytest
 
+from ship import records
 from ship.gate import rounds_since_invalidation
 from ship.problems import closed_as, severity
 from ship.state import (
     INLINE,
+    Recorded,
     SCHEMA,
     StaleSchema,
     fixes,
     found_in,
+    last_recorded,
     load,
     migrate,
     new_state,
     record_fix,
     record_unlinked,
     require_schema,
+    reviewed_prs,
+    rounds_of,
     set_status,
     unlinked,
     with_review,
@@ -30,6 +35,12 @@ def test_a_stale_schema_is_refused_with_the_fix():
         require_schema({"schema": 1, "branch": "feat-x"})
 
 
+def test_a_new_feature_starts_with_every_record_the_records_define_empty(monkeypatch):
+    monkeypatch.setattr(records, "LOGGED", (*records.LOGGED, "audits"))
+    state = new_state(branch="feat-x", base="main", updated="t0")
+    assert {key: state[key] for key in records.LOGGED} == records.empty()
+
+
 def test_a_block_loads_with_the_records_of_the_chain_it_points_to():
     state = new_state(branch="feat-x", base="main", updated="t0")
     assert load(dict(state), []) == state
@@ -40,19 +51,25 @@ def test_a_block_loads_with_the_records_of_the_chain_it_points_to():
     assert load(block, chain) == state | {"records": 9}
 
 
+_SINCE_SCHEMA_2 = ("fixes", "unlinked", "redesigns", "links", "escalations", "splits", "escapes")
+
+
 def test_a_schema_2_block_loads_with_its_records_in_no_comment_yet():
     """Its next write posts them all (`feature.save`), since the state points to no comment holding any. Blocks from
-    before `fixes`, `unlinked` and `redesigns` have none."""
+    before `fixes`, `unlinked`, `redesigns`, `links` and the outcomes have none."""
     state = new_state(branch="feat-x", base="main", updated="t0")
     _recorded(state, "aaa", 1)
     record_fix(state, 4, ["aaa"])
     inline = {k: v for k, v in state.items() if k != "records"} | {"schema": INLINE}
     assert load(inline, []) == state | {"schema": INLINE}
-    older = {k: v for k, v in inline.items() if k not in ("fixes", "unlinked", "redesigns")}
+    older = {k: v for k, v in inline.items() if k not in _SINCE_SCHEMA_2}
     assert load(older, []) == state | {"schema": INLINE, "fixes": {}}
     with pytest.raises(ValueError, match="points to no record comments"):
         load(inline, [{"prev": None}])
-    assert load(SCHEMA_1_STATE, []) == SCHEMA_1_STATE | {"redesigns": [], "fixes": {}, "unlinked": [], "records": None}
+    assert load(SCHEMA_1_STATE, []) == SCHEMA_1_STATE | {key: state[key] for key in _SINCE_SCHEMA_2} | {
+        "fixes": {},
+        "records": None,
+    }
     assert load({"schema": 99}, []) == {"schema": 99}
 
 
@@ -139,6 +156,7 @@ def test_only_the_last_review_keeps_its_summary():
         "new_blocking": 0,
         "new_low": 1,
         "regressions": 0,
+        "pr": None,
         "found": {"low": [9]},
     }
     assert last == state["last_review"] == state["review_history"][-1] | {"summary": "new prose"}
@@ -158,7 +176,7 @@ def test_a_review_run_is_judged_with_the_round_and_keeps_what_the_judge_gives_it
     (seen,) = judged
     assert verdict == "OPEN" and state == new_state(branch="feat-x", base="main", updated="t0")
     assert seen["review_history"] == [
-        {"run": 1, "sha": "aaa", "new_blocking": 0, "new_low": 0, "regressions": 0, "found": {}}
+        {"run": 1, "sha": "aaa", "new_blocking": 0, "new_low": 0, "regressions": 0, "pr": None, "found": {}}
     ]
     assert reviewed["review_history"] == [seen["review_history"][0] | {"measured": {"verdict": "OPEN"}}]
     assert reviewed["last_review"] == reviewed["review_history"][0] | {"summary": "s"}
@@ -234,3 +252,29 @@ def test_an_unlinked_problem_reads_with_the_title_severity_and_close_it_had(clos
     [read] = unlinked(state)
     assert (read["number"], read["title"], read["state"]) == (30, "problem 30", "CLOSED")
     assert (severity(read), closed_as(read)) == (severity(sub), closed_as(sub))
+
+
+def test_a_base_sync_marker_is_no_round_of_any_pr_once_the_feature_moved_its_link():
+    marker = {"event": "base-advanced", "sha": "b" * 40, "at": "t2"}
+    state = {"review_history": [{"run": 1, "sha": "a" * 40, "pr": 12, "at": "t1"}, marker], "pr": 12, "links": []}
+    assert [e["sha"] for e in rounds_of(state, 12)] == ["a" * 40]
+    state |= {"pr": 13, "links": [{"pr": 12, "until": 1}]}
+    assert ([e["sha"] for e in rounds_of(state, 12)], rounds_of(state, 13), reviewed_prs(state)) == (
+        ["a" * 40],
+        [],
+        {12},
+    )
+
+
+@pytest.mark.parametrize(
+    ("rounds", "last"),
+    [
+        ([(9, 1, "2026-12-02"), (9, 2, None)], "9/2"),
+        ([(9, 1, None), (10, 1, "2026-12-01")], "10/1"),
+        ([(9, 1, None), (10, 1, None)], None),
+        ([(9, 1, "2026-12-02"), (10, 1, "2026-12-02")], None),
+        ([(9, 1, "2026-12-03"), (9, 2, "2026-12-01"), (10, 1, "2026-12-02")], "10/1"),
+    ],
+)
+def test_the_last_recorded_round_is_each_features_last_by_run_ordered_across_features_by_when_alone(rounds, last):
+    assert last_recorded(Recorded(f, run, at, f"{f}/{run}") for f, run, at in rounds) == last
