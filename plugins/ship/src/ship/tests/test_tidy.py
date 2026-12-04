@@ -1200,7 +1200,7 @@ def test_on_macos_a_process_whose_executable_is_gone_is_named_by_the_path_it_ran
     )
     assert not gone.exists() and [(proc.name, proc.names) for proc in procs._MacOS.mine()] == [
         ("claude", frozenset({"claude"})),
-        ("node", frozenset({"node"})),
+        ("node", frozenset({"node", "x"})),
     ]
 
 
@@ -1244,6 +1244,7 @@ def test_on_macos_a_script_an_interpreter_runs_is_found_by_its_name(monkeypatch,
         ("python3", ("python3", "/home/me/bin/codex"), {"python3", "codex"}),
         ("python3.13", ("/usr/bin/python3.13", "/home/me/bin/codex"), {"python3.13", "codex"}),
         ("node", ("node",), {"node"}),
+        ("node", ("claude", "--resume"), {"node", "claude"}),
         ("vim", ("vim", "/opt/homebrew/bin/codex"), {"vim"}),
         ("less", ("less", "/opt/homebrew/bin/claude"), {"less"}),
         ("nodejs-helper", ("nodejs-helper", "/opt/homebrew/bin/codex"), {"nodejs-helper"}),

@@ -55,12 +55,13 @@ def _strings(data: bytes) -> list[bytes]:
 def _names(name: str, argv: tuple[str, ...]) -> frozenset[str]:
     """The names a process runs as: `name`, its kernel's or its executable's; its first argument's, which a program
     sets (npm's Claude Code, which node runs, sets it to `claude`); and, when `name` is a script interpreter's, the
-    script's it runs, its next argument's without its extension (`#!/usr/bin/env node` runs `/opt/homebrew/bin/codex`
-    as `node /opt/homebrew/bin/codex`). A program given the script to read (`vim /opt/homebrew/bin/codex`) is no
-    interpreter, so it doesn't run as the script. Only names are read: a path another process's arguments name is
-    never opened, nor looked up, as it can be a FIFO that waits for a writer, a terminal, or a secret."""
+    script's it runs: its next argument's, unless an option, without its extension (`#!/usr/bin/env node` runs
+    `/opt/homebrew/bin/codex` as `node /opt/homebrew/bin/codex`). A program given the script to read (`vim
+    /opt/homebrew/bin/codex`) is no interpreter, so it doesn't run as the script. Only names are read: a path another
+    process's arguments name is never opened, nor looked up, as it can be a FIFO that waits for a writer, a terminal,
+    or a secret."""
     names = [name, *(os.path.basename(arg) for arg in argv[:1])]
-    if len(argv) > 1 and _INTERPRETER.fullmatch(name):
+    if len(argv) > 1 and _INTERPRETER.fullmatch(name) and not argv[1].startswith("-"):
         names.append(os.path.splitext(os.path.basename(argv[1]))[0])
     return frozenset(name for name in names if name)
 
