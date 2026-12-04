@@ -173,15 +173,15 @@ def resolve(features: list[Feature], escape: outcomes.Escape, bug: dict, clone: 
     # A feature whose rounds can't be judged may be the one the commit got past, so it stays a candidate: picked, it
     # leaves the owner unknown.
     candidates = [j for j in judged if j.coverage is not Coverage.MISSED]
-    features = {j.feature.number: j.feature for j in candidates}
-    linking = [f for f in features.values() if f.state["pr"] == escape.pr]
-    if len(features) == 1 or len(linking) == 1:
-        owner = linking[0] if linking else next(iter(features.values()))
+    owners = {j.feature.number: j.feature for j in candidates}
+    linking = [f for f in owners.values() if f.state["pr"] == escape.pr]
+    if len(owners) == 1 or len(linking) == 1:
+        owner = linking[0] if linking else next(iter(owners.values()))
     else:
         last = last_recorded(Recorded(j.feature.number, j.round["run"], j.round.get("at"), j) for j in candidates)
         if last is None:
             return Refused(
-                f"the rounds of feature issues {', '.join(f'#{n}' for n in sorted(features))} each held the commit or "
+                f"the rounds of feature issues {', '.join(f'#{n}' for n in sorted(owners))} each held the commit or "
                 "can't be judged, and none was recorded last, so no one feature's review is the one it got past."
             )
         owner = last.feature
