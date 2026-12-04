@@ -258,6 +258,7 @@ def feature_record(
             "none of its rounds reviewed."
         )
     outcome = _outcome(state["status"], pr, reproposed=reproposed)
+    escalated, split = _answered(entries, state, escalations), _answered(entries, state, splits)
     return Feature(
         repo=repo,
         issue=issue,
@@ -279,12 +280,22 @@ def feature_record(
                 pr=reviewed(e, state),
                 after=_after(k, runs, outcome),
                 redesigned=e["run"] in redesigned,
-                escalated=e["run"] in {x.run for x in escalations},
-                split=e["run"] in {s.run for s in splits},
+                escalated=e["run"] in escalated,
+                split=e["run"] in split,
             )
             for k, e in enumerate(entries)
         ),
     )
+
+
+def _answered(entries: list[dict], state: dict, recorded: Iterable[outcomes.Escalation | outcomes.Split]) -> set[int]:
+    """The runs of the rounds `recorded` answer: each the last round of the PR it names, of those up to the run it was
+    recorded after. One that no round of its PR precedes answers none."""
+    answered = (
+        max((e["run"] for e in entries if e["run"] <= o.run and reviewed(e, state) == o.pr), default=None)
+        for o in recorded
+    )
+    return {run for run in answered if run is not None}
 
 
 def issues_read(state: dict) -> set[int]:

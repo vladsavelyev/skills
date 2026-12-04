@@ -56,6 +56,24 @@ def test_a_round_says_each_of_a_redesign_an_escalation_and_a_split_that_answered
     assert record.escalations == (Escalation(1, "e"), Escalation(3, "e3"))
 
 
+def test_an_escalation_or_a_split_answers_the_last_round_before_it_of_the_pr_it_names():
+    history = [_round(1, pr=12), _round(2, pr=13), _round(3, pr=12), _round(4, pr=13)]
+    record = _record(
+        {
+            "escalations": [{"run": 2, "pr": 12, "reason": "e", "problems": [], "at": "t"}],
+            "splits": [{"run": 4, "pr": 12, "into": [20], "reason": "s", "at": "t"}],
+        },
+        history=history,
+        prs={12: PR, 13: replace(PR, number=13)},
+    )
+    assert [(r.run, r.pr, r.escalated, r.split) for r in record.rounds] == [
+        (1, 12, True, False),
+        (2, 13, False, False),
+        (3, 12, False, True),
+        (4, 13, False, False),
+    ]
+
+
 def test_a_feature_from_before_escalations_and_splits_were_recorded_has_none():
     record = _record({})
     assert (record.escalations, record.splits, record.escapes) == ((), (), ())
