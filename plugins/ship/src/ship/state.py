@@ -21,6 +21,13 @@ VALID_STATUS = {"planning", "in-progress", "in-review", "needs-decision", "ready
 TERMINAL_STATUS = frozenset({"merged", "abandoned"})
 
 
+def landed(status: str, pr_state: str | None) -> bool:
+    """Whether a feature at `status`, its PR in `pr_state` (None while none is linked), landed its work: the PR merged,
+    or the feature is recorded `merged`, which `feature merge --force` records over an unmerged PR for work that
+    shipped some other way."""
+    return pr_state == "MERGED" or status == "merged"
+
+
 class StaleSchema(ValueError):
     """The state block was written by a different CLI version. Distinct type so the SessionStart
     hook can recognise THIS failure — the one with a known one-command fix — without also
@@ -145,18 +152,27 @@ def _records(state: dict) -> list[list]:
 
 def unlinked(state: dict) -> list[dict]:
     """The problems unlinked from the feature at GitHub's sub-issue limit, each as `github.sub_issues` read it just
-    before, as far as the feature's readers look (`record_unlinked`): closed, and never read from GitHub again, so an
-    issue deleted or moved since changes nothing."""
+    before, as far as the feature's readers look (`record_unlinked`): closed, at a time the record doesn't keep
+    (`closed_at`, as `github.problems_by_number` reads it), and never read from GitHub again, so an issue deleted or
+    moved since changes nothing."""
     return [
         {
             "number": number,
             "title": title,
             "state": "CLOSED",
             "state_reason": "COMPLETED" if closed == problems.FIXED else closed.upper().replace(" ", "_"),
-            "labels": [sev, *([problems.WONTFIX] if closed == problems.WONTFIX else [])],
+            "labels": [sev, *_close_labels(closed)],
+            "closed_at": None,
         }
         for number, sev, closed, title in _records(state)
     ]
+
+
+def _close_labels(closed: str) -> list[str]:
+    """The labels that make `problems.closed_as` read `closed` back."""
+    if closed == problems.NEVER_LANDED:
+        return [problems.WONTFIX, problems.NEVER_LANDED]
+    return [problems.WONTFIX] if closed == problems.WONTFIX else []
 
 
 def record_unlinked(state: dict, problem: dict, *, linked: set[int]) -> None:
@@ -173,11 +189,31 @@ def relink(state: dict, number: int) -> None:
     state["unlinked"] = [r for r in _records(state) if r[0] != number]
 
 
+def found(entry: dict) -> dict[str, list[int]] | None:
+    """The problems review round `entry` found, by severity, or None for a round recorded before `found` existed,
+    which kept only their counts (and for a placeholder or a marker, which keep none): kept ON PURPOSE, as those
+    are in the feature issues of PRs in flight."""
+    if "found" not in entry:
+        return None
+    by_severity = entry["found"]
+    if not (
+        isinstance(by_severity, dict)
+        and all(isinstance(numbers, list) and all(type(n) is int for n in numbers) for numbers in by_severity.values())
+    ):
+        raise ValueError(f"Run {entry.get('run')}'s `found` is not its finds by severity: {by_severity!r}")
+    return by_severity
+
+
 def found_in(history: list[dict]) -> set[int]:
-    """Every problem the recorded rounds of `history` found (their `found`). Rounds from before `found` existed, and
-    placeholders and markers, name none: kept ON PURPOSE, as they are in the feature issues of PRs
-    in flight."""
-    return {n for entry in history for nums in entry.get("found", {}).values() for n in nums}
+    """Every problem the recorded rounds of `history` found (`found`)."""
+    return {n for entry in history for nums in (found(entry) or {}).values() for n in nums}
+
+
+def repeats(entry: dict) -> dict[int, int]:
+    """The problems review round `entry` filed as repeating a fixed one (`problem add --repeats`), each with the one it
+    repeats. A round recorded before `repeats` existed names none: kept ON PURPOSE, as those are in the feature issues
+    of PRs in flight."""
+    return {int(problem): repeated for problem, repeated in entry.get("repeats", {}).items()}
 
 
 def review_entry(*, run: int, sha: str, new_blocking: int, new_low: int, regressions: int) -> dict:
@@ -248,8 +284,8 @@ _INVALIDATED = {"event": "base-advanced-before-upgrade"}
 def migrate(state: dict) -> dict:
     """Upgrade a schema-1 block to schema 2, as `load` reads one (and the block's next write takes it to schema 3).
 
-    Delete this once no schema-1 feature issues remain in flight; it exists so the severity-aware
-    gate could land without bricking features mid-review, not as a permanent compatibility layer.
+    Kept ON PURPOSE: `stats export` reads every feature issue through it, and the schema-1 blocks
+    already written into closed feature issues stay there for good.
     """
     version = state.get("schema")
     if version in READ:

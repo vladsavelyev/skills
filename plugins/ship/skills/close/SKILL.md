@@ -27,8 +27,7 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
      --branch <branch>`.
 
    Either way it stays open, labelled `handed-off`, outside the feature. A problem that isn't
-   relevant (and for a PR closed unmerged, whose problems never landed) closes instead: `feature
-   problem wontfix <#> --reason "…" --branch <branch>`. Use decisions the user already gave in this
+   relevant closes instead: `feature problem wontfix <#> --reason "…" --branch <branch>`. Use decisions the user already gave in this
    conversation; otherwise ask, with one recommendation and its reason for each, then apply them.
 4. **Close out**: `feature merge --branch <branch>`. Never `--force`: it exists for features that
    shipped without their PR merging. The command writes what the gate still had outstanding (an
@@ -104,4 +103,7 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
    is rooted in it is named with them).
 
 `feature reconcile [--dry-run]` closes out every merged feature in the repo at once, for features
-whose branch is long gone; it refuses the same way while a feature has an undecided problem.
+whose branch is long gone; it refuses the same way while a feature has an undecided problem. It also
+closes as `abandoned` a feature whose PR closed unmerged: that PR never landed its open problems, so
+close each with `feature problem wontfix <#> --never-landed --reason "…" --branch <branch>`, which
+marks it unjudged rather than dismissed (plain `wontfix` only for one judged not relevant).

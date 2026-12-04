@@ -182,7 +182,7 @@ def test_a_command_picks_the_account_once_right_before_its_first_github_call(mon
     events = _record(monkeypatch)
     with account.picked_on_first_call():
         gitwiring.current_branch()
-        github.add_label(5, "x")
+        github.relabel(5, add=["x"])
         gitwiring.remote_tip("main")
     assert events == [
         ["git", "rev-parse", "--abbrev-ref", "HEAD"],
@@ -202,8 +202,8 @@ def test_a_failed_pick_is_tried_again_by_the_next_github_call(monkeypatch):
     events = _record(monkeypatch, flaky)
     with account.picked_on_first_call():
         with pytest.raises(CommandFailed, match="HTTP 503"):
-            github.add_label(5, "x")
-        github.add_label(5, "x")
+            github.relabel(5, add=["x"])
+        github.relabel(5, add=["x"])
     assert events == ["pick", "pick", ["gh", "issue", "edit", "5", "--add-label", "x"]]
 
 
@@ -211,7 +211,7 @@ def test_nothing_is_picked_outside_a_command(monkeypatch):
     events = _record(monkeypatch)
     with pytest.raises(RuntimeError), account.picked_on_first_call():
         raise RuntimeError("the command failed before reaching GitHub")
-    github.add_label(5, "x")
+    github.relabel(5, add=["x"])
     assert events == [["gh", "issue", "edit", "5", "--add-label", "x"]]
 
 
