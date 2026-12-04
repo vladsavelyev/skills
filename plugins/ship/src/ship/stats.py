@@ -260,6 +260,12 @@ def feature_record(
             f"Its state block records a split or an escaped bug of PR {', '.join(f'#{n}' for n in unreviewed)}, which "
             "none of its rounds reviewed."
         )
+    if (gone := next((e for e in escapes if issues[e.issue] is None), None)) is not None:
+        raise Refusal(
+            f"Its state block records bug #{gone.issue} as escaping the review of PR #{gone.pr}, but this repo has no "
+            f"issue #{gone.issue} (deleted, or moved to another repo). Withdraw it: `feature escaped {gone.issue} "
+            f"--pr {gone.pr} --withdraw --reason '<why>'`."
+        )
     outcome = _outcome(state["status"], pr, reproposed=reproposed)
     escalated, split = _answered(entries, state, escalations), _answered(entries, state, splits)
     return Feature(

@@ -115,12 +115,16 @@ def test_a_bug_that_got_past_the_prs_review_is_counted_against_that_pr_at_the_se
         {"issue": 30, "pr": 12, "commit": REVIEWED, "sev": "low", "reason": "r", "at": "t"},
         {"issue": 32, "pr": 12, "commit": REVIEWED, "sev": "med", "reason": "r", "at": "t"},
     ]
-    issues = {31: problem(31, "sev:low", closed="fixed"), 30: problem(30, "sev:high"), 32: None}
+    issues = {
+        31: problem(31, "sev:low", closed="fixed"),
+        30: problem(30, "sev:high"),
+        32: problem(32, closed="not planned"),
+    }
     record = _record({"escapes": recorded}, issues=issues)
     assert record.escapes == (
         Escape(31, 12, "low", "fixed"),
         Escape(30, 12, "low", "open"),
-        Escape(32, 12, "med", "unknown"),
+        Escape(32, 12, "med", "not planned"),
     )
     assert stats.loads(stats.dumps(record)) == record
 
@@ -458,12 +462,27 @@ def test_a_withdrawn_escape_leaves_the_bug_free_to_record_against_the_pr_that_br
     repo = _EscapeRepo(monkeypatch, {9: _merged(), 10: _merged(pr=13, escapes=[_RECORDED])})
     _withdraw(pr=13)
     assert repo.escapes(10) == [] and repo.said == [
-        (40, "↩️ Withdrawn as getting past the review of #13 (feature #10): it came in with #13")
+        (10, "↩️ Withdrew #40 as getting past the review of #13: it came in with #13"),
+        (40, "↩️ Withdrawn as getting past the review of #13 (feature #10): it came in with #13"),
     ]
     _escaped()
     assert repo.escapes(9) == [(40, 12, REVIEWED, "low", _REASON)]
     with pytest.raises(SystemExit, match="no feature issue records it"):
         _withdraw(pr=13)
+
+
+def test_withdraw_takes_back_an_escape_whose_bug_issue_is_gone_saying_so_on_the_feature_issue(monkeypatch):
+    repo = _EscapeRepo(monkeypatch, {10: _merged(pr=13, escapes=[_RECORDED])})
+    monkeypatch.setattr(github, "problems_by_number", lambda numbers: dict.fromkeys(numbers))
+    monkeypatch.setattr(github, "comment", lambda n, text: repo.said.append((n, text)) if n == 10 else _fails())
+    _withdraw(pr=13)
+    assert repo.escapes(10) == []
+    assert repo.said == [(10, "↩️ Withdrew #40 as getting past the review of #13: it came in with #13")]
+
+
+def test_an_escape_whose_bug_issue_is_gone_is_refused_naming_how_to_withdraw_it():
+    with pytest.raises(Refusal, match=r"bug #40 .* PR #12, but this repo has no issue #40.*--withdraw"):
+        _record({"escapes": [_RECORDED | {"pr": 12}]}, issues={40: None})
 
 
 def _export(monkeypatch, tmp_path, features: dict[int, dict], issues: dict) -> list[stats.Feature]:
@@ -499,7 +518,7 @@ def test_export_refuses_a_bug_two_features_record_naming_both(monkeypatch, tmp_p
 def test_reading_exports_refuses_a_bug_two_features_record_naming_both():
     first = _record(
         {"escapes": [{"issue": 40, "pr": 12, "commit": REVIEWED, "sev": "high", "reason": "r", "at": "t"}]},
-        issues={40: None},
+        issues={40: problem(40)},
     )
     second = replace(first, issue=8, escapes=(Escape(40, 13, "low", "open"),))
     with pytest.raises(Refusal, match=r"o/r#40 .* PR #12 by feature #7, and of PR #13 by feature #8"):
@@ -513,7 +532,7 @@ _TWICE = [
 
 
 def test_reading_exports_refuses_a_bug_one_feature_records_twice():
-    record = _record({"escapes": _TWICE}, issues={40: None})
+    record = _record({"escapes": _TWICE}, issues={40: problem(40)})
     with pytest.raises(Refusal, match=r"o/r#40 .* PR #12 by feature #7, and of PR #12 by feature #7"):
         stats.escaped_once([record])
 

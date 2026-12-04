@@ -1179,9 +1179,14 @@ def _withdraw_escape(args: argparse.Namespace) -> None:
         outcomes.remove(change.state, escape)
         feature.check(change)
         github.comment(
-            args.issue, f"↩️ Withdrawn as getting past the review of #{args.pr} (feature #{change.issue}): {args.reason}"
+            change.issue, f"↩️ Withdrew #{args.issue} as getting past the review of #{args.pr}: {args.reason}"
         )
-        _save(change, published=f"the comment on #{args.issue}")
+        if github.problems_by_number([args.issue])[args.issue] is not None:
+            github.comment(
+                args.issue,
+                f"↩️ Withdrawn as getting past the review of #{args.pr} (feature #{change.issue}): {args.reason}",
+            )
+        _save(change, published=f"the comments on #{change.issue} and #{args.issue}")
     print(f"Withdrew #{args.issue} from feature #{change.issue} as escaping the review of PR #{args.pr}")
 
 
