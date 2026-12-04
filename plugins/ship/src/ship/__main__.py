@@ -1498,7 +1498,6 @@ def _claims_in(rows: list[dict]) -> _Sweep:
 
 
 def _every_claim() -> _Sweep:
-    """`_claims_in` every feature issue of the repo."""
     return _claims_in(github.feature_issues())
 
 
