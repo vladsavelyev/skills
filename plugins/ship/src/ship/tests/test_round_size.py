@@ -552,6 +552,239 @@ def test_what_was_written_since_leaves_out_a_parent_squash_merged_into_the_base(
     )
 
 
+def _squash_merge(branch: str) -> str:
+    git("checkout", "-q", "main")
+    git("merge", "-q", "--squash", branch)
+    squashed = commit_staged(f"{branch}, squash-merged")
+    git("checkout", "-q", "-")
+    return squashed
+
+
+def commit_staged(message: str) -> str:
+    git("commit", "-q", "-m", message)
+    return git("rev-parse", "HEAD")
+
+
+def _merge_resolving(ref: str, resolved: dict[str, str | None]) -> str:
+    """Merge `ref`, which conflicts, writing each path of `resolved` as given (None deletes it)."""
+    assert subprocess.run(["git", "merge", "-q", "--no-edit", ref], capture_output=True).returncode == 1
+    for path, text in resolved.items():
+        if text is None:
+            git("rm", "-q", path)
+        else:
+            Path(path).write_text(text)
+            git("add", path)
+    return commit_staged(f"merge {ref}")
+
+
+def _child_of(parent_text: str) -> Reviewed:
+    """A child branch stacked on `parent`, which adds p.txt, reviewed at its own first commit."""
+    git("checkout", "-q", "-b", "parent", "main")
+    parent = commit("p.txt", parent_text, "parent")
+    git("checkout", "-q", "-b", "child")
+    return Reviewed(commit("c.txt", "c\n", "child"), parent)
+
+
+def test_the_round_befores_head_reviewed_again_after_its_parent_squash_merged_wrote_nothing(fork):
+    before = _child_of("p1\np2\np3\n")
+    _squash_merge("parent")
+    assert _round_size(before.head, [_reviewed(before.head, before.fork)]).since_last == Size(0, 0, 0)
+
+
+def test_a_child_that_amends_its_commit_after_its_parent_squash_merged_wrote_the_amend(fork):
+    before = _child_of("p1\np2\np3\n")
+    _squash_merge("parent")
+    Path("c.txt").write_text("c\nmore\n")
+    git("commit", "-q", "-a", "--amend", "--no-edit")
+    head = git("rev-parse", "HEAD")
+    assert _round_size(head, [_reviewed(before.head, before.fork)]).since_last == Size(1, 1, 0)
+
+
+@pytest.mark.parametrize("syncs", [0, 1, 2], ids=["unsynced", "synced", "synced twice"])
+def test_a_child_that_merged_its_parents_fix_round_before_the_parent_squash_merged_wrote_nothing(fork, syncs):
+    before = _child_of("p1\np2\np3\n")
+    git("checkout", "-q", "parent")
+    commit("p.txt", "p1\np2 fixed\np3\n", "the parent's fix round")
+    git("checkout", "-q", "child")
+    head = merge("parent")
+    _squash_merge("parent")
+    for sync in range(syncs):
+        git("checkout", "-q", "main")
+        commit("main.txt", f"{sync}\n", "main moves")
+        git("checkout", "-q", "child")
+        head = merge("main")
+    assert _round_size(head, [_reviewed(before.head, before.fork)]).since_last == Size(0, 0, 0)
+
+
+@pytest.mark.parametrize("syncs", [1, 2], ids=["synced", "synced twice"])
+def test_a_child_that_takes_its_squash_merged_parents_fix_round_through_the_base_wrote_nothing(fork, syncs):
+    before = _child_of("p1\np2\np3\n")
+    git("checkout", "-q", "parent")
+    commit("p.txt", "p1\np2 fixed\np3\n", "the parent's fix round")
+    _squash_merge("parent")
+    git("checkout", "-q", "child")
+    head = _merge_resolving("main", {"p.txt": "p1\np2 fixed\np3\n"})
+    for sync in range(1, syncs):
+        git("checkout", "-q", "main")
+        commit("main.txt", f"{sync}\n", "main moves")
+        git("checkout", "-q", "child")
+        head = merge("main")
+    assert _round_size(head, [_reviewed(before.head, before.fork)]).since_last == Size(0, 0, 0)
+
+
+@pytest.mark.parametrize("fix_round", ["edits another line of it", "deletes it"])
+def test_a_child_wrote_nothing_when_it_takes_in_its_parents_fix_round_to_a_file_the_parent_changed(fork, fix_round):
+    git("checkout", "-q", "-b", "parent", "main")
+    parent = commit("base.txt", "parent's\n" + _forty("line")[len("line 0\n") :], "the parent edits base.txt")
+    git("checkout", "-q", "-b", "child")
+    if fix_round == "deletes it":
+        previous = commit("c.txt", "c\n", "the child")
+    else:
+        previous = commit("base.txt", Path("base.txt").read_text().replace("line 39", "child's"), "the child edits it")
+    git("checkout", "-q", "parent")
+    if fix_round == "deletes it":
+        git("rm", "-q", "base.txt")
+        commit_staged("the parent's fix round drops it")
+    else:
+        commit("base.txt", Path("base.txt").read_text().replace("line 20", "fixed"), "the parent's fix round")
+    _squash_merge("parent")
+    git("checkout", "-q", "child")
+    head = _merge_resolving("main", {"base.txt": None}) if fix_round == "deletes it" else merge("main")
+    assert _round_size(head, [_reviewed(previous, parent)]).since_last == Size(0, 0, 0)
+
+
+@pytest.mark.parametrize("synced_before", [False, True], ids=["first sync", "criss-cross"])
+def test_a_merge_of_a_base_that_took_one_of_the_branchs_commits_in_and_changed_it_wrote_nothing(fork, synced_before):
+    start = _on_main_and_feat("conf.txt", "a\nsetting=A\nz\n")
+    fix = commit("conf.txt", "a\nsetting=B\nz\n", "feat's fix")
+    if synced_before:
+        git("checkout", "-q", "main")
+        start = commit("main.txt", "m\n", "on main")
+        git("checkout", "-q", "feat")
+        merge("main")
+    previous = commit("feat.txt", "feature\n", "feat's feature")
+    git("checkout", "-q", "main")
+    git("merge", "-q", "--no-ff", "-m", "take the fix", fix)
+    commit("conf.txt", "a\nsetting=C\nz\n", "a follow-up to the fix")
+    git("checkout", "-q", "feat")
+    head = merge("main")
+    assert len(git("merge-base", "--all", previous, "main").split()) == (2 if synced_before else 1)
+    assert Path("conf.txt").read_text() == "a\nsetting=C\nz\n"
+    assert _round_size(head, [_reviewed(previous, start)]).since_last == Size(0, 0, 0)
+
+
+def test_a_branch_that_amends_its_merge_of_the_base_wrote_the_amend(fork):
+    commit("feat.txt", "f\n", "feat")
+    git("checkout", "-q", "main")
+    start = commit("main.txt", "m\n", "on main")
+    git("checkout", "-q", "feat")
+    previous = merge("main")
+    Path("feat.txt").write_text("f\nfix\n")
+    git("commit", "-q", "-a", "--amend", "--no-edit")
+    head = git("rev-parse", "HEAD")
+    assert _round_size(head, [_reviewed(previous, start)]).since_last == Size(1, 1, 0)
+
+
+@pytest.mark.parametrize("redoes", ["the tip", "the merge"])
+def test_a_branch_that_merged_its_base_redoes_a_commit_and_merges_the_base_again_wrote_what_it_redid(fork, redoes):
+    feat = commit("feat.txt", "f\n", "feat")
+    git("checkout", "-q", "main")
+    start = commit("main.txt", "m1\n", "on main")
+    git("checkout", "-q", "feat")
+    previous = merge("main")
+    if redoes == "the tip":
+        previous = commit("b.txt", "b\n", "feat's tip")
+        Path("b.txt").write_text("b\nfix\n")
+        git("commit", "-q", "-a", "--amend", "--no-edit")
+    redone = feat if redoes == "the merge" else git("rev-parse", "HEAD")
+    git("checkout", "-q", "main")
+    commit("main.txt", "m1\nm2\n", "main moves")
+    git("checkout", "-q", "-B", "feat", redone)
+    if redoes == "the merge":
+        merge("main")
+        head = commit("fix.txt", "fix\n", "a fix")
+    else:
+        head = merge("main")
+    assert _round_size(head, [_reviewed(previous, start)]).since_last == Size(1, 1, 0)
+
+
+def test_what_another_branch_merged_in_brought_counts_as_written(fork):
+    previous = commit("a.txt", "1\n", "add a")
+    git("checkout", "-q", "main")
+    commit("main.txt", "m\n", "on main")
+    git("checkout", "-q", "-b", "other")
+    commit("other.py", "unreviewed code\n", "another branch's work")
+    git("checkout", "-q", "feat")
+    head = merge("other")
+    assert _round_size(head, [_reviewed(previous, fork)]).since_last == Size(1, 1, 0)
+
+
+def test_a_commit_the_base_took_in_from_the_branch_since_counts_nothing_and_the_rest_counts(fork):
+    previous = commit("a.txt", "1\n", "add a")
+    taken = commit("x.txt", "x\n", "the base takes this one")
+    git("checkout", "-q", "main")
+    git("merge", "-q", "--no-ff", "-m", "take it", taken)
+    git("checkout", "-q", "feat")
+    head = commit("y.txt", "y\n", "and this one it doesn't")
+    assert _round_size(head, [_reviewed(previous, fork)]).since_last == Size(1, 1, 0)
+
+
+def test_two_lines_from_the_round_before_that_each_merged_the_base_count_what_each_wrote(fork):
+    previous = commit("a.txt", "1\n", "add a")
+    git("checkout", "-q", "main")
+    commit("main.txt", "m\n", "on main")
+    git("checkout", "-q", "-b", "elsewhere", previous)
+    merge("main")
+    commit("x.txt", "x\n", "on another machine")
+    git("checkout", "-q", "feat")
+    merge("main")
+    commit("y.txt", "y\n", "here")
+    head = merge("elsewhere")
+    assert _round_size(head, [_reviewed(previous, fork)]).since_last == Size(2, 2, 0)
+
+
+@pytest.mark.parametrize("partial", ["blob:none", "tree:0"])
+@pytest.mark.parametrize("history", ["retargeted", "criss-cross"])
+def test_a_round_in_a_partial_clone_replays_the_merges_since_as_in_a_full_one(
+    fork, monkeypatch, tmp_path, partial, history
+):
+    if history == "retargeted":
+        before = _child_of("p1\np2\np3\n")
+        git("checkout", "-q", "parent")
+        commit("p.txt", "p1\np2 fixed\np3\n", "the parent's fix round")
+        _squash_merge("parent")
+        git("checkout", "-q", "child")
+        _merge_resolving("main", {"p.txt": "p1\np2 fixed\np3\n"})
+        git("checkout", "-q", "main")
+        commit("main.txt", "m\n", "main moves")
+        git("checkout", "-q", "child")
+        merge("main")
+        head = commit("c.txt", "c\nfix\n", "a fix")
+        git("branch", "-f", "feat")
+    else:
+        start = _on_main_and_feat("conf.txt", "a\nsetting=A\nz\n")
+        fix = commit("conf.txt", "a\nsetting=B\nz\n", "feat's fix")
+        git("checkout", "-q", "main")
+        start = commit("main.txt", "m\n", "on main")
+        git("checkout", "-q", "feat")
+        merge("main")
+        previous = commit("feat.txt", "feature\n", "feat's feature")
+        git("checkout", "-q", "main")
+        git("merge", "-q", "--no-ff", "-m", "take the fix", fix)
+        commit("conf.txt", "a\nsetting=C\nz\n", "a follow-up to the fix")
+        git("checkout", "-q", "feat")
+        merge("main")
+        head = commit("feat.txt", "feature\nfix\n", "a fix")
+        before = Reviewed(previous, start)
+    git("push", "-q", "origin", f"{before.head}:refs/heads/reviewed", "parent" if history == "retargeted" else "main")
+    history_ = [_reviewed(before.head, before.fork)]
+    full = _round_size(head, history_)
+    _partial_clone(tmp_path, monkeypatch, partial)
+    git("fetch", "-q", "origin", "reviewed")
+    assert full.since_last == Size(1, 1, 0)
+    assert _round_size(head, history_) == full
+
+
 def test_what_was_written_since_a_round_before_on_a_history_unrelated_to_the_heads_is_measured(fork):
     previous = commit("a.txt", "1\n", "add a")
     git("checkout", "-q", "--orphan", "rewritten")

@@ -5,6 +5,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from enum import StrEnum
+from itertools import combinations
 from pathlib import Path
 
 from .errors import Refusal
@@ -53,6 +54,7 @@ class Unmeasured(StrEnum):
     UNRECORDED = "unrecorded"
     CONFLICTED = "conflicted"
     REBASED_MERGE = "rebased-merge"
+    TANGLED = "tangled"
 
     @property
     def meaning(self) -> str:
@@ -63,12 +65,14 @@ _UNMEASURED_MEANINGS = {
     Unmeasured.GONE: "its head, or the commit its PR's diff was from, force-pushed away and missing from the clone "
     "that recorded the round",
     Unmeasured.UNRECORDED: "it kept neither, recorded before the schema-2 upgrade or before ship measured its rounds",
-    Unmeasured.CONFLICTED: "its patch, replayed onto the round's fork, leaves a path git can't merge line by line, "
-    "one side having deleted, renamed or replaced what the other changed, so neither side is what the branch had "
-    "before it wrote its resolution",
-    Unmeasured.REBASED_MERGE: "the branch rewrote its commits since, and the round before's patch holds a merge, which "
-    "a rebase either drops, with what it resolved, or makes again, as the branch chose, so what the branch had before "
-    "it wrote can't be told",
+    Unmeasured.CONFLICTED: "a merge since, made again without what the branch wrote, leaves a path git can't merge "
+    "line by line, one side having deleted, renamed or replaced what the other changed, so neither side is what the "
+    "branch had before it wrote its resolution",
+    Unmeasured.REBASED_MERGE: "the branch rebuilt its commits onto a base that moved, and the round before's patch "
+    "holds a merge, which a rebase either drops, with what it resolved, or makes again, as the branch chose, so what "
+    "the branch had before it wrote can't be told",
+    Unmeasured.TANGLED: "a commit since joins histories that can't be told apart: more than two, two that each carry "
+    "on from the round before, or two lines of where the base was; or it starts a history of its own",
 }
 
 
@@ -157,7 +161,7 @@ def round_size(
                 raise _cut(f"This shallow clone lacks the round before's head {before.head} or its fork {before.fork}")
             before = Unmeasured.GONE
         git.fetch_trees(fork, head, *((before.fork, before.head) if isinstance(before, Reviewed) else ()))
-        since = git.written_since(before, head, fork) if isinstance(before, Reviewed) else before
+        since = git.written_since(before, head, base) if isinstance(before, Reviewed) else before
         return RoundSize(fork, git.size(fork, head), since)
 
 
@@ -190,6 +194,13 @@ def _sealed(clone: str | None) -> Iterator["_Sealed"]:
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_ATTR_NOSYSTEM": "1",
+            # The commits the replay makes are named by what they hold alone, so two made of the same are one.
+            "GIT_AUTHOR_NAME": "ship",
+            "GIT_AUTHOR_EMAIL": "ship",
+            "GIT_AUTHOR_DATE": "@0 +0000",
+            "GIT_COMMITTER_NAME": "ship",
+            "GIT_COMMITTER_EMAIL": "ship",
+            "GIT_COMMITTER_DATE": "@0 +0000",
         }
         gitdir = Path(home) / "measure.git"
         run_bytes(
@@ -318,69 +329,152 @@ class _Sealed:
             deletions += 0 if deleted == b"-" else int(deleted)
         return Size(files, additions, deletions)
 
-    def written_since(self, before: Reviewed, head: str, fork: str) -> Size | Unmeasured:
-        """The diff to `head` from the round before's own patch, its fork to its head, replayed onto `fork` the way
-        the branch took the base in, so what the base brought in is left out (a merge, a rebase, a parent
-        squash-merged into the base). The history says which way: a branch whose head still descends from the round
-        before's merged the base in, and one whose head doesn't rewrote its commits onto it, as a rebase does. Where
-        the patch and the base change the same lines, the replay keeps the patch's, so what a conflict's resolution
-        changed of the branch's code counts and keeping it counts nothing."""
-        if self._descends(head, before.head):
-            replayed = self._merge(before.fork, before.head, fork, keep="ours")
-        else:
-            replayed = self._rebase(before, fork)
-        match replayed:
-            case None:
+    def written_since(self, before: Reviewed, head: str, base: str) -> Size | Unmeasured:
+        """The diff to `head` from what it would be had the branch written nothing since the round before
+        (`_unwritten`), so what the base brought in is left out, however the branch took it in."""
+        unwritten = self._unwritten(before, head, base)
+        return unwritten if isinstance(unwritten, Unmeasured) else self.size(unwritten, head)
+
+    def _unwritten(self, before: Reviewed, head: str, base: str) -> str | Unmeasured:
+        """`head` as it would be had the branch written nothing since the round before: the history between the two
+        heads replayed, parents first. A commit the round before holds stands for the round before's head. A commit of
+        the base's is kept as it is. The base's are those `base` holds, and, when the base no longer holds the round
+        before's fork (a parent squash-merged and the PR retargeted, or the base rewritten), those a merge brought in
+        from where the base was: after that fork, off the head's first-parent line, and not after the round before's
+        head. Each other commit has what it wrote left out of it:
+        - one that carries on from the round before is that line, with each other side it merged replayed into it;
+        - one on the head's first-parent line that doesn't is the round before's commits rebuilt onto its side, as a
+          rebase rebuilds them;
+        - one off that line (a branch merged in) is its side, without its own commits.
+        What is left, against the head, is what the branch wrote: its commits, and what a merge's resolution changed
+        of the branch's code."""
+        since = self._commits(
+            f"the history of {head} back to {before.head}", "--topo-order", "--reverse", head, f"^{before.head}"
+        )
+        line = set(self._walk("the head's line since the round before", "--first-parent", head, f"^{before.head}"))
+        held, old = self._the_bases(before, head, base, {commit for _, commit, _ in since}, line)
+        unwritten: dict[str, str] = {}
+        carrying = {before.head}
+        for _, commit, parents in since:
+            if commit in held:
+                unwritten[commit] = commit
+                continue
+            sides = self._independent({unwritten.get(parent, before.head) for parent in parents})
+            match tuple(sides & carrying), tuple(sides - carrying), commit in line:
+                case (ours,), (), _:
+                    replayed = ours
+                case (ours,), (theirs,), _:
+                    replayed = self._merged(before, old, ours, theirs)
+                case (), (theirs,), True:
+                    replayed = self._rebase(before, theirs)
+                case (), (theirs,), False:
+                    unwritten[commit] = theirs
+                    continue
+                case _:
+                    return Unmeasured.TANGLED
+            if replayed is None:
                 return Unmeasured.CONFLICTED
-            case Unmeasured():
+            if isinstance(replayed, Unmeasured):
                 return replayed
-            case _:
-                return self.size(replayed, head)
+            unwritten[commit] = replayed
+            carrying.add(replayed)
+        return unwritten.get(head, before.head)
 
-    def _descends(self, head: str, ancestor: str) -> bool:
-        code, _ = self("merge-base", "--is-ancestor", ancestor, head, ok=(0, 1))
-        if code == 1:
-            self._require_whole(f"the history of {head} back to {ancestor}", head, f"^{ancestor}")
-        return code == 0
+    def _the_bases(
+        self, before: Reviewed, head: str, base: str, since: set[str], line: set[str]
+    ) -> tuple[set[str], set[str] | None]:
+        """Those of `since`, the commits since the round before, that are the base's, and of them those from where the
+        base was before it dropped the round before's fork: None while it holds the fork."""
+        held = since - set(self._walk("the head's history since the round before", head, f"^{before.head}", f"^{base}"))
+        if self._ancestor(before.fork, base):
+            return held, None
+        what = "the head's history since the round before's fork"
+        after_fork = set(self._walk(what, "--ancestry-path", head, f"^{before.fork}"))
+        after_head = set(self._walk(what, "--ancestry-path", head, f"^{before.head}"))
+        old = ((since - line) & after_fork) - after_head - held
+        return held | old, old
 
-    def _rebase(self, before: Reviewed, fork: str) -> str | Unmeasured | None:
-        """The round before's commits picked onto `fork` one by one, as `git rebase` picks them: in order, leaving
+    def _merged(self, before: Reviewed, old: set[str] | None, ours: str, theirs: str) -> str | Unmeasured | None:
+        """`theirs` merged into `ours`, keeping `ours`'s side of each conflicting hunk, as a commit of both. The merge
+        is from the merge bases git finds for them, unless the base dropped the round before's fork and `ours` holds a
+        commit of where the base was (`old`, or that fork) newer than every one of them: the branch had it, and what
+        `theirs` holds of it is what the base changed of it since."""
+        bases = self._merge_bases(ours, theirs)
+        if old is not None:
+            known = self._independent({c for c in old | {before.fork} if self._ancestor(c, ours)})
+            if len(known) > 1:
+                return Unmeasured.TANGLED
+            if known:
+                (newest,) = known
+                if all(b != newest and self._ancestor(b, newest) for b in bases):
+                    bases = [newest]
+        tree = self._merge(bases, ours, theirs, keep="ours")
+        return None if tree is None else self._commit(tree, ours, theirs)
+
+    def _rebase(self, before: Reviewed, onto: str) -> str | Unmeasured | None:
+        """The round before's commits picked onto `onto` one by one, as `git rebase` picks them: in order, leaving
         out a commit whose patch the base already holds (by patch id), each by the attributes committed where it
         lands, keeping the commit's side of a conflicting hunk; None where a path can't be merged line by line. A
         rebase either drops a merge or makes it again, as the branch chose, so a patch that holds one can't be
         replayed."""
-        patch = [f"{fork}...{before.head}", f"^{before.fork}"]
-        self._require_whole("the round before's commits and the base's since", *patch)
-        commits = self._commits("--left-right", *patch)
+        patch = [f"{onto}...{before.head}", f"^{before.fork}"]
+        commits = self._commits("the round before's commits and the base's since", "--left-right", *patch)
         if any(len(parents) != 1 for side, _, parents in commits if side == ">"):
             return Unmeasured.REBASED_MERGE
         self._fetch_patch_id_reads(commits)
-        onto = fork
-        picks = self._commits("--reverse", "--topo-order", "--no-merges", "--cherry-pick", "--right-only", *patch)
+        picks = self._commits(
+            "the round before's commits",
+            "--reverse",
+            "--topo-order",
+            "--no-merges",
+            "--cherry-pick",
+            "--right-only",
+            *patch,
+        )
         for _, commit, (parent,) in picks:
-            tree = self._merge(parent, onto, commit, keep="theirs")
+            tree = self._merge([parent], onto, commit, keep="theirs")
             if tree is None:
                 return None
             onto = self._commit(tree, onto)
         return onto
 
-    def _commits(self, *revs: str) -> list[tuple[str, str, tuple[str, ...]]]:
+    def _commits(self, what: str, *revs: str) -> list[tuple[str, str, tuple[str, ...]]]:
         """`rev-list`'s commits, each with its side of a symmetric range (`<` or `>`, when asked) and its parents."""
-        _, out = self("rev-list", "--parents", *revs)
         commits = []
-        for line in out.decode("ascii").splitlines():
+        for line in self._walk(what, "--parents", *revs):
             side = line[0] if line[0] in "<>" else ""
             commit, *parents = line.removeprefix(side).split(" ")
             commits.append((side, commit, tuple(parents)))
         return commits
 
-    def _require_whole(self, what: str, *revs: str) -> None:
-        """Refuse a shallow clone whose cut falls within `revs`, where a commit it hides may change the answer."""
-        if not self.cut:
-            return
+    def _walk(self, what: str, *revs: str) -> list[str]:
+        """`rev-list`'s lines for `revs`, refusing a shallow clone whose cut falls within them (`what`), where a commit
+        it hides may change the answer."""
         _, out = self("rev-list", *revs)
-        if self.cut & set(out.decode("ascii").split()):
+        lines = out.decode("ascii").splitlines()
+        if self.cut & {line.lstrip("<>").split(" ", 1)[0] for line in lines}:
             raise _cut(f"This shallow clone's history is cut within {what}")
+        return lines
+
+    def _require_whole(self, what: str, *revs: str) -> None:
+        if self.cut:
+            self._walk(what, *revs)
+
+    def _ancestor(self, ancestor: str, commit: str) -> bool:
+        code, _ = self("merge-base", "--is-ancestor", ancestor, commit, ok=(0, 1))
+        if code == 1:
+            self._require_whole(f"the history of {commit} back to {ancestor}", commit, f"^{ancestor}")
+        return code == 0
+
+    def _independent(self, commits: set[str]) -> set[str]:
+        """Those of `commits` no other of them holds."""
+        return {c for c in commits if not any(o != c and self._ancestor(c, o) for o in commits)}
+
+    def _merge_bases(self, a: str, b: str) -> list[str]:
+        code, out = self("merge-base", "--all", a, b, ok=(0, 1))
+        bases = out.decode("ascii").split() if code == 0 else []
+        self._require_whole(f"the histories of {a} and {b} since they parted", a, b, *(f"^{base}" for base in bases))
+        return bases
 
     def _fetch_patch_id_reads(self, commits: list[tuple[str, str, tuple[str, ...]]]) -> None:
         """Have the clone fetch what `rev-list --cherry-pick` reads of `commits`, both sides of a symmetric range:
@@ -427,16 +521,23 @@ class _Sealed:
                 changed = changes[field] = {}
         return changes
 
-    def _commit(self, tree: str, parent: str) -> str:
-        _, out = self("-c", "user.name=ship", "-c", "user.email=ship", "commit-tree", "-p", parent, "-m", "-", tree)
+    def _commit(self, tree: str, *parents: str) -> str:
+        _, out = self("commit-tree", *(arg for parent in parents for arg in ("-p", parent)), "-m", "-", tree)
         return out.decode("ascii").strip()
 
-    def _merge(self, base: str, ours: str, theirs: str, *, keep: str) -> str | None:
-        """The tree of `theirs` merged into `ours` from `base`, keeping the side `keep` of each conflicting hunk;
-        None where a path can't be merged line by line."""
-        self._fetch_blobs(self._merge_reads(base, ours, theirs))
-        # The merge base is given, never one git picks, so the histories needn't share a commit. The attributes are
-        # those committed in `ours`, as a merge or a rebase in its checkout reads them (a merge driver).
+    def _merge(self, bases: list[str], ours: str, theirs: str, *, keep: str) -> str | None:
+        """The tree of `theirs` merged into `ours` from `bases`, keeping the side `keep` of each conflicting hunk;
+        None where a path can't be merged line by line. From one base, it merges from that one; from several, from
+        the one git makes of them (a criss-cross); from none, from nothing (unrelated histories)."""
+        self.fetch_trees(*bases, ours, theirs)
+        if len(bases) == 1:
+            self._fetch_blobs(self._merge_reads(bases[0], ours, theirs))
+            picked = [f"--merge-base={bases[0]}"]
+        else:
+            self._fetch_blobs(self._made_base_merge_reads(bases, ours, theirs))
+            picked = ["--allow-unrelated-histories"]
+        # The attributes are those committed in `ours`, as a merge or a rebase in its checkout reads them (a merge
+        # driver).
         code, out = self(
             f"--attr-source={ours}",
             "-c",
@@ -447,7 +548,7 @@ class _Sealed:
             "--no-messages",
             "-X",
             keep,
-            f"--merge-base={base}",
+            *picked,
             ours,
             theirs,
             ok=(0, 1),
@@ -466,6 +567,26 @@ class _Sealed:
         }
         renames = _rename_reads(one, other) | _rename_reads(other, one)
         return both | renames | self._attributes_files(ours)
+
+    def _made_base_merge_reads(self, bases: list[str], ours: str, theirs: str) -> set[str | None]:
+        """The blobs a merge from the base git makes of `bases` may read: git merges the bases into one, from their
+        own merge bases in turn, so it reads only paths that differ somewhere among `ours`, `theirs` and those
+        commits, and every blob any of them holds at such a path is in its diff from `ours`."""
+        made = set(bases)
+        pending = [bases]
+        while pending:
+            for a, b in combinations(pending.pop(), 2):
+                deeper = self._merge_bases(a, b)
+                if len(deeper) > 1 and not made.issuperset(deeper):
+                    pending.append(deeper)
+                made.update(deeper)
+        self.fetch_trees(*made)
+        return self._attributes_files(ours) | {
+            blob
+            for other in made | {theirs}
+            for change in self._changes(ours, other).values()
+            for blob in (change.old_blob, change.new_blob)
+        }
 
 
 def _parse_raw_diff(fields: list[str]) -> dict[str, _Change]:

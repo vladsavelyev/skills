@@ -774,15 +774,24 @@ only the rounds that kept their finds split by severity, and the others count wh
 enough. Each round keeps what ship measured of it (`measure.Measured`): the PR's size when it
 reviewed it, the diff from where the PR left the base its reviewers read (`fork`, which the round
 keeps), renames counted once as GitHub counts them; what was written since the round before, the
-diff to the round's head from the round before's own patch, its fork to its head, replayed onto this
-round's fork the way the history says the branch took the base in, so what the base brought in
-doesn't count as the fix round's work (a merge, a rebase, a parent squash-merged into the base). A
-head that still descends from the round before's merged the base in: the replay merges the base
-into the patch (`git merge-tree --merge-base`). One that doesn't rewrote the patch's commits onto
-the base: the replay picks them onto the fork one by one, as `git rebase` does, leaving out those
-whose patch the base already holds (`rev-list --cherry-pick`). Each merge reads the attributes
+diff to the round's head from the head as it would be had the branch written nothing since, so what
+the base brought in doesn't count as the fix round's work, however the branch took it in (a merge,
+a rebase, a parent squash-merged into the base and the PR retargeted). That head is the history
+between the round before's head and this one replayed, parents first: a commit the round before
+holds stands for its head, so no base moved means the heads' own diff, whatever the branch
+rewrote; a commit of the base (one the base holds, or, once the base dropped the round before's
+fork, one a merge brought in from where the base was) is kept as it is; a commit the branch made
+has what it wrote left out. One carrying on from the round before is that line with each other
+side it merged made again (`git merge-tree`), from the merge base git finds for that merge, or, once
+the base dropped the round before's fork, from the newest commit of where the base was that the
+branch held, when git's is older; one on the head's first-parent line that doesn't carry on from it
+is the round before's commits rebuilt onto its side, picked one by one as `git rebase` does,
+leaving out those whose patch the base already holds (`rev-list --cherry-pick`); one off that line
+(a branch merged in) is its side without its commits, so what that branch brought counts. A history
+the replay can't take apart (a merge of more than two, two lines that each carry on from the round
+before) is left unmeasured, and says why. Each merge reads the attributes
 committed in the side merged into, such as a merge driver, as git in its checkout reads them, and
-keeps the patch's side of a conflicting hunk, so a conflict's resolution counts what it changed of
+keeps the branch's side of a conflicting hunk, so a conflict's resolution counts what it changed of
 the branch's code, and keeping the branch's side counts nothing; and the gate's verdict after it.
 Every number is a fact of the commits alone, the fork too, which no replace ref of the clone can
 move: `measure` runs git in a throwaway bare repository over the clone's objects (`_sealed`), in an
@@ -796,7 +805,8 @@ before, or history the replay walks, beyond the cut is refused as such, never st
 force-pushed away or replayed the wrong way. A partial clone fetches, through its own promisor
 remote, only the objects the measure reads that it lacks: the measured commits' trees, then the
 blobs of the paths each diff changes; for each merge of the replay those of the paths both sides
-changed, its rename candidates and the attributes files; and for a rebase's, the trees of the
+changed, its rename candidates and the attributes files (for a criss-cross, whose base git makes,
+those of every path where its sides and the bases it makes it of differ); and for a rebase's, the trees of the
 commits its patch-id check compares and the blobs of those that change the same paths. The sealed
 repository, which has no remote, works them out from the history it sees, so no replace ref of the
 clone picks them. That needs git 2.43, for `merge-tree -X`; `feature reviewer` and
