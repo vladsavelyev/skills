@@ -1255,16 +1255,21 @@ class _Export(NamedTuple):
 def _export() -> _Export:
     here = github.current_repository()
     repo = stats.Repo(here.id, here.full_name)
-    rows = github.feature_issues()
-    tracked: list[_Tracked] = []
+    blocks: list[tuple[dict, dict]] = []
     skipped: list[tuple[int, str]] = []
-    for row in rows:
+    for row in github.feature_issues():
         with _of_feature_issue(row["number"]):
             try:
-                parsed = issuebody.parse(row["body"]).state
+                blocks.append((row, issuebody.block(row["body"])))
             except issuebody.NoStateBlock as exc:
                 skipped.append((row["number"], str(exc)))
-                continue
+    comments = github.issues_comments(
+        [row["number"] for row, block in blocks if issuebody.records_head(block) is not None]
+    )
+    tracked: list[_Tracked] = []
+    for row, _ in blocks:
+        with _of_feature_issue(row["number"]):
+            parsed = issuebody.parse(row["body"], lambda: comments[row["number"]]).state
             if (why := _swept_fields_wrong(parsed)) is not None:
                 raise Refusal(why)
             state = migrate(parsed)

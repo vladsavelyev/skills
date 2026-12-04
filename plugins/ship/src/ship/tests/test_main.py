@@ -36,7 +36,7 @@ from ship.shell import CommandFailed, run
 from ship.issuebody import ROUNDS_BEGIN, ROUNDS_END, STATE_BEGIN, STATE_END
 from ship.state import SCHEMA, StaleSchema, new_state, record_review
 
-from .factories import Comments, problem
+from .factories import Comments, inline_block, problem
 
 # The comments on the feature issues of the test running, which hold their states' records (`records`).
 _comments = Comments()
@@ -3139,16 +3139,10 @@ def test_a_recorded_round_shows_in_both_tables_its_low_problems_numbered_only_in
     assert parse_block(stored["body"])["review_runs"] == 1
 
 
-def _inline(state: dict) -> str:
-    """`state` as a schema-2 block holds it, its records in the block."""
-    block = {k: v for k, v in state.items() if k != "records"} | {"schema": 2}
-    return "\n".join([STATE_BEGIN, "```json", json.dumps(block, indent=2), "```", STATE_END])
-
-
 def test_writing_only_the_rounds_table_of_a_schema_2_body_moves_its_records_into_a_comment(monkeypatch):
     """Every write of the body writes the block in this CLI's schema, which holds no records."""
     stored = _stub_issue(monkeypatch, _merged_state())
-    stored["body"] = _inline(_graded_state())
+    stored["body"] = inline_block(_graded_state())
     feature.save_rounds(_draft("add-oauth"), list(_A_TABLE), published="PR #123's ship block")
     assert issuebody.block(stored["body"])["schema"] == SCHEMA and "review_history" not in stored["body"]
     assert parse_block(stored["body"])["review_history"] == _graded_state()["review_history"]
@@ -3157,7 +3151,7 @@ def test_writing_only_the_rounds_table_of_a_schema_2_body_moves_its_records_into
 
 def test_migrate_moves_a_schema_2_blocks_records_into_a_comment(monkeypatch, capsys):
     stored = _stub_issue(monkeypatch, _merged_state())
-    stored["body"] = _inline(_graded_state())
+    stored["body"] = inline_block(_graded_state())
     monkeypatch.setattr(github, "init_labels", lambda: None)
     cli.main(["migrate", "--branch", "add-oauth"])
     assert "migrated #7 state from schema 2 to 3" in capsys.readouterr().out

@@ -178,9 +178,10 @@ def feature_record(
     issues: Mapping[int, dict | None],
     reproposed: bool,
 ) -> Feature:
-    """The stats record of feature `issue` of `repo`: its schema-2 `state`, its PR (`github.pr_facts`, None while
-    no PR is linked), the issues of the problems its rounds found (`github.problems_by_number`), and
-    whether an open PR proposes its branch again after its PR closed unmerged (`__main__._proposed_again`)."""
+    """The stats record of feature `issue` of `repo`: its `state`, records and all, as `issuebody.parse` reads it and
+    `state.migrate` upgrades it, its PR (`github.pr_facts`, None while no PR is linked), the issues of the problems
+    its rounds found (`github.problems_by_number`), and whether an open PR proposes its branch again after its PR
+    closed unmerged (`__main__._proposed_again`)."""
     history = state["review_history"]
     subs = problems_among(issue, state, {n: issues[n] for n in found_in(history)})
     records = unlinked(state)

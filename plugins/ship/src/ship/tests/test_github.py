@@ -431,6 +431,47 @@ def test_a_comment_added_to_an_issue_reads_back_by_its_id(monkeypatch):
     assert comments[-1] == {"id": 1001, "body": "record"}
 
 
+def _fake_issue_comments_graphql(monkeypatch, pages: dict[int, dict], rest: dict[int, list[dict]]) -> list[list[str]]:
+    """Stub github.run as gh and GitHub over acme/navari, whose issue `n` has the first page of comments
+    `pages[n]` in GraphQL, and all of `rest[n]` in REST; returns the calls."""
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
+            return "R_navari\tacme\tnavari"
+        if cmd[:3] == ["gh", "api", "graphql"]:
+            query = next(arg for arg in cmd if arg.startswith("query="))
+            asked = [int(n) for n in re.findall(r"n(\d+): issue\(number:\1\)\{comments\(first:100\)", query)]
+            return json.dumps({"data": {"repository": {f"n{n}": {"comments": pages[n]} for n in asked}}})
+        number = int(re.fullmatch(r"repos/acme/navari/issues/(\d+)/comments\?per_page=100", cmd[3])[1])
+        return "\n".join(json.dumps(c) for c in rest[number])
+
+    monkeypatch.setattr(github, "run", fake_run)
+    return calls
+
+
+def test_issues_comments_reads_the_comments_of_many_issues_in_one_query_and_pages_only_an_issue_with_more(
+    monkeypatch,
+):
+    full = [{"id": 2000 + i, "body": f"c{i}"} for i in range(101)]
+    pages = {
+        5: {"pageInfo": {"hasNextPage": False}, "nodes": [{"databaseId": 501, "body": "a"}]},
+        6: {"pageInfo": {"hasNextPage": False}, "nodes": []},
+        7: {
+            "pageInfo": {"hasNextPage": True},
+            "nodes": [{"databaseId": c["id"], "body": c["body"]} for c in full[:100]],
+        },
+    }
+    calls = _fake_issue_comments_graphql(monkeypatch, pages, {7: full})
+    assert github.issues_comments([7, 5, 6]) == {5: [{"id": 501, "body": "a"}], 6: [], 7: full}
+    asked = [cmd for cmd in calls if cmd[2] != "repos/{owner}/{repo}"]
+    assert [cmd[2] if cmd[2] == "graphql" else cmd[3] for cmd in asked] == [
+        "graphql",
+        "repos/acme/navari/issues/7/comments?per_page=100",
+    ]
+
+
 def test_sub_issues_say_how_each_problem_was_closed(monkeypatch):
     node = {"number": 5, "title": "A", "state": "CLOSED", "stateReason": "NOT_PLANNED", "labels": _labels()}
 

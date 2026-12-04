@@ -545,6 +545,29 @@ def issue_comments(number: int) -> list[dict]:
     return [json.loads(line) for line in out.splitlines() if line.strip()]
 
 
+# The most comments GitHub returns at once.
+_COMMENTS_PAGE = 100
+
+
+def issues_comments(numbers: list[int]) -> dict[int, list[dict]]:
+    """Map issue number → every comment on it, as `issue_comments` reads them, for a reader of many feature issues
+    at once (`feature stats export`): their first page each in the batched queries of `_by_number`, and, of an issue
+    with more, the whole of them (`issue_comments`), which GitHub's batch can't page through."""
+    firsts = _by_number(
+        "issue",
+        f"comments(first:{_COMMENTS_PAGE}){{pageInfo{{hasNextPage}} nodes{{databaseId body}}}}",
+        numbers,
+        lambda repo, node: node["comments"],
+        may_be_gone=False,
+    )
+    return {
+        n: issue_comments(n)
+        if first["pageInfo"]["hasNextPage"]
+        else [{"id": c["databaseId"], "body": c["body"]} for c in first["nodes"]]
+        for n, first in firsts.items()
+    }
+
+
 def close_issue(number: int, comment_text: str, *, not_planned: bool = False) -> None:
     reason = ["--reason", "not planned"] if not_planned else []
     _gh(["gh", "issue", "close", str(number), "--comment", comment_text, *reason])

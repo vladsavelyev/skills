@@ -1,4 +1,5 @@
 import itertools
+import json
 
 from ship.problems import LEGACY_WONTFIX, WONTFIX
 
@@ -36,6 +37,7 @@ class Comments:
 
         monkeypatch.setattr(github, "add_comment", self.add)
         monkeypatch.setattr(github, "issue_comments", lambda number: list(self.on.get(number, [])))
+        monkeypatch.setattr(github, "issues_comments", lambda numbers: {n: list(self.on.get(n, [])) for n in numbers})
         return self
 
     def add(self, number: int, text: str) -> int:
@@ -69,3 +71,11 @@ class Comments:
             # A block a test writes by hand, of an older schema or a few keys.
             return issuebody.render_block(state)
         return issuebody.render_block(self.posted(state, number))
+
+
+def inline_block(state: dict) -> str:
+    """`state` as a schema-2 block holds it, its records in the block, as ship wrote it then."""
+    from ship.issuebody import STATE_BEGIN, STATE_END
+
+    block = {k: v for k, v in state.items() if k != "records"} | {"schema": 2}
+    return "\n".join([STATE_BEGIN, "```json", json.dumps(block, indent=2), "```", STATE_END])
