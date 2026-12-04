@@ -56,10 +56,6 @@ class Escape:
     def same(self, other: "Escape") -> bool:
         return (self.issue, self.pr, self.commit, self.sev) == (other.issue, other.pr, other.commit, other.sev)
 
-    @property
-    def serious(self) -> bool:
-        return problems.is_serious(self.sev)
-
 
 type Outcome = Escalation | Split | Escape
 
