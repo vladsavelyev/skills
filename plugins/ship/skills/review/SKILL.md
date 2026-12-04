@@ -268,8 +268,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 5. **Verify and dedup each finding** of every reviewer against the real code. Keep which reviewer
    each finding came from, so each problem steps 5–6 file or block is credited to every reviewer
    whose findings went into it, and keep, per reviewer, each finding you drop as step 7 records it:
-   the problem it repeats, as `matched=<#>` (the same meaning as an OPEN problem, or as a WONTFIX one
-   whose reason it doesn't answer), else its reason: `unconfirmed` (stuck at cited, or it didn't
+   the problem it repeats, as `matched=<#>` (one the bullet on a repeated problem keeps as matched),
+   else its reason: `unconfirmed` (stuck at cited, or it didn't
    hold up against the code: a citation that doesn't say what it claims, a spec gap whose quoted
    intent doesn't, a rule breach the cited rule doesn't cover, a comment the brief's keep list
    covers) or `pre-existing` (real, but this PR didn't cause it: a smell outside the PR's own code
@@ -286,17 +286,19 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      scratch dir can be deleted.
    - Outside the PR's intent (other paths, rare cases, small perf) → `low`. So is code, a test or
      a guard the intent doesn't need.
-   - Same meaning as an OPEN problem → skip, kept as `matched=<#>`.
-   - Same as a CLOSED fixed problem → regression. `feature problem block <#> --reason
-     "rediscovered: <repro>"`, and pass it in `--found` (and, if high/med, in `--regressions`).
-     Never `gh issue reopen`.
+   - Same meaning as a problem of the feature: a repeated problem, sorted by how it closed, as
+     `feature problem list` shows it:
+     - Open → skip, kept as `matched=<#>`.
+     - Closed without a fix: `wontfix` (closed as not relevant; older ones are labelled
+       `rejected`), or by hand on GitHub as not planned or a duplicate → skip, kept as
+       `matched=<#>`, unless the new repro answers why it was closed. Then `block` it. A problem
+       disputed twice goes to the human: escalate with both sides.
+     - Fixed → regression. `feature problem block <#> --reason "rediscovered: <repro>"`, and pass
+       it in `--found` (and, if high/med, in `--regressions`). Never `gh issue reopen`.
    - A new bug, but the same mistake as a CLOSED fixed problem in a new place: a fix at the root of
      that problem's cause would have prevented this one too → file it with `--repeats <#>`. It tells
      the gate the fix patched an instance, not the cause. A shared category isn't enough: two
      unrelated missing null checks don't repeat each other.
-   - Same as a WONTFIX problem (closed as not relevant; older ones are labelled `rejected`) → skip,
-     kept as `matched=<#>`, unless the new repro answers the reason. Then `block` it. A problem disputed twice goes to the
-     human: escalate with both sides.
    - Not caused by this PR → not a problem of this PR, so don't `problem add` it and it doesn't hold
      the gate. If it survives the same verification, list it under `Pre-existing` in the report.
    - Re-judge severity yourself, whatever a reviewer said: `high` = data loss, security hole, crash, or
@@ -346,7 +348,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    the others as `<reason>=<count>` (`matched=41 unconfirmed=2 pre-existing=1`), leaving out a reason
    with none. A problem several reviewers found goes after each of them, and every problem of
    `--found` after at least one: the CLI refuses a problem no reviewer found, and a `matched` one
-   that is in `--found`, isn't the feature's or closed as fixed (a regression: block it). The drops
+   that is in `--found`, isn't the feature's or closed as fixed (a regression, as step 5's bullet on
+   a repeated problem says). The drops
    are what the review stats measure each reviewer's false positives by, a matched one by how its
    problem closes, so record every one.
 

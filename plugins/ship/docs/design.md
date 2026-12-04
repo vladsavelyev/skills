@@ -1032,7 +1032,8 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
               ├─ matches a CLOSED fixed one ─▶ REGRESSION: `problem block` + name it
               ├─ new, but a root-cause fix of a CLOSED fixed one would have prevented it
               │                             ─▶ `feature problem add --repeats <that one>`
-              ├─ matches a WONTFIX one      ─▶ skip (`matched=<#>`), unless the repro answers its reason
+              ├─ matches one closed unfixed ─▶ skip (`matched=<#>`), unless the repro answers why it closed
+              │  (wontfix, not planned, a duplicate)
               └─ distinct                   ─▶ `feature problem add --sev high|med|low`
                                                     (spec, design and comment findings: always low)
    5. `feature review record --sha <the head feature reviewer printed> --base <the base sha it printed>
