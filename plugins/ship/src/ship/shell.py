@@ -57,8 +57,8 @@ class Ran(NamedTuple):
 def run_raw(
     cmd: list[str], *, cwd: str | None = None, input_bytes: bytes | None = None, env: dict[str, str] | None = None
 ) -> bytes:
-    """Run a command, return stdout as the bytes it wrote. For NUL-delimited output (`git … -z`): `run`'s decoding
-    reads a CR in a path as a newline, and its stripping eats the leading space of a first path. Raises like `run`."""
+    """`run_bytes`'s stdout, for NUL-delimited output (`git … -z`): `run`'s decoding reads a CR in a path as a
+    newline, and its stripping eats the leading space of a first path."""
     return run_bytes(cmd, cwd=cwd, input_bytes=input_bytes, env=env).stdout
 
 
@@ -70,8 +70,8 @@ def run_bytes(
     env: dict[str, str] | None = None,
     ok: tuple[int, ...] = (0,),
 ) -> Ran:
-    """`run_raw`'s stdout, with the exit code, one of `ok`, and what the command wrote to stderr though it succeeded:
-    a warning."""
+    """Run a command, raising CommandFailed on an exit code outside `ok`. Its stdout is the bytes it wrote, and its
+    stderr is decoded, whatever the code."""
     result = subprocess.run(cmd, cwd=cwd, input=input_bytes, env=env, capture_output=True)
     stderr = result.stderr.decode(errors="replace")
     if result.returncode not in ok:

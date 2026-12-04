@@ -262,7 +262,6 @@ class _Sealed:
         self._fetch([line[1:] for line in out.splitlines() if line.startswith(b"?")])
 
     def _fetch_blobs(self, blobs: set[str | None]) -> None:
-        """Have the clone fetch those of `blobs` it lacks (a blobless clone)."""
         asked = "".join(f"{blob}\n" for blob in sorted(blobs - {None}))
         if not asked:
             return
