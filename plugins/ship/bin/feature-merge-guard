@@ -1,4 +1,7 @@
 #!/bin/sh
+# In Python's UTF-8 mode, since everything ship reads and writes is UTF-8 (gh's and git's output, its own, its
+# files): in an ASCII or 8-bit locale Python otherwise uses the locale's, and crashes on an issue title or a diff.
+export PYTHONUTF8=1
 input=$(cat)
 case "$input" in
 # Runs before every Bash command of every session, so only input that mentions a merge pays for Python.

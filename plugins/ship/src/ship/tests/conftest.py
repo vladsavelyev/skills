@@ -4,7 +4,7 @@ from contextlib import closing
 
 import pytest
 
-from ship import containers, github, hold, t3
+from ship import account, containers, github, hold, shell, t3
 
 
 @pytest.fixture(autouse=True)
@@ -19,16 +19,17 @@ def _no_real_holds(monkeypatch, tmp_path_factory):
 @pytest.fixture(autouse=True)
 def _no_real_github(monkeypatch):
     """No test reaches GitHub: one whose fakes miss a `gh` call fails on it, rather than writing to the repo of the
-    checkout the suite runs in. A test faking `gh` itself patches `github.run` over this, or `subprocess.run` under
-    it, which this lets through to."""
-    real, process = github.run, subprocess.run
+    checkout the suite runs in. A test faking `gh` itself patches `github.run_gh` (or `account.run_gh`) over this, or
+    `subprocess.run` under it, which this lets through to."""
+    process = subprocess.run
 
     def refuse(cmd, **kwargs):
         if subprocess.run is process:
             raise AssertionError(f"a test ran a real `gh` call: {cmd}")
-        return real(cmd, **kwargs)
+        return shell.run_gh(cmd, **kwargs)
 
-    monkeypatch.setattr(github, "run", refuse)
+    monkeypatch.setattr(github, "run_gh", refuse)
+    monkeypatch.setattr(account, "run_gh", refuse)
 
 
 # The tables and columns of T3's state database that `t3.py` reads, as T3 makes them.

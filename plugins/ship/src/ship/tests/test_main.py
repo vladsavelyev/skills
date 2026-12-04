@@ -2349,7 +2349,7 @@ def test_a_problem_unlinked_at_the_limit_then_deleted_breaks_no_command_and_keep
     def deleted(cmd, **kwargs):
         raise CommandFailed(1, cmd, "", "gh: Could not resolve to an Issue with the number of 30.")
 
-    monkeypatch.setattr(github, "run", deleted)
+    monkeypatch.setattr(github, "run_gh", deleted)
     monkeypatch.setattr(feature, "resolve_budget", lambda state: (3, False, []))
     monkeypatch.setattr(feature, "pr_merged", lambda state: False)
     monkeypatch.setattr(feature, "unreviewed", lambda state, head, subs: [])
