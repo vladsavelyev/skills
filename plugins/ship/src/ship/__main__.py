@@ -1057,8 +1057,6 @@ def cmd_split(args: argparse.Namespace) -> None:
 
 
 class _Block(NamedTuple):
-    """Feature issue `number`'s state block, and the escapes it records."""
-
     number: int
     state: dict
     escapes: tuple[outcomes.Escape, ...]

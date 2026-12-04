@@ -217,8 +217,6 @@ class Feature:
     status: str
     outcome: Outcome
     pr: PullRequest | None
-    # Every PR its rounds reviewed, which its splits and escapes name: the one it links now, and any `feature pr`
-    # moved it off.
     reviewed: tuple[PullRequest, ...]
     redesigns: tuple[Redesign, ...]
     escalations: tuple[Escalation, ...]

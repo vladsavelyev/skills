@@ -221,7 +221,6 @@ def rounds_of(state: dict, pr: int) -> list[dict]:
 
 
 def reviewed_prs(state: dict) -> set[int]:
-    """Every PR a review round of feature `state` reviewed (`reviewed`)."""
     rounds = [e for e in state["review_history"] if "event" not in e]
     return {n for e in rounds if (n := reviewed(e, state)) is not None}
 
