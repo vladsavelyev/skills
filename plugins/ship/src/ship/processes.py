@@ -13,6 +13,7 @@ systemd's `(sd-pam)`, a daemonized `ssh-agent`), which have no folder either.
 import ctypes
 import errno
 import os
+import re
 import shutil
 import stat
 import sys
@@ -53,45 +54,18 @@ def _strings(data: bytes) -> list[bytes]:
 
 def _names(name: str, argv: tuple[str, ...]) -> frozenset[str]:
     """The names a process runs as: `name`, its kernel's or its executable's; its first argument's, which a program
-    sets (npm's Claude Code, which node runs, sets it to `claude`); and, when it is the interpreter of a script it
-    runs, the script's, without its extension. The kernel gives the interpreter of a script's shebang the script as
-    the argument after its own, by the path it was run by (`#!/usr/bin/env node` runs `/opt/homebrew/bin/codex` as
-    `node /opt/homebrew/bin/codex`), at an absolute path when a shell found it on the PATH. A program given the script
-    to read (`vim /opt/homebrew/bin/codex`) isn't its shebang's interpreter, so it doesn't run as the script."""
+    sets (npm's Claude Code, which node runs, sets it to `claude`); and, when `name` is a script interpreter's, the
+    script's it runs, its next argument's without its extension (`#!/usr/bin/env node` runs `/opt/homebrew/bin/codex`
+    as `node /opt/homebrew/bin/codex`). A program given the script to read (`vim /opt/homebrew/bin/codex`) is no
+    interpreter, so it doesn't run as the script. Only names are read: a path another process's arguments name is
+    never opened, nor looked up, as it can be a FIFO that waits for a writer, a terminal, or a secret."""
     names = [name, *(os.path.basename(arg) for arg in argv[:1])]
-    if len(argv) > 1 and os.path.isabs(script := argv[1]) and _interpreter(script) in names:
-        names.append(os.path.splitext(os.path.basename(script))[0])
+    if len(argv) > 1 and _INTERPRETER.fullmatch(name):
+        names.append(os.path.splitext(os.path.basename(argv[1]))[0])
     return frozenset(name for name in names if name)
 
 
-def _interpreter(path: str) -> str | None:
-    """The name of the program the shebang of the script at `path` runs (`env`'s program for `#!/usr/bin/env node`),
-    None when `path` is no script this user can read. The kernel runs only a regular file by its shebang, so nothing
-    else is opened: opening a FIFO waits for a writer, and a terminal for its carrier, resetting the board on a serial
-    line's far end. A path that fails to be read (gone, refused, a name too long, a socket, a stale NFS handle) is no
-    script this can tell, whichever way it fails."""
-    try:
-        if not stat.S_ISREG(os.stat(path).st_mode):
-            return None
-        with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY), "rb") as file:
-            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode) or file.read(2) != b"#!":
-                return None
-            words = os.fsdecode(file.readline()).split()
-    except OSError:
-        return None
-    if not words or os.path.basename(words[0]) != "env":
-        return os.path.basename(words[0]) if words else None
-    # `env`'s options (`-S`, `-i`, `-u NAME`) and variables (`NAME=value`) come before the program it runs.
-    rest = iter(words[1:])
-    for word in rest:
-        if word in _ENV_OPTIONS_WITH_A_VALUE:
-            next(rest, None)
-        elif not word.startswith("-") and "=" not in word:
-            return os.path.basename(word)
-    return None
-
-
-_ENV_OPTIONS_WITH_A_VALUE = frozenset({"-u", "--unset", "-C", "--chdir", "-P"})  # GNU's and BSD's `env`
+_INTERPRETER = re.compile(r"node|bun|deno|python(\d+(\.\d+)?)?")
 
 
 def option(argv: tuple[str, ...], flag: str) -> str | None:

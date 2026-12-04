@@ -1,13 +1,14 @@
 """`feature tidy` against real git repos: what it removes, and what makes it keep a checkout untouched."""
 
+import builtins
 import ctypes
 import errno
+import io
 import json
 import os
 import shlex
 import shutil
 import signal
-import socket
 import sqlite3
 import subprocess
 import sys
@@ -1206,7 +1207,7 @@ def test_on_macos_a_process_whose_executable_is_gone_is_named_by_the_path_it_ran
 def test_on_macos_a_script_an_interpreter_runs_is_found_by_its_name(monkeypatch, tmp_path):
     """npm's Codex is a script, `#!/usr/bin/env node`, that the kernel gives node by its path, and which starts the
     native `codex`, an arch-named binary behind a `codex` link. A program given the script to read (an editor, a
-    pager, another interpreter) doesn't run as it, nor one given a path that is no script."""
+    pager) is no interpreter, so it doesn't run as it."""
     launcher = tmp_path / "codex"
     launcher.write_text("#!/usr/bin/env node\n")
     launcher.chmod(0o755)
@@ -1229,28 +1230,27 @@ def test_on_macos_a_script_an_interpreter_runs_is_found_by_its_name(monkeypatch,
         frozenset({"vim"}),
         frozenset({"vim"}),
         frozenset({"less"}),
-        frozenset({"python3"}),
+        frozenset({"python3", "codex"}),
     ]
 
 
 @pytest.mark.parametrize(
-    ("shebang", "runs"),
+    ("name", "argv", "names"),
     [
-        ("#!/usr/bin/env node", "node"),
-        ("#!/opt/homebrew/bin/node --no-warnings", "node"),
-        ("#!/usr/bin/env -S node --no-warnings", "node"),
-        ("#!/usr/bin/env -u DEBUG NODE_ENV=production node", "node"),
-        ("#!/usr/bin/env python3", "python3"),
-        ("print(1)", None),
+        ("node", ("node", "/opt/homebrew/bin/codex", "--yolo"), {"node", "codex"}),
+        ("bun", ("bun", "codex.js"), {"bun", "codex"}),
+        ("deno", ("deno", "/usr/local/bin/claude"), {"deno", "claude"}),
+        ("python", ("python", "/home/me/bin/codex.py"), {"python", "codex"}),
+        ("python3", ("python3", "/home/me/bin/codex"), {"python3", "codex"}),
+        ("python3.13", ("/usr/bin/python3.13", "/home/me/bin/codex"), {"python3.13", "codex"}),
+        ("node", ("node",), {"node"}),
+        ("vim", ("vim", "/opt/homebrew/bin/codex"), {"vim"}),
+        ("less", ("less", "/opt/homebrew/bin/claude"), {"less"}),
+        ("nodejs-helper", ("nodejs-helper", "/opt/homebrew/bin/codex"), {"nodejs-helper"}),
     ],
 )
-def test_a_script_is_run_as_itself_only_by_the_interpreter_its_shebang_names(tmp_path, shebang, runs):
-    script = tmp_path / "codex"
-    script.write_text(f"{shebang}\n")
-    script.chmod(0o755)
-    for interpreter in ("node", "python3", "vim"):
-        expected = {interpreter, "codex"} if interpreter == runs else {interpreter}
-        assert procs._names(interpreter, (interpreter, str(script))) == expected
+def test_a_script_runs_as_itself_only_under_a_script_interpreter(name, argv, names):
+    assert procs._names(name, argv) == names
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="a process's command line is read from /proc")
@@ -1265,37 +1265,34 @@ def test_a_process_waiting_on_a_fifo_its_first_argument_names_doesnt_hang_the_re
     subprocess.run([sys.executable, "-c", read], check=True, timeout=20, stdout=subprocess.DEVNULL)
 
 
-@pytest.mark.parametrize("kind", ["socket", "a name too long", "a terminal"])
-def test_a_first_argument_that_is_no_regular_file_is_no_script_and_isnt_opened(tmp_path, monkeypatch, kind):
-    """Opening a terminal can block on its carrier and reset the board on its far end; a socket, a name too long or
-    a stale NFS handle fails to open with an errno of its own. None is a script."""
-    match kind:
-        case "socket":
-            path = str(tmp_path / "socket")
-            with socket.socket(socket.AF_UNIX) as server:
-                server.bind(path)
-        case "a name too long":
-            path = f"/s3cr3t-{'x' * 300}"
-        case "a terminal":
-            path = "/dev/tty"
-    opened, os_open = [], os.open
-    monkeypatch.setattr(os, "open", lambda file, *args, **kwargs: opened.append(file) or os_open(file, *args, **kwargs))
-    assert procs._interpreter(path) is None and opened == []
-
-
 @pytest.mark.skipif(sys.platform != "linux", reason="a process's command line is read from /proc")
-def test_a_process_whose_first_argument_fails_to_open_is_named_by_its_executable_not_by_it(repo, running):
-    """`tail <a path over 255 bytes> -F`: the probe of its first argument fails (ENAMETOOLONG), which said nothing of
-    whether it is a script, and quoted the argument, which can hold a secret, in the error that stopped every tidy."""
+def test_no_path_a_process_arguments_name_is_opened_or_looked_up_nor_quoted(repo, running, tmp_path, monkeypatch):
+    """A process's arguments can name a FIFO, a terminal or a path too long to open, or hold a secret: reading who
+    is rooted in a checkout opens, stats and lists none of them, even under an interpreter's name, and the refusal
+    quotes none of them."""
     main, checkout = repo
     sentinel = f"/s3cr3t-token-{'x' * 300}"
+    node = tmp_path / "node"
+    node.symlink_to(shutil.which("tail"))
     tail = subprocess.Popen(
-        ["tail", sentinel, "-F"], cwd=checkout, stderr=subprocess.DEVNULL, stdout=subprocess.PIPE, process_group=0
+        [node, sentinel, "-F"], cwd=checkout, stderr=subprocess.DEVNULL, stdout=subprocess.PIPE, process_group=0
     )
     running.started[tail.pid] = tail
+    touched = []
+    calls = [(os, call) for call in ("open", "stat", "lstat", "access", "listdir", "scandir", "readlink")]
+    for module, call in [*calls, (io, "open"), (builtins, "open")]:
+        real = getattr(module, call)
+
+        def spy(path=".", *args, real=real, **kwargs):
+            if isinstance(path, (str, bytes, os.PathLike)):
+                touched.append(os.fsdecode(path))
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(module, call, spy)
     refused = _refused()
-    assert f"process {tail.pid} (`tail`) (in {checkout}): `kill {tail.pid}` stops it" in refused
+    assert f"process {tail.pid} (`node`) (in {checkout}): `kill {tail.pid}` stops it" in refused
     assert "s3cr3t" not in refused
+    assert touched and [path for path in touched if "s3cr3t" in path] == []
     _kept(main, checkout)
 
 
