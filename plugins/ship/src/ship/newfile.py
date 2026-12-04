@@ -31,7 +31,7 @@ def making(path: str) -> Iterator[Callable[[str], None]]:
         fd = _staged(path, staging, directory, at)
         try:
             with os.fdopen(fd, "wb") as f:
-                _probe_link(staging, directory, at)
+                _probe_link(path, staging, directory, at)
 
                 def make(text: str) -> None:
                     nonlocal made
@@ -70,27 +70,32 @@ def _checked_directory_fd(path: str, name: str, directory: str) -> int:
             f"Refusing to write to {path}: its name is {length} bytes, and {directory} takes names of up to "
             f"{longest}. Pass a shorter one."
         )
-    return os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    with _refused(path, directory, "won't open"):
+        return os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
 
 
 def _staged(path: str, staging: str, directory: str, at: int) -> int:
-    try:
+    with _refused(path, directory, "won't take a new file"):
         return os.open(staging, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666, dir_fd=at)
+
+
+def _probe_link(path: str, staging: str, directory: str, at: int) -> None:
+    probe = f"{staging}.link"
+    with _refused(path, directory, "won't take a hard link, which the stats make their file with"):
+        os.link(staging, probe, src_dir_fd=at, dst_dir_fd=at)
+    os.unlink(probe, dir_fd=at)
+
+
+@contextmanager
+def _refused(path: str, directory: str, cant: str) -> Iterator[None]:
+    """Refuse `path` when a step that proves it can be made fails: `directory`, where it would be made, `cant` do it,
+    for the reason the OS gives."""
+    try:
+        yield
     except OSError as exc:
         raise Refusal(
-            f"Refusing to write to {path}: {directory} won't take a new file: {exc.strerror}. Pass a path in a "
-            "directory you can write."
+            f"Refusing to write to {path}: {directory} {cant}: {exc.strerror}. Pass a path in another directory."
         ) from exc
-
-
-def _probe_link(staging: str, directory: str, at: int) -> None:
-    probe = f"{staging}.link"
-    try:
-        os.link(staging, probe, src_dir_fd=at, dst_dir_fd=at)
-    except OSError as exc:
-        exc.add_note(f"Hard-linking a file in {directory} failed, and the stats make their file that way.")
-        raise
-    os.unlink(probe, dir_fd=at)
 
 
 def _discard(staging: str, directory: str, at: int, stopped: BaseException) -> None:

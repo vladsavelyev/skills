@@ -583,17 +583,34 @@ def test_stats_refuse_an_out_in_a_directory_they_cant_write_before_their_work(mo
 
 
 @pytest.mark.parametrize("command", ["export", "report"])
-def test_stats_fail_before_their_work_where_the_directory_takes_no_hard_links(monkeypatch, tmp_path, command):
+def test_stats_refuse_an_out_in_a_directory_that_takes_no_hard_links_before_their_work(monkeypatch, tmp_path, command):
     def link(*args, **kwargs):
         raise OSError(errno.EPERM, "Operation not permitted")
 
     monkeypatch.setattr(os, "link", link)
     monkeypatch.setattr(github, "current_repository", lambda: pytest.fail("swept GitHub for an export it can't write"))
     read = [str(tmp_path / "unread.jsonl")] if command == "report" else []
-    with pytest.raises(OSError, match="Operation not permitted") as exc:
-        cli.main(["stats", command, *read, "--out", str(tmp_path / "out")])
-    assert exc.value.__notes__ == [f"Hard-linking a file in {tmp_path} failed, and the stats make their file that way."]
+    out = tmp_path / "out"
+    with pytest.raises(
+        SystemExit,
+        match=f"Refusing to write to {out}: {tmp_path} won't take a hard link, which the stats make their file with: "
+        "Operation not permitted",
+    ):
+        cli.main(["stats", command, *read, "--out", str(out)])
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("command", ["export", "report"])
+def test_stats_refuse_an_out_in_a_directory_they_cant_open_before_their_work(monkeypatch, tmp_path, command):
+    unreadable = tmp_path / "unreadable"
+    unreadable.mkdir(mode=0o333)
+    out = unreadable / "out"
+    monkeypatch.setattr(github, "current_repository", lambda: pytest.fail("swept GitHub for an export it can't write"))
+    read = [str(tmp_path / "unread.jsonl")] if command == "report" else []
+    with pytest.raises(SystemExit, match=f"Refusing to write to {out}: {unreadable} won't open: Permission denied"):
+        cli.main(["stats", command, *read, "--out", str(out)])
+    unreadable.chmod(0o755)
+    assert list(unreadable.iterdir()) == []
 
 
 def test_stats_make_an_out_whose_name_is_as_long_as_its_directory_takes(tmp_path):
