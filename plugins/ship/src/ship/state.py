@@ -202,6 +202,8 @@ def reviewed(entry: dict, state: dict) -> int | None:
     the PR linked when it ran: the first the feature moved off after it (`links`), else the one it links now, as the
     stats took every round before: kept ON PURPOSE, as those rounds are in the feature issues, and nothing else tells
     which PR they reviewed."""
+    if not is_round(entry):
+        raise ValueError(f"a `{entry['event']}` marker is no review round, and reviewed no PR")
     if "pr" in entry:
         return entry["pr"]
     return next((left["pr"] for left in links(state) if left["until"] >= entry["run"]), state["pr"])

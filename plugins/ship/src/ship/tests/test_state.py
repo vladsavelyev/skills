@@ -5,10 +5,12 @@ from ship.gate import rounds_since_invalidation
 from ship.problems import closed_as, severity
 from ship.state import (
     INLINE,
+    Recorded,
     SCHEMA,
     StaleSchema,
     fixes,
     found_in,
+    last_recorded,
     load,
     migrate,
     new_state,
@@ -262,3 +264,17 @@ def test_a_base_sync_marker_is_no_round_of_any_pr_once_the_feature_moved_its_lin
         [],
         {12},
     )
+
+
+@pytest.mark.parametrize(
+    ("rounds", "last"),
+    [
+        ([(9, 1, "2026-12-02"), (9, 2, None)], "9/2"),
+        ([(9, 1, None), (10, 1, "2026-12-01")], "10/1"),
+        ([(9, 1, None), (10, 1, None)], None),
+        ([(9, 1, "2026-12-02"), (10, 1, "2026-12-02")], None),
+        ([(9, 1, "2026-12-03"), (9, 2, "2026-12-01"), (10, 1, "2026-12-02")], "10/1"),
+    ],
+)
+def test_the_last_recorded_round_is_each_features_last_by_run_ordered_across_features_by_when_alone(rounds, last):
+    assert last_recorded(Recorded(f, run, at, f"{f}/{run}") for f, run, at in rounds) == last

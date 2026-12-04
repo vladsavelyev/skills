@@ -53,9 +53,11 @@ from .gitwiring import (
     feature_issue,
     fetch_pr_head,
     fetched_tip,
+    commit_of,
     full_sha,
     git_town_sync,
     has_object,
+    is_shallow,
     is_ancestor,
     local_only_commits,
     main_checkout_root,
@@ -1131,9 +1133,19 @@ def cmd_escaped(args: argparse.Namespace) -> None:
             f"{refusal}: it is a feature's tracking issue, not a bug. File the bug an issue of its own "
             "(`gh issue create`) and record that one."
         )
-    escape = outcomes.Escape(args.issue, args.pr, full_sha(args.commit), args.sev, args.reason, _now())
-    # Fetched once a command: judged again under the owner's lock, a head still missing is gone for good.
-    clone = escaped.Clone(has_object, is_ancestor, cache(fetch_pr_head))
+    if is_shallow():
+        # Its cut-off hides the history between a commit and a round's head, so a reviewed commit would read as missed.
+        sys.exit(
+            f"{refusal}: this clone is shallow, so its history can't tell which rounds held the commit: fetch the rest (`git fetch --unshallow`), then run it again."
+        )
+    # Fetched once a command: judged again under the owner's lock, a head still missing is gone for good. Ancestry
+    # between two commits the clone holds never changes, so it is asked once.
+    clone = escaped.Clone(has_object, cache(is_ancestor), cache(fetch_pr_head), _merged_at)
+    if (commit := commit_of(args.commit)) is None:
+        clone.fetch_pr_head(args.pr)
+        if (commit := commit_of(args.commit)) is None:
+            sys.exit(f"{refusal}: `{args.commit}` names no commit of this clone or of PR #{args.pr}'s head.")
+    escape = outcomes.Escape(args.issue, args.pr, commit, args.sev, args.reason, _now())
     features = _features_of_repo(refusal)
     match escaped.resolve(features, escape, bug, clone):
         case escaped.Retry(holder):
@@ -1168,6 +1180,10 @@ def cmd_escaped(args: argparse.Namespace) -> None:
         )
         _save(change, published=f"the comment on #{args.issue}")
     print(f"Recorded #{args.issue} on feature #{change.issue} as escaping the review of PR #{args.pr}")
+
+
+def _merged_at(numbers: list[int]) -> dict[int, str | None]:
+    return {n: None if pr is None else pr.merged_at for n, pr in github.pr_facts(numbers).items()}
 
 
 def _withdraw_escape(args: argparse.Namespace) -> None:
