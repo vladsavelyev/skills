@@ -11,6 +11,7 @@ from .assess import Credit, Door, DropReason, Level, Reviewer
 from .gate import Verdict
 from .github import PullRequest
 from .measure import Size, Unmeasured
+from .state import Recorded, last_recorded
 from .stats import AFTER_ROUND, Credited, Feature, Outcome, Round, Unrecorded
 
 
@@ -171,14 +172,9 @@ def _reviewed_pr(pr: PullRequest, features: list[Feature]) -> _ReviewedPR:
 
 
 def _last_grade(graded: list[tuple[Feature, Round]]) -> stats.Grade | None:
-    """The grade of the last recorded of `graded`, each a feature's round in the order it recorded them. A round that
-    keeps when it was recorded came after every one that doesn't, whose order across features nothing keeps: None
-    when only those graded it, in several features."""
-    if timed := [r for _, r in graded if r.at is not None]:
-        return max(timed, key=lambda r: r.at).grade
-    if len({f.issue for f, _ in graded}) > 1:
-        return None
-    return graded[-1][1].grade if graded else None
+    """The grade of the last recorded of `graded` (`state.last_recorded`), None when nothing orders them."""
+    last = last_recorded(Recorded((f.repo.id, f.issue), r.run, r.at, r) for f, r in graded)
+    return None if last is None else last.grade
 
 
 def tables(features: list[Feature]) -> list[Table]:

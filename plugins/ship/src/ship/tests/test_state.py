@@ -15,6 +15,8 @@ from ship.state import (
     record_fix,
     record_unlinked,
     require_schema,
+    reviewed_prs,
+    rounds_of,
     set_status,
     unlinked,
     with_review,
@@ -248,3 +250,15 @@ def test_an_unlinked_problem_reads_with_the_title_severity_and_close_it_had(clos
     [read] = unlinked(state)
     assert (read["number"], read["title"], read["state"]) == (30, "problem 30", "CLOSED")
     assert (severity(read), closed_as(read)) == (severity(sub), closed_as(sub))
+
+
+def test_a_base_sync_marker_is_no_round_of_any_pr_once_the_feature_moved_its_link():
+    marker = {"event": "base-advanced", "sha": "b" * 40, "at": "t2"}
+    state = {"review_history": [{"run": 1, "sha": "a" * 40, "pr": 12, "at": "t1"}, marker], "pr": 12, "links": []}
+    assert [e["sha"] for e in rounds_of(state, 12)] == ["a" * 40]
+    state |= {"pr": 13, "links": [{"pr": 12, "until": 1}]}
+    assert ([e["sha"] for e in rounds_of(state, 12)], rounds_of(state, 13), reviewed_prs(state)) == (
+        ["a" * 40],
+        [],
+        {12},
+    )

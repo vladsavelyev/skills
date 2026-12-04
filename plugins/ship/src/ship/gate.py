@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from . import assess, budget, problems
-from .state import found, found_in, repeats
+from .state import found, found_in, is_round, repeats
 
 # What to do next, per verdict — the gate's most useful output for an agent driving the loop.
 _NEXT_OPEN = "Human merges the PR, then close it out with `Skill(ship:close)`."
@@ -137,14 +137,14 @@ class GateDecision:
 def rounds_since_invalidation(history: list[dict]) -> list[dict]:
     """The review runs that still describe the current code, newest last.
 
-    `review_history` interleaves review entries (which have a `run`) with invalidation markers
-    written by `feature sync` when the base advances (which have an `event`). Everything before
+    `review_history` interleaves review rounds with invalidation markers written by `feature
+    sync` when the base advances (`state.is_round`). Everything before
     the newest marker reviewed code that has since changed underneath it, so neither the budget
     nor the convergence trend should count it — a base sync legitimately buys a fresh round.
     """
     runs: list[dict] = []
     for entry in reversed(history):
-        if "run" not in entry:
+        if not is_round(entry):
             break
         runs.append(entry)
     return list(reversed(runs))

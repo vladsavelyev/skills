@@ -267,6 +267,11 @@ def test_a_pr_graded_by_two_features_only_before_rounds_kept_when_has_no_grade()
     assert "Size S" in reviewed and not any(label.startswith("Risk") for label in reviewed)
 
 
+def test_a_pr_two_features_graded_in_the_same_second_has_no_grade():
+    reviewed = _graded_by_two_features("2026-12-02T10:00:00Z", "2026-12-02T10:00:00Z")
+    assert "Size S" in reviewed and not any(label.startswith("Risk") for label in reviewed)
+
+
 def test_a_feature_with_a_round_that_kept_no_finds_has_no_density():
     feature = _feature([_round_and_problems(1, None, filed=1), _round_and_problems(2, [_find(1)])])
     (row,) = _table([feature], "By PR size").rows

@@ -17,7 +17,7 @@ from functools import partial
 from typing import NamedTuple
 
 from . import budget, problems
-from .state import found, found_in
+from .state import found, found_in, is_round
 
 
 class Level(StrEnum):
@@ -317,7 +317,7 @@ def is_issue_rounds(lines: Sequence[str], history: list[dict]) -> bool:
     parsed = [_cells(line) for line in lines]
     if len(parsed) < 3 or None in parsed:
         return False
-    position = {str(e["run"]): i for i, e in enumerate(history) if "run" in e}
+    position = {str(e["run"]): i for i, e in enumerate(history) if is_round(e)}
     at = [position.get(row[0]) for row in parsed[2:]]
     if None in at or at != sorted(set(at)):
         return False
@@ -402,7 +402,7 @@ def _shown(review: Review) -> list[dict]:
     and how each problem closed, and it waits until every one of those problems is closed: a table reports a round
     once its findings are dealt with, never a list of problems still waiting for their fix."""
     still_open = {n for n, close in review.closes.items() if close is None}
-    return [e for e in review.history if "run" in e and not found_in([e]) & still_open]
+    return [e for e in review.history if is_round(e) and not found_in([e]) & still_open]
 
 
 def render(*, issue: int, review: Review | None, deployments: Sequence[tuple[str, str]] = ()) -> str:

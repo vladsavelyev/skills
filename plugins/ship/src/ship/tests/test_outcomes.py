@@ -10,11 +10,14 @@ from ship.errors import Refusal
 from ship.state import link, new_state, reviewed, reviewed_prs, set_status, with_review
 from ship.stats import Escalation, Escape, Split
 from ship.tests.factories import Comments, problem
-from ship.tests.test_stats import PR, _round
+from ship.tests.test_stats import _MEASURED, PR, _round
 
 
 REVIEWED = "c0" * 20
 UNREVIEWED = "d1" * 20
+# Where the PRs left their base, and a commit of the base before it.
+FORK = "f0" * 20
+BEFORE = "b0" * 20
 
 
 def _record(state_extra: dict, *, history=None, status="in-review", issues=None, prs=None) -> stats.Feature:
@@ -286,9 +289,8 @@ class _EscapeRepo:
         self.seeded = {n: len(self.comments.on.get(n, [])) for n in features}
         self.said: list[tuple[int, str]] = []
         self.written: list[int] = []
-        self.subs: dict[int, list[dict]] = {}
         prs = {12: replace(PR, state=pr_state), 13: replace(PR, number=13)}
-        bug = problem(40, labels=()) if bug is None else bug
+        bug = {"parent": None} | (problem(40, labels=()) if bug is None else bug)
         monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: prs.get(n) for n in numbers})
         monkeypatch.setattr(
             github, "problems_by_number", lambda numbers: {n: bug if n == 40 else None for n in numbers}
@@ -297,10 +299,12 @@ class _EscapeRepo:
         monkeypatch.setattr(github, "get_issue", self.issue)
         monkeypatch.setattr(github, "get_issue_body", lambda n: self.bodies[n])
         monkeypatch.setattr(github, "set_issue_body", self.write)
-        monkeypatch.setattr(github, "sub_issues", lambda n: self.subs.get(n, []))
         monkeypatch.setattr(github, "comment", lambda n, text: self.said.append((n, text)))
-        # The clone: REVIEWED is in every round's head, UNREVIEWED in none; `missing` heads come with the PR's.
+        # The clone, one line of history: BEFORE, then FORK, where the PRs left the base, then REVIEWED, in every
+        # round's range, then the rounds' heads; UNREVIEWED came after them all. `missing` commits come with the PR's
+        # head, but for `gone`, which nothing brings back.
         self.missing: set[str] = set()
+        self.gone: set[str] = set()
         self.fetched: list[int] = []
         monkeypatch.setattr(cli, "full_sha", lambda rev: {"c0ffee": REVIEWED}.get(rev, rev))
         monkeypatch.setattr(cli, "has_object", lambda sha: sha not in self.missing)
@@ -309,11 +313,12 @@ class _EscapeRepo:
 
     def fetch(self, pr: int) -> None:
         self.fetched.append(pr)
-        self.missing.clear()
+        self.missing &= self.gone
 
-    def is_ancestor(self, commit: str, head: str) -> bool:
-        assert head not in self.missing, f"{head} is not in the clone"
-        return commit == REVIEWED
+    def is_ancestor(self, commit: str, of: str) -> bool:
+        assert of not in self.missing, f"{of} is not in the clone"
+        line = {BEFORE: 0, FORK: 1, REVIEWED: 2, UNREVIEWED: 100}
+        return line.get(commit, 3) <= line.get(of, 3)
 
     def issue(self, number: int) -> dict:
         return {"number": number, "title": "T", "state": "CLOSED", "body": self.bodies[number]}
@@ -333,8 +338,14 @@ class _EscapeRepo:
         return [(e["issue"], e["pr"], e["commit"], e["sev"], e["reason"]) for e in recorded]
 
 
+def _measured(fork: str = FORK) -> dict:
+    return {"measured": {**_MEASURED["measured"], "fork": fork}}
+
+
 def _merged(pr: int = 12, *, reviewed: tuple[int, ...] | None = None, **more) -> dict:
-    rounds = [_round(run, pr=n) for run, n in enumerate((pr,) if reviewed is None else reviewed, start=1)]
+    rounds = [
+        _round(run, pr=n, **_measured()) for run, n in enumerate((pr,) if reviewed is None else reviewed, start=1)
+    ]
     return {
         **new_state(branch=f"b{pr}", base="main", updated="t"),
         "pr": pr,
@@ -397,7 +408,7 @@ _RECORDED = {"issue": 40, "pr": 13, "commit": REVIEWED, "sev": "low", "reason": 
             {9: _merged(), 10: _merged()},
             None,
             "MERGED",
-            "the rounds of feature issues #9, #10 each reviewed the commit, and none was recorded last",
+            "the rounds of feature issues #9, #10 each held the commit, and none was recorded last",
         ),
         (
             {9: _merged(), 10: _merged(pr=13, escapes=[_RECORDED])},
@@ -444,11 +455,93 @@ def test_escaped_records_a_pr_two_features_reviewed_on_the_one_that_links_it_now
 
 def test_escaped_records_a_pr_two_unlinked_features_reviewed_on_the_one_whose_round_was_recorded_last(monkeypatch):
     def unlinked(at: str | None) -> dict:
-        return {**_merged(), "pr": None, "review_history": [_round(1, pr=12, **({} if at is None else {"at": at}))]}
+        at_or_not = {} if at is None else {"at": at}
+        return {**_merged(), "pr": None, "review_history": [_round(1, pr=12, **_measured(), **at_or_not)]}
 
     repo = _EscapeRepo(monkeypatch, {9: unlinked("2026-12-02T00:00:00Z"), 10: unlinked(None)})
     _escaped()
     assert repo.escapes(9) == [(40, 12, REVIEWED, "low", _REASON)] and repo.escapes(10) == []
+
+
+def test_escaped_reads_past_a_base_sync_marker_of_a_feature_that_moved_its_link(monkeypatch):
+    marker = {"event": "base-advanced", "sha": "e0" * 20, "at": "2026-12-03T00:00:00Z"}
+    moved = _merged(pr=21, review_history=[_round(1, pr=12, **_measured()), marker], links=[{"pr": 12, "until": 1}])
+    repo = _EscapeRepo(monkeypatch, {9: moved, 10: _merged(pr=13)})
+    _escaped()
+    assert repo.escapes(9) == [(40, 12, REVIEWED, "low", _REASON)]
+
+
+def test_escaped_refuses_a_commit_of_the_base_from_before_the_pr_left_it(monkeypatch):
+    repo = _EscapeRepo(monkeypatch, {9: _merged()})
+    with pytest.raises(
+        SystemExit, match=f"commit {BEFORE} is one no ship round reviewed: .* before the PR left its base"
+    ):
+        _escaped(commit=BEFORE)
+    assert (repo.written, repo.said) == ([], [])
+
+
+def test_escaped_judges_the_rounds_whose_range_is_there_when_an_earlier_head_was_force_pushed_away(monkeypatch):
+    rounds = [_round(1, pr=12, **_measured()) | {"sha": "a1" * 20}, _round(2, pr=12, **_measured())]
+    repo = _EscapeRepo(monkeypatch, {9: _merged(review_history=rounds, review_runs=2)})
+    repo.missing |= {"a1" * 20}
+    repo.gone |= {"a1" * 20}
+    _escaped()
+    assert repo.fetched == [12] and repo.escapes(9) == [(40, 12, REVIEWED, "low", _REASON)]
+
+
+@pytest.mark.parametrize(
+    ("entry", "why"),
+    [
+        (
+            _round(1, pr=12, **_measured()) | {"sha": "a1" * 20},
+            f"run 1 of feature issue #9 \\({'a1' * 20} is in neither this clone nor the PR's head on GitHub",
+        ),
+        (_round(1, pr=12), "run 1 of feature issue #9 \\(it kept no fork, where its PR left the base"),
+    ],
+)
+def test_escaped_refuses_as_unknown_when_no_round_that_can_be_judged_held_the_commit(monkeypatch, entry, why):
+    repo = _EscapeRepo(monkeypatch, {9: _merged(review_history=[entry])})
+    repo.missing |= {"a1" * 20}
+    repo.gone |= {"a1" * 20}
+    with pytest.raises(SystemExit, match=f"no round of PR #12 that can be judged held commit .*: {why}"):
+        _escaped()
+    assert (repo.written, repo.said) == ([], [])
+
+
+def test_escaped_run_again_after_the_pr_went_to_another_feature_is_a_retry_of_the_record_on_the_first(
+    monkeypatch, capsys
+):
+    recorded = {"issue": 40, "pr": 12, "commit": REVIEWED, "sev": "low", "reason": "r", "at": "t"}
+    handed_over = {**_merged(escapes=[recorded]), "pr": None, "links": [{"pr": 12, "until": 1}]}
+    repo = _EscapeRepo(monkeypatch, {9: handed_over, 10: _merged()})
+    _escaped()
+    assert (repo.escapes(9), repo.escapes(10), repo.written, repo.said) == (
+        [(40, 12, REVIEWED, "low", "r")],
+        [],
+        [],
+        [],
+    )
+    assert "#9 records #40 as escaping the review of PR #12 already" in capsys.readouterr().out
+
+
+def test_escaped_refuses_a_bug_another_feature_that_reviewed_the_pr_found(monkeypatch):
+    finder = {**_merged(), "pr": None, "links": [{"pr": 12, "until": 1}]}
+    finder["review_history"] = [_round(1, pr=12, found={"low": [40]}, **_measured())]
+    repo = _EscapeRepo(monkeypatch, {9: finder, 10: _merged()})
+    with pytest.raises(SystemExit, match="it is a problem of feature #9, so its review found it"):
+        _escaped()
+    assert (repo.written, repo.said) == ([], [])
+
+
+def test_withdraw_names_the_feature_to_take_a_bug_back_from_that_two_record(monkeypatch):
+    recorded = {"issue": 40, "pr": 12, "commit": REVIEWED, "sev": "low", "reason": "r", "at": "t"}
+    repo = _EscapeRepo(monkeypatch, {9: _merged(escapes=[recorded]), 10: _merged(escapes=[recorded])})
+    with pytest.raises(
+        SystemExit, match=r"feature issues #9, #10 each record it: name the one .* \(`--feature <issue#>`\)"
+    ):
+        _withdraw()
+    cli.main(["escaped", "40", "--pr", "12", "--feature", "10", "--withdraw", "--reason", "recorded twice"])
+    assert (repo.escapes(9), repo.escapes(10)) == ([(40, 12, REVIEWED, "low", "r")], [])
 
 
 @pytest.mark.parametrize("words", [["--sev", "low"], ["--withdraw", "--commit", "c0ffee"]])
@@ -484,8 +577,7 @@ def test_escaped_names_the_feature_issue_whose_recorded_escapes_cant_be_read(mon
 
 
 def test_escaped_refuses_a_sub_issue_of_the_feature(monkeypatch):
-    repo = _EscapeRepo(monkeypatch, {9: _merged()})
-    repo.subs[9] = [problem(40, "sev:low")]
+    repo = _EscapeRepo(monkeypatch, {9: _merged()}, bug=problem(40, "sev:low") | {"parent": 9})
     with pytest.raises(SystemExit, match="it is a problem of feature #9, so its review found it"):
         _escaped()
     assert repo.written == []

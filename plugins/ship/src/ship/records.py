@@ -149,7 +149,7 @@ def delta(recorded: dict, current: dict) -> dict | None:
 def describe(record: dict) -> str:
     """A line for people saying what `record` records, for a write that has no comment of its own to carry it."""
     parts = [
-        f"review run {e['run']}" if "run" in e else f"`{e['event']}` marker" for e in record.get("review_history", [])
+        f"`{e['event']}` marker" if "event" in e else f"review run {e['run']}" for e in record.get("review_history", [])
     ]
     parts += [f"a redesign after run {r['run']}" for r in record.get("redesigns", [])]
     parts += [

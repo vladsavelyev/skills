@@ -17,7 +17,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum, auto
-from functools import cached_property
+
+from functools import cache, cached_property
 from pathlib import Path
 from time import monotonic, sleep
 from typing import NamedTuple
@@ -25,6 +26,7 @@ from typing import NamedTuple
 from . import (
     account,
     assess,
+    escaped,
     feature,
     gate,
     github,
@@ -83,7 +85,6 @@ from .state import (
     record_unlinked,
     relink,
     reviewed_prs,
-    rounds_of,
     set_budget,
     unlinked,
     set_status,
@@ -1106,12 +1107,6 @@ def cmd_split(args: argparse.Namespace) -> None:
     print(f"Recorded {done} on #{issue}")
 
 
-class _Block(NamedTuple):
-    number: int
-    state: dict
-    escapes: tuple[outcomes.Escape, ...]
-
-
 def cmd_escaped(args: argparse.Namespace) -> None:
     if args.withdraw:
         if args.commit is not None:
@@ -1121,6 +1116,10 @@ def cmd_escaped(args: argparse.Namespace) -> None:
     refusal = f"Refusing to record #{args.issue} as escaping the review of PR #{args.pr}"
     if args.commit is None:
         sys.exit(f"{refusal}: name the commit that brought it in, which blame found (`--commit <sha>`).")
+    if args.feature is not None:
+        sys.exit(
+            f"{refusal}: `--feature` names the feature to withdraw an escape from; ship picks the one to record on."
+        )
     if (pr := github.pr_facts([args.pr])[args.pr]) is None:
         sys.exit(f"{refusal}: this repo has no PR #{args.pr}.")
     if pr.state != "MERGED":
@@ -1133,25 +1132,33 @@ def cmd_escaped(args: argparse.Namespace) -> None:
             "(`gh issue create`) and record that one."
         )
     escape = outcomes.Escape(args.issue, args.pr, full_sha(args.commit), args.sev, args.reason, _now())
-    blocks = _feature_blocks(refusal)
-    for block in blocks:
-        _refuse_another_escape(refusal, block.number, block.escapes, escape)
-    reviewers = {block.number: rounds for block in blocks if (rounds := _rounds_reviewing(block.state, escape))}
-    if not reviewers:
-        sys.exit(f"{refusal}: {_unreviewed(escape, any(args.pr in reviewed_prs(b.state) for b in blocks))}")
-    owner = _escape_owner(refusal, [b for b in blocks if b.number in reviewers], reviewers, args.pr)
+    # Fetched once a command: judged again under the owner's lock, a head still missing is gone for good.
+    clone = escaped.Clone(has_object, is_ancestor, cache(fetch_pr_head))
+    features = _features_of_repo(refusal)
+    match escaped.resolve(features, escape, bug, clone):
+        case escaped.Retry(holder):
+            print(f"#{holder.number} records #{args.issue} as escaping the review of PR #{args.pr} already.")
+            return
+        case escaped.Refused(why):
+            sys.exit(f"{refusal}: {why}")
+        case escaped.Owner(owner):
+            pass
     with feature.locked(owner.state["branch"]):
         change = _draft_of(github.get_issue(owner.number))
-        if not _rounds_reviewing(change.state, escape):
-            sys.exit(f"{refusal}: feature issue #{change.issue} no longer records a round that reviewed the commit.")
-        if outcomes.recorded(change.state, escape) is not None:
-            print(f"#{change.issue} records #{args.issue} as escaping the review of PR #{args.pr} already.")
-            return
-        _refuse_another_escape(refusal, change.issue, outcomes.read(change.state, outcomes.Escape), escape)
-        if args.issue in stats.named_in(change.state["review_history"]) or args.issue in {
-            s["number"] for s in feature.problems_of(change.issue, change.state)
-        }:
-            sys.exit(f"{refusal}: it is a problem of feature #{change.issue}, so its review found it.")
+        # Read again under its lock, the owner's state may have changed since the sweep: judged again with it, the
+        # escape is recorded only if the owner is still the one.
+        now = [escaped.Feature.of(change.issue, change.state) if f.number == owner.number else f for f in features]
+        match escaped.resolve(now, escape, bug, clone):
+            case escaped.Retry(holder):
+                print(f"#{holder.number} records #{args.issue} as escaping the review of PR #{args.pr} already.")
+                return
+            case escaped.Refused(why):
+                sys.exit(f"{refusal}: {why}")
+            case escaped.Owner(still) if still.number != owner.number:
+                sys.exit(
+                    f"{refusal}: feature issue #{owner.number} changed since this command read it, and the escape is "
+                    f"#{still.number}'s now: run the command again."
+                )
         outcomes.add(change.state, escape)
         feature.check(change)
         github.comment(
@@ -1163,61 +1170,18 @@ def cmd_escaped(args: argparse.Namespace) -> None:
     print(f"Recorded #{args.issue} on feature #{change.issue} as escaping the review of PR #{args.pr}")
 
 
-def _rounds_reviewing(state: dict, escape: outcomes.Escape) -> list[dict]:
-    """The rounds of feature `state` that reviewed the commit that brought `escape` in: rounds of its PR at a head the
-    commit is in. The PR's head is fetched for a round's head this clone lacks, which GitHub keeps after the merge."""
-    rounds = rounds_of(state, escape.pr)
-    if any(not has_object(r["sha"]) for r in rounds):
-        fetch_pr_head(escape.pr)
-    return [r for r in rounds if is_ancestor(escape.commit, r["sha"])]
-
-
-def _unreviewed(escape: outcomes.Escape, reviewed: bool) -> str:
-    if not reviewed:
-        return f"PR #{escape.pr} is one no ship round reviewed, so no ship review let it through."
-    return (
-        f"commit {escape.commit} is one no ship round reviewed: it is in no head a round of PR #{escape.pr} reviewed, "
-        "so it landed after the last (a fix of only low problems, or merged unreviewed). If the PR was squash-merged, "
-        "the base's commit is none of the PR's own: blame the lines at the PR's head (`git fetch origin "
-        f"refs/pull/{escape.pr}/head`, then `git blame FETCH_HEAD -- <file>`) and pass the commit that names."
-    )
-
-
-def _escape_owner(refusal: str, candidates: list[_Block], rounds: dict[int, list[dict]], pr: int) -> _Block:
-    """The feature to record an escape on, of `candidates`, each with the `rounds` of PR `pr` that reviewed its commit:
-    the one feature, or the one that links the PR now, else the one whose round of them was recorded last. A round that
-    keeps when it was recorded came after every one that doesn't, whose order across features nothing keeps."""
-    if len(candidates) == 1:
-        return candidates[0]
-    if len(linking := [b for b in candidates if b.state["pr"] == pr]) == 1:
-        return linking[0]
-    last = {b.number: max((r["at"] for r in rounds[b.number] if "at" in r), default=None) for b in candidates}
-    timed = sorted((at, number) for number, at in last.items() if at is not None)
-    if not timed or (len(timed) > 1 and timed[-1][0] == timed[-2][0]):
-        sys.exit(
-            f"{refusal}: the rounds of feature issues {_issues(candidates)} each reviewed the commit, and none was "
-            "recorded last, so no one feature's review is the one it got past."
-        )
-    return next(b for b in candidates if b.number == timed[-1][1])
-
-
-def _refuse_another_escape(
-    refusal: str, number: int, recorded: tuple[outcomes.Escape, ...], escape: outcomes.Escape
-) -> None:
-    if (other := next((e for e in recorded if e.issue == escape.issue and not e.same(escape)), None)) is not None:
-        sys.exit(
-            f"{refusal}: feature issue #{number} records it as escaping the review of PR #{other.pr}, brought in by "
-            f"{other.commit}, at {other.sev}. If that's wrong, withdraw it first: `feature escaped {escape.issue} "
-            f"--pr {other.pr} --withdraw --reason '<why>'`."
-        )
-
-
 def _withdraw_escape(args: argparse.Namespace) -> None:
     refusal = f"Refusing to withdraw #{args.issue} as escaping the review of PR #{args.pr}"
-    holders = [b for b in _feature_blocks(refusal) if _escape_of_pr(b.escapes, args.issue, args.pr) is not None]
+    holders = [f for f in _features_of_repo(refusal) if _escape_of_pr(f.escapes, args.issue, args.pr) is not None]
+    if args.feature is not None:
+        holders = [f for f in holders if f.number == args.feature]
     if len(holders) != 1:
-        which = f"feature issues {_issues(holders)} each record it" if holders else "no feature issue records it"
-        sys.exit(f"{refusal}: {which}.")
+        if not holders:
+            sys.exit(f"{refusal}: {'no feature issue' if args.feature is None else f'#{args.feature}'} records it.")
+        sys.exit(
+            f"{refusal}: feature issues {', '.join(f'#{f.number}' for f in holders)} each record it: name the one to "
+            "withdraw it from (`--feature <issue#>`)."
+        )
     (holder,) = holders
     with feature.locked(holder.state["branch"]):
         change = _draft_of(github.get_issue(holder.number))
@@ -1225,18 +1189,15 @@ def _withdraw_escape(args: argparse.Namespace) -> None:
         if (escape := _escape_of_pr(recorded, args.issue, args.pr)) is None:
             sys.exit(f"{refusal}: feature issue #{change.issue} no longer records it.")
         outcomes.remove(change.state, escape)
-        feature.check(change)
+        note = f"↩️ Withdrew #{args.issue} as getting past the review of #{args.pr}: {args.reason}"
+        feature.check(change, note=note)
         bug_there = github.problems_by_number([args.issue])[args.issue] is not None
         if bug_there:
             github.comment(
                 args.issue,
                 f"↩️ Withdrawn as getting past the review of #{args.pr} (feature #{change.issue}): {args.reason}",
             )
-        _save(
-            change,
-            published=f"the comment on #{args.issue}" if bug_there else None,
-            note=f"↩️ Withdrew #{args.issue} as getting past the review of #{args.pr}: {args.reason}",
-        )
+        _save(change, published=f"the comment on #{args.issue}" if bug_there else None, note=note)
     print(f"Withdrew #{args.issue} from feature #{change.issue} as escaping the review of PR #{args.pr}")
 
 
@@ -1244,11 +1205,9 @@ def _escape_of_pr(recorded: tuple[outcomes.Escape, ...], issue: int, pr: int) ->
     return next((e for e in recorded if (e.issue, e.pr) == (issue, pr)), None)
 
 
-def _issues(blocks: list[_Block]) -> str:
-    return ", ".join(f"#{block.number}" for block in blocks)
-
-
-def _feature_blocks(refusal: str) -> list[_Block]:
+def _features_of_repo(refusal: str) -> list[escaped.Feature]:
+    """Every feature issue of the repo, with its state whole, records and all: refused when one can't be read, as it
+    might have reviewed the PR or record the bug."""
     unreadable: list[tuple[int, str]] = []
     rows = [
         (row, block)
@@ -1263,12 +1222,12 @@ def _feature_blocks(refusal: str) -> list[_Block]:
     comments = github.issues_comments(
         [row["number"] for row, block in rows if issuebody.records_head(block) is not None]
     )
-    blocks: list[_Block] = []
+    features: list[escaped.Feature] = []
     for row, _ in rows:
         with _of_feature_issue(row["number"]):
             state = migrate(issuebody.parse(row["body"], lambda: comments[row["number"]]).state)
-            blocks.append(_Block(row["number"], state, outcomes.read(state, outcomes.Escape)))
-    return blocks
+            features.append(escaped.Feature.of(row["number"], state))
+    return features
 
 
 def cmd_redesign(args: argparse.Namespace) -> None:
@@ -2475,6 +2434,9 @@ def build_parser() -> argparse.ArgumentParser:
     how = c.add_mutually_exclusive_group(required=True)
     how.add_argument("--sev", choices=list(SEV_LABELS), help="The bug's severity, as a review would grade it")
     how.add_argument("--withdraw", action="store_true", help="Withdraw the record: the PR didn't bring the bug in")
+    c.add_argument(
+        "--feature", type=int, metavar="ISSUE", help="With --withdraw: the feature issue to withdraw it from"
+    )
     c.add_argument(
         "--reason",
         required=True,

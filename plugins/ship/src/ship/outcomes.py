@@ -111,8 +111,7 @@ def remove(state: dict, outcome: Outcome) -> None:
 
 
 def recorded[T: Outcome](state: dict, outcome: T) -> T | None:
-    """The outcome `state` records that `outcome` is the same as (`same`), or None: a command that finds one is a retry
-    of the one that recorded it."""
+    """The outcome `state` records that `outcome` is the same as (`same`), or None."""
     return next((r for r in read(state, type(outcome)) if r.same(outcome)), None)
 
 

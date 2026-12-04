@@ -2,7 +2,8 @@
 problems, which grow with each and so live in comments on the issue that the block points to (`records`), and what
 changes it."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Hashable, Iterable
+from dataclasses import dataclass
 
 from . import problems
 from .records import empty, fold
@@ -227,15 +228,54 @@ def link(state: dict, pr: int | None) -> None:
     state["pr"] = pr
 
 
+def is_round(entry: dict) -> bool:
+    """Whether `review_history` entry `entry` is a review round (a placeholder for one included), not the marker a
+    base sync appends (`{"event": …}`), which reviewed nothing. Every reader of the history tells them apart by this."""
+    return "event" not in entry
+
+
+def review_rounds(history: list[dict]) -> list[dict]:
+    """The review rounds of `history`, oldest first, without its markers (`is_round`)."""
+    return [e for e in history if is_round(e)]
+
+
 def rounds_of(state: dict, pr: int) -> list[dict]:
     """The recorded rounds of feature `state` that reviewed PR `pr`, each at the head it reviewed (`sha`): a placeholder
     kept none."""
-    return [e for e in state["review_history"] if "sha" in e and reviewed(e, state) == pr]
+    return [e for e in review_rounds(state["review_history"]) if "sha" in e and reviewed(e, state) == pr]
+
+
+@dataclass(frozen=True)
+class Recorded[T]:
+    """`round`, a review round of the feature `feature` names, recorded as run `run` at `at` (None for a round recorded
+    before rounds kept when)."""
+
+    feature: Hashable
+    run: int
+    at: str | None
+    round: T
+
+
+def last_recorded[T](rounds: Iterable[Recorded[T]]) -> T | None:
+    """The round of `rounds` recorded last, or None when nothing orders the last of them. Within a feature its rounds
+    are in the order of their runs. Across features only when each was recorded (`at`, to the second) orders them, and a
+    round that keeps it came after every one that doesn't: rounds kept it from some day on, and before that nothing
+    kept their order across features. So the last rounds of several features that kept none, or two that tie at the
+    latest `at`, have no last."""
+    last: dict[Hashable, Recorded[T]] = {}
+    for r in rounds:
+        if r.feature not in last or r.run > last[r.feature].run:
+            last[r.feature] = r
+    if len(last) == 1:
+        return next(iter(last.values())).round
+    timed = sorted((r for r in last.values() if r.at is not None), key=lambda r: r.at)
+    if not timed or (len(timed) > 1 and timed[-1].at == timed[-2].at):
+        return None
+    return timed[-1].round
 
 
 def reviewed_prs(state: dict) -> set[int]:
-    rounds = [e for e in state["review_history"] if "event" not in e]
-    return {n for e in rounds if (n := reviewed(e, state)) is not None}
+    return {n for e in review_rounds(state["review_history"]) if (n := reviewed(e, state)) is not None}
 
 
 def review_entry(*, run: int, sha: str, new_blocking: int, new_low: int, regressions: int) -> dict:

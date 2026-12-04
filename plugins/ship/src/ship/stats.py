@@ -10,7 +10,7 @@ from .errors import Refusal
 from .feature import problems_among
 from .github import PullRequest
 from .measure import Measured
-from .state import found, found_in, redesigns, repeats, reviewed, reviewed_prs, unlinked
+from .state import found, found_in, redesigns, repeats, review_rounds, reviewed, reviewed_prs, unlinked
 
 OPEN = "open"
 
@@ -246,7 +246,7 @@ def feature_record(
     records = unlinked(state)
     filed_at = {n: sev for entry in history for sev, numbers in (found(entry) or {}).items() for n in numbers}
     unfiled_at = {n: _labelled(subs[n]) for n in assess.matched_in(history) - filed_at.keys()}
-    entries = [e for e in history if "event" not in e]
+    entries = review_rounds(history)
     runs = [e["run"] for e in entries]
     redesigned = {r["run"] for r in redesigns(state)}
     escalations = outcomes.read(state, outcomes.Escalation)
@@ -262,7 +262,7 @@ def feature_record(
         raise Refusal(
             f"Its state block records bug #{gone.issue} as escaping the review of PR #{gone.pr}, but this repo has no "
             f"issue #{gone.issue} (deleted, or moved to another repo). Withdraw it: `feature escaped {gone.issue} "
-            f"--pr {gone.pr} --withdraw --reason '<why>'`."
+            f"--pr {gone.pr} --feature {issue} --withdraw --reason '<why>'`."
         )
     outcome = _outcome(state["status"], pr, reproposed=reproposed)
     escalated, split = _runs_answered_by(escalations, entries, state), _runs_answered_by(splits, entries, state)
@@ -331,7 +331,7 @@ def escaped_once(features: Iterable[Feature]) -> None:
                     f"Bug {feature.repo.name}#{escape.issue} is recorded as escaping the review of PR #{first.pr} by "
                     f"feature #{other.issue}, and of PR #{escape.pr} by feature #{feature.issue}, where only one "
                     f"review let it through. Withdraw the wrong one: `feature escaped {escape.issue} --pr <its PR#> "
-                    "--withdraw --reason '<why>'`."
+                    "--feature <its feature issue#> --withdraw --reason '<why>'`."
                 )
             by[feature.repo.id, escape.issue] = feature, escape
 
