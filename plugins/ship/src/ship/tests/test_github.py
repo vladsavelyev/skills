@@ -408,9 +408,7 @@ def test_feature_issues_flattens_paginated_pages(monkeypatch):
     assert [i["number"] for i in github.feature_issues()] == [1, 2]
 
 
-def _fake_comments_api(monkeypatch, comments: list[dict]) -> None:
-    """Stub github.run as gh and GitHub's REST API for `comments`, those on issue 7 of acme/navari."""
-
+def _rest_comments_of_issue_7(monkeypatch, comments: list[dict]) -> None:
     def fake_run(cmd, **kwargs):
         if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
             return "R_navari\tacme\tnavari"
@@ -425,15 +423,15 @@ def _fake_comments_api(monkeypatch, comments: list[dict]) -> None:
 
 
 def test_a_comment_added_to_an_issue_reads_back_by_its_id(monkeypatch):
-    _fake_comments_api(monkeypatch, comments := [{"id": 999, "body": "earlier"}])
+    _rest_comments_of_issue_7(monkeypatch, comments := [{"id": 999, "body": "earlier"}])
     assert github.add_comment(7, "record") == 1001
     assert github.issue_comments(7) == [{"id": 999, "body": "earlier"}, {"id": 1001, "body": "record"}]
     assert comments[-1] == {"id": 1001, "body": "record"}
 
 
-def _fake_issue_comments_graphql(monkeypatch, pages: dict[int, dict], rest: dict[int, list[dict]]) -> list[list[str]]:
-    """Stub github.run as gh and GitHub over acme/navari, whose issue `n` has the first page of comments
-    `pages[n]` in GraphQL, and all of `rest[n]` in REST; returns the calls."""
+def _graphql_first_pages_and_rest_comments(
+    monkeypatch, pages: dict[int, dict], rest: dict[int, list[dict]]
+) -> list[list[str]]:
     calls: list[list[str]] = []
 
     def fake_run(cmd, **kwargs):
@@ -463,7 +461,7 @@ def test_issues_comments_reads_the_comments_of_many_issues_in_one_query_and_page
             "nodes": [{"databaseId": c["id"], "body": c["body"]} for c in full[:100]],
         },
     }
-    calls = _fake_issue_comments_graphql(monkeypatch, pages, {7: full})
+    calls = _graphql_first_pages_and_rest_comments(monkeypatch, pages, {7: full})
     assert github.issues_comments([7, 5, 6]) == {5: [{"id": 501, "body": "a"}], 6: [], 7: full}
     asked = [cmd for cmd in calls if cmd[2] != "repos/{owner}/{repo}"]
     assert [cmd[2] if cmd[2] == "graphql" else cmd[3] for cmd in asked] == [

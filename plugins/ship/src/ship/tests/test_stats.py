@@ -367,7 +367,6 @@ def test_export_reads_each_feature_issues_state_block_once(monkeypatch, tmp_path
 def test_export_reads_the_comments_of_the_features_whose_records_they_hold_in_one_batch(
     monkeypatch, tmp_path, comments
 ):
-    """A request per feature issue would make the export of a repo of many features minutes of round trips."""
     recorded = {**new_state(branch="b", base="main", updated="t"), "review_history": [_round(1)]}
     issues = [
         {"number": 9, "title": "T", "state": "OPEN", "body": comments.block(recorded, 9)},
@@ -466,8 +465,7 @@ def test_export_aborts_on_a_pr_the_repo_has_none_of_naming_the_feature_issue_tha
 
 
 @pytest.mark.parametrize("missing", ["pr", "review_history"])
-def test_export_aborts_on_a_state_block_missing_what_it_reads_naming_its_issue(monkeypatch, tmp_path, missing):
-    """Of a schema-2 block, which holds the records: one of this CLI's points to them, and they read whole."""
+def test_export_aborts_on_an_inline_block_missing_what_it_reads_naming_its_issue(monkeypatch, tmp_path, missing):
     state = new_state(branch="b", base="main", updated="t")
     del state[missing]
     issue = {"number": 42, "title": "T", "state": "OPEN", "body": inline_block(state)}

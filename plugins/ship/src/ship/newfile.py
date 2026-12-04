@@ -94,8 +94,6 @@ def _probe_link(staging: str, directory: str, at: int) -> None:
 
 
 def _discard(staging: str, directory: str, at: int, stopped: BaseException) -> None:
-    """Remove the staging file of the command `stopped` stopped, and say so on that error, the command's outcome,
-    if something else removed it first."""
     try:
         os.unlink(staging, dir_fd=at)
     except FileNotFoundError:
