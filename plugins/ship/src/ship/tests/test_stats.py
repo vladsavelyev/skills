@@ -607,9 +607,12 @@ def test_stats_refuse_an_out_in_a_directory_they_cant_open_before_their_work(mon
     out = unreadable / "out"
     monkeypatch.setattr(github, "current_repository", lambda: pytest.fail("swept GitHub for an export it can't write"))
     read = [str(tmp_path / "unread.jsonl")] if command == "report" else []
-    with pytest.raises(SystemExit, match=f"Refusing to write to {out}: {unreadable} won't open: Permission denied"):
-        cli.main(["stats", command, *read, "--out", str(out)])
-    unreadable.chmod(0o755)
+    try:
+        with pytest.raises(SystemExit, match=f"Refusing to write to {out}: {unreadable} won't open: Permission denied"):
+            cli.main(["stats", command, *read, "--out", str(out)])
+    finally:
+        # Readable again, or pytest can't remove its tmp_path.
+        unreadable.chmod(0o755)
     assert list(unreadable.iterdir()) == []
 
 
