@@ -14,11 +14,18 @@ import pytest
 
 from review_notifier import NotifierError, poll
 from review_notifier.poll import PR, Snapshot
+from review_notifier.tests.test_gh import not_found
 from review_notifier.tests.test_launchd import GH_VARIABLES
 
 URL = "https://github.com/o/r/pull/{}"
+
+
 ME = "me"
+
+
 MY_TEAM = "T_mine"
+
+
 OTHER_TEAM = "T_other"
 
 
@@ -406,6 +413,8 @@ def notified(monkeypatch) -> Callable[[PR], tuple[list[str], str]]:
 
 
 POPUP_PR = PR("PR_1", URL.format(1), "o/r", 1, "Fix auth", "Jane Doe", "OPEN", False, frozenset())
+
+
 MISREAD_TEXT = ["[WIP] Fix auth", "(draft) x", "{x}", '"quoted"', "- list", "-help", "-version"]
 """Text terminal-notifier misreads at the start of an argv value: a property list, or an option."""
 
@@ -432,26 +441,6 @@ def test_an_author_never_starts_an_argv_value(notified, author):
 def test_the_popup_names_the_prs_author(notified):
     argv, _ = notified(poll.parse_pr("PR_7", pr_node(7, user(ME)), frozenset({"RR_7_0"})))
     assert argv[argv.index("-subtitle") + 1] == "o/r#7, opened by Jane Doe"
-
-
-@pytest.mark.parametrize(
-    ("author", "shown"),
-    [
-        ({"login": "jdoe", "name": "Jane Doe"}, "Jane Doe"),
-        ({"login": "jdoe", "name": ""}, "jdoe"),
-        ({"login": "jdoe", "name": None}, "jdoe"),
-        ({"login": "dependabot"}, "dependabot"),
-        ({"login": "mona-imported", "name": "Mona Lisa"}, "Mona Lisa"),
-        ({"login": "ghost", "name": "Deleted user"}, "Deleted user"),
-    ],
-)
-def test_the_author_is_their_name_else_their_login(author, shown):
-    assert poll.parse_author(author) == shown
-
-
-def test_a_pr_with_no_author_stops_the_poll():
-    with pytest.raises(NotifierError, match="no author"):
-        poll.parse_author(None)
 
 
 def test_the_query_reads_the_name_of_every_kind_of_author_that_has_one():
@@ -509,41 +498,6 @@ def test_a_closed_pr_keeps_its_requests_for_you():
 def test_an_unknown_kind_of_reviewer_fails_the_poll():
     with pytest.raises(NotifierError, match="unknown kind of reviewer"):
         poll.parse_reviewers(pr_node(1, {"__typename": "Robot"})["reviewRequests"]["nodes"])
-
-
-def not_found(index):
-    return {"type": "NOT_FOUND", "path": ["nodes", index], "message": f"Could not resolve node {index}"}
-
-
-def test_a_recorded_pr_github_no_longer_shows_is_forgotten():
-    response = {"data": {"nodes": [{"url": "u"}, None]}, "errors": [not_found(1)]}
-    assert poll.parse_nodes(response, ("PR_1", "PR_2"), required={"PR_1"}) == {"PR_1": {"url": "u"}}
-
-
-def test_a_listed_pr_github_does_not_show_fails_the_poll():
-    response = {"data": {"nodes": [None]}, "errors": [not_found(0)]}
-    with pytest.raises(NotifierError, match="Could not resolve node 0"):
-        poll.parse_nodes(response, ("PR_1",), required={"PR_1"})
-
-
-@pytest.mark.parametrize(
-    ("error", "node"),
-    [
-        ({"type": "FORBIDDEN", "path": ["nodes", 0], "message": "Resource protected by SAML enforcement"}, None),
-        ({"path": ["nodes", 0, "reviewRequests"], "message": "Something went wrong"}, {"url": "u"}),
-        ({"type": "NOT_FOUND", "path": ["nodes", 0, "reviewRequests"], "message": "Could not resolve"}, {"url": "u"}),
-        (not_found(0), {"url": "u"}),
-    ],
-)
-def test_any_error_but_a_recorded_pr_github_does_not_return_fails_the_poll(error, node):
-    with pytest.raises(NotifierError, match=error["message"]):
-        poll.parse_nodes({"data": {"nodes": [node]}, "errors": [error]}, ("PR_1",), required=set())
-
-
-def test_an_error_on_no_node_fails_the_poll():
-    response = {"data": {"nodes": [{"url": "u"}]}, "errors": [{"type": "RATE_LIMITED", "message": "slow down"}]}
-    with pytest.raises(NotifierError, match="slow down"):
-        poll.parse_nodes(response, ("PR_1",), required=set())
 
 
 def members(*logins, after=None):
@@ -645,43 +599,6 @@ def test_a_poll_from_a_shell_runs_gh_in_the_job_s_environment(monkeypatch, varia
     poll.snapshot(ME, [])
     job = {"PATH": os.environ["PATH"], "HOME": str(Path.home())}
     assert environments == [job, {**job, "GH_TOKEN": "token-of-me"}]
-
-
-@pytest.mark.parametrize("stdout", ["", "<html><h1>502 Bad Gateway</h1></html>", '{"message": "Bad Gateway"}', "[]"])
-def test_a_graphql_call_that_fails_without_a_graphql_response_fails_with_gh_s_stderr(monkeypatch, stdout):
-    failed = subprocess.CompletedProcess(
-        ["gh", "api", "graphql"], 1, stdout=stdout, stderr="gh: HTTP 502: Bad Gateway\n"
-    )
-    monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: failed)
-    with pytest.raises(NotifierError, match=r"^`gh api graphql` exited 1: gh: HTTP 502: Bad Gateway$"):
-        poll._graphql("query", {}, {})
-
-
-def test_a_graphql_call_that_fails_with_errors_returns_them(monkeypatch):
-    response = {"data": {"nodes": [None]}, "errors": [not_found(0)]}
-    failed = subprocess.CompletedProcess(["gh"], 1, stdout=json.dumps(response), stderr="gh: Could not resolve\n")
-    monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: failed)
-    assert poll._graphql("query", {}, {}) == response
-
-
-def test_incomplete_search_results_abort_the_poll():
-    page = {"incomplete_results": True, "items": [{"node_id": "PR_1"}]}
-    with pytest.raises(NotifierError, match="incomplete"):
-        poll.parse_search([page])
-
-
-def test_search_capped_at_1000_results_aborts_the_poll():
-    page = {"incomplete_results": False, "total_count": 1061, "items": [{"node_id": f"PR_{n}"} for n in range(1000)]}
-    with pytest.raises(NotifierError, match="1000 of 1061"):
-        poll.parse_search([page])
-
-
-def test_search_pages_merge():
-    pages = [
-        {"incomplete_results": False, "total_count": 3, "items": [{"node_id": "PR_1"}, {"node_id": "PR_2"}]},
-        {"incomplete_results": False, "total_count": 3, "items": [{"node_id": "PR_2"}, {"node_id": "PR_3"}]},
-    ]
-    assert poll.parse_search(pages) == ["PR_1", "PR_2", "PR_3"]
 
 
 def test_the_readme_quotes_the_query_the_poll_runs():

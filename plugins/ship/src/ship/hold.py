@@ -29,16 +29,20 @@ gone writes nothing more. A crashed or closed session's hold then stops counting
 it, and the same session resumed records its new process at its next round.
 """
 
+import fcntl
 import json
 import os
 import shlex
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from .errors import Refusal
 from .feature import locked
-from .gitwiring import feature_issue
-from .placement import Repo, Run
+from .gitwiring import feature_issue, probe
+from .placement import Repo, Run, checkout_repo, is_folder
 from .shell import try_run
 from .statedir import ship_state_dir
 
@@ -150,25 +154,117 @@ def _encode(h: Hold) -> dict:
     return {"repo": str(h.run.repo), "branch": h.run.branch, "checkout": h.checkout}
 
 
+_KEYS = {"repo", "branch", "checkout"}
+
+
 def _decode(entry: object, path: Path) -> Hold:
-    if not (
-        isinstance(entry, dict)
-        and entry.keys() == {"repo", "branch", "checkout"}
-        and all(isinstance(v, str) for v in entry.values())
-    ):
+    if not (isinstance(entry, dict) and entry.keys() == _KEYS and all(isinstance(v, str) for v in entry.values())):
         raise ValueError(f"{path} holds {entry!r}, not a hold: {{repo, branch, checkout}}")
     return Hold(Run(Repo.parse(entry["repo"]), entry["branch"]), entry["checkout"])
 
 
-def held(session: str) -> list[Hold]:
-    """The holds of `session`, oldest first."""
-    path = _path(session)
-    if not path.exists():
-        return []
+def _load(path: Path) -> list:
     entries = json.loads(path.read_text())
     if not isinstance(entries, list):
         raise ValueError(f"{path} holds {entries!r}, not a list of holds")
-    return [_decode(entry, path) for entry in entries]
+    return entries
+
+
+# Deliberate legacy support, not cruft: holds written before #630 were `{branch, checkout}`, naming no repository,
+# and sessions in the middle of a ship run still have them on disk; without this, every hold-reading command of those
+# sessions failed once the plugin updated. The first read of such a file migrates it (`_migrated`).
+def _is_legacy(entry: object) -> bool:
+    return (
+        isinstance(entry, dict)
+        and entry.keys() == {"branch", "checkout"}
+        and all(isinstance(v, str) for v in entry.values())
+    )
+
+
+@contextmanager
+def _locked() -> Iterator[None]:
+    path = ship_state_dir() / "locks" / "holds.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _with(holds: list[Hold], new: Hold) -> list[Hold]:
+    """`holds` with `new` last, in place of its run's hold before: a run has one hold."""
+    return [*(h for h in holds if h.run != new.run), new]
+
+
+def _legacy_checkout_repo(checkout: str) -> Repo | None:
+    """The repository of `checkout`, a hold's from before #630, or None when it is no work tree's top level: a hold
+    was by its repository's main checkout, so a folder inside another checkout now isn't the one it named."""
+    repo = checkout_repo(checkout)
+    if repo is None or probe(["git", "rev-parse", "--show-toplevel"], cwd=checkout) != os.path.realpath(checkout):
+        return None
+    return repo
+
+
+def _migrated(entries: list, path: Path) -> tuple[list[Hold], list[str]]:
+    holds: list[Hold] = []
+    dropped: list[str] = []
+    legacy: dict[Run, Hold] = {}
+    for entry in entries:
+        if not _is_legacy(entry):
+            holds = _with(holds, _decode(entry, path))
+            continue
+        branch, checkout = entry["branch"], entry["checkout"]
+        repo = _legacy_checkout_repo(checkout)
+        if repo is None:
+            if checkout == "":
+                why = "path is empty"
+            elif not is_folder(checkout):
+                why = f"{checkout} isn't a folder"
+            else:
+                why = f"{checkout} isn't a checkout of a GitHub repository"
+            dropped.append(f"ship: stopped holding `{branch}`: its checkout {why}.")
+            continue
+        new = Hold(Run(repo, branch), checkout)
+        # Two clones of a repository holding one run: the later is kept, as `hold` would have, unless only the
+        # earlier tracks the branch, without which the Stop hook drops the run unjudged.
+        earlier = legacy.get(new.run)
+        if earlier is None or earlier.untracked() or not new.untracked():
+            legacy[new.run] = new
+            holds = _with(holds, new)
+    return holds, dropped
+
+
+def _held_and_dropped(session: str) -> tuple[list[Hold], list[str]]:
+    """`held_and_dropped`, by a caller that holds `_locked()` from this read to its last write, so no other command's
+    change lands in between and is written over."""
+    path = _path(session)
+    try:
+        entries = _load(path)
+    except FileNotFoundError:
+        return [], []
+    if not any(_is_legacy(entry) for entry in entries):
+        return [_decode(entry, path) for entry in entries], []
+    holds, dropped = _migrated(entries, path)
+    _write(session, holds)
+    return holds, dropped
+
+
+def held_and_dropped(session: str) -> tuple[list[Hold], list[str]]:
+    """The holds of `session`, oldest first, and a message for each hold from before #630 that reading them dropped,
+    for the Stop hook to show."""
+    with _locked():
+        return _held_and_dropped(session)
+
+
+def _print_dropped(dropped: list[str]) -> None:
+    for message in dropped:
+        print(message, file=sys.stderr)
+
+
+def held(session: str) -> list[Hold]:
+    """The holds of `session`, oldest first. What reading them dropped goes to stderr, for the command's caller."""
+    holds, dropped = held_and_dropped(session)
+    _print_dropped(dropped)
+    return holds
 
 
 def _write(session: str, holds: list[Hold]) -> None:
@@ -185,9 +281,11 @@ def _write(session: str, holds: list[Hold]) -> None:
 def hold(session: str, run: Run, checkout: str) -> Hold:
     """Hold `run` for `session` by `checkout`, its repository's main checkout, in place of the run's hold before."""
     new = Hold(run, checkout)
-    before = held(session)
-    if new not in before:
-        _write(session, [*(h for h in before if h.run != run), new])
+    with _locked():
+        before, dropped = _held_and_dropped(session)
+        if new not in before:
+            _write(session, _with(before, new))
+    _print_dropped(dropped)
     return new
 
 
@@ -245,12 +343,15 @@ def of_run(session: str, run: Run) -> Hold | None:
 
 def release(session: str, run: Run) -> bool:
     """Drop `session`'s hold of `run`. Returns whether there was one."""
-    before = held(session)
-    kept = [h for h in before if h.run != run]
-    _write(session, kept)
-    if not kept:
-        _process_path(session).unlink(missing_ok=True)
-    return len(kept) != len(before)
+    with _locked():
+        before, dropped = _held_and_dropped(session)
+        kept = [h for h in before if h.run != run]
+        if kept != before:
+            _write(session, kept)
+        if not kept:
+            _process_path(session).unlink(missing_ok=True)
+    _print_dropped(dropped)
+    return kept != before
 
 
 def work(run: Run) -> str:

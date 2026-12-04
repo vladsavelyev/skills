@@ -19,7 +19,7 @@ The hard requirements and the choices they force:
 | Requirement | Choice | Why |
 | --- | --- | --- |
 | Org-wide access to status/reviews | **GitHub Issues** as source of truth | Everyone already authenticates to GitHub; no new infra, free notifications/search/permissions. |
-| Machine-readable feature state | **Fenced JSON block** in the feature issue body, between HTML-comment markers | Humans read a normal issue; Claude reads/writes one deterministic block. |
+| Machine-readable feature state | **Fenced JSON block** in the feature issue body, between HTML-comment markers, and **record comments** on the issue for the parts that grow | Humans read a normal issue; Claude reads/writes one deterministic block, which GitHub's limit on the body bounds. |
 | Per-problem status + timeline | **Sub-issues** under the feature issue | Native parent/child, each problem gets its own state, assignee, and history. |
 | Human dashboard | **GitHub Projects** (auto-add by label) | A board/table view *over* the issues — never the source of truth (GraphQL is painful, sub-item modeling weak). |
 | Stacked branches | **git-town** | Stores the parent-branch pointer in git config (`git-town-branch.<name>.parent`) — exactly the "base branch" a session bootstrap needs. Open-source, no account. |
@@ -41,7 +41,9 @@ GitHub Project "Features"  ──auto-adds by label──┐
                                                  ▼
 Feature issue #45  [feature][ship]  "Add OAuth login"
 ├─ body: <!--SHIP-ROUNDS:BEGIN--> <the rounds table> <!--SHIP-ROUNDS:END-->
-│        <!--FEATURE-STATE:BEGIN--> ```json {…} ``` <!--FEATURE-STATE:END-->
+│        <!--FEATURE-STATE:BEGIN--> ```json {…, "records": 7391} ``` <!--FEATURE-STATE:END-->
+├─ comment 7391  "🔍 Review run 2 …"  <!--ship-record {"prev": 7380, …} -->   ← the block points here
+├─ comment 7380  "🔍 Review run 1 …"  <!--ship-record {"prev": null, …} -->
 ├─ linked PR #123
 ├─ sub-issue #46  [problem][sev:high][ship]  "Token refresh race"   OPEN
 └─ sub-issue #47  [problem][sev:med][ship]   "Missing PKCE"          CLOSED (fixed abc1234)
@@ -51,11 +53,15 @@ git config (per branch, local wiring):
   branch.<branch>.feature-issue            ← issue number (exact bootstrap lookup)
 ```
 
-### Feature-state JSON (in the issue body)
+### Feature-state JSON (in the issue body, and its records in comments)
+
+The block, indented here for reading; `issuebody.render_block` writes one top-level key per line,
+each value compact JSON, since it counts toward GitHub's limit on the issue body (65,536 characters,
+which `feature.save` refuses to pass):
 
 ```json
 {
-  "schema": 2,
+  "schema": 3,
   "branch": "feat-add-oauth",
   "base": "feat-user-model",
   "pr": 123,
@@ -63,10 +69,6 @@ git config (per branch, local wiring):
   "review_budget": null,
   "review_budget_run": null,
   "review_runs": 2,
-  "review_history": [
-    {"run": 1, "sha": "9fe0011", "new_blocking": 2, "new_low": 3, "regressions": 0, "summary": "…"},
-    {"run": 2, "sha": "abc1234", "new_blocking": 0, "new_low": 1, "regressions": 0, "summary": "…"}
-  ],
   "last_prompt": "Add PKCE support to the OAuth flow",
   "last_review": {
     "run": 2,
@@ -76,15 +78,70 @@ git config (per branch, local wiring):
     "regressions": 0,
     "summary": "No new blocking issues; one naming nit filed. Token-refresh race from run 1 is fixed."
   },
-  "fixes": {"5e1f00d…": [46], "c0ffee1…": [47]},
+  "records": 7391,
   "updated": "2026-07-13T10:22:00Z"
 }
 ```
 
+and the feature's records, the parts of its state that grow with every round and problem
+(`review_history`, `redesigns`, `fixes`, `unlinked`), as comments on the issue that the block points
+to (`records`, the newest one's id). Each holds what one write added to them, after a line for
+people, and names the comment before it (`prev`):
+
+```
+🔍 Review run 2 (abc1234): 0 new high/med, 1 new low, 0 regression(s). …
+
+<!--ship-record
+{"prev":7380,"review_history":[{"run":2,"sha":"abc1234","new_blocking":0,…}],"fixes":{"5e1f00d…":[46]}}
+-->
+```
+
+So the body stays the same size however long the feature runs: GitHub refuses a body over 65,536
+characters, and a feature in its 14th round with 71 problems unlinked at the sub-issue limit had
+grown its block to 61,000 of them. `records.chain` walks back from the block's comment to the first
+and `records.fold` adds each up, oldest first: rounds and redesigns are appended, a fix commit gains
+problems, an unlinked problem's record replaces the one before it or is dropped (`relinked`). Only
+the chain counts. A comment a write posted before its body edit failed, or one posted by a command on
+another machine whose write the conflict check then refused, is off it, so counts for nothing, and
+the retry posts its own. A record's comment deleted, or edited to hold no record, stops every command
+reading the feature, as a mangled block does. The record is out of sight in an HTML comment, with
+each `>` in it escaped so no text it holds can end that comment early. Each round's record is the
+round's own comment, which `review record` posts; a write with no comment of its own (a fix, an
+unlink) posts one saying what it records (`records.describe`).
+
+A schema-2 block holds its records itself. It is read ON PURPOSE: the feature issues of PRs in
+flight hold one, and so do the closed ones the review stats read, which no command writes again. Its
+next write moves its records into one comment (`state.load` reads it as a state whose records are in
+no comment yet, so `feature.save` posts them all), and `feature migrate` does just that.
+
 `status` ∈ `planning | in-progress | in-review | needs-decision | ready | merged | abandoned`
-(the last two are terminal: the PR merged, or it was closed without ever merging). The block is
-delimited by `<!--FEATURE-STATE:BEGIN-->` / `<!--FEATURE-STATE:END-->` so it can be replaced
-idempotently no matter what humans add around it. Never blind-string-replace.
+(the last two are terminal: the PR merged, or it was closed without ever merging).
+
+**The issue body.** One codec, `issuebody.py`, owns ship's two parts of a feature issue's body, the
+rounds table and the state block, and reads the body with them (`parse`) from the same frames it
+writes them from (`Body.render`): `<!--FEATURE-STATE:BEGIN-->`, a ```` ```json ```` fence, the JSON (any
+JSON object: the indented form ship wrote before the compact one below is read on purpose), a
+closing ```` ``` ```` fence and `<!--FEATURE-STATE:END-->`, each on a line of its own at column 0,
+with the rounds section, if any, right above it (below). The block may sit anywhere in the body, and a
+write keeps the text above and below ship's parts as it was. No Markdown is parsed: a marker inline
+in a sentence or in indented code is text. Any other line that holds just a marker (even with trailing
+whitespace) is refused as malformed, as is a second block or section, since either could be
+ship's part or a damaged one: quote a marker by indenting it. A body with no marker line has no
+block (`NoStateBlock`, and `has_block` says so: such an issue is no feature's record, however
+it is labelled); one with a rounds section and no block is malformed (`MalformedBody`). Both
+are `UnreadableBody`, a `Refusal`, so the CLI says it in one line. `parse` reads the state's records
+from the issue's comments too (`feature.read` passes them), when the block points to some, since the
+rounds table is checked against the state's rounds: a broken chain of them is `LostRecords`, another
+`UnreadableBody`. `feature reconcile`, which reads every feature issue's block at once, reads only the
+block of each (`issuebody.block`), and the whole state of the few it goes on with.
+
+Every reader takes the body from GitHub with its line ends made `\n` (`github._issue`: GitHub's web
+editor saves `\r\n`), and every command reads and checks the whole body when it reads the feature
+(`feature.read`), before it writes anything, so a body ship can't read stops it with nothing written,
+and the status, the gate and the merge guard refuse it too. Each write re-reads the body (`_unchanged_body`)
+and refuses, naming what already went out, if it changed meanwhile: its state, or into a body ship
+can't read. Before a command publishes the PR's block it checks the body it will write, with the new
+state and table, against GitHub's size limit (`feature.check`).
 
 `review_budget` is `null` for "auto-size from the PR diff at query time" (so a growing branch earns
 its extra round without anyone re-running a command) or an integer a human pinned with
@@ -95,7 +152,8 @@ never redesigned. `review_history` is the append-only audit log the gate reads t
 convergence trend from; `feature sync` appends an `{"event": "base-advanced", …}` marker to it
 when its merge resolved code by hand, and everything before the newest marker is excluded from both
 the trend and the budget count. `last_review` is only the *currently valid* clean-pass
-evidence, and is nulled on invalidation, which is why it duplicates the last history entry.
+evidence, and is nulled on invalidation, which is why it duplicates the last history entry. It
+alone keeps a round's `summary`: the round's comment carries it (rounds recorded before keep theirs).
 `fixes` maps each commit `feature problem resolve --commit` recorded (full sha) to the problems it
 fixed; a block from before `fixes` has none. Each round written since `repeats` existed keeps, under
 that key, the finds it filed as the same kind of bug as a fixed problem, each with that problem
@@ -109,13 +167,19 @@ write after the issue was filed, and a failed one lost the link for good.
 Old schema-1 blocks are refused with a pointer to `feature migrate` (a one-way upgrade) rather
 than read with guessed-at defaults.
 
+The rounds table above the block still grows with each round, by a line of a few hundred
+characters, the one part of the body that does.
+
 **Writes.** GitHub replaces an issue or PR body whole and has no conditional write, so a command that
 read the block, spent a few network calls, and wrote it back would undo whatever another command wrote
 in between. Every command that changes a feature runs inside `feature.changing` (or `feature.locked`,
 for one that changes only problems and the PR's block): this machine's lock on the feature, held from
 its read to its last write, so two sessions here take turns. Its write (`feature.save`) re-reads the
 issue, keeps the prose around the block as it is now, and refuses if the block changed since the
-read, which is a command on another machine or a hand edit: writing back would undo it. A command that
+read, which is a command on another machine or a hand edit: writing back would undo it. It compares
+the whole state, its records read back from their comments with it, so it sees a hand edit of an
+older record's comment too. The write posts the records' comment first, then
+the body pointing to it, and checks both against GitHub's limit before either goes out. A command that
 publishes something before that write (a comment, the PR's block, the issue's close) checks the same
 way first (`feature.check`), after it has rendered what it publishes (the PR's block reads the
 problems and the diff), so a conflict already there stops it before anything goes out; one that
@@ -253,10 +317,24 @@ The feature issue's body carries the same table, between `<!--SHIP-ROUNDS:BEGIN-
 `<!--SHIP-ROUNDS:END-->` right above the state block, with every problem numbered, low ones too
 (`assess.issue_rounds`, `issuebody.py`): the PR's table is the brief one, the issue's the full record.
 It is rendered from the same read of the feature as the PR's block, and written with it by every
-command that writes the block (`_publish_block`; `describe` too), so the two show the same rounds.
-The write re-reads the body and refuses as `feature.save` does, on a state block changed since the
-command read it or a body past GitHub's limit, and it leaves the rest of the body as it is. The
-section is absent while the PR's block has no table.
+command that writes the block (`_publish_block`; `describe` too), so the two show the same rounds:
+in the same write as the state, when the command changed the state (`feature.save`), so no body ever
+holds the new table beside the old state, else alone (`feature.save_rounds`).
+The section is `<!--SHIP-ROUNDS:BEGIN-->`, a blank line, the table, a blank line and
+`<!--SHIP-ROUNDS:END-->`, with only blank lines between it and the state block, which the codec
+writes as one. The table is read as the one `assess.issue_rounds` would render for some of the
+state's rounds, in their order (`assess.is_issue_rounds`): how each problem closed is on GitHub, not
+in the state, so it is read off the rows' problems cells, and the table rendered from those rounds and
+those closes must be the section's lines exactly. So a note typed between the markers is refused
+however like a row it looks, a round's number and the table's width included, and never written over.
+How the table renders is then part of what the issue stores: a change to it would leave the sections
+already written unreadable until each is deleted, so the codec reads the old rendering too, as it reads
+the one from before the reviewers' cells counted their unique finds (#539). Anything else between
+the markers, a section cut short, a note between it and the block, a second section or one below the
+block is refused as malformed, and the refusal says to delete the section, which ship writes again
+from the state. Ship refuses to write
+a table it wouldn't read back. The write leaves the rest of the body as it is, and the section is
+absent while the PR's block has no table.
 
 ## Lifecycle
 
@@ -428,6 +506,8 @@ and worktrees are long gone, and any git-dependent path (including `feature migr
 its issue through `branch.<name>.feature-issue`) can no longer reach them. For the same reason it
 reads `pr`/`status` out of the state block without the usual schema check, and migrates a schema-1
 block itself on the way to closing it out — the alternative is a permanently unreachable orphan.
+An issue it can't reconcile (a body ship can't read, a state changed meanwhile, a body past GitHub's
+limit) is listed with why, and the sweep goes on to the rest, then exits non-zero.
 
 A PR **closed without merging** is the same orphan from the other side: an open tracking issue for
 work that will never land. Those close too, at `status: abandoned` — a second terminal status, added
@@ -436,8 +516,29 @@ because `merged` would put a claim in the permanent record that is simply false,
 tracked PR closed unmerged) and says how to correct the record if the work resumed elsewhere; the
 feature's still-open problem sub-issues are *named, not closed*, since whether a finding was moot or
 pre-existing is a reviewer's call. One case is exempted: if the branch has since been re-proposed
-under a new open PR, the feature is alive, so the sweep hands back the number to `feature pr`
-instead of burying work in flight.
+under a new open PR, the feature is alive, so the sweep hands it back instead of burying work in
+flight. It checks each open PR on the branch (one per base it's proposed to), and one counts as a
+re-proposal only when no other feature issue's state block links it: a branch name gets reused, and
+a later feature's PR on it is that feature's, not the old one come back. The feature closes only
+when every open PR on the branch is another feature's, those claimants read again under the
+feature's lock; otherwise the sweep lists every unclaimed PR, asking for `feature pr <number>` with
+the one that carries the feature on. (Comparing the PR's `createdAt` with the old PR's
+`closedAt` would not do: a reused name's PR is opened after the old one closed, just as a
+re-proposal is.) A PR nobody links still goes to a human, and so does one whose owner can't be told
+because some feature issue's block is unreadable. `adopt` checks the same link. When another feature
+issue links the branch's open PR already (adopted from a checkout with other git config), it wires
+the branch to that issue, rather than open a second record of the PR, if the blocks prove it the one
+live record of this branch: the only issue linking the PR, live, its block's `branch` this one, and no
+block unreadable. Otherwise it refuses, naming every issue that links the PR, with its status and
+branch, and every block it can't read, for a human to pick which one tracks it, and `feature adopt
+--as <issue>` settles it through the CLI, since the state blocks aren't for hand edits: it locks
+every claimant's feature (in branch order, so two settles can't deadlock), reads each block again
+under the locks, unlinks the PR from the others (a live one goes back to `in-progress`; a finished
+one keeps its record), moves the chosen one onto this branch, reopened at `in-review` if it's
+finished, and wires the branch to it. It refuses while any block is unreadable, since it can't
+unlink the PR from a block it can't read. An issue with no
+state block at all is no feature's record (a repo's own feature requests may carry the label), so
+neither command counts it.
 
 `feature merge` verifies that the PR *actually merged* before writing `merged` into the record,
 since the gate opens before the merge, not after it, and `feature status` flags a merged PR whose
@@ -449,6 +550,134 @@ after another review or `--force`, and the skill forbade `--force`, so an agent 
 — a round that could block nothing. Past the merge the gate reports `MERGED` instead, with the
 reasons it would have given, and `feature merge` writes those reasons into the record. Closing out
 is its own skill, `close`, which never reviews; `ship` hands a merged PR to it.
+
+### Tidying a checkout someone is rooted in
+
+`feature tidy` removed a worktree a T3 thread had been opened in: the thread shipped its PR from
+there and closed it out, the close skill's "leave the feature's checkout" had nowhere to go, since
+the folder was the thread's own root, and T3 couldn't open the thread's next turn ("This thread's
+workspace folder no longer exists"). So tidy keeps a checkout that is the folder of a live session,
+an unarchived T3 thread or the command itself, listed with what else keeps a checkout, and the branch stays with it. Close
+goes on: the feature is closed out before tidy runs, and the report says what stayed and why.
+
+Who is rooted where (`roots.py`, from the readers of the user's processes, `processes.py`, Docker's
+containers, `containers.py`, and T3's threads, `t3.py`; `rooted.py` groups them for one checkout and
+`stops.py` words how to end each) is read, not tracked. A `claude` or `codex` process of the user's
+is a live agent session, rooted in the folder it started in (`PWD` in its environment, when it is an
+absolute path; Claude Code's `CLAUDE_PROJECT_DIR`), in its cwd, and in the folder its command line
+names for it to work in (Codex's `-C`/`--cd`, which leaves its cwd where it was started). Linux names it in `/proc`; macOS
+names a process for the file the kernel ran, and Claude Code's native installer runs
+`~/.local/share/claude/versions/<version>`, so there a session is found by its executable, its
+arguments and its environment, all in the kernel's record of its exec (`KERN_PROCARGS2`), which
+stays when the file is deleted or replaced (an updated Claude Code's old version), and its cwd from
+the kernel too (`proc_pidinfo`), not from `lsof`'s text, where an error or a path it escaped reads as
+a folder. Each process's arguments are read once, as it is listed, and only a session's or a T3
+server's environment is read. A process that ended while it was read has no
+folder; one still running whose folder can't be read fails the read, rather than reading as free.
+A T3 thread is bound to its folder whether or not its agent ever `cd`'d
+there: its own worktree (`worktreePath` in its row of `orchestration_v2_projection_threads`), else
+its project's folder (`workspace_root` in `projection_projects`), as T3 runs it. A thread is live
+until it, or the thread it is a subagent of (followed up through subagents of subagents), is
+archived or deleted: archiving a thread leaves its subagents' threads unarchived, and a shipping
+thread has one in its worktree for each reviewer and round, so a refusal names the owning thread
+once, the one to archive (a line of subagents that loops back on itself owns each of its threads,
+so corrupt lineage can't read as no thread). A fork is a thread of its own: archiving the thread it was forked from
+leaves it working, so only its own archiving frees its folder. The command itself is rooted in its
+cwd, which a shell, or a session's Bash, has as its folder too.
+
+What a checkout runs is rooted there too. `nstack rio up` starts a server from the worktree, in a
+session of its own so it outlives the shell, and a Compose project whose folder is in the worktree;
+navari#8885 then marked RIO's data folder a run artifact, which tidy removes, so a worktree whose PR
+closed with its RIO still up was removed under it: the server went on serving from a deleted folder,
+and the project's containers, network and volume were left with no checkout to `down` them from
+(leftover projects already exhaust Docker's address pools here). Before, the unmarked data folder
+kept the worktree only by accident. So any other process of the user's is rooted in its cwd, and a
+Docker container in its Compose project's folder (the `com.docker.compose.project.working_dir` label)
+and in each folder it bind-mounts, stopped or running, since a stopped project holds its network and
+volumes as much as a running one. Nothing in it is about RIO: any server, watcher or container a
+checkout runs keeps it. A refusal names each with how to end it (`kill <pid>`, `docker compose -p
+<project> down`): a shell with `kill -HUP <pid>`, or `cd` out of the checkout, since an interactive
+one (a terminal's, a tmux pane's, the most common process to find in a worktree) ignores the SIGTERM
+of a plain `kill`. A process started by another rooted in the same checkout, by its line of
+parents, is named with the nearest such one: a session's with the session, a server's workers with
+the server. A process's stop also names what else it started, in the checkout or anywhere else,
+which ending it may end too: a tmux server started in the checkout keeps that folder, and killing
+it ends its panes in every other folder. A session is named on its own, never as a shell's to kill. A Compose project's name can
+be pinned (navari's stack is), so containers other worktrees made can be the same project's: a
+refusal names only the checkout's own, with `docker rm -f` for them, and offers `down` only when
+the whole project is the checkout's (with `--remove-orphans` when `docker compose run` left
+one-off containers, which `down` alone leaves). The command's own parents are the command's, not
+processes to kill: in its folder its root stands for them, and one in another folder (a shell in the
+worktree that ran `(cd <main> && feature tidy)`) keeps that one, or the shell would be left in a
+deleted folder. Without `docker` installed there are no containers; a `docker` that fails, its
+daemon down, fails the read rather than reading as none, so tidy needs Docker running wherever it
+is installed, and says so. A daemon that doesn't answer in 30 seconds fails it too, rather than
+hanging tidy, and so does a `docker` set (`DOCKER_HOST`, its context) to read another machine's
+daemon, whose bind mounts are that machine's folders. Every `docker` after that check names the
+daemon it judged (`--host`), so a `docker context use` in another shell meanwhile can't move the
+read to a daemon whose list holds none of this machine's containers. An undumpable process has no folder the kernel lets its user read. The kernel makes one so when it
+runs a setuid, setgid or file-capability program (`ping` on Ubuntu, `crontab -e`,
+`gnome-keyring-daemon`): such a program, known by its raised privileges in its `status` or, once it
+has dropped them, by the program its first argument names, is a system tool, not a dev server, and
+counts as in no folder, or tidy would fail while anyone pings. So do those that run from `/` by
+design (`sshd`'s for each of the user's connections, systemd's `(sd-pam)`, a daemonized
+`ssh-agent`), known by their kernel names: failing on them would stop every tidy on a machine
+reached over ssh. Any other made itself undumpable (a hardened program, as KeePassXC is) and may
+run from any checkout, so it fails the read, naming it.
+
+T3's state database is `userdata/statev2.sqlite` in T3's home: the home of each running `t3 serve`
+(T3 doesn't pass its home to its agents), as the server takes it: its `--base-dir`, else the
+`T3CODE_HOME` of its own environment, else `~/.t3`, a relative one from the server's cwd. A
+`$T3CODE_HOME` set for the command (T3 reads it too) adds its home to theirs rather than replacing
+them, which would read the other servers' threads as none; an empty one is unset, for the command as
+for a server. With neither, it is `~/.t3`. A machine with no T3 server, no `~/.t3` and no T3 thread running the command has no
+threads; any other home without the database fails naming where it looked, since reading it as no
+threads would remove the worktrees of a T3 that keeps its state elsewhere. A schema T3 changes under
+us fails the query, loudly, the same way.
+
+The roots are read last in `tidy.check`, after the scan of ignored paths, and after them the branch
+and commit the checkout has checked out, so the removal follows the reads as closely as it can: git's
+own guard refuses only modified and untracked files, so a commit made or a branch switched during
+the scan would go with the worktree. Nothing stops a thread opening in the checkout between them, but
+the window is a few git calls, and a new thread in a merged feature's worktree is rare.
+
+What stays is swept later by `feature tidy --merged`: every linked worktree of the repo whose
+feature was closed out, with the same refusals. Closed out means its PR merged and its state says
+`merged`, for `feature tidy --branch` as for the sweep: deleting a branch deletes its `feature-issue`
+wiring, so a feature merged but not yet closed out would leave its problems undecided and its record
+unwritten (the close skill stops at an untracked branch); tidy keeps it, naming `Skill(ship:close)`.
+Whether a feature merged comes from its state and its PR, not the whole gate, whose questions tidy
+doesn't need and which can refuse for reasons that have nothing to do with tidying (a stacked PR's
+base gone from origin).
+
+The first sweep reused the single-branch tidy, whose outcomes were exceptions raised from deep inside
+(a refusal, a failing `git` or `gh`, a state block it couldn't read), so the sweep couldn't tell one
+worktree's failure from everyone's, and each fix caught one more exception type. So each feature is
+one decision, `tidy.judge`, whichever command asks: the feature's branch and its worktree as
+`gitwiring.worktrees` lists it (path, branch, lock, git's prunable reason), checked in one place
+(whether the feature is closed out, the PR's head, then `tidy.check`: its registration, its work, and
+last who is rooted there and the branch and commit it has checked out), and an outcome returned,
+never raised: tidied (the checkout gone, and the branch unless another is stacked on it), kept with
+why (nothing removed), or open. What it raises is what it couldn't judge by. `feature tidy
+--branch` lets that end the command; the sweep catches it at one boundary around each worktree's whole
+decision, its wiring included, prints it as that worktree's failure, goes on, and fails at the end. Two things are every
+worktree's and are read before any: who is rooted where, once for the sweep, and the GitHub account.
+Either failing stops the sweep, and so does who is rooted where failing when `tidy.check` reads it
+again (`roots.Unknown`): read as nobody, it would free every checkout.
+
+The sweep passes over a worktree a live session, a T3 thread or this command is rooted in, before GitHub is asked
+about it, and only counts it: most of a busy repo's are open PRs that tidy won't remove when their threads end, so
+naming each with removal advice would be false. One only processes or containers hold is judged, since only GitHub
+says whose leftovers they are: a closed-out feature's server or Compose project is kept, named with how to end it, and
+one of a feature still open is counted with the open ones, with no `kill` or `down` that would stop another feature's
+dev server. Every other feature still open is counted too. What keeps each other
+one is printed, so running it again removes only what has come free since: work in it, a folder git
+can't follow (`prunable`: `git worktree prune` when the folder is gone, `git worktree repair` when only
+its `.git` link is broken), a lock, or a branch switched in it while the sweep asked GitHub (tidy
+checks the branch as well as the commit). The close skill runs it after its own tidy, so each close-out sweeps
+up the worktrees earlier ones had to leave. Not `feature reconcile`, which is git-free on purpose,
+and not a session-start hook, which would ask GitHub about every worktree whenever any session
+starts.
 
 ## Session bootstrap
 
@@ -479,8 +708,9 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | --- | --- |
 | `feature start <name> --body <motivation> [--base <branch>] [--title <t>] [--allow-local-base]` | Create the branch (git-town parent `--base`, else main) off the freshly fetched `origin/<base>` (the base must be on origin), a worktree under `.claude/worktrees/<name>/`, an empty first commit pushed with upstream, and a draft PR against the base. No tracking issue: that waits for `adopt` at ship time. Aborts if the base has local-only commits (they'd leak into the PR diff, which is against the *remote* base) unless `--allow-local-base` is given, in which case it branches off the local base. |
 | `feature describe --body-file <f\|-> [--title <t>] [--branch <b>]` | Replace the PR description (and optionally the title). The input may carry ship's block or not; the body gets exactly one, rendered fresh (see "The PR body"). `ship` runs it on a branch's first ship, because `feature start` wrote the description before any code existed. |
-| `feature adopt [--branch <b>] [--base <branch>] [--title <t>]` | Wire an *existing* branch into tracking (no new branch/worktree): opens the tracking issue, titled `--title`, else the open PR's title, else words from the branch name, and links the open PR. The `review` skill runs it on a feature's first ship, and it works the same for a branch never started with `feature start`. |
-| `feature worktree --repo <OWNER/NAME> --branch <b> --inside <checkout>` | Print the worktree a review round reads the branch in: the one that has it checked out, else the one to make, flat under the main checkout as `feature start` makes them. Refuses with exit 3, changing nothing, where `<checkout>`, the thread's, where every reviewer starts, can't hold the PR: it isn't a git checkout on disk, its `origin`, where every git and gh call of the run goes, isn't the PR's repository `<OWNER/NAME>` (a GitHub URL of any shape, an SSH `Host` alias for GitHub), the branch's worktree is registered but gone (`git worktree prune` drops it), or the worktree isn't on disk inside it (both through `realpath`, which follows a symlinked `.claude`; whole components, so `~/skills-old/x` isn't in `~/skills`). The refusal names the checkout a thread can ship the PR from, when this clone has one. |
+| `feature adopt [--branch <b>] [--base <branch>] [--title <t>]` | Wire an *existing* branch into tracking (no new branch/worktree): opens the tracking issue, titled `--title`, else the open PR's title, else words from the branch name, and links the open PR, unless another feature issue links it already: it wires the branch to that issue when it's the PR's one live record and tracks this branch, and otherwise refuses, naming every issue that links the PR and every state block it can't read, and `--as <issue>` to settle it. The `review` skill runs it on a feature's first ship, and it works the same for a branch never started with `feature start`. |
+| `feature adopt --as <issue> [--branch <b>]` | Settle whose the branch's open PR is, once a human picks `<issue>` from the feature issues linking it: unlinks the PR from the others, moves `<issue>` onto this branch (reopened at `in-review` if it's finished), publishes its PR block and wires the branch to it, under every claimant's lock. Refuses an issue that doesn't link the PR, a PR no issue links, `--base` or `--title`, and any unreadable block. |
+| `feature worktree --repo <OWNER/NAME> --branch <b> --inside <checkout>` | Print the worktree a review round reads the branch in: the one that has it checked out, else the one to make, flat under the main checkout as `feature start` makes them. Refuses with exit 3, changing nothing, where `<checkout>`, the thread's, where every reviewer starts, can't hold the PR: it isn't a folder or a git checkout, its `origin`, where every git and gh call of the run goes, isn't the PR's repository `<OWNER/NAME>` (a GitHub URL of any shape, an SSH `Host` alias for GitHub), the branch's worktree is registered but gone (`git worktree prune` drops it), or the worktree isn't on disk inside it (both through `realpath`, which follows a symlinked `.claude`; whole components, so `~/skills-old/x` isn't in `~/skills`). The refusal names the checkout a thread can ship the PR from, when this clone has one. An empty `<checkout>` names none: it, here and in `feature handover` and `feature round`, is a usage error, exit 2. |
 | `feature handover --repo <OWNER/NAME> --branch <b> --inside <checkout> --projects-file <f\|->` | When the thread's checkout can't hold the PR: from every T3 project (a JSON array of `t3_project_list`'s projects, all pages), print as JSON the `t3_thread_launch` arguments for a thread on a project's checkout that can (`projectId`, `workspaceStrategy`, a `clientRequestId` for retries, `checkout`), never the thread's own: the one whose repo tracks the branch first, its worktree before a root. Refuses when none can. |
 | `feature pr <number>` | Link an existing PR number to the current branch: record it in the state block and move status to `in-review`. (Open the PR yourself with `gh`/`git town propose`; `adopt` auto-links an already-open PR.) |
 | `feature status [--branch <b>] [--json]` | Print reconstructed state for a branch (used by the SessionStart hook). |
@@ -500,8 +730,9 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature migrate [--branch <b>]` | The upgrade path for a repo onboarded on an older CLI: (re-)creates the workflow labels (`wontfix` is newer than the original set, and `gh issue edit --add-label` hard-fails on a label the repo lacks) and upgrades the state block one-way. |
 | `feature gate [--branch <b>]` | Print the verdict and the next step. Exit 0 = `OPEN`, 10 = `REVIEW_AGAIN`, 20 = `NEEDS_DECISION`, 30 = `MERGED` (1 and 2 stay "the command itself failed"). |
 | `feature merge [--branch <b>] [--force]` | Final transition: verify **that the PR actually merged**, record what the gate still had outstanding, set status `merged`, close the feature issue (or just comment, if the PR's `Closes` reference already closed it). Does not merge the PR itself; `--force` records a feature that shipped without its PR merging. |
-| `feature tidy [--branch <b>] [--accept <path> …]` | Once the PR has merged, remove the feature's checkout and local branch, if they hold nothing the PR doesn't: no modified or untracked file, no commit the PR lacks, no repository inside it and no ignored path that neither the main checkout has nor a cache explains (unless `--accept`ed), and no folder you can't empty (checked before anything is removed). Keeps a branch another is stacked on. |
-| `feature reconcile [--branch <b>] [--dry-run]` | Repo-wide sweep for features the close-out never reached: closes out every feature whose PR merged, closes as `abandoned` those whose PR was closed unmerged (unless the branch has a newer open PR, which it reports instead), and repairs ship's block on still-open PRs (a stale reference, or duplicate blocks merged into one). GitHub-only (no git), so it reaches features whose branch is long deleted. |
+| `feature tidy [--branch <b>] [--accept <path> …]` | Once the feature is closed out (its PR merged and `feature merge` recorded it), remove the feature's checkout and local branch, if they hold nothing the PR doesn't: no modified or untracked file, no commit the PR lacks, no repository inside it and no ignored path that neither the main checkout has, nor a cache explains, nor the `.gitattributes` on the PR's base branch (fetched) marks `run-artifact`, on itself or the nearest folder above it a rule speaks of, where any rule saying otherwise (`-run-artifact`, `!run-artifact`, a value) keeps it and no mark counts while git drops a rule naming the mark or once origin has deleted the base (unless `--accept`ed), no folder you can't empty and no `git worktree lock` (checked before anything is removed). Deletes only what it checked: what is written into the checkout meanwhile stays, and so does the checkout, with its tracked files put back. Keeps a checkout, and its branch, that is the folder of a live session, an unarchived T3 thread or the command itself, that another of your processes runs from (its cwd), or that a Docker container, running or stopped, belongs to (its Compose project's folder, a bind mount, a local volume bound to a folder in it), naming each process or container with how to end it (`kill <pid>`, `kill -HUP` for a shell, `docker compose -p <project> down`, `docker rm -f`). Removes nothing when who is rooted where can't be read: a process whose folder Linux won't show (one that made itself undumpable), or a `docker` that can't list this machine's containers (its daemon down or not answering in 30 s, or set to read another machine's). Keeps a branch another is stacked on. |
+| `feature tidy --merged` | Tidy every linked worktree of the repo whose feature was closed out and that no live session, unarchived T3 thread, process or Docker container is rooted in, with the same refusals; passes over, before asking GitHub, and counts those a session, a thread or the command is rooted in, counts those still open (one only a process or container holds among them, with no stop named), prints each other it kept and why (a process or container, with how to end it, work in it, a folder git can't follow, a lock, merged but not closed out) or couldn't judge, goes on, and fails at the end if any failed; stops before going further when who is rooted where or the repository's account can't be read. |
+| `feature reconcile [--branch <b>] [--dry-run]` | Repo-wide sweep for features the close-out never reached: closes out every feature whose PR merged, closes as `abandoned` those whose PR was closed unmerged (unless the branch has open PRs no other feature issue's state block links, which it lists instead, for `feature pr` with the one that carries the feature on), and repairs ship's block on still-open PRs (a stale reference, or duplicate blocks merged into one). GitHub-only (no git), so it reaches features whose branch is long deleted. |
 | `feature sync [--branch <b>] [--stack]` | Sync the branch with its base via `git town sync` (recursive over ancestors; `--stack` for the whole stack). If a merge of the base since the last review resolved code by hand (rerun it after resolving a conflict it stopped at), invalidates that review so the gate reopens and a fresh review + `review record` is required. Delegates to git-town; does not auto-resolve conflicts. |
 
 ## The ship run
@@ -601,7 +832,11 @@ the plugin holds the session instead (`hold.py`):
   session id but hold nobody, so a review the user asks for alone, outside a run, holds nobody to
   fixing. The hold is a file per session under `$XDG_STATE_HOME/ship/holds/`, naming each run
   (its repository and branch) with that repository's main checkout: it survives the worktree's removal, the same branch name in two
-  repos is two holds, and parallel sessions never share one.
+  repos is two holds, and parallel sessions never share one. Each read or change of a file holds a
+  lock from its read to its write, so two commands of one session never write over each other. A
+  file from before #630, whose holds named no repository, is rewritten on its first read, with each
+  hold's repository taken from its checkout's origin; one whose checkout can't tell it is dropped
+  with a message.
 - A run has one holder. Two sessions shipped PR #740 at once: one was mid-fix-round, writing to
   the worktree, when the other's `feature round review` held the run too, and only its reviewer
   finding uncommitted edits stopped it. So `feature round` refuses, holding nothing, a run another

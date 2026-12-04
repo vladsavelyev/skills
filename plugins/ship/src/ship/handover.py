@@ -72,9 +72,12 @@ def plan(run: Run, inside: str, projects: list[Project]) -> Launch:
     rejected: list[str] = []
     of_repo = False
     for project in projects:
+        if project.root == "":
+            rejected.append(f"project {project.id}: no workspace root")
+            continue
         placed = place(run, project.root)
-        if isinstance(placed, NotACheckout) and not placed.on_disk:
-            rejected.append(f"{project.root}: not on disk")
+        if isinstance(placed, NotACheckout) and not placed.is_folder:
+            rejected.append(f"{project.root}: not a folder")
             continue
         if isinstance(placed, NotACheckout | OtherRepo):
             continue

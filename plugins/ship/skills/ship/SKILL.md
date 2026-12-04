@@ -25,8 +25,9 @@ them, `unwatch_pull_request` if you watched the PR.
   (**Handover**). What an earlier round of this session held is released, with the new thread's
   link on the tracking issue; a run handed over at its first round held nothing, so nothing goes
   on record.
-- `STOPPED`: a reviewer can't run, no T3 project's checkout can hold the PR, the fix waits on
-  something only the user has, or the user stopped the run; once a `feature round` of this run
+- `STOPPED`: a reviewer can't run, no T3 project's checkout can hold the PR, the user has to settle
+  which feature issue tracks the PR, the fix waits on something only the user has, or the user
+  stopped the run; once a `feature round` of this run
   has held it, released on the record (`feature release --repo <OWNER/NAME> --branch <the PR's
   head branch> --reason "…"`, from wherever you are).
 
@@ -79,6 +80,8 @@ says. Don't ask them to start it.
    user asked of the run and what you know that the code and the PR don't say. On an error or no
    reply, call it again with the same arguments, which T3 makes one thread. If that fails too, end
    `STOPPED`, saying a thread with that `clientRequestId` may have started.
+   Then `link_pull_request` with the new thread's `threadId` and the PR's URL, so the thread that
+   ships the PR shows it and settles on its merge.
 3. **Release.** `feature release <the run> --handed-over <the new thread's link>`, which drops
    what an earlier round held, and end `HANDED OVER` with the link. A launch reply with no `link`:
    `t3_thread_read` the `threadId` it gives, whose reply names it; with neither, launch again with
@@ -87,6 +90,8 @@ says. Don't ask them to start it.
 Without T3's tools, end `STOPPED` with the refusal's message.
 
 ## The run
+
+Under T3, `link_pull_request` the PR to this thread before the first round, unless it's linked.
 
 1. **Review.** A review round, with `args` naming the PR and anything the user asked of the
    review (a fresh one past an `OPEN` gate). If the user named a reviewer ("ship
@@ -98,6 +103,9 @@ Without T3's tools, end `STOPPED` with the refusal's message.
      --repo <OWNER/NAME> --base <parent>`), and
      review again.
    - `Blocked:` a reviewer unavailable or failed: end `STOPPED` with its error.
+   - `Blocked:` feature ownership: end `STOPPED` with adopt's message. Which feature issue tracks
+     the PR is the user's to pick; another round would only block again. Once they name it, run
+     `feature adopt --as <issue>` in the worktree, then review again.
    - `Blocked:` this thread's checkout can't hold the PR: something moved since `feature round`
      checked it. **Handover**.
    - `Gate: MERGED`: end `MERGED`.
