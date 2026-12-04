@@ -70,7 +70,7 @@ def set_status(state: dict, status: str) -> None:
 
 
 def new_state(*, branch: str, base: str, updated: str) -> dict:
-    """Initial state for a freshly created feature."""
+    """Initial state for a freshly created feature, with its records empty (`records.empty`)."""
     return {
         "schema": SCHEMA,
         "branch": branch,
@@ -83,31 +83,14 @@ def new_state(*, branch: str, base: str, updated: str) -> dict:
         # The run `review_budget` was set after: the override answers that round's escalation, not
         # a later round's (`gate.evaluate`).
         "review_budget_run": None,
-        # Each redesign the run made (`feature redesign`): the run it answered, the recurrence chains it
-        # covered, and why. A chain back after its redesign goes to a human (`gate.evaluate`).
-        "redesigns": [],
         "review_runs": 0,
-        # Every review run ever, plus `{"event": ...}` markers when a base sync invalidates the
-        # runs before it. The gate reads the trend from here; `last_review` is only the currently
-        # valid clean-pass evidence (nulled on invalidation).
-        "review_history": [],
         "last_prompt": None,
+        # The currently valid clean-pass evidence: the last round, nulled when a base sync invalidates it.
         "last_review": None,
-        # Fix commit (full sha) -> the problems it fixed, from `feature problem resolve --commit`.
-        "fixes": {},
-        # Each PR the feature moved its link off (`link`), with the last run recorded while it linked it.
-        "links": [],
-        # What came of the review (`outcomes`): the feature's escalations (`feature escalate`), the splits of its PR
-        # (`feature split`), and the bugs that got past the review of a PR it reviewed (`feature escaped`).
-        "escalations": [],
-        "splits": [],
-        "escapes": [],
-        # The problems unlinked at GitHub's sub-issue limit (`_make_room`), each as `record_unlinked` keeps it: still the feature's.
-        "unlinked": [],
-        # The comment holding the newest of the records above (`records`): the block holds all but those.
+        # The comment holding the newest of the records (`records`): the block holds all but those.
         "records": None,
         "updated": updated,
-    }
+    } | empty()
 
 
 def budget_run(state: dict) -> int | None:

@@ -22,6 +22,12 @@ import copy
 import json
 import re
 
+# `review_history`: every review round, plus `{"event": ...}` markers when a base sync invalidates the rounds before
+# it; the gate reads the trend from here. `redesigns`: each redesign the run made (`feature redesign`), with the run
+# it answered, the recurrence chains it covered, and why. `links`: each PR the feature moved its link off
+# (`state.link`), with the last run recorded while it linked it. `escalations`, `splits`, `escapes`: what came of the
+# review (`outcomes`). `fixes`: each fix commit (full sha) with the problems it fixed (`feature problem resolve
+# --commit`). `unlinked`: the problems unlinked at GitHub's sub-issue limit, each as `state.record_unlinked` keeps it.
 _APPENDED = ("review_history", "redesigns", "links", "escalations", "splits")
 LOGGED = (*_APPENDED, "fixes", "unlinked", "escapes")
 _OPEN = "<!--ship-record"

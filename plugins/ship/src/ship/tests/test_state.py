@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 import ship
+from ship import records
 from ship.gate import rounds_since_invalidation
 from ship.problems import closed_as, severity
 from ship.state import (
@@ -32,6 +33,12 @@ def test_a_stale_schema_is_refused_with_the_fix():
     assert require_schema({"schema": INLINE})
     with pytest.raises(StaleSchema, match="feature migrate"):
         require_schema({"schema": 1, "branch": "feat-x"})
+
+
+def test_a_new_feature_starts_with_every_record_the_records_define_empty(monkeypatch):
+    monkeypatch.setattr(records, "LOGGED", (*records.LOGGED, "audits"))
+    state = new_state(branch="feat-x", base="main", updated="t0")
+    assert {key: state[key] for key in records.LOGGED} == records.empty()
 
 
 def test_a_block_loads_with_the_records_of_the_chain_it_points_to():
