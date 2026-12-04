@@ -104,30 +104,29 @@ def create_issue(title: str, body: str, labels: list[str]) -> int:
 
 def open_pr_for_branch(branch: str) -> int | None:
     """The number of the newest open PR whose head is this repo's `branch`, or None if there is none."""
-    return next(iter(open_prs_for_branch(branch)), None)
+    return next(iter(open_prs_for_branch(current_repository(), branch)), None)
 
 
-def open_prs_for_branch(branch: str) -> list[int]:
-    """The numbers of every open PR whose head is this repo's `branch`, newest first: one per base it's proposed to."""
-    return [pr["number"] for pr in _prs_for_branch(branch, "open")]
+def open_prs_for_branch(repo: Repository, branch: str) -> list[int]:
+    """The numbers of every open PR whose head is `repo`'s `branch`, newest first: one per base it's proposed to."""
+    return [pr["number"] for pr in _prs_for_branch(repo, branch, "open")]
 
 
 def merged_pr_for_branch(branch: str) -> int | None:
     """The number of the PR whose head was this repo's `branch` that merged last, or None if none has."""
-    merged = [pr for pr in _prs_for_branch(branch, "closed") if pr["merged_at"]]
+    merged = [pr for pr in _prs_for_branch(current_repository(), branch, "closed") if pr["merged_at"]]
     return max(merged, key=lambda pr: pr["merged_at"])["number"] if merged else None
 
 
-def _prs_for_branch(branch: str, state: str) -> list[dict]:
-    """Every PR in `state` (`open` or `closed`) whose head is this repo's `branch`, newest first.
+def _prs_for_branch(repo: Repository, branch: str, state: str) -> list[dict]:
+    """Every PR in `state` (`open` or `closed`) whose head is `repo`'s `branch`, newest first.
 
     `gh pr list --head` matches the branch name in any repo and lists only the newest 30, so forks'
     PRs from their own `main` can push this repo's out.
     """
-    # The canonical owner: after a transfer origin still names the old one, which GitHub redirects in
-    # the path but doesn't match in `head`. The `:` is sent encoded, or `gh api` would expand a branch
-    # starting `repo`, `owner` or `branch` after it as one of its `:repo` placeholders.
-    repo = current_repository()
+    # `repo`'s owner is the canonical one (`current_repository`): after a transfer origin still names the old one,
+    # which GitHub redirects in the path but doesn't match in `head`. The `:` is sent encoded, or `gh api` would
+    # expand a branch starting `repo`, `owner` or `branch` after it as one of its `:repo` placeholders.
     head = f"{repo.owner}%3A{quote(branch, safe='')}"
     pages = json.loads(
         _gh(

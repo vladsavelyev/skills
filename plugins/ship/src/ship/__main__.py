@@ -1291,7 +1291,7 @@ def _export() -> _Export:
                 state=t.state,
                 pr=pr,
                 issues=issues,
-                reproposed=_proposed_again(t.row["number"], t.state, None if pr is None else pr.state, claims),
+                reproposed=_proposed_again(here, t.row["number"], t.state, None if pr is None else pr.state, claims),
             )
         records.append(record)
     return _Export(repo, records, skipped)
@@ -1351,17 +1351,18 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
             pending.append((row, state))
 
     states = github.pr_states([state["pr"] for _, state in pending])
+    repo = github.current_repository()
     claims = _Claims(_every_claim if args.branch else lambda: _claims_in(rows))
     tally: Counter[Outcome] = Counter()
     for row, swept in pending:
         pr_state = states[swept["pr"]]
         try:
             if args.dry_run:
-                decision = _decide(row, _whole(row), pr_state, claims)
+                decision = _decide(repo, row, _whole(row), pr_state, claims)
                 print(decision.line)
                 tally[decision.outcome] += 1
                 continue
-            outcome = _reconcile_one(row, swept, pr_state, claims, unreadable)
+            outcome = _reconcile_one(repo, row, swept, pr_state, claims, unreadable)
         except Refusal as refusal:
             unreadable.append((row["number"], str(refusal)))
             continue
@@ -1665,7 +1666,7 @@ class _Decision:
     blocking: list[dict] = field(default_factory=list)
 
 
-def _decide(row: dict, state: dict, pr_state: str, claims: _Claims) -> _Decision:
+def _decide(repo: github.Repository, row: dict, state: dict, pr_state: str, claims: _Claims) -> _Decision:
     subject, pr = f"#{row['number']} ({row['title']})", state["pr"]
     if pr_state == "OPEN":
         # Still in flight. Repair its PR body's block if it is stale (a reference from before the
@@ -1680,7 +1681,7 @@ def _decide(row: dict, state: dict, pr_state: str, claims: _Claims) -> _Decision
         # First rule out the one case where the feature is alive anyway — the branch was
         # re-proposed under a new PR the state block doesn't know about. Closing that feature
         # would bury work in flight, so hand it back with the number to link instead.
-        if owners := _owners_of_open_prs_of_branch(row["number"], state, claims):
+        if owners := _owners_of_open_prs_of_branch(repo, row["number"], state, claims):
             branch, open_prs = f"branch '{state['branch']}'", [each.pr for each in owners]
             if unclaimed := [each.pr for each in owners if each.nobodys]:
                 pick = "`feature pr <number>` with the one that carries this feature on"
@@ -1720,17 +1721,17 @@ def _decide(row: dict, state: dict, pr_state: str, claims: _Claims) -> _Decision
     )
 
 
-def _owners_of_open_prs_of_branch(issue: int, state: dict, claims: _Claims) -> list[_Owners]:
-    return [claims.on(n, other_than=issue) for n in github.open_prs_for_branch(state["branch"])]
+def _owners_of_open_prs_of_branch(repo: github.Repository, issue: int, state: dict, claims: _Claims) -> list[_Owners]:
+    return [claims.on(n, other_than=issue) for n in github.open_prs_for_branch(repo, state["branch"])]
 
 
-def _proposed_again(issue: int, state: dict, pr_state: str | None, claims: _Claims) -> bool:
+def _proposed_again(repo: github.Repository, issue: int, state: dict, pr_state: str | None, claims: _Claims) -> bool:
     """Whether feature `issue`, its PR (in `pr_state`) closed unmerged and the feature not closed out, is alive all
     the same, as `reconcile` leaves it: its branch has an open PR no other feature issue's state block links, or
     one that can't be read might."""
     if pr_state != "CLOSED" or state["status"] in TERMINAL_STATUS:
         return False
-    return any(not each.claims for each in _owners_of_open_prs_of_branch(issue, state, claims))
+    return any(not each.claims for each in _owners_of_open_prs_of_branch(repo, issue, state, claims))
 
 
 def _prs(numbers: list[int]) -> str:
@@ -1746,7 +1747,7 @@ def _upgrade(state: dict) -> str:
 
 
 def _reconcile_one(
-    row: dict, swept: dict, pr_state: str, claims: _Claims, unreadable: list[tuple[int, str]]
+    repo: github.Repository, row: dict, swept: dict, pr_state: str, claims: _Claims, unreadable: list[tuple[int, str]]
 ) -> Outcome | None:
     with feature.locked(swept["branch"]):
         row = github.get_issue(row["number"])
@@ -1759,7 +1760,7 @@ def _reconcile_one(
             )
             return None
         whole = _whole(row)
-        decision = _decide(row, whole, pr_state, claims)
+        decision = _decide(repo, row, whole, pr_state, claims)
         return decision.outcome if _carry_out(decision, row, feature.Draft(row["number"], whole), unreadable) else None
 
 

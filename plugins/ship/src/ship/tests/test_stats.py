@@ -312,7 +312,7 @@ def test_export_reads_a_closed_pr_whose_branch_is_proposed_again_as_reconcile_do
         out, export = _export_issues(monkeypatch, tmp_path, issues)
         facts = {12: replace(PR, state="CLOSED"), 13: replace(PR, number=13, state="OPEN")}
         monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: facts[n] for n in numbers})
-        monkeypatch.setattr(github, "open_prs_for_branch", lambda branch: successors if branch == "b" else [])
+        monkeypatch.setattr(github, "open_prs_for_branch", lambda repo, branch: successors if branch == "b" else [])
         export()
         outcome = next(r.outcome for r in map(stats.loads, out.read_text().splitlines()) if r.issue == 9)
         out.unlink()
@@ -322,6 +322,28 @@ def test_export_reads_a_closed_pr_whose_branch_is_proposed_again_as_reconcile_do
     assert exported("in-review", []) == "close"
     assert exported("abandoned", [13]) == "close"
     assert exported("in-review", [13], successor_owned_by_another_feature=True) == "close"
+
+
+def test_export_reads_the_repository_once_however_many_closed_prs_it_looks_for_again(monkeypatch, tmp_path):
+    issues = [
+        {"number": n, "title": "T", "state": "OPEN", "body": render_block(state)}
+        for n, state in (
+            (9, {**new_state(branch="b", base="main", updated="t"), "pr": 12, "status": "in-review"}),
+            (10, {**new_state(branch="c", base="main", updated="t"), "pr": 13, "status": "in-review"}),
+        )
+    ]
+    out, export = _export_issues(monkeypatch, tmp_path, issues)
+    facts = {12: replace(PR, state="CLOSED"), 13: replace(PR, number=13, state="CLOSED")}
+    monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: facts[n] for n in numbers})
+    reads: list[str] = []
+    monkeypatch.setattr(
+        github, "current_repository", lambda: reads.append("repo") or github.Repository("R_1", "o", "r")
+    )
+    asked: list[str] = []
+    monkeypatch.setattr(github, "_gh", lambda cmd, **kwargs: asked.append(cmd[4]) or "[[]]")
+    export()
+    assert reads == ["repo"]
+    assert asked == [f"repos/o/r/pulls?head=o%3A{b}&state=open&per_page=100" for b in ("b", "c")]
 
 
 def test_export_reads_each_feature_issues_state_block_once(monkeypatch, tmp_path):
@@ -334,7 +356,7 @@ def test_export_reads_each_feature_issues_state_block_once(monkeypatch, tmp_path
     out, export = _export_issues(monkeypatch, tmp_path, issues)
     facts = {12: replace(PR, state="CLOSED"), 13: replace(PR, number=13, state="OPEN")}
     monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: facts[n] for n in numbers})
-    monkeypatch.setattr(github, "open_prs_for_branch", lambda branch: [13])
+    monkeypatch.setattr(github, "open_prs_for_branch", lambda repo, branch: [13])
     parsed: list[str] = []
     parse = issuebody.parse
     monkeypatch.setattr(issuebody, "parse", lambda body, comments: parsed.append(body) or parse(body, comments))
