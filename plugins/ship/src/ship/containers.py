@@ -28,8 +28,6 @@ class Project:
 
 @dataclass(frozen=True)
 class Container:
-    """A Docker container."""
-
     name: str
     state: str
     project: Project | None

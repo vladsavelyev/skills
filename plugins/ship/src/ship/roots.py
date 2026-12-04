@@ -108,7 +108,6 @@ class ThreadRoot(Root):
 
 
 def _agent(proc: Process) -> str | None:
-    """The name of the agent `proc` runs as, None when it runs as none."""
     return min(agents) if (agents := proc.names & AGENTS.keys()) else None
 
 

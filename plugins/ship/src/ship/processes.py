@@ -468,7 +468,6 @@ class Processes:
 
     @cached_property
     def lines(self) -> dict[int, tuple[int, ...]]:
-        """Each process's line of parent processes (`parents`)."""
         return {proc.pid: self.parents(proc.pid) for proc in self.mine}
 
     def parents(self, pid: int) -> tuple[int, ...]:
