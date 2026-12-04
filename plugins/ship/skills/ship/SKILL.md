@@ -164,8 +164,10 @@ Without T3's tools, end `STOPPED` with the refusal's message.
 - Never lower a severity, or the reviewers' grade, to buy a cheaper review.
 - Pre-existing bugs (ones the review lists, a check that fails on the base too) aren't this PR's
   and don't hold its gate. First look for the bug's issue (`gh issue list --repo <OWNER/NAME>
-  --state all --search "<its file or symbol>"`): one an earlier review or run filed is the bug's
-  issue, so reuse it, and don't record it again if it's recorded as escaping already. Else ask the
+  --state all --limit 1000 --search "<its file or symbol> in:title,body"`, the most GitHub's search
+  returns: when it lists 1000, narrow the search, as the bug's issue may be past them): one an
+  earlier review or run filed is the bug's issue, so reuse it, and don't record it again if it's
+  recorded as escaping already. Else ask the
   user whether to fix it in a separate PR (`Skill(ship:start)` off the base branch) or file an
   issue for it (`gh issue create --repo <OWNER/NAME>`, with the failure scenario, `file:line` and
   the root-cause fix). Either way the bug gets an issue of its own, even when a fix PR's feature
