@@ -2974,6 +2974,15 @@ class _Repo:
         monkeypatch.setattr(feature, "locked", after_other)
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_reconcile_with_no_feature_pending_reads_nothing_of_the_repository(monkeypatch, capsys, dry_run):
+    repo = _Repo(monkeypatch, _merged_state() | {"status": "merged"}, {123: "MERGED"})
+    monkeypatch.setattr(github, "current_repository", lambda: pytest.fail("looked the repository up"))
+    cli.main(["reconcile", *(["--dry-run"] if dry_run else [])])
+    assert repo.notes == []
+    assert capsys.readouterr().out.startswith("Scanned 1 feature issue(s): ")
+
+
 def test_reconcile_closes_out_a_feature_whose_pr_merged(monkeypatch):
     repo = _Repo(monkeypatch, _merged_state(), {123: "MERGED"})
     cli.main(["reconcile"])

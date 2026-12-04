@@ -1417,25 +1417,7 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
         if state is not None and state["pr"] is not None and state["status"] not in TERMINAL_STATUS:
             pending.append((row, state))
 
-    states = github.pr_states([state["pr"] for _, state in pending])
-    repo = github.current_repository()
-    claims = _Claims(_every_claim if args.branch else lambda: _claims_in(rows))
-    tally: Counter[Outcome] = Counter()
-    for row, swept in pending:
-        pr_state = states[swept["pr"]]
-        try:
-            if args.dry_run:
-                decision = _decide(repo, row, _whole(row), pr_state, claims)
-                print(decision.line)
-                tally[decision.outcome] += 1
-                continue
-            outcome = _reconcile_one(repo, row, swept, pr_state, claims, unreadable)
-        except Refusal as refusal:
-            unreadable.append((row["number"], str(refusal)))
-            continue
-        if outcome is not None:
-            tally[outcome] += 1
-
+    tally = _reconcile_pending(args, rows, pending, unreadable) if pending else Counter()
     scope = f"feature for branch '{args.branch}'" if args.branch else f"{len(rows)} feature issue(s)"
     did = "would close" if args.dry_run else "closed"
     tail = "" if args.dry_run else f", repaired {tally[Outcome.REPAIRED]}"
@@ -1736,6 +1718,30 @@ class _Decision:
     outcome: Outcome
     line: str
     blocking: list[dict] = field(default_factory=list)
+
+
+def _reconcile_pending(
+    args: argparse.Namespace, rows: list[dict], pending: list[tuple[dict, dict]], unreadable: list[tuple[int, str]]
+) -> Counter[Outcome]:
+    states = github.pr_states([state["pr"] for _, state in pending])
+    repo = github.current_repository()
+    claims = _Claims(_every_claim if args.branch else lambda: _claims_in(rows))
+    tally: Counter[Outcome] = Counter()
+    for row, swept in pending:
+        pr_state = states[swept["pr"]]
+        try:
+            if args.dry_run:
+                decision = _decide(repo, row, _whole(row), pr_state, claims)
+                print(decision.line)
+                tally[decision.outcome] += 1
+                continue
+            outcome = _reconcile_one(repo, row, swept, pr_state, claims, unreadable)
+        except Refusal as refusal:
+            unreadable.append((row["number"], str(refusal)))
+            continue
+        if outcome is not None:
+            tally[outcome] += 1
+    return tally
 
 
 def _decide(repo: github.Repository, row: dict, state: dict, pr_state: str, claims: _Claims) -> _Decision:
