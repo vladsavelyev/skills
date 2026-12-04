@@ -408,6 +408,29 @@ def test_feature_issues_flattens_paginated_pages(monkeypatch):
     assert [i["number"] for i in github.feature_issues()] == [1, 2]
 
 
+def _fake_comments_api(monkeypatch, comments: list[dict]) -> None:
+    """Stub github.run as gh and GitHub's REST API for `comments`, those on issue 7 of acme/navari."""
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
+            return "R_navari\tacme\tnavari"
+        if cmd[:3] == ["gh", "api", "--paginate"]:
+            assert cmd[3] == "repos/acme/navari/issues/7/comments?per_page=100", cmd
+            return "\n".join(json.dumps(c) for c in comments)
+        assert cmd[2] == "repos/acme/navari/issues/7/comments", cmd
+        comments.append({"id": 1000 + len(comments), "body": json.loads(kwargs["input_text"])["body"]})
+        return str(comments[-1]["id"])
+
+    monkeypatch.setattr(github, "run", fake_run)
+
+
+def test_a_comment_added_to_an_issue_reads_back_by_its_id(monkeypatch):
+    _fake_comments_api(monkeypatch, comments := [{"id": 999, "body": "earlier"}])
+    assert github.add_comment(7, "record") == 1001
+    assert github.issue_comments(7) == [{"id": 999, "body": "earlier"}, {"id": 1001, "body": "record"}]
+    assert comments[-1] == {"id": 1001, "body": "record"}
+
+
 def test_sub_issues_say_how_each_problem_was_closed(monkeypatch):
     node = {"number": 5, "title": "A", "state": "CLOSED", "stateReason": "NOT_PLANNED", "labels": _labels()}
 

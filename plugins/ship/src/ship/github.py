@@ -533,16 +533,14 @@ def comment(number: int, text: str) -> None:
 
 def add_comment(number: int, text: str) -> int:
     """Comment `text` on issue `number`, and return the comment's id."""
-    owner, name = _owner_repo()
-    path = f"repos/{owner}/{name}/issues/{number}/comments"
+    path = f"repos/{current_repo()}/issues/{number}/comments"
     return int(_gh(["gh", "api", path, "--input", "-", "--jq", ".id"], input_text=json.dumps({"body": text})))
 
 
 def issue_comments(number: int) -> list[dict]:
     """Every comment on issue `number`, each as `{"id", "body"}`, oldest first. Paginated: a long feature's issue
     holds far more than a page of them."""
-    owner, name = _owner_repo()
-    path = f"repos/{owner}/{name}/issues/{number}/comments?per_page=100"
+    path = f"repos/{current_repo()}/issues/{number}/comments?per_page=100"
     out = _gh(["gh", "api", "--paginate", path, "--jq", ".[] | {id, body}"])
     return [json.loads(line) for line in out.splitlines() if line.strip()]
 
