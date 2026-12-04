@@ -78,6 +78,17 @@ def test_an_escalation_or_a_split_answers_the_last_round_before_it_of_the_pr_it_
     ]
 
 
+@pytest.mark.parametrize(
+    ("run", "pr", "answered"),
+    [(3, 12, {3}), (2, 12, {1}), (4, 12, {3}), (1, 13, set()), (2, 13, {2}), (0, 12, set())],
+)
+def test_an_outcome_answers_the_last_round_of_its_pr_at_or_before_its_run(run, pr, answered):
+    entries = [_round(1, pr=12), _round(2, pr=13), _round(3, pr=12)]
+    state = {"pr": 12, "review_history": entries}
+    split = outcomes.Split.of(run=run, pr=pr, into=[20], reason="s", at="t")
+    assert stats._runs_answered_by([split], entries, state) == answered
+
+
 def test_a_feature_from_before_escalations_and_splits_were_recorded_has_none():
     record = _record({})
     assert (record.escalations, record.splits, record.escapes) == ((), (), ())

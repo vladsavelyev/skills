@@ -267,7 +267,7 @@ def feature_record(
             f"--pr {gone.pr} --withdraw --reason '<why>'`."
         )
     outcome = _outcome(state["status"], pr, reproposed=reproposed)
-    escalated, split = _answered(entries, state, escalations), _answered(entries, state, splits)
+    escalated, split = _runs_answered_by(escalations, entries, state), _runs_answered_by(splits, entries, state)
     return Feature(
         repo=repo,
         issue=issue,
@@ -297,9 +297,9 @@ def feature_record(
     )
 
 
-def _answered(entries: list[dict], state: dict, recorded: Iterable[outcomes.Escalation | outcomes.Split]) -> set[int]:
-    """The runs of the rounds `recorded` answer: each the last round of the PR it names, of those up to the run it was
-    recorded after. One that no round of its PR precedes answers none."""
+def _runs_answered_by(
+    recorded: Iterable[outcomes.Escalation | outcomes.Split], entries: list[dict], state: dict
+) -> set[int]:
     answered = (
         max((e["run"] for e in entries if e["run"] <= o.run and reviewed(e, state) == o.pr), default=None)
         for o in recorded

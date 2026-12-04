@@ -125,13 +125,12 @@ def _judged(feature: Feature) -> _Judged:
 @dataclass(frozen=True)
 class _ReviewedPR:
     """A PR review rounds reviewed, of one feature or several that linked it, graded by the last of them that graded
-    it (`_last_grade`), with whether it was split and the bugs that got past its review, those whose issue didn't close
-    dismissing them."""
+    it (`_last_grade`), with whether it was split."""
 
     pr: PullRequest
     grade: stats.Grade | None
     split: bool
-    escapes: tuple[stats.Escape, ...]
+    counted_escapes: tuple[stats.Escape, ...]
 
 
 def _reviewed_prs(features: list[Feature]) -> list[_ReviewedPR]:
@@ -223,7 +222,7 @@ def _overview(
     reviewed: list[_ReviewedPR],
 ) -> Table:
     found = _problems(with_finds)
-    escapes = [e for p in reviewed for e in p.escapes]
+    escapes = [e for p in reviewed for e in p.counted_escapes]
     closes = Counter(p.closed_as for p in found)
     rows = [
         ("Features", len(features)),
@@ -632,7 +631,7 @@ def _reviewed_row(label: str, reviewed: list[_ReviewedPR]) -> tuple:
         len(reviewed),
         Share(sum(p.split for p in reviewed), len(reviewed)),
         Share(len(merged), len(reviewed)),
-        Mean(sum(e.serious for p in merged for e in p.escapes), len(merged)),
+        Mean(sum(e.serious for p in merged for e in p.counted_escapes), len(merged)),
     )
 
 
