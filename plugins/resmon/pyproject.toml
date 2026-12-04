@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "resmon"
+version = "0.1.0"
+description = "What is using this machine's CPU, memory and swap, by kind of process and by owner."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+resmon = "resmon.__main__:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.11"]
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+resmon = ["dashboard.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["src/resmon/tests"]
+python_files = "test_*.py"
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint.per-file-ignores]
+"src/resmon/tests/**" = ["S101"]

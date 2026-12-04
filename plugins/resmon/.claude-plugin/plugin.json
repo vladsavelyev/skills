@@ -1,0 +1,8 @@
+{
+  "name": "resmon",
+  "description": "What is using a machine's CPU, memory and swap, by kind of process (t3, claude, codex, pytest, docker, browser…) and by owner (T3 agent thread, container, service): a dashboard and API from a sampling service, and `resmon now` / `resmon headroom` for agents to check before heavy work.",
+  "author": {
+    "name": "Vlad Savelyev"
+  },
+  "repository": "https://github.com/vladsavelyev/skills/tree/main/plugins/resmon"
+}
