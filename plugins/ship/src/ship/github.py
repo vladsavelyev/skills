@@ -240,8 +240,9 @@ _BATCH = 50
 
 
 def pr_states(numbers: list[int]) -> dict[int, str]:
-    """Map PR number → `OPEN` | `MERGED` | `CLOSED` (`_prs`)."""
-    return {n: pr["state"] for n, pr in _prs(numbers, "state").items()}
+    """Map PR number → `OPEN` | `MERGED` | `CLOSED`. A number the repo has no PR of fails the query: a state block
+    linking a PR that doesn't exist is corruption, not a PR that is gone."""
+    return _by_number("pullRequest", "state", numbers, lambda repo, pr: pr["state"], may_be_gone=False)
 
 
 @dataclass(frozen=True)
@@ -275,13 +276,6 @@ def pr_facts(numbers: list[int]) -> dict[int, PullRequest | None]:
 
 def _pull_request(repo: Repository, node: dict) -> PullRequest:
     return PullRequest(**{name: node[wire] for name, wire in _PULL_REQUEST.items()})
-
-
-def _prs(numbers: list[int], fields: str) -> dict[int, dict]:
-    """Map PR number → its GraphQL `fields` (and `number`) (`_by_number`). A number with no such PR makes the whole
-    query fail rather than reading as an absent PR: a state block pointing at a PR that doesn't exist is corruption,
-    not a normal case."""
-    return _by_number("pullRequest", f"number {fields}", numbers, lambda repo, pr: pr, may_be_gone=False)
 
 
 def _by_number[T](
