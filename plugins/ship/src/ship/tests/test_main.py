@@ -832,6 +832,7 @@ def test_a_blank_release_is_a_usage_error_that_keeps_the_hold(monkeypatch, tmp_p
 def _in_session(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setenv(hold.SESSION_ENV, "s1")
+    monkeypatch.setenv(hold.PROCESS_ENV, str(os.getpid()))
     here = placement.Here("/repo", placement.Worktree("/repo/.claude/worktrees/add-oauth", exists=True, linked=True))
     monkeypatch.setattr(cli.placement, "hold_here", lambda run, inside: here)
     monkeypatch.setattr(account, "use_origin", lambda: None)
@@ -857,6 +858,27 @@ def test_the_next_round_keeps_one_hold(monkeypatch, tmp_path):
     _in_session(monkeypatch, tmp_path)
     cli.main(_round_args("review"))
     cli.main(_round_args("fix"))
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "add-oauth"), "/repo")]
+
+
+def test_a_round_of_a_run_another_live_session_holds_refuses_naming_it_and_holds_nothing(monkeypatch, tmp_path):
+    """PR #740: a second session's review round held the run while the first was mid-fix-round, writing to it."""
+    _in_session(monkeypatch, tmp_path)
+    cli.main(_round_args("fix"))
+    monkeypatch.setenv(hold.SESSION_ENV, "s2")
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(_round_args("review"))
+    assert (
+        stopped.value.code
+        == f"Refusing to hold {Run(SKILLS, 'add-oauth')}: Claude session s1 holds it, by /repo, "
+        + (
+            f"and its Claude Code process ({os.getpid()}) still runs. Two sessions working one run write over each other's "
+            "worktree, so start no round of it here. Let that session finish its run, or stop it there (`feature release "
+            "--repo vladsavelyev/skills --branch add-oauth --reason <…>` in that session, or end the session), then run "
+            "this `feature round` again."
+        )
+    )
+    assert hold.held("s2") == []
     assert hold.held("s1") == [hold.Hold(Run(SKILLS, "add-oauth"), "/repo")]
 
 
@@ -1614,6 +1636,7 @@ def test_a_repo_that_isnt_owner_slash_name_is_a_usage_error(repo, capsys):
 def _in_real_session(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv(hold.SESSION_ENV, "s1")
+    monkeypatch.setenv(hold.PROCESS_ENV, str(os.getpid()))
     monkeypatch.setattr(account, "use_origin", lambda: None)
 
 

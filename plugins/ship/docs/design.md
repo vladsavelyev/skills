@@ -725,7 +725,7 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature budget [--set <n> \| --auto] [--branch <b>]` | Show the review-round budget and how much of it is used; `--set` pins it, `--auto` returns to diff-sizing. |
 | `feature escalate --repo <OWNER/NAME> --branch <b> --reason <text> [--problem <#> …]` | Park the feature at `needs-decision` and post the gate state + your recommendation for a human, and release this session's hold of the run (see "Driving the loop to the end"), worked in the hold's checkout; unheld, in the cwd, which must be a checkout of `<OWNER/NAME>`. Refuses while an open problem isn't named with `--problem` (each named one gets the question posted on it), while the gate is `REVIEW_AGAIN` or `REDESIGN` and no problem is named; and at `OPEN` or `MERGED`. |
 | `feature redesign --reason <text> [--branch <b>]` | Record the redesign a `REDESIGN` gate asked for, on the tracking issue, and pin the budget at one round more than used so a review covers it. Refuses unless the gate is `REDESIGN`, every problem is closed, a commit since the last review is there to review, and the branch is pushed (the PR's head). |
-| `feature round <review\|fix> --repo <OWNER/NAME> --branch <b> --inside <checkout>` | Refuse with exit 3, holding nothing, as `feature worktree` does, where the thread's checkout can't hold the PR; else hold the run for the Claude session driving it, by its repo's main checkout, and print the description to give the round's background subagent, by which the Stop hook knows it runs (see "Driving the loop to the end"). Refuses a command outside a Claude session. |
+| `feature round <review\|fix> --repo <OWNER/NAME> --branch <b> --inside <checkout>` | Refuse with exit 3, holding nothing, as `feature worktree` does, where the thread's checkout can't hold the PR; else hold the run for the Claude session driving it, by its repo's main checkout, and print the description to give the round's background subagent, by which the Stop hook knows it runs (see "Driving the loop to the end"). Refuses a command outside a Claude session, and, holding nothing, a run another live session holds, naming that session, its checkout and its process. |
 | `feature release --repo <OWNER/NAME> --branch <b> (--reason <text> \| --handed-over <link>)` | Let this session end its turn with the gate still shut: posts the reason (or, `--handed-over`, the thread the run started on a checkout that can hold the PR, which took it over) and the gate on the run's tracking issue, then drops the hold. For a user who stopped the run, a review that can't run, or a handover. A branch with no tracking issue (a round blocked before `feature adopt`) has no record: its hold just goes, with nothing posted. `--handed-over` of a run the session doesn't hold changes nothing, so a run handed over at its first round, which held nothing, ends through it; `--reason` refuses it, naming what the session holds, since a stop nothing records is a mistyped run. Neither takes blank text: an empty link once posted "stopped with the gate shut. None". |
 | `feature migrate [--branch <b>]` | The upgrade path for a repo onboarded on an older CLI: (re-)creates the workflow labels (`wontfix` is newer than the original set, and `gh issue edit --add-label` hard-fails on a label the repo lacks) and upgrades the state block one-way. |
 | `feature gate [--branch <b>]` | Print the verdict and the next step. Exit 0 = `OPEN`, 10 = `REVIEW_AGAIN`, 20 = `NEEDS_DECISION`, 30 = `MERGED` (1 and 2 stay "the command itself failed"). |
@@ -837,6 +837,22 @@ the plugin holds the session instead (`hold.py`):
   file from before #630, whose holds named no repository, is rewritten on its first read, with each
   hold's repository taken from its checkout's origin; one whose checkout can't tell it is dropped
   with a message.
+- A run has one holder. Two sessions shipped PR #740 at once: one was mid-fix-round, writing to
+  the worktree, when the other's `feature round review` held the run too, and only its reviewer
+  finding uncommitted edits stopped it. So `feature round` refuses, holding nothing, a run another
+  live session holds, naming that session, its checkout and its process, and saying what to do: let
+  it finish, or stop it there (`feature release` in that session, or end the session). A session
+  is live while the Claude Code process that last held a run for it runs: each round records it
+  (`$CLAUDE_PID`, with its start time from `ps -o lstart`, so a pid the system gave another process
+  since doesn't read as it) in `sessions/<session id>.json` beside the holds, and releasing the
+  session's last hold removes it. Every round of a session runs in that process, background
+  subagents included, so one whose process is gone writes nothing more: a crashed or closed
+  session's hold stops counting without anyone dropping it, and the session resumed in a new
+  process records that one at its next round. Nothing else tells: the hold file is written at a
+  round and read at each stop, and a session waiting on a round, or on the user, writes nothing for
+  as long as it waits. A hold with no recorded process, from before rounds recorded one, isn't
+  live, and its file isn't read. The check and the hold are one step under the feature's lock
+  (`feature.locked`), so two sessions holding at once can't both find the run free.
 - The Stop hook (`stop_hook.py`) runs whenever the agent is about to end its turn; a subagent's
   end is a `SubagentStop`, so it never holds a round itself. For each branch the session holds it
   first looks for the branch's round among the session's in-flight background tasks, which Claude
