@@ -123,7 +123,7 @@ def tables(features: list[Feature]) -> list[Table]:
         *_reviewer_sets(credited),
         _by_round(rounds, with_finds),
         _by_size(judged),
-        *(_by_grade(judged, graded) for graded in _GRADED),
+        *(_by_grade(judged, dimension) for dimension in _GRADE_DIMENSIONS),
     ]
 
 
@@ -397,32 +397,30 @@ def _by_size(features: list[_Judged]) -> Table:
 
 
 @dataclass(frozen=True)
-class _Graded[T: (Level, Door)]:
-    """What a round's grade grades: its name, how a grade reads it, and its values in order."""
-
+class _GradeDimension[T: (Level, Door)]:
     name: str
-    of: Callable[[stats.Grade], T | None]
-    values: type[T]
+    read: Callable[[stats.Grade], T | None]
+    levels: type[T]
 
 
-_GRADED = (
-    _Graded("risk", lambda grade: grade.risk, Level),
-    _Graded("complexity", lambda grade: grade.complexity, Level),
-    _Graded("door", lambda grade: grade.door, Door),
+_GRADE_DIMENSIONS = (
+    _GradeDimension("risk", lambda grade: grade.risk, Level),
+    _GradeDimension("complexity", lambda grade: grade.complexity, Level),
+    _GradeDimension("door", lambda grade: grade.door, Door),
 )
 
 
-def _by_grade[T: (Level, Door)](features: list[_Judged], graded: _Graded[T]) -> Table:
+def _by_grade[T: (Level, Door)](features: list[_Judged], dimension: _GradeDimension[T]) -> Table:
     groups: dict[T, list[_Judged]] = defaultdict(list)
     for f in features:
         grades = [r.grade for r in _recorded(f.feature.rounds) if r.grade is not None]
-        if grades and (value := graded.of(grades[-1])) is not None:
+        if grades and (value := dimension.read(grades[-1])) is not None:
             groups[value].append(f)
     return Table(
-        f"By {graded.name}",
-        f"Graded features by the {graded.name} their last round graded.",
-        (graded.name.capitalize(), *_OUTCOME_COLUMNS),
-        [_outcome_row(value, groups[value]) for value in graded.values if groups[value]],
+        f"By {dimension.name}",
+        f"Graded features by the {dimension.name} their last round graded.",
+        (dimension.name.capitalize(), *_OUTCOME_COLUMNS),
+        [_outcome_row(value, groups[value]) for value in dimension.levels if groups[value]],
     )
 
 
