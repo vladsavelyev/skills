@@ -41,6 +41,9 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
      - a live session (Claude Code's or Codex's) or T3 thread rooted in it, yours included when
        it is the folder your session or thread started in, or the folder tidy itself runs in:
        removing it would leave them no folder to run in;
+     - a process running from it (a server, a watcher), or a Docker container whose Compose
+       project or bind mount is in it, running or stopped: tidy names each with the command that
+       ends it;
      - a modified or untracked file;
      - a HEAD that isn't the PR's head, or a file assume-unchanged or skip-worktree hides from
        `status`;
@@ -68,10 +71,18 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
      When all it lists is sessions and threads rooted in the checkout, the checkout and the
      branch stay: that's expected, not a problem to fix. Say in the report that they stayed and
      why, and go on; `feature tidy --merged` removes them once those sessions end and threads are
-     archived. When it lists anything else, act on it: commit and push work, or ask the user about an
+     archived.
+
+     When it lists a process or a Docker container, end it if your session started it for this
+     feature (its dev server, its Compose project), with the project's own stop command or the
+     one tidy names, then tidy again. Leave anyone else's, and say in the report what it keeps
+     the checkout for.
+
+     When it lists anything else, act on it: commit and push work, or ask the user about an
      ignored path or a repository, with your recommendation, and pass each one they OK deleting
-     as `--accept <path>`. A registered worktree can't be accepted: close it out first. A folder you can't empty was made by something running as root, a
-     container usually: fix where it's made so it's made as the user, and never reach for sudo.
+     as `--accept <path>`. A registered worktree can't be accepted: close it out first. A folder
+     you can't empty was made by something running as root, a container usually: fix where it's
+     made so it's made as the user, and never reach for sudo.
      Tidy deletes only what it checked: what is written into the checkout while it runs (an app
      still running there) stays, and so does the checkout, with its tracked files, and tidy lists
      what stayed. Stop what writes there, deal with what it listed as with any of the above, and
@@ -80,9 +91,11 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
      base branch there, pull it, then run `feature tidy --branch <branch>` again, which deletes the
      branch.
    - `feature tidy --merged` then sweeps the worktrees earlier close-outs had to leave: it removes
-     each one whose feature was closed out and that no live session or T3 thread is rooted in any
-     more, with the same refusals. It counts the ones in use and the ones still open, and prints
-     each other one it kept and why, or couldn't judge. Don't act on what it keeps of other
+     each one whose feature was closed out and that no live session, T3 thread, process or
+     container is rooted in any more, with the same refusals. It names each closed-out one a
+     process or container keeps, with how to end it, counts the others in use and the ones still
+     open (a process or container of an open feature among them, with nothing to stop), and
+     prints each other one it kept and why, or couldn't judge. Don't act on what it keeps of other
      features: name it in the report (the ones in use or open by their count). When it stops
      because it can't read who is rooted where, it has removed nothing more: report its error.
 6. **Report** in two or three lines: the feature closed, what shipped outstanding, what happened to

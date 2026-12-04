@@ -28,7 +28,7 @@ def making(path: str) -> Iterator[Callable[[str], None]]:
     staging = f".stats.{secrets.token_hex(4)}.partial"
     made = False
     try:
-        fd = os.open(staging, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666, dir_fd=at)
+        fd = _staged(path, staging, directory, at)
         try:
             with os.fdopen(fd, "wb") as f:
                 _probe_link(staging, directory, at)
@@ -73,6 +73,16 @@ def _checked_directory_fd(path: str, name: str, directory: str) -> int:
     return os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
 
 
+def _staged(path: str, staging: str, directory: str, at: int) -> int:
+    try:
+        return os.open(staging, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666, dir_fd=at)
+    except OSError as exc:
+        raise Refusal(
+            f"Refusing to write to {path}: {directory} won't take a new file: {exc.strerror}. Pass a path in a "
+            "directory you can write."
+        ) from exc
+
+
 def _probe_link(staging: str, directory: str, at: int) -> None:
     probe = f"{staging}.link"
     try:
@@ -84,8 +94,6 @@ def _probe_link(staging: str, directory: str, at: int) -> None:
 
 
 def _discard(staging: str, directory: str, at: int, stopped: BaseException) -> None:
-    """Remove the staging file of the command `stopped` stopped, and say so on that error, the command's outcome,
-    if something else removed it first."""
     try:
         os.unlink(staging, dir_fd=at)
     except FileNotFoundError:

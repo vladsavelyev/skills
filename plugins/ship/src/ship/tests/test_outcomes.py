@@ -7,10 +7,9 @@ import pytest
 from ship import __main__ as cli
 from ship import feature, github, issuebody, outcomes, stats
 from ship.errors import Refusal
-from ship.issuebody import render_block
-from ship.state import link, new_state, record_review, reviewed, reviewed_prs, set_status
+from ship.state import link, new_state, reviewed, reviewed_prs, set_status, with_review
 from ship.stats import Escalation, Escape, Split
-from ship.tests.factories import problem
+from ship.tests.factories import Comments, problem
 from ship.tests.test_stats import PR, _round
 
 
@@ -165,8 +164,10 @@ def test_a_round_recorded_before_rounds_named_their_pr_reviewed_the_one_the_feat
 
 def test_a_round_records_the_pr_it_reviewed():
     state = {**new_state(branch="b", base="main", updated="t"), "pr": 12}
-    record_review(state, sha="s", new_blocking=0, new_low=0, regressions=0, summary="…")
-    assert state["review_history"][-1]["pr"] == 12
+    reviewed, _ = with_review(
+        state, sha="s", new_blocking=0, new_low=0, regressions=0, summary="…", judge=lambda s: (None, {})
+    )
+    assert reviewed["review_history"][-1]["pr"] == 12
 
 
 def test_a_split_or_an_escape_of_a_pr_no_round_reviewed_is_refused():
@@ -181,16 +182,21 @@ def _fails(*args) -> None:
     raise RuntimeError("503")
 
 
-def _stub_feature(monkeypatch, state: dict) -> dict:
-    stored = {"body": render_block(state)}
+def _stub_feature(monkeypatch, state: dict) -> tuple[dict, Comments]:
+    comments = Comments().install(monkeypatch)
+    stored = {"body": comments.block(state, 7)}
     monkeypatch.setattr(cli, "current_branch", lambda: "b")
     monkeypatch.setattr(feature, "resolve_issue", lambda branch: 7)
     monkeypatch.setattr(github, "get_issue_body", lambda n: stored["body"])
     monkeypatch.setattr(github, "set_issue_body", lambda n, body: stored.update(body=body))
-    return stored
+    return stored, comments
 
 
-def _stub_split(monkeypatch, *, splits=(), pr_state="OPEN") -> tuple[dict, list[str]]:
+def _state_of(stored: dict, comments: Comments) -> dict:
+    return issuebody.parse(stored["body"], lambda: comments.on.get(7, [])).state
+
+
+def _stub_split(monkeypatch, *, splits=(), pr_state="OPEN") -> tuple[Comments, list[str]]:
     state = {
         **new_state(branch="b", base="main", updated="t"),
         "pr": 12,
@@ -198,7 +204,7 @@ def _stub_split(monkeypatch, *, splits=(), pr_state="OPEN") -> tuple[dict, list[
         "review_history": [_round(1, pr=12), _round(2, pr=12)],
         "splits": list(splits),
     }
-    stored = _stub_feature(monkeypatch, state)
+    stored, comments = _stub_feature(monkeypatch, state)
     said: list[str] = []
     states = {12: pr_state}
     monkeypatch.setattr(
@@ -207,15 +213,15 @@ def _stub_split(monkeypatch, *, splits=(), pr_state="OPEN") -> tuple[dict, list[
         lambda numbers: {n: None if n == 99 else replace(PR, number=n, state=states.get(n, "OPEN")) for n in numbers},
     )
     monkeypatch.setattr(github, "comment", lambda n, text: said.append(text))
-    return stored, said
+    return (stored, comments), said
 
 
 def _split(*into: int) -> None:
     cli.main(["split", "--into", *map(str, into), "--reason", "the API half and the UI half"])
 
 
-def _splits(stored: dict) -> list[tuple]:
-    return [(s["run"], s["pr"], s["into"]) for s in issuebody.parse(stored["body"]).state["splits"]]
+def _splits(stored: tuple[dict, Comments]) -> list[tuple]:
+    return [(s["run"], s["pr"], s["into"]) for s in _state_of(*stored)["splits"]]
 
 
 def test_split_records_the_pr_it_split_and_the_prs_it_was_split_into_after_its_last_round(monkeypatch):
@@ -259,7 +265,8 @@ def test_split_refuses_the_pr_itself_a_pr_that_isnt_there_and_a_pr_that_merged(m
 
 class _EscapeRepo:
     def __init__(self, monkeypatch, features: dict[int, dict], *, bug: dict | None = None, pr_state="MERGED"):
-        self.bodies = {n: render_block(state) for n, state in features.items()}
+        self.comments = Comments().install(monkeypatch)
+        self.bodies = {n: self.comments.block(state, n) for n, state in features.items()}
         self.said: list[tuple[int, str]] = []
         self.written: list[int] = []
         self.subs: dict[int, list[dict]] = {}
@@ -299,7 +306,9 @@ class _EscapeRepo:
         self.bodies[number] = body
 
     def escapes(self, number: int) -> list[tuple]:
-        recorded = issuebody.parse(self.bodies[number]).state.get("escapes", [])
+        recorded = issuebody.parse(self.bodies[number], lambda: self.comments.on.get(number, [])).state.get(
+            "escapes", []
+        )
         return [(e["issue"], e["pr"], e["commit"], e["sev"], e["reason"]) for e in recorded]
 
 
@@ -432,8 +441,8 @@ def test_escaped_takes_a_commit_to_record_and_none_to_withdraw(monkeypatch, word
 def test_escaped_refuses_a_bug_its_feature_recorded_at_another_severity_after_the_sweep_read_it(monkeypatch):
     repo = _EscapeRepo(monkeypatch, {9: _merged()})
     swept = repo.issue(9)
-    repo.bodies[9] = render_block(
-        _merged(escapes=[{"issue": 40, "pr": 12, "commit": REVIEWED, "sev": "high", "reason": "r", "at": "t"}])
+    repo.bodies[9] = repo.comments.block(
+        _merged(escapes=[{"issue": 40, "pr": 12, "commit": REVIEWED, "sev": "high", "reason": "r", "at": "t"}]), 9
     )
     monkeypatch.setattr(github, "feature_issues", lambda: [swept])
     with pytest.raises(
@@ -498,11 +507,9 @@ def test_an_escape_whose_bug_issue_is_gone_is_refused_naming_how_to_withdraw_it(
 
 def _export(monkeypatch, tmp_path, features: dict[int, dict], issues: dict) -> list[stats.Feature]:
     monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_1", "o", "r"))
-    monkeypatch.setattr(
-        github,
-        "feature_issues",
-        lambda: [{"number": n, "title": "T", "state": "OPEN", "body": render_block(s)} for n, s in features.items()],
-    )
+    comments = Comments().install(monkeypatch)
+    rows = [{"number": n, "title": "T", "state": "OPEN", "body": comments.block(s, n)} for n, s in features.items()]
+    monkeypatch.setattr(github, "feature_issues", lambda: rows)
     monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: replace(PR, number=n) for n in numbers})
     monkeypatch.setattr(github, "problems_by_number", lambda numbers: {n: issues[n] for n in numbers})
     out = tmp_path / "x.jsonl"
@@ -657,11 +664,11 @@ def test_rounds_recorded_before_rounds_named_their_pr_keep_the_pr_they_reviewed_
         "review_history": legacy,
         "splits": [split],
     }
-    stored = _stub_feature(monkeypatch, state)
+    stored, comments = _stub_feature(monkeypatch, state)
     monkeypatch.setattr(cli, "_publish_block", lambda change, done=None: cli._Published([], True))
     monkeypatch.setattr(github, "comment", lambda n, text: None)
     cli.main(["pr", "21"])
-    relinked = issuebody.parse(stored["body"]).state
+    relinked = _state_of(stored, comments)
     assert relinked["review_history"] == legacy
     record = _record(relinked, history=relinked["review_history"], prs={12: PR, 21: replace(PR, number=21)})
     assert [r.pr for r in record.rounds] == [12, 12, 12]

@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-from ship import assess, issuebody
+from ship import assess, issuebody, records
 from ship.errors import Refusal
 from ship.issuebody import (
     ROUNDS_BEGIN,
@@ -11,25 +11,41 @@ from ship.issuebody import (
     STATE_BEGIN,
     STATE_END,
     Body,
+    LostRecords,
     MalformedBody,
     NoStateBlock,
     has_block,
     new_body,
-    parse,
     render_block,
 )
-from ship.state import new_state, record_review, record_unlinked
+from ship.records import LOGGED
+from ship.state import new_state, record_unlinked
 
-from .factories import problem
+from .factories import problem, record_round
+
+# The comments on the issue every body here is read from: each state's records, as `_stored` posts them.
+_COMMENTS: list[dict] = []
+
+
+def _stored(state: dict) -> dict:
+    """`state`, pointing to a comment holding its records, as `feature.save` writes one."""
+    record = records.delta(records.empty(), records.logged(state))
+    _COMMENTS.append({"id": 500 + len(_COMMENTS), "body": records.comment("note", {"prev": None} | record)})
+    return state | {"records": _COMMENTS[-1]["id"]}
+
+
+def parse(text: str) -> Body:
+    return issuebody.parse(text, lambda: _COMMENTS)
 
 
 def _round(run: int, found: dict[str, list[int]], reviewers: list[dict]) -> dict:
     return {"run": run, "found": found, "new_blocking": 0, "new_low": 1, "regressions": 0, "reviewers": reviewers}
 
 
-_STATE = new_state(branch="feat-x", base="main", updated="t0") | {
-    "review_history": [_round(1, {"low": [40]}, []), _round(2, {}, [])]
-}
+_STATE = _stored(
+    new_state(branch="feat-x", base="main", updated="t0")
+    | {"review_history": [_round(1, {"low": [40]}, []), _round(2, {}, [])]}
+)
 _NEXT = {**_STATE, "status": "in-review"}
 _REAL = render_block(_STATE)
 _EXAMPLE = render_block({"schema": 2, "branch": "example"})
@@ -45,19 +61,22 @@ _WRITTEN = (
     "| 1 | 2 low (#781, #782) | 2 low (#781, #782); *unique: none* | 1 low (#781); *unique: none* | 2 low (#781, #782); "
     "*unique: none* | 2 low (#781, #782) |",
 )
-_WRITTEN_STATE = _STATE | {
-    "review_history": [
-        _round(
-            1,
-            {"low": [781, 782]},
-            [
-                {"model": "gpt-6.2-sol", "code_review": False, "found": [781, 782]},
-                {"model": "Gemini 4 Neon", "code_review": False, "found": [781]},
-                {"model": "Claude Opus 5.5", "code_review": True, "found": [781, 782]},
-            ],
-        )
-    ]
-}
+_WRITTEN_STATE = _stored(
+    _STATE
+    | {
+        "review_history": [
+            _round(
+                1,
+                {"low": [781, 782]},
+                [
+                    {"model": "gpt-6.2-sol", "code_review": False, "found": [781, 782]},
+                    {"model": "Gemini 4 Neon", "code_review": False, "found": [781]},
+                    {"model": "Claude Opus 5.5", "code_review": True, "found": [781, 782]},
+                ],
+            )
+        ]
+    }
+)
 
 
 def _with_rounds(body: str, table) -> str:
@@ -71,23 +90,57 @@ def test_a_body_reads_back_as_it_was_written():
     assert parse(written.render()) == written
 
 
-def test_the_block_is_one_compact_line_per_key():
-    """Indenting every round's and problem's record nearly doubled a block that counts toward GitHub's body limit."""
+def test_the_block_is_one_compact_line_per_key_and_holds_no_records():
+    """The block counts toward GitHub's body limit: the records of every round and problem are in the comments it
+    points to, and indenting the rest nearly doubled it."""
     state = new_state(branch="feat-x", base="main", updated="t0")
-    record_review(state, sha="aaa", new_blocking=2, new_low=0, regressions=0, summary="at aaa")
-    record_unlinked(state, problem(7, "sev:low", closed="fixed") | {"title": "Naïve “quotes”"}, linked=set())
+    record_round(state, sha="aaa", new_blocking=2, new_low=0, regressions=0, summary="Naïve “quotes”")
+    record_unlinked(state, problem(7, "sev:low", closed="fixed"), linked=set())
+    state = _stored(state)
     block = render_block(state)
     lines = block.splitlines()
     assert lines[:3] == [STATE_BEGIN, "```json", "{"]
     assert lines[-3:] == ["}", "```", STATE_END]
-    assert [line.split(":", 1)[0] for line in lines[3:-3]] == [f'"{key}"' for key in state]
-    assert '"unlinked": [[7,"sev:low","fixed","Naïve “quotes”"]],' in lines
+    assert [line.split(":", 1)[0] for line in lines[3:-3]] == [f'"{key}"' for key in state if key not in LOGGED]
+    assert (
+        '"last_review": {"run":1,"sha":"aaa","new_blocking":2,"new_low":0,"regressions":0,"summary":"Naïve “quotes”"},'
+        in lines
+    )
+    assert "review_history" not in block and "unlinked" not in block
     assert parse(block).state == state
+
+
+def test_a_block_whose_records_are_in_no_comment_is_never_written():
+    """Its records would be gone: a schema-2 state posts them before its write (`feature.save`)."""
+    state = new_state(branch="feat-x", base="main", updated="t0")
+    assert parse(render_block(state)).state == state
+    record_round(state, sha="aaa", new_blocking=2, new_low=0, regressions=0, summary="s")
+    with pytest.raises(ValueError, match="no comment holding its records"):
+        render_block(state)
+
+
+def test_the_comments_are_read_only_for_a_block_that_points_to_some_and_a_broken_chain_is_refused():
+    def unread() -> list[dict]:
+        raise AssertionError("read the comments")
+
+    fresh = render_block(new_state(branch="feat-x", base="main", updated="t0"))
+    assert issuebody.parse(fresh, unread).state["records"] is None
+    assert issuebody.block(_BODY) == {k: v for k, v in _STATE.items() if k not in LOGGED}
+    with pytest.raises(LostRecords, match=f"record comment {_STATE['records']} is gone") as exc:
+        issuebody.parse(_BODY, lambda: [])
+    assert isinstance(exc.value, Refusal)
+
+
+def test_a_schema_2_block_reads_with_its_records_in_it_and_in_no_comment():
+    inline = {k: v for k, v in _STATE.items() if k != "records"} | {"schema": 2}
+    body = "\n".join([STATE_BEGIN, "```json", json.dumps(inline, indent=2), "```", STATE_END])
+    assert parse(f"{_SECTION}\n\n{body}").state == inline | {"fixes": {}, "unlinked": [], "records": None}
 
 
 def test_a_block_ship_wrote_indented_before_reads_and_is_written_back_compact():
     """Every block not written since the compact form still has the indented one, so it is read on purpose."""
-    indented = "\n".join([STATE_BEGIN, "```json", json.dumps(_STATE, indent=2), "```", STATE_END])
+    block = {k: v for k, v in _STATE.items() if k not in LOGGED}
+    indented = "\n".join([STATE_BEGIN, "```json", json.dumps(block, indent=2), "```", STATE_END])
     body = _with_rounds(f"{_INTRO}{indented}\n\nA note below.\n", _TABLE)
     assert (parse(body).state, parse(body).rounds) == (_STATE, _TABLE)
     assert parse(body).render() == body.replace(indented, _REAL)
@@ -132,7 +185,7 @@ def test_a_section_ship_wrote_reads_and_every_table_ship_renders_is_one_it_reads
         for closes in every_close:
             review = assess.Review({"risk": "low", "why": "w", "complexity": "low"}, "S", 1, 1, history, closes)
             table = assess.issue_rounds(review)
-            body = new_body(_INTRO, _STATE | {"review_history": history})
+            body = new_body(_INTRO, _stored(_STATE | {"review_history": history}))
             assert table and parse(_with_rounds(body, table)).rounds == tuple(table)
 
 
@@ -149,7 +202,7 @@ def test_a_section_ship_wrote_before_it_counted_unique_finds_reads():
         {"model": "Gemini 4 Neon", "code_review": False, "found": [560, 561]},
         {"model": "Claude Opus 5.5", "code_review": True, "found": [559]},
     ]
-    state = _STATE | {"review_history": [_round(1, {"low": [559, 560, 561]}, reviewers)]}
+    state = _stored(_STATE | {"review_history": [_round(1, {"low": [559, 560, 561]}, reviewers)]})
     assert parse(_with_rounds(new_body(_INTRO, state), written)).rounds == written
 
 

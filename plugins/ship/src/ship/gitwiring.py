@@ -251,6 +251,12 @@ def local_only_commits(base: str, remote: str, cwd: str | None = None) -> list[s
     return out.splitlines() if out else []
 
 
+def fetched_tip(branch: str, cwd: str | None = None) -> str | None:
+    """The full sha the clone last fetched origin's `branch` at, asking origin nothing, or None if the clone has no
+    `origin/<branch>`."""
+    return try_run(["git", "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}^{{commit}}"], cwd=cwd)
+
+
 def remote_tip(branch: str, cwd: str | None = None) -> str | None:
     """The full sha origin's `branch` is at, asked of origin without fetching anything, or None if
     origin has no such branch. `ls-remote` matches a pattern's tail, so `foo/<branch>` comes back

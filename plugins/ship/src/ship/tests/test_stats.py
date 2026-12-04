@@ -13,10 +13,10 @@ from ship.assess import Credit, Door, DropReason, Drops, Level, Reviewer
 from ship.problems import HANDED_OFF
 from ship.gate import Verdict
 from ship.issuebody import render_block
-from ship.measure import Measured, RoundSize, Size
-from ship.state import migrate, new_state
+from ship.measure import Base, Measured, RoundSize, Size
+from ship.state import SCHEMA, load, migrate, new_state
 from ship.stats import Credited, Find, Grade, Problem, Redesign, Roster, Unrecorded
-from ship.tests.factories import problem
+from ship.tests.factories import Comments, inline_block, problem
 
 PR = github.PullRequest(
     number=12,
@@ -45,7 +45,7 @@ def _record(
     unlinked: list[list] | None = None,
     reproposed: bool = False,
 ) -> stats.Feature:
-    state = {
+    block = {
         "schema": 2,
         "branch": "b",
         "base": "main",
@@ -55,6 +55,7 @@ def _record(
         **({"redesigns": redesigns} if redesigns is not None else {}),
         **({"unlinked": unlinked} if unlinked is not None else {}),
     }
+    state = load(block, [])
     return stats.feature_record(
         repo=stats.Repo("R_1", "o/r"),
         issue=7,
@@ -224,6 +225,8 @@ def test_the_features_outcome_reads_its_prs_state_before_its_status():
     assert outcome("needs-decision", "OPEN") == ("escalate", "escalate")
     assert outcome("in-review", "OPEN") == ("pending", "pending")
     assert outcome("merged", None) == ("merge", "merge")
+    assert outcome("abandoned", None) == ("close", "close")
+    assert outcome("in-review", None) == ("pending", "pending")
 
 
 def test_the_pr_is_none_before_one_is_linked():
@@ -242,6 +245,7 @@ _DROPPING = [
 ]
 _MEASURED = {
     "measured": {
+        "base": {"branch": "main", "tip": "t1p"},
         "fork": "f0rk",
         "pr": {"files": 4, "additions": 120, "deletions": 30},
         "since_last": {"files": 1, "additions": 5, "deletions": 1},
@@ -258,7 +262,9 @@ def test_a_round_keeps_each_reviewers_drops_its_size_and_the_gates_verdict():
         ("opus /code-review", Drops(frozenset({40}), {**none, DropReason.PRE_EXISTING: 1})),
     ]
     assert all(type(r) is DropReason for c in round_.attribution.credits for r in c.dropped.counts)
-    assert round_.measured == Measured(RoundSize("f0rk", Size(4, 120, 30), Size(1, 5, 1)), Verdict.OPEN)
+    assert round_.measured == Measured(
+        Base("main", "t1p"), RoundSize("f0rk", Size(4, 120, 30), Size(1, 5, 1)), Verdict.OPEN
+    )
 
 
 @pytest.mark.parametrize(
@@ -316,20 +322,31 @@ def test_a_record_reads_back_as_it_was_written():
     assert stats.loads(stats.dumps(_record([], pr=None))) == _record([], pr=None)
 
 
-def test_export_writes_a_line_per_feature_ship_tracks_and_names_the_issues_it_leaves_out(monkeypatch, tmp_path, capsys):
+@pytest.fixture
+def comments(monkeypatch) -> Comments:
+    return Comments().install(monkeypatch)
+
+
+def test_export_writes_a_line_per_feature_ship_tracks_and_names_the_issues_it_leaves_out(
+    monkeypatch, tmp_path, capsys, comments
+):
     tracked = {**new_state(branch="b", base="main", updated="t"), "pr": 12}
     tracked["review_history"] = [_round(1, found={"high": [20]})]
+    inline = {**new_state(branch="i", base="main", updated="t"), "pr": 14}
+    inline["review_history"] = [_round(1), _round(2)]
     last = {"run": 2, "sha": "s2", "new_problems": 3, "summary": "…"}
     schema1 = {"schema": 1, "branch": "old", "base": "main", "pr": None, "status": "merged", "review_runs": 2}
     schema1 |= {"last_review": last, "last_prompt": None, "updated": "t"}
     issues = [
-        {"number": 9, "title": "Tracked", "state": "OPEN", "body": f"intro\n\n{render_block(tracked)}"},
+        {"number": 9, "title": "Tracked", "state": "OPEN", "body": f"intro\n\n{comments.block(tracked, 9)}"},
         {"number": 3, "title": "A feature request", "state": "OPEN", "body": "Please add dark mode."},
         {"number": 5, "title": "Old", "state": "CLOSED", "body": render_block(schema1)},
+        {"number": 6, "title": "Inline", "state": "CLOSED", "body": inline_block(inline)},
     ]
     monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_1", "o", "r"))
     monkeypatch.setattr(github, "feature_issues", lambda: issues)
-    monkeypatch.setattr(github, "pr_facts", lambda numbers: {12: PR} if numbers == [12] else {})
+    pr_facts = {12: PR, 14: replace(PR, number=14)}
+    monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: pr_facts[n] for n in numbers})
     monkeypatch.setattr(
         github,
         "problems_by_number",
@@ -337,8 +354,11 @@ def test_export_writes_a_line_per_feature_ship_tracks_and_names_the_issues_it_le
     )
     out = tmp_path / "o-r.jsonl"
     cli.main(["stats", "export", "--out", str(out)])
-    old, record = (stats.loads(line) for line in out.read_text().splitlines())
+    old, kept_inline, record = (stats.loads(line) for line in out.read_text().splitlines())
+    assert "review_history" not in issues[0]["body"]
     assert (record.issue, record.pr.number, record.problems[0].closed_as) == (9, 12, "fixed")
+    assert [r.run for r in record.rounds] == [1]
+    assert (kept_inline.issue, kept_inline.pr.number, [r.run for r in kept_inline.rounds]) == (6, 14, [1, 2])
     assert record.problems[0].closed_at == "2026-11-02T09:00:00Z"
     assert (old.issue, old.outcome, old.pr) == (5, "merge", None)
     assert [(type(r).__name__, r.run, getattr(r, "filed", None), getattr(r, "finds", None)) for r in old.rounds] == [
@@ -361,7 +381,7 @@ def test_export_reads_a_closed_pr_whose_branch_is_proposed_again_as_reconcile_do
         out, export = _export_issues(monkeypatch, tmp_path, issues)
         facts = {12: replace(PR, state="CLOSED"), 13: replace(PR, number=13, state="OPEN")}
         monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: facts[n] for n in numbers})
-        monkeypatch.setattr(github, "open_prs_for_branch", lambda branch: successors if branch == "b" else [])
+        monkeypatch.setattr(github, "open_prs_for_branch", lambda repo, branch: successors if branch == "b" else [])
         export()
         outcome = next(r.outcome for r in map(stats.loads, out.read_text().splitlines()) if r.issue == 9)
         out.unlink()
@@ -371,6 +391,28 @@ def test_export_reads_a_closed_pr_whose_branch_is_proposed_again_as_reconcile_do
     assert exported("in-review", []) == "close"
     assert exported("abandoned", [13]) == "close"
     assert exported("in-review", [13], successor_owned_by_another_feature=True) == "close"
+
+
+def test_export_reads_the_repository_once_however_many_closed_prs_it_looks_for_again(monkeypatch, tmp_path):
+    issues = [
+        {"number": n, "title": "T", "state": "OPEN", "body": render_block(state)}
+        for n, state in (
+            (9, {**new_state(branch="b", base="main", updated="t"), "pr": 12, "status": "in-review"}),
+            (10, {**new_state(branch="c", base="main", updated="t"), "pr": 13, "status": "in-review"}),
+        )
+    ]
+    out, export = _export_issues(monkeypatch, tmp_path, issues)
+    facts = {12: replace(PR, state="CLOSED"), 13: replace(PR, number=13, state="CLOSED")}
+    monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: facts[n] for n in numbers})
+    reads: list[str] = []
+    monkeypatch.setattr(
+        github, "current_repository", lambda: reads.append("repo") or github.Repository("R_1", "o", "r")
+    )
+    asked: list[str] = []
+    monkeypatch.setattr(github, "_gh", lambda cmd, **kwargs: asked.append(cmd[4]) or "[[]]")
+    export()
+    assert reads == ["repo"]
+    assert asked == [f"repos/o/r/pulls?head=o%3A{b}&state=open&per_page=100" for b in ("b", "c")]
 
 
 def test_export_reads_each_feature_issues_state_block_once(monkeypatch, tmp_path):
@@ -383,12 +425,37 @@ def test_export_reads_each_feature_issues_state_block_once(monkeypatch, tmp_path
     out, export = _export_issues(monkeypatch, tmp_path, issues)
     facts = {12: replace(PR, state="CLOSED"), 13: replace(PR, number=13, state="OPEN")}
     monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: facts[n] for n in numbers})
-    monkeypatch.setattr(github, "open_prs_for_branch", lambda branch: [13])
+    monkeypatch.setattr(github, "open_prs_for_branch", lambda repo, branch: [13])
     parsed: list[str] = []
     parse = issuebody.parse
-    monkeypatch.setattr(issuebody, "parse", lambda body: parsed.append(body) or parse(body))
+    monkeypatch.setattr(issuebody, "parse", lambda body, comments: parsed.append(body) or parse(body, comments))
     export()
     assert sorted(parsed) == sorted(i["body"] for i in issues)
+
+
+def test_export_reads_the_comments_of_the_features_whose_records_they_hold_in_one_batch(
+    monkeypatch, tmp_path, comments
+):
+    recorded = {**new_state(branch="b", base="main", updated="t"), "review_history": [_round(1)]}
+    issues = [
+        {"number": 9, "title": "T", "state": "OPEN", "body": comments.block(recorded, 9)},
+        {"number": 10, "title": "U", "state": "OPEN", "body": comments.block(recorded, 10)},
+        {
+            "number": 11,
+            "title": "New",
+            "state": "OPEN",
+            "body": render_block(new_state(branch="c", base="main", updated="t")),
+        },
+        {"number": 12, "title": "Inline", "state": "OPEN", "body": inline_block(recorded)},
+    ]
+    out, export = _export_issues(monkeypatch, tmp_path, issues)
+    asked: list[list[int]] = []
+    batched = github.issues_comments
+    monkeypatch.setattr(github, "issues_comments", lambda numbers: asked.append(sorted(numbers)) or batched(numbers))
+    monkeypatch.setattr(github, "issue_comments", lambda number: pytest.fail(f"read issue #{number}'s comments alone"))
+    export()
+    assert asked == [[9, 10]]
+    assert [len(stats.loads(line).rounds) for line in out.read_text().splitlines()] == [1, 1, 0, 1]
 
 
 def _export_issues(monkeypatch, tmp_path, issues: list[dict]):
@@ -401,7 +468,8 @@ def _export_issues(monkeypatch, tmp_path, issues: list[dict]):
 
 
 def test_export_aborts_on_a_malformed_state_block_naming_its_issue_and_writes_nothing(monkeypatch, tmp_path):
-    body = render_block({**new_state(branch="b", base="main", updated="t")}).replace('"schema": 2,', '"schema": 2,,')
+    body = render_block(new_state(branch="b", base="main", updated="t"))
+    body = body.replace(f'"schema": {SCHEMA},', f'"schema": {SCHEMA},,')
     out, export = _export_issues(monkeypatch, tmp_path, [{"number": 9, "title": "T", "state": "OPEN", "body": body}])
     with pytest.raises(SystemExit) as exc:
         export()
@@ -411,12 +479,12 @@ def test_export_aborts_on_a_malformed_state_block_naming_its_issue_and_writes_no
     assert not out.exists()
 
 
-def test_export_aborts_on_a_round_it_cant_read_naming_its_feature_issue(monkeypatch, tmp_path):
+def test_export_aborts_on_a_round_it_cant_read_naming_its_feature_issue(monkeypatch, tmp_path, comments):
     state = {
         **new_state(branch="b", base="main", updated="t"),
         "review_history": [_round(1, reviewers=[{"model": "sol", "code_review": False, "found": [20]}])],
     }
-    issue = {"number": 4242, "title": "T", "state": "OPEN", "body": render_block(state)}
+    issue = {"number": 4242, "title": "T", "state": "OPEN", "body": comments.block(state, 4242)}
     out, export = _export_issues(monkeypatch, tmp_path, [issue])
     with pytest.raises(ValueError, match="Run 1 credits its reviewers") as exc:
         export()
@@ -425,9 +493,9 @@ def test_export_aborts_on_a_round_it_cant_read_naming_its_feature_issue(monkeypa
 
 
 def test_export_aborts_on_a_schema_it_doesnt_speak_and_writes_nothing(monkeypatch, tmp_path):
-    body = render_block({**new_state(branch="b", base="main", updated="t"), "schema": 3})
+    body = render_block({**new_state(branch="b", base="main", updated="t"), "schema": SCHEMA + 1})
     out, export = _export_issues(monkeypatch, tmp_path, [{"number": 9, "title": "T", "state": "OPEN", "body": body}])
-    with pytest.raises(ValueError, match="Cannot migrate feature state from schema 3") as exc:
+    with pytest.raises(ValueError, match=f"Cannot migrate feature state from schema {SCHEMA + 1}") as exc:
         export()
     assert "in feature issue #9" in exc.value.__notes__
     assert not out.exists()
@@ -466,10 +534,10 @@ def test_export_aborts_on_a_pr_the_repo_has_none_of_naming_the_feature_issue_tha
 
 
 @pytest.mark.parametrize("missing", ["pr", "review_history"])
-def test_export_aborts_on_a_state_block_missing_what_it_reads_naming_its_issue(monkeypatch, tmp_path, missing):
+def test_export_aborts_on_an_inline_block_missing_what_it_reads_naming_its_issue(monkeypatch, tmp_path, missing):
     state = new_state(branch="b", base="main", updated="t")
     del state[missing]
-    issue = {"number": 42, "title": "T", "state": "OPEN", "body": render_block(state)}
+    issue = {"number": 42, "title": "T", "state": "OPEN", "body": inline_block(state)}
     out, export = _export_issues(monkeypatch, tmp_path, [issue])
     with pytest.raises(KeyError) as exc:
         export()
@@ -567,6 +635,20 @@ def test_stats_refuse_an_out_they_cant_make_before_their_work(monkeypatch, tmp_p
     with pytest.raises(SystemExit, match=f"Refusing to write to {re.escape(out)}: {why}"):
         cli.main(["stats", command, *read, "--out", out])
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("command", ["export", "report"])
+def test_stats_refuse_an_out_in_a_directory_they_cant_write_before_their_work(monkeypatch, tmp_path, command):
+    locked = tmp_path / "locked"
+    locked.mkdir(mode=0o555)
+    out = locked / "out"
+    monkeypatch.setattr(github, "current_repository", lambda: pytest.fail("swept GitHub for an export it can't write"))
+    read = [str(tmp_path / "unread.jsonl")] if command == "report" else []
+    with pytest.raises(
+        SystemExit, match=f"Refusing to write to {out}: {locked} won't take a new file: Permission denied"
+    ):
+        cli.main(["stats", command, *read, "--out", str(out)])
+    assert list(locked.iterdir()) == []
 
 
 @pytest.mark.parametrize("command", ["export", "report"])
@@ -716,12 +798,12 @@ def test_an_export_whose_feature_outcome_is_only_what_can_come_after_a_round_is_
         stats.loads(line)
 
 
-def test_export_aborts_on_a_grade_it_doesnt_know_naming_its_feature_issue(monkeypatch, tmp_path):
+def test_export_aborts_on_a_grade_it_doesnt_know_naming_its_feature_issue(monkeypatch, tmp_path, comments):
     state = {
         **new_state(branch="b", base="main", updated="t"),
         "review_history": [_round(1, grade={**GRADE, "risk": "critical"})],
     }
-    issue = {"number": 4242, "title": "T", "state": "OPEN", "body": render_block(state)}
+    issue = {"number": 4242, "title": "T", "state": "OPEN", "body": comments.block(state, 4242)}
     out, export = _export_issues(monkeypatch, tmp_path, [issue])
     with pytest.raises(ValueError, match="'critical' is not a valid Level") as exc:
         export()

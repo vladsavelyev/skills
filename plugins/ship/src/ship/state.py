@@ -1,8 +1,18 @@
-"""The feature state: the dict a feature issue's state block holds (`issuebody`), and what changes it."""
+"""The feature state: the dict a feature issue's state block holds (`issuebody`), with the records of its rounds and
+problems, which grow with each and so live in comments on the issue that the block points to (`records`), and what
+changes it."""
+
+from collections.abc import Callable
 
 from . import problems
+from .records import fold
 
-SCHEMA = 2
+SCHEMA = 3
+# Schema 2 kept the records in the block itself. Read ON PURPOSE: the feature issues of PRs in flight hold it, and so do
+# the closed ones the review stats read, which no command writes again. Its next write moves its records into a comment
+# (`feature.save`).
+INLINE = 2
+READ = frozenset({SCHEMA, INLINE})
 
 # `abandoned` is the other terminal status: the PR was closed without ever merging, so the work
 # never landed. It exists because the alternative for those features was staying `in-review`
@@ -25,12 +35,29 @@ def require_schema(state: dict) -> dict:
     than limping along on missing keys: reading a schema-1 block as schema 2 would mean guessing at review counts the
     old block never recorded."""
     version = state.get("schema")
-    if version != SCHEMA:
+    if version not in READ:
         raise StaleSchema(
             f"Feature state is schema {version}, but this CLI speaks schema {SCHEMA}. "
             f"Run `feature migrate` to upgrade this feature issue's state block."
         )
     return state
+
+
+def load(block: dict, records: list[dict]) -> dict:
+    """The feature's state, from its state `block` and the `records` of the comments it points to (`records.chain`,
+    empty when it points to none). A schema-2 block holds its records itself, and loads as one whose records are in no
+    comment yet, so its next write posts them all (`feature.save`). So does a schema-1 one, for `feature reconcile`
+    and `migrate`, which every other reader refuses (`require_schema`), as it does a block of a schema this CLI never
+    wrote, which loads as it is."""
+    if block.get("schema") == SCHEMA:
+        return block | fold(records)
+    if records:
+        raise ValueError(f"a schema-{block.get('schema')} state block points to no record comments")
+    if block.get("schema") not in (INLINE, 1):
+        return block
+    # Blocks from before `redesigns`, `fixes` and `unlinked` existed have none of them: kept ON PURPOSE, as they are
+    # in the feature issues of PRs in flight.
+    return {"redesigns": [], "fixes": {}, "unlinked": []} | block | {"records": None}
 
 
 def set_status(state: dict, status: str) -> None:
@@ -70,6 +97,8 @@ def new_state(*, branch: str, base: str, updated: str) -> dict:
         "links": [],
         # The problems unlinked at GitHub's sub-issue limit (`_make_room`), each as `record_unlinked` keeps it: still the feature's.
         "unlinked": [],
+        # The comment holding the newest of the records above (`records`): the block holds all but those.
+        "records": None,
         "updated": updated,
     }
 
@@ -88,9 +117,8 @@ def set_budget(state: dict, rounds: int | None) -> None:
 
 
 def redesigns(state: dict) -> list[dict]:
-    """The redesigns the run made (`feature redesign`), oldest first. A block without the key made none:
-    kept ON PURPOSE, as blocks from before `redesigns` are in the feature issues of PRs in flight."""
-    return state.get("redesigns", [])
+    """The redesigns the run made (`feature redesign`), oldest first."""
+    return state["redesigns"]
 
 
 def record_redesign(state: dict, *, rounds: int, chains: list[int], reason: str) -> None:
@@ -102,24 +130,21 @@ def record_redesign(state: dict, *, rounds: int, chains: list[int], reason: str)
 
 
 def fixes(state: dict) -> dict[str, list[int]]:
-    """The recorded fix commits, each with the problems it fixed. A block without the key has none:
-    kept ON PURPOSE, as blocks from before `fixes` are in the feature issues of PRs in flight."""
-    return state.get("fixes", {})
+    """The recorded fix commits, each with the problems it fixed."""
+    return state["fixes"]
 
 
 def record_fix(state: dict, problem: int, commits: list[str]) -> None:
     """Record that `commits` (full shas) fixed `problem`. Idempotent, so a retried resolve is safe."""
-    recorded = state.setdefault("fixes", {})
+    recorded = state["fixes"]
     for sha in commits:
         if problem not in recorded.setdefault(sha, []):
             recorded[sha].append(problem)
 
 
 def _records(state: dict) -> list[list]:
-    """The stored records of `unlinked`. A block without the key recorded none: kept ON PURPOSE, as blocks from
-    before `unlinked` are in the feature issues of PRs in flight, and the problems those unlinked are gone from the
-    feature."""
-    return state.get("unlinked", [])
+    """The stored records of `unlinked`."""
+    return state["unlinked"]
 
 
 def unlinked(state: dict) -> list[dict]:
@@ -143,8 +168,7 @@ def unlinked(state: dict) -> list[dict]:
 def record_unlinked(state: dict, problem: dict, *, linked: set[int]) -> None:
     """Record closed `problem` as unlinked, replacing an earlier record of it, and drop the records of the `linked`
     ones (an unlink that failed after its record was saved, or one relinked): their sub-issue is what the feature
-    reads. The record keeps only what readers use, as `[number, severity, how it closed, title]`: each one stays in
-    the feature issue's body, which GitHub caps in size (`feature.save`)."""
+    reads. The record keeps only what readers use, as `[number, severity, how it closed, title]`."""
     kept = [r for r in _records(state) if r[0] not in linked | {problem["number"]}]
     record = [problem["number"], problems.severity(problem), problems.closed_as(problem), problem["title"]]
     state["unlinked"] = [*kept, record]
@@ -241,7 +265,7 @@ def review_entry(*, run: int, sha: str, new_blocking: int, new_low: int, regress
     }
 
 
-def record_review(
+def with_review[Judgement](
     state: dict,
     *,
     sha: str,
@@ -250,14 +274,14 @@ def record_review(
     regressions: int,
     summary: str,
     details: dict | None = None,
-) -> dict:
-    """Record a review run into `state` as a new round, with `details` (its reviewers, finds, grade…) beside its
-    counts. Always appends; never rewrites history. Returns the round's `last_review`.
+    judge: Callable[[dict], tuple[Judgement, dict]],
+) -> tuple[dict, Judgement]:
+    """`state` as it is with a review run recorded as a new round, and the verdict `judge` gave it; `state` itself is
+    left as it is. `judge` judges `state` with the round, its counts and `details` (its reviewers, finds, grade…), and
+    returns its verdict and what the round keeps of it beside them. Always appends; never rewrites history.
 
-    The round's summary is kept in `last_review` only: each round's comment on the feature issue carries it
-    (`feature review record`), and kept in every round it was the largest part of the block, which GitHub caps with
-    the rest of the body (`feature.save`). So recording a round also drops the summary of every round before it,
-    which blocks written before this kept.
+    The round's summary is kept in `last_review` only: the round's comment on the feature issue carries it
+    (`feature review record`), as the round's record. Rounds recorded before keep theirs: it is in their records.
 
     Retry-safety is the *caller's* job, achieved by ordering: the state write must be the last
     fallible operation, so a failure anywhere leaves nothing recorded and a retry records exactly
@@ -277,23 +301,20 @@ def record_review(
         | {"pr": state["pr"]}
         | (details or {})
     )
-    for earlier in state["review_history"]:
-        earlier.pop("summary", None)
-    state["review_runs"] = entry["run"]
-    state["review_history"].append(entry)
-    state["last_review"] = entry | {"summary": summary}
+    verdict, judged = judge(_with_round(state, entry, summary))
+    return _with_round(state, entry | judged, summary), verdict
+
+
+def _with_round(state: dict, entry: dict, summary: str) -> dict:
+    reviewed = state | {
+        "review_runs": entry["run"],
+        "review_history": [*state["review_history"], entry],
+        "last_review": entry | {"summary": summary},
+    }
     # Work resumed, so a feature parked for a human decision is back in review.
     if state["status"] == "needs-decision":
-        set_status(state, "in-review")
-    return state["last_review"]
-
-
-def record_measured(state: dict, measured: dict) -> None:
-    """Store the latest round's `measured` (its size and the gate's verdict on it) in its `review_history` entry and
-    in `last_review` alike. The verdict is only known once the round is recorded, so it can't come in with
-    `record_review`'s details."""
-    state["review_history"][-1]["measured"] = measured
-    state["last_review"]["measured"] = measured
+        set_status(reviewed, "in-review")
+    return reviewed
 
 
 # A round that happened before the schema-2 upgrade: it spends budget (schema 1 counted it) but
@@ -307,13 +328,13 @@ _INVALIDATED = {"event": "base-advanced-before-upgrade"}
 
 
 def migrate(state: dict) -> dict:
-    """Upgrade a state dict to the current schema. One-way, and only 1 → 2 exists.
+    """Upgrade a schema-1 block to schema 2, as `load` reads one (and the block's next write takes it to schema 3).
 
     Kept ON PURPOSE: `stats export` reads every feature issue through it, and the schema-1 blocks
     already written into closed feature issues stay there for good.
     """
     version = state.get("schema")
-    if version == SCHEMA:
+    if version in READ:
         return state
     if version != 1:
         raise ValueError(f"Cannot migrate feature state from schema {version} to {SCHEMA}")
@@ -321,7 +342,7 @@ def migrate(state: dict) -> dict:
     if "last_review" not in state:
         raise ValueError("Schema-1 state block is missing `last_review`; it cannot be migrated safely")
     old = state.pop("last_review")
-    state["schema"] = SCHEMA
+    state["schema"] = INLINE
     state["review_budget"] = None
     # Schema 1 had a single `new_problems` count with no severity split. Treat every one of them
     # as blocking: that keeps a gate that was closed still closed, where the reverse guess could
@@ -334,7 +355,7 @@ def migrate(state: dict) -> dict:
     if old is None:
         state["review_history"] = [*_placeholder_rounds(state["review_runs"]), _INVALIDATED]
         state["last_review"] = None
-        return state
+        return load(state, [])
 
     entry = review_entry(run=old["run"], sha=old["sha"], new_blocking=old["new_problems"], new_low=0, regressions=0)
     # Rounds already spent must survive the upgrade. The gate counts rounds by walking
@@ -349,4 +370,4 @@ def migrate(state: dict) -> dict:
     # where under-counting would silently hand out free review rounds.
     state["review_history"] = [*_placeholder_rounds(state["review_runs"] - 1), entry]
     state["last_review"] = entry | {"summary": old["summary"]}
-    return state
+    return load(state, [])

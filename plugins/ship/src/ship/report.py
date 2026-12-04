@@ -52,8 +52,7 @@ def render(features: list[Feature]) -> str:
 
 @dataclass(frozen=True)
 class _Problem:
-    repo: stats.Repo
-    feature: int
+    repo_id: str
     number: int
     serious: bool
     closed_as: str
@@ -105,16 +104,29 @@ def _before_pr_closed(feature: Feature, problem: stats.Problem) -> bool:
     return problem.unlinked or (problem.closed_at is not None and problem.closed_at < feature.pr.closed_at)
 
 
-def _judged(feature: Feature) -> _Judged:
-    judged = {
-        p.number: _Problem(feature.repo, feature.issue, p.number, p.serious, p.closed_as, _verdict(feature, p))
-        for p in feature.problems
+type _Problems = dict[tuple[str, int], _Problem]
+
+
+def _judge(features: list[Feature]) -> _Problems:
+    """Each problem the features found, by its repo and number, judged once: by the feature of the highest issue
+    number that found it, as a feature's own problems are by the last round that found each, so one moved by hand to
+    a later feature is that feature's."""
+    return {
+        (f.repo.id, p.number): _Problem(f.repo.id, p.number, p.serious, p.closed_as, _verdict(f, p))
+        for f in sorted(features, key=lambda f: f.issue)
+        for p in f.problems
     }
+
+
+def _judged(feature: Feature, problems_judged: _Problems) -> _Judged:
     with_finds = tuple(
         _RoundWithFinds(
             r,
-            tuple(_Attributed(judged[f.number], r.attribution.found_by(f.number)) for f in r.finds),
-            tuple(_Attributed(judged[n], by) for n, by in r.attribution.matched().items()),
+            tuple(
+                _Attributed(problems_judged[feature.repo.id, f.number], r.attribution.found_by(f.number))
+                for f in r.finds
+            ),
+            tuple(_Attributed(problems_judged[feature.repo.id, n], by) for n, by in r.attribution.matched().items()),
         )
         for r in feature.rounds
         if isinstance(r, Round) and r.finds is not None
@@ -170,7 +182,8 @@ def _last_grade(graded: list[tuple[Feature, Round]]) -> stats.Grade | None:
 
 
 def tables(features: list[Feature]) -> list[Table]:
-    judged = [_judged(f) for f in features]
+    problems_judged = _judge(features)
+    judged = [_judged(f, problems_judged) for f in features]
     rounds = [r for f in judged for r in f.feature.rounds]
     with_finds = [r for f in judged for r in f.with_finds]
     credited = _credited(with_finds)
@@ -185,7 +198,7 @@ def tables(features: list[Feature]) -> list[Table]:
         _by_size(judged),
         _by_round_size(with_finds),
         _by_change_since(with_finds),
-        *(_by_grade(judged, graded) for graded in _GRADED),
+        *(_by_grade(judged, dimension) for dimension in _GRADE_DIMENSIONS),
         _by_reviewed_pr(reviewed),
     ]
 
@@ -471,9 +484,7 @@ def _by_size(features: list[_Judged]) -> Table:
 
 
 @dataclass
-class _Tally:
-    """A reviewer's findings over the rounds that count its drops."""
-
+class _ReviewerDrops:
     rounds: int = 0
     filed: int = 0
     matched: int = 0
@@ -498,7 +509,7 @@ class _Tally:
 
 
 def _drops(credited: list[_RoundWithFinds]) -> Table:
-    tallies: dict[Reviewer, _Tally] = defaultdict(_Tally)
+    tallies: dict[Reviewer, _ReviewerDrops] = defaultdict(_ReviewerDrops)
     for round_ in credited:
         credits = round_.round.attribution.credits
         if any(c.dropped is None for c in credits):
@@ -595,32 +606,30 @@ def _sized_row(label: str, rounds: list[_Sized]) -> tuple:
 
 
 @dataclass(frozen=True)
-class _Graded[T: (Level, Door)]:
-    """What a round's grade grades: its name, how a grade reads it, and its values in order."""
-
+class _GradeDimension[T: (Level, Door)]:
     name: str
-    of: Callable[[stats.Grade], T | None]
-    values: type[T]
+    read: Callable[[stats.Grade], T | None]
+    levels: type[T]
 
 
-_GRADED = (
-    _Graded("risk", lambda grade: grade.risk, Level),
-    _Graded("complexity", lambda grade: grade.complexity, Level),
-    _Graded("door", lambda grade: grade.door, Door),
+_GRADE_DIMENSIONS = (
+    _GradeDimension("risk", lambda grade: grade.risk, Level),
+    _GradeDimension("complexity", lambda grade: grade.complexity, Level),
+    _GradeDimension("door", lambda grade: grade.door, Door),
 )
 
 
-def _by_grade[T: (Level, Door)](features: list[_Judged], graded: _Graded[T]) -> Table:
+def _by_grade[T: (Level, Door)](features: list[_Judged], dimension: _GradeDimension[T]) -> Table:
     groups: dict[T, list[_Judged]] = defaultdict(list)
     for f in features:
         grades = [r.grade for r in _recorded(f.feature.rounds) if r.grade is not None]
-        if grades and (value := graded.of(grades[-1])) is not None:
+        if grades and (value := dimension.read(grades[-1])) is not None:
             groups[value].append(f)
     return Table(
-        f"By {graded.name}",
-        f"Graded features by the {graded.name} their last round graded.",
-        (graded.name.capitalize(), *_OUTCOME_COLUMNS),
-        [_outcome_row(value, groups[value]) for value in graded.values if groups[value]],
+        f"By {dimension.name}",
+        f"Graded features by the {dimension.name} their last round graded.",
+        (dimension.name.capitalize(), *_OUTCOME_COLUMNS),
+        [_outcome_row(value, groups[value]) for value in dimension.levels if groups[value]],
     )
 
 
@@ -639,12 +648,12 @@ def _by_reviewed_pr(reviewed: list[_ReviewedPR]) -> Table:
     groups: dict[str, list[_ReviewedPR]] = defaultdict(list)
     for p in reviewed:
         groups[f"Size {_size(p.pr)}"].append(p)
-        for graded in _GRADED:
-            if p.grade is not None and (value := graded.of(p.grade)) is not None:
-                groups[f"{graded.name.capitalize()} {value}"].append(p)
+        for dimension in _GRADE_DIMENSIONS:
+            if p.grade is not None and (value := dimension.read(p.grade)) is not None:
+                groups[f"{dimension.name.capitalize()} {value}"].append(p)
     labels = [
         *(f"Size {size}" for size in assess.SIZES),
-        *(f"{graded.name.capitalize()} {value}" for graded in _GRADED for value in graded.values),
+        *(f"{dimension.name.capitalize()} {value}" for dimension in _GRADE_DIMENSIONS for value in dimension.levels),
     ]
     return Table(
         "By reviewed PR",

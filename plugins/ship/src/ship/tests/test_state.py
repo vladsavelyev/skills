@@ -5,30 +5,59 @@ import pytest
 
 import ship
 from ship.gate import rounds_since_invalidation
-from ship.issuebody import parse, render_block
 from ship.problems import closed_as, severity
 from ship.state import (
+    INLINE,
     SCHEMA,
     StaleSchema,
     fixes,
     found_in,
+    load,
     migrate,
     new_state,
     record_fix,
-    record_review,
     record_unlinked,
     require_schema,
     set_status,
     unlinked,
+    with_review,
 )
 
-from .factories import problem
+from .factories import problem, record_round
 
 
 def test_a_stale_schema_is_refused_with_the_fix():
+    """Schema 2 is read: its next write takes it to schema 3 (`feature.save`)."""
     assert require_schema(new_state(branch="feat-x", base="main", updated="t0"))["schema"] == SCHEMA
+    assert require_schema({"schema": INLINE})
     with pytest.raises(StaleSchema, match="feature migrate"):
         require_schema({"schema": 1, "branch": "feat-x"})
+
+
+def test_a_block_loads_with_the_records_of_the_chain_it_points_to():
+    state = new_state(branch="feat-x", base="main", updated="t0")
+    assert load(dict(state), []) == state
+    _recorded(state, "aaa", 1)
+    record_fix(state, 4, ["aaa"])
+    block = {k: v for k, v in state.items() if k not in ("review_history", "fixes")} | {"records": 9}
+    chain = [{"prev": None, "review_history": state["review_history"]}, {"prev": 8, "fixes": {"aaa": [4]}}]
+    assert load(block, chain) == state | {"records": 9}
+
+
+def test_a_schema_2_block_loads_with_its_records_in_no_comment_yet():
+    """Its next write posts them all (`feature.save`), since the state points to no comment holding any. Blocks from
+    before `fixes`, `unlinked` and `redesigns` have none."""
+    state = new_state(branch="feat-x", base="main", updated="t0")
+    _recorded(state, "aaa", 1)
+    record_fix(state, 4, ["aaa"])
+    inline = {k: v for k, v in state.items() if k != "records"} | {"schema": INLINE}
+    assert load(inline, []) == state | {"schema": INLINE}
+    older = {k: v for k, v in inline.items() if k not in ("fixes", "unlinked", "redesigns")}
+    assert load(older, []) == state | {"schema": INLINE, "fixes": {}}
+    with pytest.raises(ValueError, match="points to no record comments"):
+        load(inline, [{"prev": None}])
+    assert load(SCHEMA_1_STATE, []) == SCHEMA_1_STATE | {"redesigns": [], "fixes": {}, "unlinked": [], "records": None}
+    assert load({"schema": 99}, []) == {"schema": 99}
 
 
 def test_set_status_rejects_an_unknown_status():
@@ -55,7 +84,7 @@ SCHEMA_1_STATE = {
 def test_migrate_treats_old_findings_as_blocking():
     """Schema 1 had no severity split; assuming blocking keeps a closed gate closed."""
     migrated = migrate(dict(SCHEMA_1_STATE))
-    assert migrated["schema"] == SCHEMA
+    assert migrated["schema"] == INLINE
     assert migrated["last_review"]["new_blocking"] == 3
     assert migrated["last_review"]["regressions"] == 0
     assert migrated["review_history"][-1] | {"summary": "found three"} == migrated["last_review"]
@@ -64,6 +93,7 @@ def test_migrate_treats_old_findings_as_blocking():
     assert migrated["pr"] == 123
     assert migrated["last_prompt"] == "do the thing"
     assert require_schema(migrated) == migrated
+    assert (migrated["fixes"], migrated["unlinked"], migrated["records"]) == ({}, [], None)
 
 
 def test_migrate_preserves_rounds_already_spent():
@@ -92,21 +122,21 @@ def test_migrate_is_idempotent_and_refuses_unknown_versions():
 
 
 def _recorded(state: dict, sha: str, blocking: int) -> dict:
-    return record_review(state, sha=sha, new_blocking=blocking, new_low=0, regressions=0, summary=f"at {sha}")
+    return record_round(state, sha=sha, new_blocking=blocking, new_low=0, regressions=0, summary=f"at {sha}")
 
 
 def test_only_the_last_review_keeps_its_summary():
-    """Each round's summary is in its comment on the feature issue; kept in every round it outgrew the rest of the
-    block. A block written before this holds one in each round, and the next round drops them."""
+    """Each round's summary is in its comment on the feature issue, its record. Rounds recorded with one keep it:
+    a record is never rewritten (`records.delta`)."""
     state = new_state(branch="feat-x", base="main", updated="t0")
     state["review_history"] = [
         {"run": 1, "sha": "aaa", "new_blocking": 1, "new_low": 0, "regressions": 0, "summary": "old prose"}
     ]
     state["review_runs"] = 1
-    last = record_review(
+    last = record_round(
         state, sha="bbb", new_blocking=0, new_low=1, regressions=0, summary="new prose", details={"found": {"low": [9]}}
     )
-    assert [e.get("summary") for e in state["review_history"]] == [None, None]
+    assert [e.get("summary") for e in state["review_history"]] == ["old prose", None]
     assert state["review_history"][-1] == {
         "run": 2,
         "sha": "bbb",
@@ -117,10 +147,29 @@ def test_only_the_last_review_keeps_its_summary():
         "found": {"low": [9]},
     }
     assert last == state["last_review"] == state["review_history"][-1] | {"summary": "new prose"}
-    assert parse(render_block(state)).state == state
 
 
-def test_record_review_spends_one_round_per_call():
+def test_a_review_run_is_judged_with_the_round_and_keeps_what_the_judge_gives_it():
+    state = new_state(branch="feat-x", base="main", updated="t0")
+    judged = []
+
+    def judge(reviewed: dict) -> tuple[str, dict]:
+        judged.append(reviewed)
+        return "OPEN", {"measured": {"verdict": "OPEN"}}
+
+    reviewed, verdict = with_review(
+        state, sha="aaa", new_blocking=0, new_low=0, regressions=0, summary="s", details={"found": {}}, judge=judge
+    )
+    (seen,) = judged
+    assert verdict == "OPEN" and state == new_state(branch="feat-x", base="main", updated="t0")
+    assert seen["review_history"] == [
+        {"run": 1, "sha": "aaa", "new_blocking": 0, "new_low": 0, "regressions": 0, "pr": None, "found": {}}
+    ]
+    assert reviewed["review_history"] == [seen["review_history"][0] | {"measured": {"verdict": "OPEN"}}]
+    assert reviewed["last_review"] == reviewed["review_history"][0] | {"summary": "s"}
+
+
+def test_a_review_run_spends_one_round():
     state = new_state(branch="feat-x", base="main", updated="t0")
     _recorded(state, "aaa", 2)
     _recorded(state, "bbb", 1)
@@ -153,15 +202,12 @@ def test_recording_a_run_takes_a_parked_feature_back_into_review():
     assert state["status"] == "in-review"
 
 
-def test_record_fix_is_idempotent_and_a_block_from_before_fixes_has_none():
+def test_record_fix_is_idempotent():
     state = new_state(branch="feat-x", base="main", updated="t0")
     record_fix(state, 5, ["aaa", "bbb"])
     record_fix(state, 5, ["aaa"])
     record_fix(state, 6, ["aaa"])
     assert fixes(state) == {"aaa": [5, 6], "bbb": [5]}
-    older = new_state(branch="feat-x", base="main", updated="t0")
-    del older["fixes"]
-    assert fixes(older) == {}
 
 
 def test_found_in_is_every_problem_a_recorded_round_found():

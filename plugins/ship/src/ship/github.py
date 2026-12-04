@@ -104,30 +104,29 @@ def create_issue(title: str, body: str, labels: list[str]) -> int:
 
 def open_pr_for_branch(branch: str) -> int | None:
     """The number of the newest open PR whose head is this repo's `branch`, or None if there is none."""
-    return next(iter(open_prs_for_branch(branch)), None)
+    return next(iter(open_prs_for_branch(current_repository(), branch)), None)
 
 
-def open_prs_for_branch(branch: str) -> list[int]:
-    """The numbers of every open PR whose head is this repo's `branch`, newest first: one per base it's proposed to."""
-    return [pr["number"] for pr in _prs_for_branch(branch, "open")]
+def open_prs_for_branch(repo: Repository, branch: str) -> list[int]:
+    """The numbers of every open PR whose head is `repo`'s `branch`, newest first: one per base it's proposed to."""
+    return [pr["number"] for pr in _prs_for_branch(repo, branch, "open")]
 
 
 def merged_pr_for_branch(branch: str) -> int | None:
     """The number of the PR whose head was this repo's `branch` that merged last, or None if none has."""
-    merged = [pr for pr in _prs_for_branch(branch, "closed") if pr["merged_at"]]
+    merged = [pr for pr in _prs_for_branch(current_repository(), branch, "closed") if pr["merged_at"]]
     return max(merged, key=lambda pr: pr["merged_at"])["number"] if merged else None
 
 
-def _prs_for_branch(branch: str, state: str) -> list[dict]:
-    """Every PR in `state` (`open` or `closed`) whose head is this repo's `branch`, newest first.
+def _prs_for_branch(repo: Repository, branch: str, state: str) -> list[dict]:
+    """Every PR in `state` (`open` or `closed`) whose head is `repo`'s `branch`, newest first.
 
     `gh pr list --head` matches the branch name in any repo and lists only the newest 30, so forks'
     PRs from their own `main` can push this repo's out.
     """
-    # The canonical owner: after a transfer origin still names the old one, which GitHub redirects in
-    # the path but doesn't match in `head`. The `:` is sent encoded, or `gh api` would expand a branch
-    # starting `repo`, `owner` or `branch` after it as one of its `:repo` placeholders.
-    repo = current_repository()
+    # `repo`'s owner is the canonical one (`current_repository`): after a transfer origin still names the old one,
+    # which GitHub redirects in the path but doesn't match in `head`. The `:` is sent encoded, or `gh api` would
+    # expand a branch starting `repo`, `owner` or `branch` after it as one of its `:repo` placeholders.
     head = f"{repo.owner}%3A{quote(branch, safe='')}"
     pages = json.loads(
         _gh(
@@ -240,8 +239,9 @@ _BATCH = 50
 
 
 def pr_states(numbers: list[int]) -> dict[int, str]:
-    """Map PR number → `OPEN` | `MERGED` | `CLOSED` (`_prs`)."""
-    return {n: pr["state"] for n, pr in _prs(numbers, "state").items()}
+    """Map PR number → `OPEN` | `MERGED` | `CLOSED`. A number the repo has no PR of fails the query: a state block
+    linking a PR that doesn't exist is corruption, not a PR that is gone."""
+    return _by_number("pullRequest", "state", numbers, lambda repo, pr: pr["state"], may_be_gone=False)
 
 
 @dataclass(frozen=True)
@@ -275,13 +275,6 @@ def pr_facts(numbers: list[int]) -> dict[int, PullRequest | None]:
 
 def _pull_request(repo: Repository, node: dict) -> PullRequest:
     return PullRequest(**{name: node[wire] for name, wire in _PULL_REQUEST.items()})
-
-
-def _prs(numbers: list[int], fields: str) -> dict[int, dict]:
-    """Map PR number → its GraphQL `fields` (and `number`) (`_by_number`). A number with no such PR makes the whole
-    query fail rather than reading as an absent PR: a state block pointing at a PR that doesn't exist is corruption,
-    not a normal case."""
-    return _by_number("pullRequest", f"number {fields}", numbers, lambda repo, pr: pr, may_be_gone=False)
 
 
 def _by_number[T](
@@ -529,6 +522,43 @@ def set_issue_body(number: int, body: str) -> None:
 
 def comment(number: int, text: str) -> None:
     _gh(["gh", "issue", "comment", str(number), "--body", text])
+
+
+def add_comment(number: int, text: str) -> int:
+    """Comment `text` on issue `number`, and return the comment's id."""
+    path = f"repos/{current_repo()}/issues/{number}/comments"
+    return int(_gh(["gh", "api", path, "--input", "-", "--jq", ".id"], input_text=json.dumps({"body": text})))
+
+
+def issue_comments(number: int) -> list[dict]:
+    """Every comment on issue `number`, each as `{"id", "body"}`, oldest first. Paginated: a long feature's issue
+    holds far more than a page of them."""
+    path = f"repos/{current_repo()}/issues/{number}/comments?per_page=100"
+    out = _gh(["gh", "api", "--paginate", path, "--jq", ".[] | {id, body}"])
+    return [json.loads(line) for line in out.splitlines() if line.strip()]
+
+
+# The most comments GitHub returns at once.
+_COMMENTS_PAGE = 100
+
+
+def issues_comments(numbers: list[int]) -> dict[int, list[dict]]:
+    """Map issue number → every comment on it, as `issue_comments` reads them, for a reader of many feature issues
+    at once (`feature stats export`): their first page each in the batched queries of `_by_number`, and, of an issue
+    with more, the whole of them (`issue_comments`), which GitHub's batch can't page through."""
+    firsts = _by_number(
+        "issue",
+        f"comments(first:{_COMMENTS_PAGE}){{pageInfo{{hasNextPage}} nodes{{databaseId body}}}}",
+        numbers,
+        lambda repo, node: node["comments"],
+        may_be_gone=False,
+    )
+    return {
+        n: issue_comments(n)
+        if first["pageInfo"]["hasNextPage"]
+        else [{"id": c["databaseId"], "body": c["body"]} for c in first["nodes"]]
+        for n, first in firsts.items()
+    }
 
 
 def close_issue(number: int, comment_text: str, *, not_planned: bool = False) -> None:

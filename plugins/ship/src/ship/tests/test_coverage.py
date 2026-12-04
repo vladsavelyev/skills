@@ -10,7 +10,8 @@ import pytest
 from ship import __main__ as cli
 from ship import feature, github
 from ship.shell import CommandFailed
-from ship.state import new_state, record_fix, record_review
+from ship.state import new_state, record_fix
+from .factories import record_round
 
 LOW, HIGH = 5, 6
 
@@ -154,11 +155,11 @@ def test_a_review_of_the_head_needs_no_walk(repo, monkeypatch):
 
 @pytest.fixture
 def sync(repo, monkeypatch):
-    record_review(repo, sha=git("rev-parse", "HEAD"), new_blocking=0, new_low=0, regressions=0, summary="clean")
+    record_round(repo, sha=git("rev-parse", "HEAD"), new_blocking=0, new_low=0, regressions=0, summary="clean")
     monkeypatch.setattr(feature, "resolve_issue", lambda branch: 7)
     monkeypatch.setattr(feature, "load_state", lambda branch, raw=False: (7, repo))
     monkeypatch.setattr(github, "comment", lambda issue, note: None)
-    monkeypatch.setattr(cli, "_save", lambda change, published=None: None)
+    monkeypatch.setattr(cli, "_save", lambda change, published=None, note=None: None)
 
     def run(git_town):
         monkeypatch.setattr(cli, "git_town_sync", lambda stack: git_town())
