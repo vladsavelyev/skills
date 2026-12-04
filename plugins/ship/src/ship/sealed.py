@@ -45,13 +45,6 @@ def sealed(clone: str | None) -> Iterator["Sealed"]:
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_ATTR_NOSYSTEM": "1",
-            # The commits the replay makes are named by what they hold alone, so two made of the same are one.
-            "GIT_AUTHOR_NAME": "ship",
-            "GIT_AUTHOR_EMAIL": "ship",
-            "GIT_AUTHOR_DATE": "@0 +0000",
-            "GIT_COMMITTER_NAME": "ship",
-            "GIT_COMMITTER_EMAIL": "ship",
-            "GIT_COMMITTER_DATE": "@0 +0000",
         }
         gitdir = Path(home) / "measure.git"
         run_bytes(
@@ -62,7 +55,6 @@ def sealed(clone: str | None) -> Iterator["Sealed"]:
         (Path(home) / "clone-objects").symlink_to(objects)
         (gitdir / "objects" / "info").mkdir(parents=True, exist_ok=True)
         (gitdir / "objects" / "info" / "alternates").write_text("../../clone-objects\n")
-        # Read once: another session's fetch may deepen or unshallow the clone meanwhile.
         try:
             shallows = Path(shallow).read_bytes()
         except FileNotFoundError:
@@ -80,6 +72,16 @@ def _git_path(clone: str | None, name: str) -> str:
 
 def _object_format(clone: str | None) -> str:
     return run_bytes(["git", "rev-parse", "--show-object-format"], cwd=clone).stdout.decode("ascii").strip()
+
+
+_NO_ONE_AT_NO_TIME = {
+    "GIT_AUTHOR_NAME": "ship",
+    "GIT_AUTHOR_EMAIL": "ship",
+    "GIT_AUTHOR_DATE": "@0 +0000",
+    "GIT_COMMITTER_NAME": "ship",
+    "GIT_COMMITTER_EMAIL": "ship",
+    "GIT_COMMITTER_DATE": "@0 +0000",
+}
 
 
 class Side(Enum):
@@ -278,8 +280,8 @@ class Sealed:
         return changes
 
     def commit(self, tree: str, *parents: str) -> str:
-        _, out = self("commit-tree", *(arg for parent in parents for arg in ("-p", parent)), "-m", "-", tree)
-        return out.decode("ascii").strip()
+        made = ["git", "commit-tree", *(arg for parent in parents for arg in ("-p", parent)), "-m", "-", tree]
+        return run_bytes(made, env=self.env | _NO_ONE_AT_NO_TIME).stdout.decode("ascii").strip()
 
     def merge(self, bases: list[str], ours: str, theirs: str, *, keep: str) -> str | None:
         """The tree of `theirs` merged into `ours` from `bases`, keeping the side `keep` of each conflicting hunk;

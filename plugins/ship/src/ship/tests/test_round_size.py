@@ -528,6 +528,22 @@ def test_a_shallow_clone_cut_between_the_head_and_the_round_before_is_refused_as
         _round_size(head, history)
 
 
+def test_a_history_replayed_twice_makes_the_same_commits_named_by_what_they_hold_alone(fork):
+    previous = commit("a.txt", "1\n", "add a")
+    git("checkout", "-q", "main")
+    commit("main.txt", "m\n", "on main")
+    git("checkout", "-q", "feat")
+    head = merge("main")
+    before, base = Reviewed(previous, fork), git("rev-parse", "main")
+    replayed = []
+    for _ in range(2):
+        with sealed.sealed(None) as repo:
+            replayed.append(measure._Replay(repo, before, head, base)._unwritten())
+            made = repo("cat-file", "commit", replayed[-1])[1].decode()
+    assert replayed[0] == replayed[1] and replayed[0] not in (previous, head)
+    assert "author ship <ship> 0 +0000" in made and "committer ship <ship> 0 +0000" in made
+
+
 def test_measuring_a_round_writes_nothing_into_the_clone(fork):
     previous = commit("a.txt", "1\n", "add a")
     git("checkout", "-q", "main")
