@@ -234,8 +234,12 @@ def test_the_replay_finds_renames_with_the_largest_limit_git_takes_which_merge_o
 
 @pytest.mark.parametrize(
     ("takes_the_base", "entries"),
-    [("merge", "start\nbranch entry\nbase entry\n"), ("rebase", "start\nbase entry\nbranch entry\n")],
-    ids=["merge", "rebase"],
+    [
+        ("merge", "start\nbranch entry\nbase entry\n"),
+        ("merge from the base's side", "start\nbase entry\nbranch entry\n"),
+        ("rebase", "start\nbase entry\nbranch entry\n"),
+    ],
+    ids=["merge", "merge from the base's side", "rebase"],
 )
 def test_the_base_taken_in_as_the_commits_own_attributes_resolve_it_counts_nothing_written(
     fork, takes_the_base, entries
@@ -246,10 +250,16 @@ def test_the_base_taken_in_as_the_commits_own_attributes_resolve_it_counts_nothi
     git("checkout", "-q", "main")
     commit("entries.txt", "start\nbase entry\n", "main adds one")
     git("checkout", "-q", "feat")
-    if takes_the_base == "merge":
-        merge("main")
-    else:
-        git("rebase", "-q", "main")
+    match takes_the_base:
+        case "merge":
+            merge("main")
+        case "merge from the base's side":
+            git("checkout", "-q", "-b", "integrate", "main")
+            merge("feat")
+            git("checkout", "-q", "feat")
+            git("merge", "-q", "--ff-only", "integrate")
+        case "rebase":
+            git("rebase", "-q", "main")
     head = git("rev-parse", "HEAD")
     assert Path("entries.txt").read_text() == entries
     assert _round_size(head, [_reviewed(previous, start)]).since_last == Size(0, 0, 0)

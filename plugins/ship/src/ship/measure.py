@@ -213,8 +213,8 @@ class _Replay:
                 case _Kind.CARRIES_ON:
                     (replayed,) = sides
                 case _Kind.MERGES_IN:
-                    (ours,), (theirs,) = sides & carrying, sides - carrying
-                    replayed = self._merged(ours, theirs)
+                    ours, theirs = sides
+                    replayed = self._merged(ours, theirs, kept=ours if ours in carrying else theirs)
                 case _Kind.REBUILT:
                     (onto,) = sides
                     replayed = self._rebase(onto)
@@ -231,13 +231,16 @@ class _Replay:
             carrying.add(replayed)
         return unwritten.get(self.head, self.before.head)
 
-    def _kind(self, commit: Commit, unwritten: dict[str, str], carrying: set[str]) -> tuple[_Kind, set[str]]:
+    def _kind(self, commit: Commit, unwritten: dict[str, str], carrying: set[str]) -> tuple[_Kind, tuple[str, ...]]:
         """What `commit` is to the replay, and its sides: its parents as replayed so far (`unwritten`), those no other
-        holds."""
+        holds, in the order the commit has them."""
         if commit.sha in self._held:
-            return _Kind.HELD, set()
-        sides = self.git.independent({unwritten.get(parent, self.before.head) for parent in commit.parents})
-        match len(sides & carrying), len(sides - carrying):
+            return _Kind.HELD, ()
+        parents = [unwritten.get(parent, self.before.head) for parent in commit.parents]
+        independent = self.git.independent(set(parents))
+        sides = tuple(dict.fromkeys(parent for parent in parents if parent in independent))
+        on = sum(side in carrying for side in sides)
+        match on, len(sides) - on:
             case 1, 0:
                 return _Kind.CARRIES_ON, sides
             case 1, 1:
@@ -284,22 +287,24 @@ class _Replay:
         after_head = set(git.rev_list_whole(what, "--ancestry-path", head, f"^{before.head}"))
         return (({c.sha for c in self._since} - self._line) & after_fork) - after_head - self._base_holds
 
-    def _merged(self, ours: str, theirs: str) -> str | Unmeasured | None:
-        """`theirs` merged into `ours`, keeping `ours`'s side of each conflicting hunk, as a commit of both. The merge
-        is from the merge bases git finds for them, unless the base dropped the round before's fork and `ours` holds a
-        commit of where the base was (`old`, or that fork) newer than every one of them: the branch had it, and what
-        `theirs` holds of it is what the base changed of it since."""
+    def _merged(self, ours: str, theirs: str, *, kept: str) -> str | Unmeasured | None:
+        """`theirs` merged into `ours`, as a commit of both, in the order the history merged them (`ours` its first
+        parent, whose attributes the merge reads), keeping the side of each conflicting hunk of `kept`, the one that
+        carries on from the round before. The merge is from the merge bases git finds for them, unless the base
+        dropped the round before's fork and `kept` holds a commit of where the base was (`old`, or that fork) newer
+        than every one of them: the branch had it, and what the other holds of it is what the base changed of it
+        since."""
         git = self.git
         bases = git.merge_bases(ours, theirs)
         if self._old is not None:
-            known = git.independent({c for c in self._old | {self.before.fork} if git.ancestor(c, ours)})
+            known = git.independent({c for c in self._old | {self.before.fork} if git.ancestor(c, kept)})
             if len(known) > 1:
                 return Unmeasured.TANGLED
             if known:
                 (newest,) = known
                 if all(b != newest and git.ancestor(b, newest) for b in bases):
                     bases = [newest]
-        tree = git.merge(bases, ours, theirs, keep="ours")
+        tree = git.merge(bases, ours, theirs, keep="ours" if kept == ours else "theirs")
         return None if tree is None else git.commit(tree, ours, theirs)
 
     def _rebase(self, onto: str) -> str | Unmeasured | None:
