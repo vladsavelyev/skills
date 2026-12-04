@@ -800,8 +800,9 @@ and no `GIT_*` variable, reaches it; the clone is only asked where its objects a
 the ones the sealed repository names, by git as the user runs it, so it is trusted as the user's
 config says (`safe.directory`); git's output is read as bytes, and only counts and object ids are
 decoded, never a path; and nothing it writes lands in the clone. A shallow clone's history is cut
-for the sealed repository where it is for the clone (its `shallow` file), and a fork, a round
-before, or history the replay walks, beyond the cut is refused as such, never stored as
+for the sealed repository where it is for the clone (its `shallow` file), and a fork beyond the cut
+or one it may hide (a cut on one side's history past the fork git finds, the other side holding
+commits there), a round before, or history the replay walks, beyond the cut is refused as such, never stored as
 force-pushed away or replayed the wrong way. A partial clone fetches, through its own promisor
 remote, only the objects the measure reads that it lacks: the measured commits' trees, then the
 blobs of the paths each diff changes; for each merge of the replay those of the paths both sides

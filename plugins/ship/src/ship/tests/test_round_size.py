@@ -470,6 +470,28 @@ def test_a_shallow_clone_cut_above_where_the_round_left_its_base_is_refused_as_s
         _round_size(head, [])
 
 
+def test_a_shallow_clone_whose_cut_hides_where_the_round_left_its_base_is_refused_not_sized_from_an_older_commit(
+    fork, monkeypatch, tmp_path
+):
+    for side in ("main-side", "feat-side"):
+        git("checkout", "-q", "-b", side, "main")
+        commit(f"{side}.txt", "s\n", "a branch from the older commit")
+    git("checkout", "-q", "main")
+    newer = commit("main.txt", "1\n", "main 1")
+    for i in range(2, 4):
+        commit("main.txt", f"{i}\n", f"main {i}")
+    merge("main-side")
+    git("checkout", "-q", "-B", "feat", newer)
+    for i in range(1, 4):
+        commit("a.txt", f"{i}\n", f"feat {i}")
+    head = merge("feat-side")
+    assert _round_size(head, []).fork == newer
+    _shallow_clone(tmp_path, monkeypatch, depth=3)
+    assert git("merge-base", "main", head) == fork
+    with pytest.raises(Refusal, match=r"shallow clone's history is cut within .*git fetch --unshallow"):
+        _round_size(head, [])
+
+
 def test_a_shallow_clone_cut_above_the_round_before_is_refused_as_shallow_not_stored_as_force_pushed(
     fork, monkeypatch, tmp_path
 ):

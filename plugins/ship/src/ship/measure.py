@@ -302,7 +302,15 @@ class _Sealed:
 
     def merge_base(self, a: str, b: str) -> str | None:
         code, out = self("merge-base", a, b, ok=(0, 1))
-        return out.decode("ascii").strip() if code == 0 else None
+        if code == 1:
+            return None
+        found = out.decode("ascii").strip()
+        if self.cut:
+            # A cut within one side's history since `found` may hide a newer commit the other side holds there.
+            sides = [set(self("rev-list", side, f"^{found}")[1].decode("ascii").split()) for side in (a, b)]
+            if any(self.cut & side and other for side, other in (sides, sides[::-1])):
+                raise _cut(f"This shallow clone's history is cut within the histories of {a} and {b} since they parted")
+        return found
 
     def has_commit(self, sha: str) -> bool:
         code, _ = self("rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}", ok=(0, 1))
