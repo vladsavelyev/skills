@@ -26,6 +26,7 @@ LABELS = [
     ("sev:med", "fbca04", "Medium severity problem (blocks the merge gate until closed)"),
     ("sev:low", "0e8a16", "Low severity problem (blocks the merge gate until closed)"),
     ("wontfix", "ffffff", "Not relevant, closed as not planned (reason on the issue)"),
+    ("never-landed", "ffffff", "With wontfix: closed out unjudged, as its PR closed unmerged and never landed it"),
     ("handed-off", "1d76db", "Open problem of a merged PR, handed to a separate fix PR or kept as an issue"),
 ]
 
@@ -403,9 +404,9 @@ def pr_changed_paths(number: int, *, expected: int) -> list[str]:
     return paths
 
 
-def add_label(number: int, label: str) -> None:
-    """Add a label to an issue (used to stamp `wontfix` on a problem closed as not relevant)."""
-    _gh(["gh", "issue", "edit", str(number), "--add-label", label])
+def add_label(number: int, *labels: str) -> None:
+    """Add labels to an issue in one edit (used to stamp `wontfix`, and `never-landed`, on a problem it closes)."""
+    _gh(["gh", "issue", "edit", str(number), *(arg for label in labels for arg in ("--add-label", label))])
 
 
 def swap_label(number: int, add: str, remove: str) -> None:
@@ -413,9 +414,9 @@ def swap_label(number: int, add: str, remove: str) -> None:
     _gh(["gh", "issue", "edit", str(number), "--add-label", add, "--remove-label", remove])
 
 
-def remove_label(number: int, label: str) -> None:
-    """Remove a label from an issue (used to clear `wontfix` from a reopened problem)."""
-    _gh(["gh", "issue", "edit", str(number), "--remove-label", label])
+def remove_label(number: int, *labels: str) -> None:
+    """Remove labels from an issue in one edit (used to clear `wontfix` and `never-landed` from a reopened problem)."""
+    _gh(["gh", "issue", "edit", str(number), *(arg for label in labels for arg in ("--remove-label", label))])
 
 
 def _issue(fields: dict) -> dict:

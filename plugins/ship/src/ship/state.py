@@ -154,11 +154,18 @@ def unlinked(state: dict) -> list[dict]:
             "title": title,
             "state": "CLOSED",
             "state_reason": "COMPLETED" if closed == problems.FIXED else closed.upper().replace(" ", "_"),
-            "labels": [sev, *([problems.WONTFIX] if closed == problems.WONTFIX else [])],
+            "labels": [sev, *_close_labels(closed)],
             "closed_at": None,
         }
         for number, sev, closed, title in _records(state)
     ]
+
+
+def _close_labels(closed: str) -> list[str]:
+    """The labels that make `problems.closed_as` read `closed` back."""
+    if closed == problems.NEVER_LANDED:
+        return [problems.WONTFIX, problems.NEVER_LANDED]
+    return [problems.WONTFIX] if closed == problems.WONTFIX else []
 
 
 def record_unlinked(state: dict, problem: dict, *, linked: set[int]) -> None:

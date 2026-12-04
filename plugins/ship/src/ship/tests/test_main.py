@@ -595,8 +595,8 @@ def _stub_problem_edits(monkeypatch, sub: dict) -> list[str]:
     monkeypatch.setattr(github, "sub_issues", lambda issue: [sub])
     _stub_issue(monkeypatch, _merged_state())
     monkeypatch.setattr(github, "init_labels", lambda: did.append("init_labels"))
-    monkeypatch.setattr(github, "add_label", lambda number, label: did.append(f"add {label}"))
-    monkeypatch.setattr(github, "remove_label", lambda number, label: did.append(f"remove {label}"))
+    monkeypatch.setattr(github, "add_label", lambda number, *labels: did.append(f"add {' '.join(labels)}"))
+    monkeypatch.setattr(github, "remove_label", lambda number, *labels: did.append(f"remove {' '.join(labels)}"))
     monkeypatch.setattr(github, "swap_label", lambda number, add, remove: did.append(f"swap +{add} -{remove}"))
     monkeypatch.setattr(github, "comment", lambda number, body: did.append("comment"))
     monkeypatch.setattr(github, "reopen_issue", lambda number, body: did.append("reopen"))
@@ -606,9 +606,13 @@ def _stub_problem_edits(monkeypatch, sub: dict) -> list[str]:
     return did
 
 
+def _wontfix_args(*, never_landed: bool = False) -> cli.argparse.Namespace:
+    return cli.argparse.Namespace(branch="add-oauth", number=8, reason="by design", never_landed=never_landed)
+
+
 def test_wontfix_creates_the_label_applies_it_and_closes_as_not_planned(monkeypatch):
     did = _stub_problem_edits(monkeypatch, problem(8, "sev:low"))
-    cli.cmd_problem_wontfix(cli.argparse.Namespace(branch="add-oauth", number=8, reason="by design"))
+    cli.cmd_problem_wontfix(_wontfix_args())
     # Label before close: if the close fails the problem is still open, and still blocks.
     assert did == ["init_labels", f"add {problems.WONTFIX}", "close not_planned=True"]
 
@@ -616,13 +620,41 @@ def test_wontfix_creates_the_label_applies_it_and_closes_as_not_planned(monkeypa
 def test_wontfix_refuses_a_closed_problem(monkeypatch):
     did = _stub_problem_edits(monkeypatch, problem(8, "sev:low", closed="fixed"))
     with pytest.raises(SystemExit, match="already closed"):
-        cli.cmd_problem_wontfix(cli.argparse.Namespace(branch="add-oauth", number=8, reason="by design"))
+        cli.cmd_problem_wontfix(_wontfix_args())
     assert did == []
 
 
 def _stub_pr(monkeypatch, pr_state: str) -> None:
     monkeypatch.setattr(feature, "load_state", lambda branch, raw=False: (7, _merged_state()))
     monkeypatch.setattr(github, "pr_state", lambda number: pr_state)
+
+
+def test_wontfix_never_landed_labels_it_so_beside_wontfix_once_the_pr_closed_unmerged(monkeypatch):
+    did = _stub_problem_edits(monkeypatch, problem(8, "sev:med"))
+    _stub_pr(monkeypatch, "CLOSED")
+    cli.cmd_problem_wontfix(_wontfix_args(never_landed=True))
+    # Both labels in one edit, before the close: no moment reads it as a plain dismissal.
+    assert did == ["init_labels", f"add {problems.WONTFIX} {problems.NEVER_LANDED}", "close not_planned=True"]
+
+
+@pytest.mark.parametrize("pr_state", ["OPEN", "MERGED"])
+def test_wontfix_never_landed_refuses_while_the_pr_is_open_or_once_it_merged(monkeypatch, pr_state):
+    did = _stub_problem_edits(monkeypatch, problem(8, "sev:med"))
+    _stub_pr(monkeypatch, pr_state)
+    with pytest.raises(
+        SystemExit, match=f"Refusing --never-landed for #8: the feature's PR hasn't closed unmerged \\({pr_state}\\)"
+    ):
+        cli.cmd_problem_wontfix(_wontfix_args(never_landed=True))
+    assert did == []
+
+
+@pytest.mark.parametrize(("closed", "never_landed"), [("wontfix", True), ("never-landed", False)])
+def test_wontfix_refuses_a_problem_it_closed_the_other_way(monkeypatch, closed, never_landed):
+    did = _stub_problem_edits(monkeypatch, problem(8, "sev:med", closed=closed))
+    _stub_pr(monkeypatch, "CLOSED")
+    with pytest.raises(SystemExit, match=f"#8 is already closed, as {closed}"):
+        cli.cmd_problem_wontfix(_wontfix_args(never_landed=never_landed))
+    assert did == []
 
 
 def test_hand_off_after_the_merge_records_the_reason_then_labels(monkeypatch):
@@ -649,6 +681,12 @@ def test_block_reopens_a_wontfix_problem_and_drops_the_label(monkeypatch):
     cli.cmd_problem_block(cli.argparse.Namespace(branch="add-oauth", number=8, reason="rediscovered"))
     # Reopened before the label goes, so a failure in between leaves it open and blocking.
     assert did == ["reopen", f"remove {problems.WONTFIX}", "comment"]
+
+
+def test_block_reopens_a_never_landed_problem_and_drops_both_labels(monkeypatch):
+    did = _stub_problem_edits(monkeypatch, problem(8, "sev:low", closed="never-landed"))
+    cli.cmd_problem_block(cli.argparse.Namespace(branch="add-oauth", number=8, reason="the PR was reopened"))
+    assert did == ["reopen", f"remove {problems.WONTFIX} {problems.NEVER_LANDED}", "comment"]
 
 
 def test_block_finishes_when_the_label_removal_failed_after_the_reopen(monkeypatch):
@@ -875,7 +913,9 @@ def test_closing_a_problem_holds_nobody(monkeypatch, tmp_path):
     monkeypatch.setattr(github, "init_labels", lambda: None)
     monkeypatch.setattr(github, "add_label", lambda number, label: None)
     monkeypatch.setattr(github, "close_issue", lambda number, note, not_planned=False: None)
-    cli.cmd_problem_wontfix(cli.argparse.Namespace(branch="add-oauth", number=5, reason="by design"))
+    cli.cmd_problem_wontfix(
+        cli.argparse.Namespace(branch="add-oauth", number=5, reason="by design", never_landed=False)
+    )
     assert hold.held("s1") == []
 
 
@@ -2282,11 +2322,13 @@ def _stub_pr_block(monkeypatch, state: dict, subs: list[dict]) -> list[str]:
     monkeypatch.setattr(
         github, "reopen_issue", lambda n, note: edit(n, lambda s: s | {"state": "OPEN", "state_reason": "REOPENED"})
     )
-    monkeypatch.setattr(github, "add_label", lambda n, label: edit(n, lambda s: s | {"labels": [*s["labels"], label]}))
+    monkeypatch.setattr(
+        github, "add_label", lambda n, *labels: edit(n, lambda s: s | {"labels": [*s["labels"], *labels]})
+    )
     monkeypatch.setattr(
         github,
         "remove_label",
-        lambda n, label: edit(n, lambda s: s | {"labels": [x for x in s["labels"] if x != label]}),
+        lambda n, *labels: edit(n, lambda s: s | {"labels": [x for x in s["labels"] if x not in labels]}),
     )
     for name in ("init_labels", "ensure_label", "comment"):
         monkeypatch.setattr(github, name, lambda *a, **k: None)
@@ -2992,8 +3034,22 @@ def test_reconcile_leaves_a_merged_feature_with_an_undecided_problem_for_a_human
     cli.main(["reconcile"])
     assert (repo.state["status"], repo.issue["state"], repo.notes) == ("in-review", "OPEN", [])
     out = capsys.readouterr().out
-    assert "#7 (A feature): PR #123 MERGED, but 1 open problem(s) need a decision first: #8 [sev:med]" in out
+    assert (
+        "#7 (A feature): PR #123 MERGED, but 1 open problem(s) need a decision first: #8 [sev:med] — "
+        "`feature problem hand-off|wontfix <#> --reason …`"
+    ) in out
     assert "1 needing a human decision." in out
+
+
+def test_reconcile_asks_to_close_an_abandoned_features_open_problems_as_never_landed(monkeypatch, capsys):
+    repo = _Repo(monkeypatch, _merged_state(), {123: "CLOSED"})
+    monkeypatch.setattr(github, "sub_issues", lambda number: [problem(8, "sev:med")])
+    cli.main(["reconcile"])
+    assert repo.state["status"] == "in-review"
+    assert (
+        "#7 (A feature): PR #123 CLOSED, but 1 open problem(s) need a decision first: #8 [sev:med] — "
+        "`feature problem wontfix <#> --never-landed --reason …`"
+    ) in capsys.readouterr().out
 
 
 def test_reconcile_upgrades_a_schema_1_block_as_it_closes_the_feature_out(monkeypatch, capsys):

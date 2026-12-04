@@ -95,7 +95,7 @@ In every project, work is tracked in the GitHub Issues of the project's own repo
 
 No triage labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`): an open issue with no milestone is untriaged, one waiting on someone is assigned to them, and one we won't do is closed as not planned, with the reason.
 
-Ship owns its labels, and only it sets or removes them: `feature` (its tracking issue), `problem` (a review finding), `sev:*`, `ship`, `handed-off` and `wontfix`, and its older `deferred`, `follow-up` and `rejected`. Neither `feature` nor `problem` is a type for any other issue. An issue labelled `ship` is ship's bookkeeping for an open PR: leave it out of triage, milestones and ranking.
+Ship owns its labels, and only it sets or removes them: `feature` (its tracking issue), `problem` (a review finding), `sev:*`, `ship`, `handed-off`, `wontfix` and `never-landed`, and its older `deferred`, `follow-up` and `rejected`. Neither `feature` nor `problem` is a type for any other issue. An issue labelled `ship` is ship's bookkeeping for an open PR: leave it out of triage, milestones and ranking.
 
 ### Fleet of machines
 

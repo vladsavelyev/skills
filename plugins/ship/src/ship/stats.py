@@ -70,9 +70,8 @@ class Problem:
     # When its issue closed, None while it is open, and for one whose issue is gone or that is `unlinked`.
     closed_at: str | None
     handed_off: bool
-    # Read from the feature's record of it, unlinked at the sub-issue limit (`state.unlinked`), which keeps no time
-    # it closed, but `_make_room` unlinks only a closed problem, as a review round files another: it closed while
-    # the PR was under review.
+    # Read from the feature's record of it, unlinked at the sub-issue limit (`state.unlinked`), which keeps how it
+    # closed but no time: `_make_room` unlinks only a closed problem, so all it proves is that it had closed.
     unlinked: bool
 
     @property

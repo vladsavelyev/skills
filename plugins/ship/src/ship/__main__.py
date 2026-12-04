@@ -689,22 +689,44 @@ def cmd_problem_wontfix(args: argparse.Namespace) -> None:
     The only way besides a fix to close a problem, and so the only way to get one out of the gate
     without changing code. Nothing ships as debt: there is no "open but not blocking" disposition,
     so a problem that matters is fixed, and one that doesn't is closed here with the reason on it.
+
+    `--never-landed` is the close-out of a feature whose PR closed unmerged: its problems aren't judged
+    irrelevant, the PR just never landed them, so they get `never-landed` beside `wontfix`, which the
+    stats read as unjudged rather than dismissed. Refused unless the PR closed unmerged.
     """
     branch = args.branch or current_branch()
     with feature.changing(branch) as change:
-        sub = change.snapshot().problem(args.number)
+        snap = change.snapshot()
+        sub = snap.problem(args.number)
+        labels, note, closes_as = _wontfix(args, snap.state["pr"])
         closing = sub["state"] == "OPEN"
         if closing:
             # The label may be missing from a repo onboarded on an older CLI; creating them is idempotent.
             github.init_labels()
-            # Label first, close second: if the close fails, the problem is still open and still blocks,
+            # Labels first, close second: if the close fails, the problem is still open and still blocks,
             # and a re-run finishes the job.
-            github.add_label(args.number, problems.WONTFIX)
-            github.close_issue(args.number, f"🙅 Won't fix — not relevant: {args.reason}", not_planned=True)
-        elif problems.closed_as(sub) != problems.WONTFIX:
-            sys.exit(f"#{args.number} is already closed.")
+            github.add_label(args.number, *labels)
+            github.close_issue(args.number, note, not_planned=True)
+        elif problems.closed_as(sub) != closes_as:
+            sys.exit(f"#{args.number} is already closed, as {problems.closed_as(sub)}.")
         _reconcile_block(change, args.number, done=f"#{args.number}'s close" if closing else None)
-    print(f"Problem #{args.number} [{problems.severity(sub)}] closed as wontfix")
+    print(f"Problem #{args.number} [{problems.severity(sub)}] closed as {closes_as}")
+
+
+def _wontfix(args: argparse.Namespace, pr: int | None) -> tuple[tuple[str, ...], str, str]:
+    """The labels, closing note and close (`problems.closed_as`) of a `problem wontfix`, refusing `--never-landed`
+    unless the feature's PR closed unmerged."""
+    if not args.never_landed:
+        return (problems.WONTFIX,), f"🙅 Won't fix — not relevant: {args.reason}", problems.WONTFIX
+    pr_state = github.pr_state(pr) if pr is not None else None
+    if pr_state != "CLOSED":
+        sys.exit(
+            f"Refusing --never-landed for #{args.number}: the feature's PR hasn't closed unmerged "
+            f"({pr_state or 'no PR linked'}), so it may still land the problem. Fix it (`feature problem resolve`) "
+            f"or, if it isn't relevant, `feature problem wontfix` without --never-landed."
+        )
+    labels = (problems.WONTFIX, problems.NEVER_LANDED)
+    return labels, f"🙅 Won't fix — never landed: PR #{pr} closed unmerged. {args.reason}", problems.NEVER_LANDED
 
 
 def cmd_problem_hand_off(args: argparse.Namespace) -> None:
@@ -712,7 +734,8 @@ def cmd_problem_hand_off(args: argparse.Namespace) -> None:
 
     Only once the PR has merged. Before that, an open problem left out of the way is exactly the debt
     the gate exists to stop; after it, the fix needs a new PR anyway, and the feature's close-out
-    shouldn't wait for one. A PR closed unmerged never landed its problems: those close as `wontfix`.
+    shouldn't wait for one. A PR closed unmerged never landed its problems: those close as
+    `wontfix --never-landed`.
     """
     branch = args.branch or current_branch()
     with feature.locked(branch):
@@ -729,8 +752,9 @@ def _hand_off(args: argparse.Namespace, branch: str) -> None:
     if pr_state != "MERGED":
         sys.exit(
             f"Refusing to hand off #{args.number}: the PR hasn't merged ({pr_state or 'no PR linked'}), and "
-            f"nothing ships as debt. Fix it (`feature problem resolve`) or, if it isn't relevant (as for a "
-            f"PR closed unmerged, whose problems never landed), `feature problem wontfix`."
+            f"nothing ships as debt. Fix it (`feature problem resolve`), if it isn't relevant `feature problem "
+            f"wontfix`, or, for a PR closed unmerged, whose problems never landed, `feature problem wontfix "
+            f"--never-landed`."
         )
     # The label may be missing from a repo onboarded on an older CLI; creating them is idempotent.
     github.init_labels()
@@ -763,7 +787,8 @@ def cmd_problem_block(args: argparse.Namespace) -> None:
 
     A later review round can rediscover a fixed problem (a regression) or answer the reason a
     problem was closed as `wontfix` with a repro that changes the call. Reopening is all it takes to
-    block again; the `wontfix` label goes too, so the record doesn't call a live problem irrelevant.
+    block again; the `wontfix` label goes too (and `never-landed`), so the record doesn't call a live
+    problem irrelevant.
     """
     branch = args.branch or current_branch()
     with feature.changing(branch) as change:
@@ -772,7 +797,7 @@ def cmd_problem_block(args: argparse.Namespace) -> None:
 
 def _block_problem(args: argparse.Namespace, change: feature.Draft) -> None:
     sub = change.snapshot().problem(args.number)
-    stale = problems.WONTFIX in sub["labels"]
+    stale = [label for label in (problems.WONTFIX, problems.NEVER_LANDED) if label in sub["labels"]]
     # An open problem still labelled `wontfix` is a block whose label removal failed after the reopen;
     # the re-run finishes it rather than refusing.
     if sub["state"] == "OPEN" and not stale:
@@ -790,7 +815,7 @@ def _block_problem(args: argparse.Namespace, change: feature.Draft) -> None:
         _link_again(change, args.number, done=f"#{args.number}'s reopen")
     _reconcile_block(change, args.number, done=f"#{args.number}'s reopen" if reopened else None)
     if stale:
-        github.remove_label(args.number, problems.WONTFIX)
+        github.remove_label(args.number, *stale)
     github.comment(args.number, f"⛔ Blocking again: {args.reason}")
     print(f"Problem #{args.number} [{problems.severity(sub)}] blocks the gate again")
 
@@ -1706,13 +1731,14 @@ def _decide(repo: github.Repository, row: dict, state: dict, pr_state: str, clai
     blocking = _blocking(row["number"], state)
     # Every open problem needs a decision first, merged or abandoned alike: once the feature is
     # closed nothing would ever come back to an undecided one.
+    merged = pr_state == "MERGED"
     if undecided := problems.undecided(blocking):
+        decide = "hand-off|wontfix <#>" if merged else "wontfix <#> --never-landed"
         return _Decision(
             Outcome.HUMAN,
             f"{subject}: PR #{pr} {pr_state}, but {len(undecided)} open problem(s) need a decision first: "
-            f"{feature.blocking_refs(undecided)} — `feature problem hand-off|wontfix <#> --reason …`",
+            f"{feature.blocking_refs(undecided)} — `feature problem {decide} --reason …`",
         )
-    merged = pr_state == "MERGED"
     would = "would close out" if merged else "would close as abandoned"
     return _Decision(
         Outcome.MERGED if merged else Outcome.ABANDONED,
@@ -2061,6 +2087,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pw.add_argument("number", type=int)
     pw.add_argument("--reason", required=True, help="Why it isn't relevant")
+    pw.add_argument(
+        "--never-landed",
+        action="store_true",
+        help="The close-out of a feature whose PR closed unmerged: also label it never-landed, so the stats "
+        "leave it unjudged rather than dismissed (refused unless the PR closed unmerged)",
+    )
     pw.add_argument("--branch")
     pw.set_defaults(func=cmd_problem_wontfix)
     ph = psub.add_parser(

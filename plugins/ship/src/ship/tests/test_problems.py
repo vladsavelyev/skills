@@ -23,9 +23,18 @@ from .factories import problem
 
 
 def test_a_problem_reads_as_closed_the_way_it_was():
-    subs = [problem(1, closed=c) for c in (None, "fixed", "wontfix", "not planned", "duplicate", "rejected")]
-    assert [closed_as(s) for s in subs] == [None, "fixed", "wontfix", "not planned", "duplicate", "wontfix"]
-    assert [is_dismissed(s) for s in subs] == [False, False, True, True, True, True]
+    closes = (None, "fixed", "wontfix", "never-landed", "not planned", "duplicate", "rejected")
+    subs = [problem(1, closed=c) for c in closes]
+    assert [closed_as(s) for s in subs] == [
+        None,
+        "fixed",
+        "wontfix",
+        "never-landed",
+        "not planned",
+        "duplicate",
+        "wontfix",
+    ]
+    assert [is_dismissed(s) for s in subs] == [False, False, True, True, True, True, True]
 
 
 def test_a_closed_problem_github_gives_no_reason_for_is_refused():

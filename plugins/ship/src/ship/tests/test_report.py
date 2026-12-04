@@ -1,5 +1,7 @@
 from dataclasses import replace
 
+import pytest
+
 from ship import report
 from ship.assess import Door, Level, Reviewer, SizeCeiling
 from ship.report import Mean, Median, Share
@@ -239,6 +241,58 @@ def test_a_wontfix_of_a_feature_closed_unmerged_is_a_dismissal_only_if_it_closed
     features = [_feature([_round(1, finds)], outcome="close")]
     assert _table(features, "Reviewers").rows[0][4] == Share(0, 2)
     assert [row[3] for row in _table(features, "Reviewer subsets").rows] == [2, 0, 2]
+
+
+CONFIRMED = "Problems confirmed (fixed, of those judged)"
+REOPENED = PullRequest(1, "OPEN", 50, 0, 3, created_at="2026-11-01T00:00:00Z", merged_at=None, closed_at=None)
+AFTER_CLOSE, LATER = "2026-11-21T00:00:00Z", "2026-11-25T00:00:00Z"
+
+
+def _confirmed(features: list[Feature]) -> Share:
+    return dict(_table(features, "Overview").rows)[CONFIRMED]
+
+
+@pytest.mark.parametrize(("pr", "outcome"), [(REOPENED, "pending"), (None, "close"), (None, "merge")])
+def test_a_close_outs_never_landed_problems_stay_unjudged_whatever_became_of_the_pr(pr, outcome):
+    """The close-out of a feature whose PR closed unmerged marks what it closes: the PR reopened, merged or adopted
+    by another feature issue (which leaves this one no PR) since changes nothing."""
+    finds = [_find(30), _find(31, closed="never-landed", closed_at=AFTER_CLOSE), _find(32, closed="never-landed")]
+    features = [replace(_feature([_round(1, finds)], outcome=outcome), pr=pr)]
+    assert _confirmed(features) == Share(1, 1)
+    assert ("Problems closed as never-landed", 2) in _table(features, "Overview").rows
+
+
+def test_a_wontfix_once_a_repos_close_outs_mark_theirs_is_a_dismissal_whenever_it_closed():
+    marked = replace(_feature([_round(1, [_find(40, closed="never-landed", closed_at=AFTER_CLOSE)])]), issue=2)
+    finds = [
+        _find(30),
+        _find(31, closed="wontfix", closed_at=AFTER_CLOSE),
+        _find(32, closed="wontfix", closed_at=LATER),
+    ]
+    closed = _feature([_round(1, finds)], outcome="close")
+    no_pr = replace(_feature([_round(1, [_find(33, closed="wontfix", closed_at=LATER)])], outcome="close"), pr=None)
+    assert _confirmed([marked, closed]) == Share(1, 3)
+    assert _confirmed([marked, replace(no_pr, issue=3)]) == Share(0, 1)
+
+
+def test_a_wontfix_from_before_its_repos_first_never_landed_close_keeps_the_old_timing_rule():
+    marked = replace(_feature([_round(1, [_find(40, closed="never-landed", closed_at=LATER)])]), issue=2)
+    other_repo = replace(marked, repo=Repo("R_2", "o/other"))
+    finds = [
+        _find(30),
+        _find(31, closed="wontfix", closed_at=AFTER_CLOSE),
+        _find(32, closed="wontfix", closed_at=LATER),
+    ]
+    closed = _feature([_round(1, finds)], outcome="close")
+    assert _confirmed([marked, closed]) == Share(1, 2)
+    assert _confirmed([other_repo, closed]) == Share(1, 1)
+
+
+def test_an_old_wontfix_of_a_feature_closed_unmerged_that_no_pr_is_linked_to_anymore_is_unjudged():
+    """`adopt --as` gave its PR to another feature issue: no close to time the wontfix against."""
+    finds = [_find(30), _find(31, closed="wontfix", closed_at=AFTER_CLOSE), _find(32, closed="wontfix", unlinked=True)]
+    features = [replace(_feature([_round(1, finds)], outcome="close"), pr=None)]
+    assert _confirmed(features) == Share(1, 2)
 
 
 def test_a_problem_found_again_in_a_later_round_counts_once_where_a_total_stands_for_problems():

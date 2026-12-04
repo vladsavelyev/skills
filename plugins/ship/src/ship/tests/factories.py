@@ -1,12 +1,13 @@
 import itertools
 import json
 
-from ship.problems import LEGACY_WONTFIX, WONTFIX
+from ship.problems import LEGACY_WONTFIX, NEVER_LANDED, WONTFIX
 
 _CLOSES = {
     None: ("OPEN", None, ()),
     "fixed": ("CLOSED", "COMPLETED", ()),
     "wontfix": ("CLOSED", "NOT_PLANNED", (WONTFIX,)),
+    "never-landed": ("CLOSED", "NOT_PLANNED", (WONTFIX, NEVER_LANDED)),
     "not planned": ("CLOSED", "NOT_PLANNED", ()),
     "duplicate": ("CLOSED", "DUPLICATE", ()),
     "rejected": ("CLOSED", "COMPLETED", (LEGACY_WONTFIX,)),

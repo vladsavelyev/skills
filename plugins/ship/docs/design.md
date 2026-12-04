@@ -241,8 +241,9 @@ and no labels: `5 med (#41, #42, #43, #44, #45)`. Each severity is decided on it
 Low problems are counted without their numbers (`2 low`, `1/2 low (1 fixed, 1 wontfix)`): a reader of the PR wants
 what was serious, and rows of low problems' numbers buried it. Their numbers are in the tracking issue's copy of the
 table (see "The tracking issue's rounds table"). The groups come in the order `fixed` (closed as
-completed, GitHub's `stateReason`), `wontfix` (closed by `problem wontfix`, which labels it), `not
-planned` (closed so by hand on GitHub, without the label), then any other reason GitHub gives, in
+completed, GitHub's `stateReason`), `wontfix` (closed by `problem wontfix`, which labels it),
+`never-landed` (closed by `problem wontfix --never-landed`, the close-out of a PR closed unmerged,
+which labels it so beside `wontfix`), `not planned` (closed so by hand on GitHub, without the label), then any other reason GitHub gives, in
 lower case (`duplicate`). One function (`problems.closed_as`) says how a problem closed, for the
 rounds table, `problem list`, `--repeats`, the gate and the recurrence check alike. That is for the
 user, who compares the reviewers across PRs: which finds what the others miss, and whose problems
@@ -385,10 +386,12 @@ made shipping them the default instead of a decision. A PR merged past the gate 
 needs a new PR anyway: close-out (`feature merge`, `feature reconcile`) refuses until each open
 problem is handed off (`feature problem hand-off`, label `handed-off`: a separate fix PR, or kept as
 an issue, the user's call) or closed. Hand-off refuses until the PR has merged, so it can't be
-used to ship debt (a PR closed unmerged never landed its problems: those close as `wontfix`); a handed-off problem stays open on its own, and the close-out record names it.
+used to ship debt (a PR closed unmerged never landed its problems: those close as `wontfix --never-landed`,
+which refuses unless the PR closed unmerged and adds the `never-landed` label, so nothing reads them as judged
+irrelevant); a handed-off problem stays open on its own, and the close-out record names it.
 
 A closed problem gets back in front of the gate through `feature problem block`, which reopens it
-(and drops `wontfix`): a later round rediscovering a fixed problem (a regression), or answering a
+(and drops `wontfix` and `never-landed`): a later round rediscovering a fixed problem (a regression), or answering a
 `wontfix` reason with a repro that changes the call.
 
 **Why not "zero findings".** The original gate demanded a review run that found *nothing*. The
@@ -515,7 +518,8 @@ because `merged` would put a claim in the permanent record that is simply false,
 `in-review` was the status quo that produced the graveyard. The note states only what is known (the
 tracked PR closed unmerged) and says how to correct the record if the work resumed elsewhere; the
 feature's still-open problem sub-issues are *named, not closed*, since whether a finding was moot or
-pre-existing is a reviewer's call. One case is exempted: if the branch has since been re-proposed
+pre-existing is a reviewer's call; each is then closed with `feature problem wontfix --never-landed`, the
+close that says its PR never landed it, not that anyone judged it. One case is exempted: if the branch has since been re-proposed
 under a new open PR, the feature is alive, so the sweep hands it back instead of burying work in
 flight. It checks each open PR on the branch (one per base it's proposed to), and one counts as a
 re-proposal only when no other feature issue's state block links it: a branch name gets reused, and
@@ -718,10 +722,10 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary <text> --risk <r> --door <one-way\|two-way> --blast-radius <text> --complexity <c> --why <text> --reviewer <model> [<problem#> ...] [--reviewer …] --code-review <model> [<problem#> ...]` | Record a review run with the brief reviewers' combined grade (written into the PR body) and each reviewer: its model as T3 lists it and the problems of `--found` credited to it (shown in the round's row in the PR body; see "The PR body"): append to `review_history`, set `last_review`, post a timeline comment, and print the resulting gate verdict + next step. Refuses if no PR is linked, or if the PR's base branch ≠ the feature's tracked parent (either means a wrongly-scoped review). See "The in-session review". |
 | `feature problem add --title <t> --sev <high\|med\|low> [--body <b> \| --body-file <path\|->] [--repeats <number>]` | Create a problem sub-issue linked to the feature. It blocks the gate until closed, at any severity. `--body-file -` reads the detail from stdin (multi-line failure scenarios with code snippets survive intact); mutually exclusive with `--body`. `--repeats` names a fixed problem this one is the same kind of bug as: its body says so, and a round that finds it (high/med) tells the gate to recommend a redesign. Refuses a problem that is open or closed any other way than fixed, naming how it closed. |
 | `feature problem resolve <number> [--commit <sha> …]` | Close a problem sub-issue, recording its fix commits in `fixes`. If a review round found it, rewrite the PR's ship block, which shows that round's row once all its problems are closed. |
-| `feature problem wontfix <number> --reason <why>` | Not relevant (false positive, by design, out of this PR's scope): creates the workflow labels if the repo lacks them, labels it `wontfix` and closes it as not planned with the reason. The only way besides a fix to close a problem. Rewrites the PR's ship block like `resolve`; run again on a problem it already closed, it only rewrites the block. |
+| `feature problem wontfix <number> --reason <why> [--never-landed]` | Not relevant (false positive, by design, out of this PR's scope): creates the workflow labels if the repo lacks them, labels it `wontfix` and closes it as not planned with the reason. `--never-landed` is the close-out of a feature whose PR closed unmerged, and refuses unless it has: it labels the problem `never-landed` beside `wontfix` in the same edit, which `problems.closed_as` reads as `never-landed` and the stats as unjudged; run again on one it closed the other way, it refuses. The only way besides a fix to close a problem. Rewrites the PR's ship block like `resolve`; run again on a problem it already closed, it only rewrites the block. |
 | `feature problem hand-off <number> --reason <why>` | Only once the PR has merged: posts the reason (a separate fix PR, or kept as an issue), then labels the open problem `handed-off` in place of `ship`, which releases the close-out. It stays open, outside the feature. Refuses until then: that would be shipping debt. Old `follow-up` labels count as `handed-off`, and old `rejected` ones as `wontfix`. |
-| `feature problem block <number> --reason <why>` | Reopen a closed problem, dropping `wontfix`, so it holds the merge again: a regression of a fixed problem, or a `wontfix` reason a new repro answers. A problem unlinked at the sub-issue limit is linked again first. If a round found it, then rewrites the PR's ship block, which takes that round's row out. Run on an open problem, which already blocks, it only rewrites the block. |
-| `feature problem list [--open]` | List the feature's problems, the ones unlinked at the sub-issue limit too, with severity and whether each is blocking (open), handed off, or how it closed (`problems.closed_as`): `fixed`, `wontfix`, or the reason GitHub gives for a close by hand (`not planned`, `duplicate`). |
+| `feature problem block <number> --reason <why>` | Reopen a closed problem, dropping `wontfix` and `never-landed`, so it holds the merge again: a regression of a fixed problem, or a `wontfix` reason a new repro answers. A problem unlinked at the sub-issue limit is linked again first. If a round found it, then rewrites the PR's ship block, which takes that round's row out. Run on an open problem, which already blocks, it only rewrites the block. |
+| `feature problem list [--open]` | List the feature's problems, the ones unlinked at the sub-issue limit too, with severity and whether each is blocking (open), handed off, or how it closed (`problems.closed_as`): `fixed`, `wontfix`, `never-landed`, or the reason GitHub gives for a close by hand (`not planned`, `duplicate`). |
 | `feature budget [--set <n> \| --auto] [--branch <b>]` | Show the review-round budget and how much of it is used; `--set` pins it, `--auto` returns to diff-sizing. |
 | `feature escalate --repo <OWNER/NAME> --branch <b> --reason <text> [--problem <#> …]` | Park the feature at `needs-decision` and post the gate state + your recommendation for a human, and release this session's hold of the run (see "Driving the loop to the end"), worked in the hold's checkout; unheld, in the cwd, which must be a checkout of `<OWNER/NAME>`. Refuses while an open problem isn't named with `--problem` (each named one gets the question posted on it), while the gate is `REVIEW_AGAIN` or `REDESIGN` and no problem is named; and at `OPEN` or `MERGED`. |
 | `feature redesign --reason <text> [--branch <b>]` | Record the redesign a `REDESIGN` gate asked for, on the tracking issue, and pin the budget at one round more than used so a review covers it. Refuses unless the gate is `REDESIGN`, every problem is closed, a commit since the last review is there to review, and the branch is pushed (the PR's head). |
@@ -751,12 +755,16 @@ report can weigh dropping a reviewer, or keeping one, without running a round to
 can't weigh: the findings a round dropped as unconfirmed before filing (so wontfix, the only false
 positive recorded, is rare and every confirmed share sits near 100%), and the bugs every reviewer
 missed. Its shares are of what the reviewers found between them, never of the bugs in the PR. A
-feature closed unmerged closes its open problems as `wontfix` because they never landed, not because
-someone judged them, so a `wontfix` it closed once its PR had counts as neither confirmed nor dismissed;
-a `wontfix` from before the PR closed is a dismissal, and so is one unlinked at the sub-issue limit,
-whose record keeps no time but which closed while the PR was under review (`_make_room` unlinks only a
-closed problem, as a round files another); a find it fixed
-before is still confirmed. Each problem is judged once, for every round that found it and every
+feature closed unmerged closes its open problems because they never landed, not because someone judged
+them, and says so where it closes them: `wontfix --never-landed`, whose label the report reads as
+neither confirmed nor dismissed, while a plain `wontfix` is a dismissal, whatever the PR did before or
+does after (a reopen, a merge, an adopt). The report reads only the problem for this, never the
+feature's outcome or its PR, which change after the close and once made it misjudge the close (#620,
+#705, #773, #990, #1107, #1126). The wontfixes of a repo from before its first `never-landed` close are
+kept on the rule from before, on purpose, since nothing on them tells the two apart: one of a feature
+closed unmerged that closed once its PR had, or of one no PR is linked to anymore, is unjudged, and one
+unlinked at the sub-issue limit, which keeps no time, is a dismissal. A find a feature closed unmerged
+fixed is still confirmed. Each problem is judged once, for every round that found it and every
 table: how its issue closed, and the severity the last round that found it filed it at, so a problem
 relabelled between rounds is one problem, never a high in one table and a low in the next. It is one problem
 of its repo whichever features found it: one moved by hand to a later feature is judged by the later one. A round
