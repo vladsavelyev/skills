@@ -1,9 +1,9 @@
 """The commands a refusal gives the user to end what keeps a checkout: each quoted for their shell, as what it names
-(a container's name, a Compose project's) can be free text."""
+(a Compose project's name, a daemon's endpoint) can be free text."""
 
 import shlex
 
-from .containers import Project
+from .containers import Container, Project
 from .roots import SHELLS, Running
 
 
@@ -26,10 +26,14 @@ def kill(procs: list[Running], ended_too: list[str]) -> str:
     return stop
 
 
-def remove(containers: list[str]) -> str:
-    return f"`{shlex.join(['docker', 'rm', '-f', *containers])}` removes {'them' if len(containers) > 1 else 'it'}"
+def remove(containers: list[Container]) -> str:
+    """Each by its short id, on the daemon all were read from."""
+    (host,) = {container.host for container in containers}
+    remove = ["docker", "--host", host, "rm", "-f", *(container.id[:12] for container in containers)]
+    return f"`{shlex.join(remove)}` removes {'them' if len(containers) > 1 else 'it'}"
 
 
 def down(project: Project) -> str:
-    down = ["docker", "compose", "-p", project.name, "down", *(["--remove-orphans"] if project.oneoff else [])]
+    down = ["docker", "--host", project.host, "compose", "-p", project.name, "down"]
+    down += ["--remove-orphans"] if project.oneoff else []
     return f"`{shlex.join(down)}` removes its containers and networks (`--volumes` its volumes too)"

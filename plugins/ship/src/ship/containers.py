@@ -18,19 +18,26 @@ from .shell import CommandFailed, run
 
 @dataclass(frozen=True)
 class Project:
-    """A Docker Compose project: `containers` names every container of it, `oneoff` says whether one of them is a
-    `docker compose run`'s, which `down` leaves unless told to remove orphans too."""
+    """A Docker Compose project on the daemon at `host`, the one it was read from: `containers` names every container
+    of it, `oneoff` says whether one of them is a `docker compose run`'s, which `down` leaves unless told to remove
+    orphans too."""
 
     name: str
     containers: frozenset[str]
     oneoff: bool
+    host: str
 
 
 @dataclass(frozen=True)
 class Container:
+    """A Docker container on the daemon at `host`, the one it was read from, which also has the container's `id`:
+    another daemon can have one of its name, and the name can be another's once it is removed."""
+
+    id: str
     name: str
     state: str
     project: Project | None
+    host: str
 
     def __str__(self) -> str:
         return f"{self.name} (stopped: {self.state})" if self.state in _STOPPED else f"{self.name} ({self.state})"
@@ -86,8 +93,8 @@ def _bound_volumes(docker: list[str], names: list[str]) -> dict[str, str]:
 def read() -> list[tuple[str, Container]]:
     """Each folder each container is rooted in, read from this machine's daemon, which must answer: a remote one's
     bind mounts are of another machine's folders. Each `docker` after the first is pinned to the daemon it names
-    (`--host`): each resolves the current context anew, and `docker context use` in another shell meanwhile would
-    have the rest read a daemon other than the one judged this machine's."""
+    (`--host`), and so is each container's stop: each resolves the current context anew, and `docker context use` in
+    another shell meanwhile would have the rest read, or the stop end, what another daemon has."""
     if shutil.which("docker") is None:
         return []
     endpoint = run(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"])
@@ -127,14 +134,14 @@ def read() -> list[tuple[str, Container]]:
         if (project := labels.get(_COMPOSE_PROJECT)) is not None:
             members.setdefault(project, []).append((name, labels.get(_COMPOSE_ONEOFF) == "True"))
             folders.insert(0, labels.get(_COMPOSE_FOLDER))
-        found.append((name, container["State"]["Status"], project, folders))
+        found.append((container["Id"], name, container["State"]["Status"], project, folders))
     projects = {
-        project: Project(project, frozenset(name for name, _ in them), any(oneoff for _, oneoff in them))
+        project: Project(project, frozenset(name for name, _ in them), any(oneoff for _, oneoff in them), endpoint)
         for project, them in members.items()
     }
     return [
-        (folder, Container(name, state, None if project is None else projects[project]))
-        for name, state, project, folders in found
+        (folder, Container(id, name, state, None if project is None else projects[project], endpoint))
+        for id, name, state, project, folders in found
         for folder in dict.fromkeys(folders)
         if folder
     ]

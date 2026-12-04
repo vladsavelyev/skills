@@ -1777,11 +1777,14 @@ START_A_CHILD = "import subprocess, sys; print(subprocess.Popen(['sleep', '600']
 
 def test_the_refusal_says_a_checkout_stays_until_a_stopped_container_holding_it_is_removed(repo, monkeypatch):
     _, checkout = repo
-    stopped = containers.Container("db", "exited", None)
+    stopped = containers.Container("0123456789abcdef", "db", "exited", None, LOCAL_DOCKER)
     monkeypatch.setattr(containers, "read", lambda: [(str(checkout), stopped)])
     refused = _refused()
     assert "it stays until they end or are removed, and `feature tidy --merged` removes it then" in refused
-    assert f"the Docker container db (stopped: exited) (in {checkout}): `docker rm -f db` removes it" in refused
+    assert (
+        f"the Docker container db (stopped: exited) (in {checkout}): `docker --host {LOCAL_DOCKER} rm -f 0123456789ab` removes it"
+        in refused
+    )
 
 
 def test_keeps_a_checkout_a_process_still_runs_from_until_it_ends(repo, running):
@@ -2066,15 +2069,20 @@ def _docker(*args: str) -> str:
     return subprocess.run(["docker", *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
+def _docker_host() -> str:
+    return _docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
+
+
 @pytest.fixture
 def docker_container(monkeypatch):
-    """Create containers (never started) that Docker removes after the test, reading the machine's real ones."""
+    """Create containers (never started) that Docker removes after the test, reading the machine's real ones: each
+    created is given by its name and its short id."""
     monkeypatch.setattr(containers, "read", CONTAINERS)
     made: list[str] = []
 
-    def create(*args: str) -> str:
+    def create(*args: str) -> tuple[str, str]:
         made.append(_docker("create", *args, "alpine", "true"))
-        return _docker("inspect", "--format", "{{.Name}}", made[-1]).removeprefix("/")
+        return _docker("inspect", "--format", "{{.Name}}", made[-1]).removeprefix("/"), made[-1][:12]
 
     yield create
     if made:
@@ -2087,7 +2095,7 @@ def test_keeps_a_checkout_a_docker_compose_project_runs_from_until_it_is_down(re
     containers, network and volumes, even stopped."""
     main, checkout = repo
     project = f"tidy-test-{os.getpid()}"
-    name = docker_container(
+    name, _ = docker_container(
         "--label",
         f"com.docker.compose.project={project}",
         "--label",
@@ -2095,7 +2103,7 @@ def test_keeps_a_checkout_a_docker_compose_project_runs_from_until_it_is_down(re
     )
     refused = _refused()
     assert f"the Docker Compose project {project} ({name} (stopped: created)) (in {checkout / 'logs'})" in refused
-    assert f"`docker compose -p {project} down` removes its containers and networks" in refused
+    assert f"`docker --host {_docker_host()} compose -p {project} down` removes its containers and networks" in refused
     _kept(main, checkout)
     _docker("rm", name)
     cli.main(["tidy", "--branch", "feat"])
@@ -2105,11 +2113,11 @@ def test_keeps_a_checkout_a_docker_compose_project_runs_from_until_it_is_down(re
 @docker
 def test_keeps_a_checkout_a_docker_container_bind_mounts(repo, docker_container):
     main, checkout = repo
-    name = docker_container("-v", f"{checkout / 'logs'}:/d")
+    name, id = docker_container("-v", f"{checkout / 'logs'}:/d")
     assert (
-        f"the Docker container {name} (stopped: created) (in {checkout / 'logs'}): `docker rm -f {name}` removes it"
-        in _refused()
-    )
+        f"the Docker container {name} (stopped: created) (in {checkout / 'logs'}): "
+        f"`docker --host {_docker_host()} rm -f {id}` removes it"
+    ) in _refused()
     _kept(main, checkout)
 
 
@@ -2121,7 +2129,7 @@ def test_keeps_a_checkout_a_named_volume_of_a_container_binds(repo, docker_conta
     volume = f"tidy-test-{os.getpid()}"
     _docker("volume", "create", "--opt", "type=none", "--opt", "o=bind", "--opt", f"device={checkout / 'logs'}", volume)
     try:
-        name = docker_container("-v", f"{volume}:/d")
+        name, id = docker_container("-v", f"{volume}:/d")
         try:
             refused = _refused()
         finally:
@@ -2129,17 +2137,18 @@ def test_keeps_a_checkout_a_named_volume_of_a_container_binds(repo, docker_conta
     finally:
         _docker("volume", "rm", volume)
     assert (
-        f"the Docker container {name} (stopped: created) (in {checkout / 'logs'}): `docker rm -f {name}` removes it"
-        in refused
-    )
+        f"the Docker container {name} (stopped: created) (in {checkout / 'logs'}): "
+        f"`docker --host {_docker_host()} rm -f {id}` removes it"
+    ) in refused
     _kept(main, checkout)
     cli.main(["tidy", "--branch", "feat"])
     assert not checkout.exists()
 
 
-def _fake_docker(
-    tmp_path, monkeypatch, script: str, host: str = "unix:///var/run/docker.sock", then: str | None = None
-) -> None:
+LOCAL_DOCKER = "unix:///var/run/docker.sock"
+
+
+def _fake_docker(tmp_path, monkeypatch, script: str, host: str = LOCAL_DOCKER, then: str | None = None) -> None:
     """A `docker` whose daemon at `host` runs `script`, the current context's (`docker context inspect` names it) or
     the one `--host` names. Another daemon has nothing to say. `then` is the context another shell switches to right
     after the first `docker context inspect`."""
@@ -2216,7 +2225,26 @@ def test_containers_are_read_from_the_daemon_judged_this_machines_while_another_
     container) echo '{json.dumps([found])}' ;;
 esac"""
     _fake_docker(tmp_path, monkeypatch, script, then="unix:///run/user/1000/docker.sock")
-    assert containers.read() == [("/work", containers.Container("kept", "running", None))]
+    assert containers.read() == [("/work", containers.Container("aaa", "kept", "running", None, LOCAL_DOCKER))]
+
+
+def test_a_containers_stop_acts_on_the_daemon_it_was_read_from_whatever_the_context_is_then(tmp_path, monkeypatch):
+    """Run where the context or `DOCKER_HOST` differs from the read's (another shell switched it since, the user's
+    terminal points at a remote one), an unpinned stop would take down another daemon's container or project of the
+    same name, and leave the one that holds the checkout."""
+    loose = _compose_container("loose", "stack", "/elsewhere") | {"Id": "f00dfeed1234abcd", "Config": {"Labels": None}}
+    loose["Mounts"] = [{"Type": "bind", "Source": "/w"}]
+    found = [_compose_container("stack-app-1", "stack", "/w"), loose]
+    script = f"""case "$1" in
+    ps) printf 'stack-app-1\\nf00dfeed1234abcd\\n' ;;
+    container) echo '{json.dumps(found)}' ;;
+esac"""
+    _fake_docker(tmp_path, monkeypatch, script, then="ssh://remote")
+    assert [held.stop for held in rooted.rooted_in("/w", _containers())] == [
+        f"`docker --host {LOCAL_DOCKER} compose -p stack down` removes its containers and networks (`--volumes` its "
+        "volumes too)",
+        f"`docker --host {LOCAL_DOCKER} rm -f f00dfeed1234` removes it",
+    ]
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="needs the docker client")
@@ -2242,7 +2270,7 @@ def test_a_container_removed_after_docker_listed_it_is_left_out(tmp_path, monkey
     volume) echo '[{{"Name": "v", "Driver": "local", "Options": null}}]' ;;
 esac""",
     )
-    assert containers.read() == [("/work", containers.Container("kept", "running", None))]
+    assert containers.read() == [("/work", containers.Container("aaa", "kept", "running", None, LOCAL_DOCKER))]
 
 
 def _volume_inspect(tmp_path, monkeypatch, inspect: str) -> None:
@@ -2272,7 +2300,7 @@ def test_a_volume_removed_after_docker_inspected_its_container_is_left_out(tmp_p
         """echo '[{"Name": "v", "Driver": "local", "Options": null}]'
         echo 'Error response from daemon: get anon: no such volume' >&2; exit 1""",
     )
-    assert containers.read() == [("/work", containers.Container("kept", "running", None))]
+    assert containers.read() == [("/work", containers.Container("aaa", "kept", "running", None, LOCAL_DOCKER))]
 
 
 @pytest.mark.parametrize(
@@ -2343,7 +2371,7 @@ def test_names_only_the_containers_of_a_compose_project_that_are_from_the_checko
     )
     assert [str(held) for held in rooted.rooted_in("/w", _containers())] == [
         "the Docker Compose project stack's containers stack-rio-1 (stopped: exited), and not its others (stack-db-1, "
-        "stack-web-1), which aren't from here (in /w): `docker rm -f stack-rio-1` removes it"
+        "stack-web-1), which aren't from here (in /w): `docker --host unix:///var/run/docker.sock rm -f stack-rio-1` removes it"
     ]
 
 
@@ -2356,7 +2384,8 @@ def test_takes_down_a_compose_project_all_from_the_checkout_with_its_one_off_con
     )
     assert [str(held) for held in rooted.rooted_in("/w", _containers())] == [
         "the Docker Compose project p (p-app-1 (stopped: exited), p-app-run-1 (stopped: exited)) (in /w, /w/sub): "
-        "`docker compose -p p down --remove-orphans` removes its containers and networks (`--volumes` its volumes too)"
+        "`docker --host unix:///var/run/docker.sock compose -p p down --remove-orphans` removes its containers and "
+        "networks (`--volumes` its volumes too)"
     ]
 
 
@@ -2370,8 +2399,9 @@ def test_the_stop_named_for_a_container_quotes_what_docker_reports_as_one_argume
     _fake_containers(tmp_path, monkeypatch, *(container | {"Id": f"id{i}"} for i, container in enumerate(found)))
     stops = [held.stop for held in rooted.rooted_in("/w", _containers())]
     assert stops == [
-        "`docker rm -f 'two words'` removes it",
-        "`docker compose -p '$(id)' down` removes its containers and networks (`--volumes` its volumes too)",
+        f"`docker --host {LOCAL_DOCKER} rm -f id0` removes it",
+        f"`docker --host {LOCAL_DOCKER} compose -p '$(id)' down` removes its containers and networks (`--volumes` its "
+        "volumes too)",
     ]
 
 
@@ -2385,7 +2415,7 @@ def test_the_stop_named_for_a_compose_project_removes_its_one_off_containers_too
     (compose / "compose.yaml").write_text(
         f"services:\n  app:\n    image: alpine\n    command: 'true'\n    volumes: ['{checkout / 'logs'}:/d']\n"
     )
-    down = ["docker", "compose", "-p", project, "down", "--remove-orphans"]
+    down = ["docker", "--host", _docker_host(), "compose", "-p", project, "down", "--remove-orphans"]
     try:
         subprocess.run(["docker", "compose", "-p", project, "run", "app"], cwd=compose, check=True, capture_output=True)
         refused = _refused()

@@ -85,9 +85,7 @@ def rooted_in(checkout: str, everyone: Everyone) -> list[Held]:
                 its = f"{n} of its threads (it, or its subagents) are" if n > 1 else "it, or a subagent of it, is"
                 found.append(Passing(f"{holder}, until it's archived: {its} here", folders(holder)))
             case Container(project=None):
-                found.append(
-                    LeftRunning(f"the Docker container {holder}", folders(holder), stops.remove([holder.name]))
-                )
+                found.append(LeftRunning(f"the Docker container {holder}", folders(holder), stops.remove([holder])))
             case Container(project=Project() as project) if projects[project][0] == holder:
                 found.append(_project(project, projects[project], folders(*projects[project])))
             case ThisCommand() | CommandParent():
@@ -126,5 +124,5 @@ def _project(project: Project, here: list[Container], folders: tuple[str, ...]) 
         f"the Docker Compose project {project.name}'s containers {', '.join(map(str, here))}, and not its others "
         f"({', '.join(sorted(project.containers - set(names)))}), which aren't from here",
         folders,
-        stops.remove(names),
+        stops.remove(here),
     )
