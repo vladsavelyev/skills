@@ -214,6 +214,12 @@ def link(state: dict, pr: int | None) -> None:
     state["pr"] = pr
 
 
+def rounds_of(state: dict, pr: int) -> list[dict]:
+    """The recorded rounds of feature `state` that reviewed PR `pr`, each at the head it reviewed (`sha`): a placeholder
+    kept none."""
+    return [e for e in state["review_history"] if "sha" in e and reviewed(e, state) == pr]
+
+
 def reviewed_prs(state: dict) -> set[int]:
     """Every PR a review round of feature `state` reviewed (`reviewed`)."""
     rounds = [e for e in state["review_history"] if "event" not in e]

@@ -174,8 +174,13 @@ Without T3's tools, end `STOPPED` with the refusal's message.
   will close it: that feature's tracking issue is not the bug's. If a merged PR brought it in (`git
   log -L` or `git blame` on its lines, then `gh pr list --repo <OWNER/NAME> --state merged --search
   <commit>`), record that bug issue on the PR's feature: `feature escaped <issue#> --pr <that PR>
-  --sev <sev> --reason "<the commit and lines>"`. The review stats count it against that PR's
-  review.
+  --commit <the commit blame named> --sev <sev> --reason "<the lines, and what they do wrong>"`.
+  The review stats count it against that PR's review. A squash-merged PR's commit on the base is
+  none of its own: blame the lines at its head instead (`git fetch origin refs/pull/<PR>/head`,
+  then `git blame FETCH_HEAD -- <file>`). When it refuses because no ship round reviewed the PR or
+  the commit (it predates ship, or landed after the last round), that is the answer, not an error:
+  record nothing, and say in the reply that the bug was brought in by #<PR>, which no ship round
+  reviewed.
 - At `NEEDS_DECISION`, splitting the PR is one of the user's options. If they choose it, move the
   parts to new PRs (`Skill(ship:start)`, stacked where one needs another), then `feature split
   --into <PR#>… --reason "<what went where>"` on this PR's branch, which records it for the stats.

@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, fields
 from typing import ClassVar
@@ -47,12 +48,13 @@ class Escape:
 
     issue: int
     pr: int
+    commit: str
     sev: str
     reason: str
     at: str
 
     def same(self, other: "Escape") -> bool:
-        return (self.issue, self.pr, self.sev) == (other.issue, other.pr, other.sev)
+        return (self.issue, self.pr, self.commit, self.sev) == (other.issue, other.pr, other.commit, other.sev)
 
     @property
     def serious(self) -> bool:
@@ -82,6 +84,10 @@ def _text(value: object) -> bool:
     return type(value) is str
 
 
+def _sha(value: object) -> bool:
+    return type(value) is str and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value) is not None
+
+
 def _severity(value: object) -> bool:
     return value in problems.SEVERITIES
 
@@ -89,7 +95,7 @@ def _severity(value: object) -> bool:
 _FIELDS: dict[type, dict[str, Callable[[object], bool]]] = {
     Escalation: {"run": _count, "pr": _number_or_none, "reason": _text, "problems": _numbers, "at": _text},
     Split: {"run": _count, "pr": _number, "into": _numbers, "reason": _text, "at": _text},
-    Escape: {"issue": _number, "pr": _number, "sev": _severity, "reason": _text, "at": _text},
+    Escape: {"issue": _number, "pr": _number, "commit": _sha, "sev": _severity, "reason": _text, "at": _text},
 }
 
 

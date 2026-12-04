@@ -49,8 +49,11 @@ from .gitwiring import (
     create_branch_and_worktree,
     current_branch,
     feature_issue,
+    fetch_pr_head,
     full_sha,
     git_town_sync,
+    has_object,
+    is_ancestor,
     local_only_commits,
     main_checkout_root,
     merge_base,
@@ -80,6 +83,7 @@ from .state import (
     record_unlinked,
     relink,
     reviewed_prs,
+    rounds_of,
     set_budget,
     unlinked,
     set_status,
@@ -1052,11 +1056,23 @@ def cmd_split(args: argparse.Namespace) -> None:
     print(f"Recorded {done} on #{issue}")
 
 
+class _Block(NamedTuple):
+    """Feature issue `number`'s state block, and the escapes it records."""
+
+    number: int
+    state: dict
+    escapes: tuple[outcomes.Escape, ...]
+
+
 def cmd_escaped(args: argparse.Namespace) -> None:
     if args.withdraw:
+        if args.commit is not None:
+            sys.exit("Refusing to withdraw an escape by its commit: name it by its bug and its PR alone.")
         _withdraw_escape(args)
         return
     refusal = f"Refusing to record #{args.issue} as escaping the review of PR #{args.pr}"
+    if args.commit is None:
+        sys.exit(f"{refusal}: name the commit that brought it in, which blame found (`--commit <sha>`).")
     if (pr := github.pr_facts([args.pr])[args.pr]) is None:
         sys.exit(f"{refusal}: this repo has no PR #{args.pr}.")
     if pr.state != "MERGED":
@@ -1068,19 +1084,18 @@ def cmd_escaped(args: argparse.Namespace) -> None:
             f"{refusal}: it is a feature's tracking issue, not a bug. File the bug an issue of its own "
             "(`gh issue create`) and record that one."
         )
-    escape = outcomes.Escape(args.issue, args.pr, args.sev, args.reason, _now())
+    escape = outcomes.Escape(args.issue, args.pr, full_sha(args.commit), args.sev, args.reason, _now())
     blocks = _feature_blocks(refusal)
     for block in blocks:
         _refuse_another_escape(refusal, block.number, block.escapes, escape)
-    reviewers = [block for block in blocks if args.pr in reviewed_prs(block.state)]
-    if len(reviewers) != 1:
-        which = f"the rounds of feature issues {_issues(reviewers)} each" if reviewers else "no feature's rounds"
-        sys.exit(f"{refusal}: {which} reviewed it, so no one feature's review is the one it got past.")
-    (reviewer,) = reviewers
-    with feature.locked(reviewer.state["branch"]):
-        change = _draft_of(github.get_issue(reviewer.number))
-        if args.pr not in reviewed_prs(change.state):
-            sys.exit(f"{refusal}: feature issue #{change.issue} no longer records a round of the PR.")
+    reviewers = {block.number: rounds for block in blocks if (rounds := _rounds_reviewing(block.state, escape))}
+    if not reviewers:
+        sys.exit(f"{refusal}: {_unreviewed(escape, any(args.pr in reviewed_prs(b.state) for b in blocks))}")
+    owner = _escape_owner(refusal, [b for b in blocks if b.number in reviewers], reviewers, args.pr)
+    with feature.locked(owner.state["branch"]):
+        change = _draft_of(github.get_issue(owner.number))
+        if not _rounds_reviewing(change.state, escape):
+            sys.exit(f"{refusal}: feature issue #{change.issue} no longer records a round that reviewed the commit.")
         if outcomes.recorded(change.state, escape) is not None:
             print(f"#{change.issue} records #{args.issue} as escaping the review of PR #{args.pr} already.")
             return
@@ -1091,9 +1106,51 @@ def cmd_escaped(args: argparse.Namespace) -> None:
             sys.exit(f"{refusal}: it is a problem of feature #{change.issue}, so its review found it.")
         outcomes.add(change.state, escape)
         feature.check(change)
-        github.comment(args.issue, f"🕳️ Got past the review of #{args.pr} (feature #{change.issue}): {args.reason}")
+        github.comment(
+            args.issue,
+            f"🕳️ Got past the review of #{args.pr} (feature #{change.issue}), brought in by {escape.commit}: "
+            f"{args.reason}",
+        )
         _save(change, published=f"the comment on #{args.issue}")
     print(f"Recorded #{args.issue} on feature #{change.issue} as escaping the review of PR #{args.pr}")
+
+
+def _rounds_reviewing(state: dict, escape: outcomes.Escape) -> list[dict]:
+    """The rounds of feature `state` that reviewed the commit that brought `escape` in: rounds of its PR at a head the
+    commit is in. The PR's head is fetched for a round's head this clone lacks, which GitHub keeps after the merge."""
+    rounds = rounds_of(state, escape.pr)
+    if any(not has_object(r["sha"]) for r in rounds):
+        fetch_pr_head(escape.pr)
+    return [r for r in rounds if is_ancestor(escape.commit, r["sha"])]
+
+
+def _unreviewed(escape: outcomes.Escape, reviewed: bool) -> str:
+    if not reviewed:
+        return f"PR #{escape.pr} is one no ship round reviewed, so no ship review let it through."
+    return (
+        f"commit {escape.commit} is one no ship round reviewed: it is in no head a round of PR #{escape.pr} reviewed, "
+        "so it landed after the last (a fix of only low problems, or merged unreviewed). If the PR was squash-merged, "
+        "the base's commit is none of the PR's own: blame the lines at the PR's head (`git fetch origin "
+        f"refs/pull/{escape.pr}/head`, then `git blame FETCH_HEAD -- <file>`) and pass the commit that names."
+    )
+
+
+def _escape_owner(refusal: str, candidates: list[_Block], rounds: dict[int, list[dict]], pr: int) -> _Block:
+    """The feature to record an escape on, of `candidates`, each with the `rounds` of PR `pr` that reviewed its commit:
+    the one feature, or the one that links the PR now, else the one whose round of them was recorded last. A round that
+    keeps when it was recorded came after every one that doesn't, whose order across features nothing keeps."""
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(linking := [b for b in candidates if b.state["pr"] == pr]) == 1:
+        return linking[0]
+    last = {b.number: max((r["at"] for r in rounds[b.number] if "at" in r), default=None) for b in candidates}
+    timed = sorted((at, number) for number, at in last.items() if at is not None)
+    if not timed or (len(timed) > 1 and timed[-1][0] == timed[-2][0]):
+        sys.exit(
+            f"{refusal}: the rounds of feature issues {_issues(candidates)} each reviewed the commit, and none was "
+            "recorded last, so no one feature's review is the one it got past."
+        )
+    return next(b for b in candidates if b.number == timed[-1][1])
 
 
 def _refuse_another_escape(
@@ -1101,9 +1158,9 @@ def _refuse_another_escape(
 ) -> None:
     if (other := next((e for e in recorded if e.issue == escape.issue and not e.same(escape)), None)) is not None:
         sys.exit(
-            f"{refusal}: feature issue #{number} records it as escaping the review of PR #{other.pr}, at "
-            f"{other.sev}. If that's wrong, withdraw it first: `feature escaped {escape.issue} --pr {other.pr} "
-            "--withdraw --reason '<why>'`."
+            f"{refusal}: feature issue #{number} records it as escaping the review of PR #{other.pr}, brought in by "
+            f"{other.commit}, at {other.sev}. If that's wrong, withdraw it first: `feature escaped {escape.issue} "
+            f"--pr {other.pr} --withdraw --reason '<why>'`."
         )
 
 
@@ -1130,14 +1187,6 @@ def _withdraw_escape(args: argparse.Namespace) -> None:
 
 def _escape_of_pr(recorded: tuple[outcomes.Escape, ...], issue: int, pr: int) -> outcomes.Escape | None:
     return next((e for e in recorded if (e.issue, e.pr) == (issue, pr)), None)
-
-
-class _Block(NamedTuple):
-    """Feature issue `number`'s state block, and the escapes it records."""
-
-    number: int
-    state: dict
-    escapes: tuple[outcomes.Escape, ...]
 
 
 def _issues(blocks: list[_Block]) -> str:
@@ -2343,6 +2392,7 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser("escaped", help="Record an issue as a bug that got past a merged PR's review, on its feature")
     c.add_argument("issue", type=int, help="The bug's issue")
     c.add_argument("--pr", type=int, required=True, help="The merged PR that brought the bug in")
+    c.add_argument("--commit", help="The commit of the PR that brought the bug in, which blame named (with --sev)")
     how = c.add_mutually_exclusive_group(required=True)
     how.add_argument("--sev", choices=list(SEV_LABELS), help="The bug's severity, as a review would grade it")
     how.add_argument("--withdraw", action="store_true", help="Withdraw the record: the PR didn't bring the bug in")
@@ -2350,7 +2400,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--reason",
         required=True,
         type=_said,
-        help="How the PR brought it in: the commit, and the lines (with --withdraw: why it didn't)",
+        help="How the commit brought it in: the lines, and what they do wrong (with --withdraw: why the PR didn't)",
     )
     c.set_defaults(func=cmd_escaped)
 
