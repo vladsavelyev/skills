@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from ship import __main__ as cli
-from ship import measure
+from ship import measure, sealed
 from ship.errors import Refusal
 from ship.gate import Verdict
 from ship.measure import Measured, Reviewed, RoundSize, Size, Unmeasured, round_size
@@ -225,7 +225,7 @@ def test_the_replay_finds_renames_with_the_largest_limit_git_takes_which_merge_o
     git("checkout", "-q", "feat")
     head = merge("main")
     ran = []
-    monkeypatch.setattr(measure, "run_bytes", lambda cmd, **kw: ran.append(cmd) or run_bytes(cmd, **kw))
+    monkeypatch.setattr(sealed, "run_bytes", lambda cmd, **kw: ran.append(cmd) or run_bytes(cmd, **kw))
     assert _round_size(head, [_reviewed(previous, fork)]).since_last == Size(0, 0, 0)
     limits = [cmd[cmd.index("-c") + 1] for cmd in ran if "merge-tree" in cmd]
     assert limits and set(limits) == {"merge.renameLimit=2147483647"}
