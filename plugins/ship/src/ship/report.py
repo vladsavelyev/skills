@@ -50,8 +50,7 @@ def render(features: list[Feature]) -> str:
 
 @dataclass(frozen=True)
 class _Problem:
-    repo: stats.Repo
-    feature: int
+    repo_id: str
     number: int
     serious: bool
     closed_as: str
@@ -98,13 +97,26 @@ def _before_pr_closed(feature: Feature, problem: stats.Problem) -> bool:
     return problem.unlinked or (problem.closed_at is not None and problem.closed_at < feature.pr.closed_at)
 
 
-def _judged(feature: Feature) -> _Judged:
-    judged = {
-        p.number: _Problem(feature.repo, feature.issue, p.number, p.serious, p.closed_as, _verdict(feature, p))
-        for p in feature.problems
+type _Problems = dict[tuple[str, int], _Problem]
+
+
+def _judge(features: list[Feature]) -> _Problems:
+    """Each problem the features found, by its repo and number, judged once: by the feature of the highest issue
+    number that found it, as a feature's own problems are by the last round that found each, so one moved by hand to
+    a later feature is that feature's."""
+    return {
+        (f.repo.id, p.number): _Problem(f.repo.id, p.number, p.serious, p.closed_as, _verdict(f, p))
+        for f in sorted(features, key=lambda f: f.issue)
+        for p in f.problems
     }
+
+
+def _judged(feature: Feature, problems_judged: _Problems) -> _Judged:
     with_finds = tuple(
-        _RoundWithFinds(r, tuple(_Find(judged[f.number], r.attribution.found_by(f.number)) for f in r.finds))
+        _RoundWithFinds(
+            r,
+            tuple(_Find(problems_judged[feature.repo.id, f.number], r.attribution.found_by(f.number)) for f in r.finds),
+        )
         for r in feature.rounds
         if isinstance(r, Round) and r.finds is not None
     )
@@ -112,7 +124,8 @@ def _judged(feature: Feature) -> _Judged:
 
 
 def tables(features: list[Feature]) -> list[Table]:
-    judged = [_judged(f) for f in features]
+    problems_judged = _judge(features)
+    judged = [_judged(f, problems_judged) for f in features]
     rounds = [r for f in judged for r in f.feature.rounds]
     with_finds = [r for f in judged for r in f.with_finds]
     credited = _credited(with_finds)

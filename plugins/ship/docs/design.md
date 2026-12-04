@@ -758,7 +758,8 @@ whose record keeps no time but which closed while the PR was under review (`_mak
 closed problem, as a round files another); a find it fixed
 before is still confirmed. Each problem is judged once, for every round that found it and every
 table: how its issue closed, and the severity the last round that found it filed it at, so a problem
-relabelled between rounds is one problem, never a high in one table and a low in the next. A round
+relabelled between rounds is one problem, never a high in one table and a low in the next. It is one problem
+of its repo whichever features found it: one moved by hand to a later feature is judged by the later one. A round
 recorded before ship kept its finds has only its count of new problems: its split into high/med and low
 can't be told from the one the schema-1 migration guessed for the round it rebuilt (`state.migrate`
 counted every problem as high/med, and the round it writes has the keys of any round of its time), so
