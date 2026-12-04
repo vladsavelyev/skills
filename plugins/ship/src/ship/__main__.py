@@ -50,6 +50,7 @@ from .gitwiring import (
     feature_issue,
     full_sha,
     git_town_sync,
+    is_ancestor,
     local_only_commits,
     main_checkout_root,
     merge_base,
@@ -552,6 +553,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
             f"wrong diff (pulling in the base branch's own commits). Reopen the PR against "
             f"'{expected_base}' (`gh pr edit {state['pr']} --base {expected_base}`), then retry."
         )
+    _check_round_base(issue, state["pr"], pr_base, args.base, args.sha)
     # The round's finds by severity come from the problems themselves: the PR body lists them per
     # round, and the gate's counts can't disagree with the labels the gate reads.
     linked = github.sub_issues(issue)
@@ -613,6 +615,23 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     print(f"Recorded review run {run_num} for #{issue}")
     print(f"GATE {decision}")
     print(f"  → {decision.next_step}")
+
+
+def _check_round_base(issue: int, pr: int, branch: str, base: str, sha: str) -> None:
+    """Refuse a round's `base` that isn't where PR #`pr`'s base `branch` was when `feature reviewer` pinned it: one
+    origin's branch, as the clone last fetched it, holds (it may have moved on since), and one that doesn't hold the
+    round's head `sha`."""
+    refuse = f"Refusing to record a review for #{issue}:"
+    if not is_ancestor(base, f"refs/remotes/origin/{branch}"):
+        sys.exit(
+            f"{refuse} --base {base} is not on origin's '{branch}', PR #{pr}'s base, so it isn't where the round's "
+            f"diff is from. Pass the base sha `feature reviewer` printed."
+        )
+    if is_ancestor(sha, base):
+        sys.exit(
+            f"{refuse} --base {base} holds --sha {sha}, so the round's diff from it is empty. Pass the PR's base and "
+            f"head as `feature reviewer` printed them."
+        )
 
 
 def _round_size(issue: int, base: str, sha: str, history: list[dict]) -> measure.RoundSize:

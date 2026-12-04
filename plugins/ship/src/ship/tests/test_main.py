@@ -935,6 +935,7 @@ def _stub_review_record(monkeypatch, state: dict | None = None, subs: list[dict]
     monkeypatch.setattr(cli, "worktree_for_branch", lambda branch: None)
     monkeypatch.setattr(github, "comment", lambda issue, text: did.append("comment"))
     monkeypatch.setattr(cli, "_full_commit_sha", lambda rev: rev)
+    monkeypatch.setattr(cli, "is_ancestor", lambda commit, of: (commit, of) == ("f00", "refs/remotes/origin/main"))
     monkeypatch.setattr(cli, "_round_size", lambda issue, base, sha, history: RoundSize("f0rk", Size(3, 30, 10), None))
     return stored, did
 
@@ -962,6 +963,26 @@ def test_review_record_has_the_gate_judge_the_round_it_records_and_writes_it_who
     measured = {"measured": recorded["review_history"][-1]["measured"]}
     assert recorded["review_history"] == seen["review_history"][:-1] + [seen["review_history"][-1] | measured]
     assert recorded["last_review"] == seen["last_review"] | measured
+
+
+@pytest.mark.parametrize(
+    ("ancestry", "refusal"),
+    [
+        (set(), "--base f00 is not on origin's 'main', PR #123's base, so it isn't where the round's diff is from"),
+        (
+            {("f00", "refs/remotes/origin/main"), ("abc", "f00")},
+            "--base f00 holds --sha abc, so the round's diff from it is empty",
+        ),
+    ],
+    ids=["off the base branch", "holds the head"],
+)
+def test_review_record_refuses_a_base_that_isnt_where_the_prs_base_branch_was_pinned(monkeypatch, ancestry, refusal):
+    stored, did = _stub_review_record(monkeypatch)
+    monkeypatch.setattr(cli, "is_ancestor", lambda commit, of: (commit, of) in ancestry)
+    monkeypatch.setattr(cli, "_round_size", lambda *a: pytest.fail("measured the round"))
+    with pytest.raises(SystemExit, match=re.escape(refusal)):
+        cli.main(_RECORD)
+    assert did == [] and parse_block(stored["body"])["review_runs"] == 0
 
 
 def test_review_record_refuses_before_publishing_anything_when_the_state_changed_since_its_read(monkeypatch):
