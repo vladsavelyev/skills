@@ -8,7 +8,7 @@ from ship import __main__ as cli
 from ship import feature, github, issuebody, outcomes, stats
 from ship.errors import Refusal
 from ship.issuebody import render_block
-from ship.state import new_state, record_review, set_status
+from ship.state import link, new_state, record_review, reviewed, reviewed_prs, set_status
 from ship.stats import Escalation, Escape, Split
 from ship.tests.factories import problem
 from ship.tests.test_stats import PR, _round
@@ -541,12 +541,44 @@ def test_rounds_recorded_before_rounds_named_their_pr_keep_the_pr_they_reviewed_
 ):
     legacy = [_round(1), _round(2), _round(3)]
     split = {"run": 3, "pr": 12, "into": [20, 21], "reason": "s", "at": "t"}
-    state = {**new_state(branch="b", base="main", updated="t"), "pr": 12, "review_history": legacy, "splits": [split]}
+    state = {
+        **new_state(branch="b", base="main", updated="t"),
+        "pr": 12,
+        "review_runs": 3,
+        "review_history": legacy,
+        "splits": [split],
+    }
     stored = _stub_feature(monkeypatch, state)
     monkeypatch.setattr(cli, "_publish_block", lambda change, done=None: cli._Published([], True))
     monkeypatch.setattr(github, "comment", lambda n, text: None)
     cli.main(["pr", "21"])
     relinked = issuebody.parse(stored["body"]).state
+    assert relinked["review_history"] == legacy
     record = _record(relinked, history=relinked["review_history"], prs={12: PR, 21: replace(PR, number=21)})
     assert [r.pr for r in record.rounds] == [12, 12, 12]
     assert record.splits[0].pr == 12
+
+
+def test_a_round_from_before_rounds_named_their_pr_reviewed_the_pr_linked_when_it_ran():
+    state = {**new_state(branch="b", base="main", updated="t"), "pr": 12, "review_history": [_round(1), _round(2)]}
+    state["review_runs"] = 1
+    link(state, 13)
+    state["review_runs"] = 2
+    link(state, None)
+    link(state, 14)
+    assert state["links"] == [{"pr": 12, "until": 1}, {"pr": 13, "until": 2}]
+    assert [reviewed(e, state) for e in state["review_history"]] == [12, 13]
+    assert reviewed_prs(state) == {12, 13}
+
+
+def test_a_link_to_the_pr_it_links_already_records_no_move():
+    state = {**new_state(branch="b", base="main", updated="t"), "pr": 12}
+    link(state, 12)
+    assert state["links"] == []
+
+
+@pytest.mark.parametrize("stored", [{}, [{"pr": 12}], [{"pr": "12", "until": 1}]])
+def test_links_that_arent_the_prs_it_moved_off_are_refused(stored):
+    state = {**new_state(branch="b", base="main", updated="t"), "pr": 12, "links": stored}
+    with pytest.raises(ValueError, match="Its `links` is not the PRs it moved off"):
+        reviewed({"run": 1}, state)

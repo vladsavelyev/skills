@@ -125,10 +125,11 @@ time, so a retry after `feature budget --set` bought a round is refused like any
 the one write that saves it, so a record saved means all of it went out, and a retry that finds it
 only finishes (escalate releases the hold) and adds nothing. Each list is oldest first, and absent
 from a block written before it existed, which reads as empty. Each round in `review_history` names
-the PR it reviewed (`pr`) and when it was recorded (`at`); a round recorded before rounds did reads as reviewing the PR the feature
-links now (`state.reviewed`), which is true until the link moves: every command that moves it
-(`feature pr`, `adopt --as`) does so through `state.link`, which first names the PR linked now on
-each such round. `review_history` is the append-only audit log the gate reads the
+the PR it reviewed (`pr`) and when it was recorded (`at`); a round recorded before rounds did reads as reviewing the PR
+linked when it ran (`state.reviewed`): the first PR in `links` it ran before, else the one the feature links now.
+`links` lists each PR the feature moved its link off, oldest first, with the last run recorded while it linked it
+(`until`); every command that moves the link (`feature pr`, `adopt --as`) does so through `state.link`, which appends
+to it and never changes a recorded round, and a block from before `links` moved none since. `review_history` is the append-only audit log the gate reads the
 convergence trend from; `feature sync` appends an `{"event": "base-advanced", …}` marker to it
 when its merge resolved code by hand, and everything before the newest marker is excluded from both
 the trend and the budget count. `last_review` is only the *currently valid* clean-pass

@@ -66,6 +66,8 @@ def new_state(*, branch: str, base: str, updated: str) -> dict:
         "last_review": None,
         # Fix commit (full sha) -> the problems it fixed, from `feature problem resolve --commit`.
         "fixes": {},
+        # Each PR the feature moved its link off (`link`), with the last run recorded while it linked it.
+        "links": [],
         # The problems unlinked at GitHub's sub-issue limit (`_make_room`), each as `record_unlinked` keeps it: still the feature's.
         "unlinked": [],
         "updated": updated,
@@ -182,18 +184,33 @@ def repeats(entry: dict) -> dict[int, int]:
 
 def reviewed(entry: dict, state: dict) -> int | None:
     """The PR review round `entry` of feature `state` reviewed. A round recorded before rounds named their PR reviewed
-    the PR the feature links now, as the stats took every round before, since `link` names that PR on it before the
-    link moves: kept ON PURPOSE, as those rounds are in the feature issues, and nothing else tells which PR they
-    reviewed."""
-    return entry.get("pr", state["pr"])
+    the PR linked when it ran: the first the feature moved off after it (`links`), else the one it links now, as the
+    stats took every round before: kept ON PURPOSE, as those rounds are in the feature issues, and nothing else tells
+    which PR they reviewed."""
+    if "pr" in entry:
+        return entry["pr"]
+    return next((left["pr"] for left in links(state) if left["until"] >= entry["run"]), state["pr"])
+
+
+def links(state: dict) -> list[dict]:
+    """Every PR the feature moved its link off, oldest first, each with the last run recorded while it linked it
+    (`until`). A block without the key moved none since the link was recorded: kept ON PURPOSE, as blocks from before
+    `links` are in the feature issues of PRs in flight."""
+    recorded = state.get("links", [])
+    if not (
+        isinstance(recorded, list)
+        and all(isinstance(e, dict) and e.keys() == {"pr", "until"} for e in recorded)
+        and all(type(e["pr"]) is int and type(e["until"]) is int for e in recorded)
+    ):
+        raise ValueError(f"Its `links` is not the PRs it moved off, each with its last run: {recorded!r}")
+    return recorded
 
 
 def link(state: dict, pr: int | None) -> None:
-    """Link feature `state` to PR `pr` (None: to none), the one way to, naming first the PR it links now on each round
-    that names none (`reviewed`)."""
-    for entry in state["review_history"]:
-        if "event" not in entry:
-            entry.setdefault("pr", state["pr"])
+    """Link feature `state` to PR `pr` (None: to none), appending the PR it moves off to `links`, never changing a
+    recorded round."""
+    if state["pr"] is not None and state["pr"] != pr:
+        state["links"] = [*links(state), {"pr": state["pr"], "until": state["review_runs"]}]
     state["pr"] = pr
 
 
