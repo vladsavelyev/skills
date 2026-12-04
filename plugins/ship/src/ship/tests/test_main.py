@@ -716,6 +716,50 @@ def test_wontfix_after_the_other_decisions_close_failed_closes_it_the_way_it_was
     assert problems.closed_as(subs[0]) == (problems.NEVER_LANDED if then else problems.WONTFIX)
 
 
+def _fails_once(monkeypatch, name: str) -> None:
+    real, failures = getattr(github, name), [CommandFailed(1, ["gh"], "", "502")]
+
+    def fails_once(*args, **kwargs):
+        if failures:
+            raise failures.pop()
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(github, name, fails_once)
+
+
+@pytest.mark.parametrize(
+    ("closed", "decide", "failing"),
+    [
+        (None, ["wontfix", "8", "--reason", "r", "--never-landed"], "close_issue"),
+        (None, ["wontfix", "8", "--reason", "r"], "close_issue"),
+        ("rejected", ["block", "8", "--reason", "r"], "relabel"),
+    ],
+)
+def test_resolve_after_another_decision_failed_midway_closes_the_problem_as_fixed(monkeypatch, closed, decide, failing):
+    subs = [problem(8, "sev:med", closed=closed)]
+    _stub_pr_block(monkeypatch, _merged_state(), subs)
+    _stub_pr(monkeypatch, "CLOSED")
+    _fails_once(monkeypatch, failing)
+    with pytest.raises(CommandFailed):
+        cli.main(["problem", *decide, "--branch", "add-oauth"])
+    assert subs[0]["state"] == "OPEN"
+    cli.main(["problem", "resolve", "8", "--commit", "c3", "--branch", "add-oauth"])
+    assert problems.closed_as(subs[0]) == problems.FIXED
+
+
+def test_resolve_refuses_a_problem_closed_another_way_naming_block_to_reopen_it(monkeypatch):
+    did = _stub_problem_edits(monkeypatch, problem(8, "sev:med", closed="wontfix"))
+    with pytest.raises(SystemExit, match="#8 is already closed, as wontfix. To decide it again, reopen it first"):
+        cli.cmd_problem_resolve(cli.argparse.Namespace(branch="add-oauth", number=8, commit=[]))
+    assert did == []
+
+
+def test_block_reopens_an_old_rejected_problem_and_drops_its_label(monkeypatch):
+    did = _stub_problem_edits(monkeypatch, problem(8, "sev:low", closed="rejected"))
+    cli.cmd_problem_block(cli.argparse.Namespace(branch="add-oauth", number=8, reason="rediscovered"))
+    assert did == ["reopen", f"-{problems.LEGACY_WONTFIX}", "comment"]
+
+
 def test_hand_off_after_the_merge_records_the_reason_then_labels(monkeypatch):
     did = _stub_problem_edits(monkeypatch, problem(8, "sev:low"))
     _stub_pr(monkeypatch, "MERGED")
@@ -986,7 +1030,7 @@ def test_resolve_records_its_fix_commits_before_closing(monkeypatch):
     monkeypatch.setattr(cli, "_reconcile_block", lambda branch, number, done: None)
     monkeypatch.setattr(cli, "full_sha", lambda rev: rev * 8)
     monkeypatch.setattr(cli, "_save", lambda change, published=None: did.append(f"save {change.state['fixes']}"))
-    monkeypatch.setattr(github, "close_issue", lambda number, note: did.append(f"close {note}"))
+    monkeypatch.setattr(github, "close_issue", lambda number, note, not_planned: did.append(f"close {note}"))
     cli.cmd_problem_resolve(cli.argparse.Namespace(branch="feat", number=5, commit=["abc12", "def34"]))
     full = ["abc12" * 8, "def34" * 8]
     assert did == [f"save {{'{full[0]}': [5], '{full[1]}': [5]}}", f"close Fixed in {full[0][:9]}, {full[1][:9]}."]
@@ -998,7 +1042,7 @@ def test_resolve_without_a_commit_records_no_fix(monkeypatch):
     monkeypatch.setattr(github, "sub_issues", lambda issue: [problem(5, "sev:low")])
     monkeypatch.setattr(cli, "_reconcile_block", lambda branch, number, done: None)
     monkeypatch.setattr(cli, "_save", lambda change, published=None: pytest.fail("wrote the state"))
-    monkeypatch.setattr(github, "close_issue", lambda number, note: did.append(note))
+    monkeypatch.setattr(github, "close_issue", lambda number, note, not_planned: did.append(note))
     cli.cmd_problem_resolve(cli.argparse.Namespace(branch="feat", number=5, commit=[]))
     assert did == ["Resolved."]
 

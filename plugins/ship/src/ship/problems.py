@@ -37,6 +37,9 @@ HANDED_OFF = "handed-off"
 # rejections fixed, and reconcile would hold archived features on decisions already made.
 LEGACY_WONTFIX = "rejected"
 LEGACY_HANDED_OFF = "follow-up"
+# Every label a decision to close a problem puts on it, the old CLI's too: each close sets exactly its own decision's
+# (`decision_labels`), as one whose close failed left its own on the problem, which is still open and still blocks.
+DECISION_LABELS = (WONTFIX, NEVER_LANDED, LEGACY_WONTFIX)
 
 
 def severity(sub: dict) -> str:
@@ -76,6 +79,11 @@ def closed_as(sub: dict) -> str | None:
             f"Reopen it on GitHub and close it again as completed (fixed) or not planned (dismissed)."
         )
     return FIXED if reason == "COMPLETED" else reason.lower().replace("_", " ")
+
+
+def decision_labels(closes_as: str) -> list[str]:
+    """The labels of a problem closed as `closes_as`: `fixed`, `wontfix` or `never-landed`."""
+    return {FIXED: [], WONTFIX: [WONTFIX], NEVER_LANDED: [WONTFIX, NEVER_LANDED]}[closes_as]
 
 
 def is_closed_unfixed(sub: dict) -> bool:

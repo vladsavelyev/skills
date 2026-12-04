@@ -668,17 +668,21 @@ def cmd_problem_resolve(args: argparse.Namespace) -> None:
     branch = args.branch or current_branch()
     with feature.changing(branch) as change:
         sub = change.snapshot().problem(args.number)
+        closing = not _closed_already(sub, problems.FIXED)
         commits = [full_sha(c) for c in args.commit]
         if commits:
             # State first: if the close fails, the problem still blocks, and a re-run records nothing twice.
             record_fix(change.state, args.number, commits)
             _save(change)
-        note = f"Fixed in {', '.join(c[:9] for c in commits)}." if commits else "Resolved."
-        github.close_issue(args.number, note)
+        if closing:
+            _close_problem(
+                sub, problems.FIXED, f"Fixed in {', '.join(c[:9] for c in commits)}." if commits else "Resolved."
+            )
+        closed = f"#{args.number}'s close" if closing else None
         _reconcile_block(
             change,
             args.number,
-            done=f"the record of the fix and #{args.number}'s close" if commits else f"#{args.number}'s close",
+            done=" and ".join(filter(None, ["the record of the fix" if commits else None, closed])) or None,
         )
     print(f"Resolved problem #{args.number} [{problems.severity(sub)}]")
 
@@ -699,26 +703,41 @@ def cmd_problem_wontfix(args: argparse.Namespace) -> None:
     closes_as = problems.NEVER_LANDED if args.never_landed else problems.WONTFIX
     with feature.changing(branch) as change:
         sub = change.snapshot().problem(args.number)
-        closing = sub["state"] == "OPEN"
+        closing = not _closed_already(sub, closes_as)
         if closing:
             note = (
                 _never_landed_note(args, change) if args.never_landed else f"🙅 Won't fix — not relevant: {args.reason}"
             )
-            # The label may be missing from a repo onboarded on an older CLI; creating them is idempotent.
-            github.init_labels()
-            # Exactly this decision's labels, before the close: a run of the other decision whose close failed
-            # left its own on the problem, which is still open and still blocks.
-            add = [problems.WONTFIX, *([problems.NEVER_LANDED] if args.never_landed else [])]
-            stale = [label for label in (problems.NEVER_LANDED,) if label in sub["labels"] and label not in add]
-            github.relabel(args.number, add=add, remove=stale)
-            github.close_issue(args.number, note, not_planned=True)
-        elif (was := problems.closed_as(sub)) != closes_as:
-            sys.exit(
-                f"#{args.number} is already closed, as {was}. To decide it again, reopen it first: `feature problem "
-                f"block {args.number} --reason …`."
-            )
+            _close_problem(sub, closes_as, note)
         _reconcile_block(change, args.number, done=f"#{args.number}'s close" if closing else None)
     print(f"Problem #{args.number} [{problems.severity(sub)}] closed as {closes_as}")
+
+
+def _closed_already(sub: dict, closes_as: str) -> bool:
+    """Whether problem `sub` is closed as `closes_as` already, so a re-run has only the rest to finish. Refuses one
+    closed another way: deciding it again takes a reopen first."""
+    if sub["state"] == "OPEN":
+        return False
+    if (was := problems.closed_as(sub)) != closes_as:
+        sys.exit(
+            f"#{sub['number']} is already closed, as {was}. To decide it again, reopen it first: `feature problem "
+            f"block {sub['number']} --reason …`."
+        )
+    return True
+
+
+def _close_problem(sub: dict, closes_as: str, note: str) -> None:
+    """The one way ship closes a problem, as `closes_as` (`problems.decision_labels`), with `note`: labelled first,
+    so a close that fails leaves it open and blocking, and with exactly its decision's labels, so it never reads as
+    the decision of an earlier run whose close failed."""
+    add = problems.decision_labels(closes_as)
+    stale = [label for label in problems.DECISION_LABELS if label in sub["labels"] and label not in add]
+    if add:
+        # The labels may be missing from a repo onboarded on an older CLI; creating them is idempotent.
+        github.init_labels()
+    if add or stale:
+        github.relabel(sub["number"], add=add, remove=stale)
+    github.close_issue(sub["number"], note, not_planned=closes_as != problems.FIXED)
 
 
 def _never_landed_note(args: argparse.Namespace, change: feature.Draft) -> str:
@@ -800,7 +819,7 @@ def cmd_problem_block(args: argparse.Namespace) -> None:
 
     A later review round can rediscover a fixed problem (a regression) or answer the reason a
     problem was closed as `wontfix` with a repro that changes the call. Reopening is all it takes to
-    block again; the `wontfix` label goes too (and `never-landed`), so the record doesn't call a live
+    block again; its decision's labels go too (`problems.DECISION_LABELS`), so the record doesn't call a live
     problem irrelevant.
     """
     branch = args.branch or current_branch()
@@ -810,7 +829,7 @@ def cmd_problem_block(args: argparse.Namespace) -> None:
 
 def _block_problem(args: argparse.Namespace, change: feature.Draft) -> None:
     sub = change.snapshot().problem(args.number)
-    stale = [label for label in (problems.WONTFIX, problems.NEVER_LANDED) if label in sub["labels"]]
+    stale = [label for label in problems.DECISION_LABELS if label in sub["labels"]]
     # An open problem still labelled `wontfix` is a block whose label removal failed after the reopen;
     # the re-run finishes it rather than refusing.
     if sub["state"] == "OPEN" and not stale:
