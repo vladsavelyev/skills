@@ -705,7 +705,7 @@ def test_problem_list_and_the_gate_read_a_problem_closed_by_hand_as_closed_that_
     by_hand, duplicate = problem(38, "sev:low", closed="not planned"), problem(40, "sev:low", closed="duplicate")
     assert "  not planned   " in cli._problem_line(by_hand)
     assert "  duplicate     " in cli._problem_line(duplicate)
-    assert feature.dismissed([by_hand, problem(39, "sev:low", closed="fixed"), duplicate]) == {38, 40}
+    assert feature.closed_unfixed([by_hand, problem(39, "sev:low", closed="fixed"), duplicate]) == {38, 40}
 
 
 def test_block_leaves_an_open_problem_which_already_blocks(monkeypatch, capsys):
@@ -1287,7 +1287,7 @@ def test_a_low_find_bridges_the_recurrence_chain_its_redesign_covered(monkeypatc
         cli.main(_finding(number))
         if number == "12":
             state = parse_block(stored["body"])
-            chains = cli.gate.redesign_chains(state["review_history"], dismissed=frozenset())
+            chains = cli.gate.redesign_chains(state["review_history"], closed_unfixed=frozenset())
             cli.record_redesign(state, rounds=5, chains=chains, reason="r")
             stored["body"] = render_block(state)
     state = parse_block(stored["body"])

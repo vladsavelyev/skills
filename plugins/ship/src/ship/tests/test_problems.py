@@ -9,7 +9,7 @@ from ship.problems import (
     closed_as,
     handed_off,
     is_blocking,
-    is_dismissed,
+    is_closed_unfixed,
     low_fix_commits,
     repeat_links,
     repeated,
@@ -34,7 +34,7 @@ def test_a_problem_reads_as_closed_the_way_it_was():
         "duplicate",
         "wontfix",
     ]
-    assert [is_dismissed(s) for s in subs] == [False, False, True, True, True, True, True]
+    assert [is_closed_unfixed(s) for s in subs] == [False, False, True, True, True, True, True]
 
 
 def test_a_closed_problem_github_gives_no_reason_for_is_refused():

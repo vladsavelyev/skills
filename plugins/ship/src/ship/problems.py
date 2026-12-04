@@ -78,8 +78,8 @@ def closed_as(sub: dict) -> str | None:
     return FIXED if reason == "COMPLETED" else reason.lower().replace("_", " ")
 
 
-def is_dismissed(sub: dict) -> bool:
-    """Closed but not fixed: as `wontfix` (`never-landed` too), or by hand on GitHub as not planned or a duplicate."""
+def is_closed_unfixed(sub: dict) -> bool:
+    """Closed without a fix, by `feature problem wontfix` or by hand on GitHub as not planned or a duplicate."""
     return closed_as(sub) not in (None, FIXED)
 
 

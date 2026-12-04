@@ -381,9 +381,9 @@ def unreviewed(state: dict, head: str, subs: list[dict]) -> list[str]:
     return gate.needs_review(changes, low_fixes=low_fixes, sensitive=sensitive_patterns())
 
 
-def dismissed(subs: list[dict]) -> frozenset[int]:
-    """The problems closed without a fix (`problems.is_dismissed`): no find among them recurs (`gate.recurrences`)."""
-    return frozenset(s["number"] for s in subs if problems.is_dismissed(s))
+def closed_unfixed(subs: list[dict]) -> frozenset[int]:
+    """The problems closed without a fix (`problems.is_closed_unfixed`): no find among them recurs (`gate.recurrences`)."""
+    return frozenset(s["number"] for s in subs if problems.is_closed_unfixed(s))
 
 
 def decide(branch: str, state: dict, subs: list[dict], merged: bool, *, head: str | None = None) -> gate.GateDecision:
@@ -398,7 +398,7 @@ def decide(branch: str, state: dict, subs: list[dict], merged: bool, *, head: st
         unreviewed=unreviewed(state, head or review_head(branch, state, merged), subs),
         budget_answers=budget_run(state) if pinned else None,
         redesigns=redesigns(state),
-        dismissed=dismissed(subs),
+        closed_unfixed=closed_unfixed(subs),
         pr_merged=merged,
     )
 

@@ -638,7 +638,7 @@ def _require_fixed(feat: feature.Snapshot, number: int) -> None:
             f"#{number} is still open, so nothing came back after a fix. If the finding means the same "
             f"as #{number}, skip it; if it's only the same kind, file it without --repeats."
         )
-    if problems.is_dismissed(sub):
+    if problems.is_closed_unfixed(sub):
         sys.exit(
             f"#{number} was closed as {problems.closed_as(sub)}, not fixed. If the finding answers why, `feature "
             f"problem block {number} --reason '…'` instead; otherwise file it without --repeats."
@@ -1028,7 +1028,7 @@ def _record_redesign(args: argparse.Namespace, branch: str, change: feature.Draf
         )
     used = len(gate.rounds_since_invalidation(state["review_history"]))
     rounds = max(decision.budget, used + 1)
-    chains = gate.redesign_chains(state["review_history"], dismissed=feature.dismissed(subs))
+    chains = gate.redesign_chains(state["review_history"], closed_unfixed=feature.closed_unfixed(subs))
     record_redesign(state, rounds=rounds, chains=chains, reason=args.reason)
     _save(
         change,
