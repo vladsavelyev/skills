@@ -56,7 +56,7 @@ def _record(
     }
     state = load(block, [])
     return stats.feature_record(
-        repo=stats.Repo("R_1", "o/r"),
+        repo=stats.Repo("R_1", "o/r", None),
         issue=7,
         title="T",
         state=state,
@@ -275,6 +275,9 @@ def test_export_writes_a_line_per_feature_ship_tracks_and_names_the_issues_it_le
         {"number": 6, "title": "Inline", "state": "CLOSED", "body": inline_block(inline)},
     ]
     monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_1", "o", "r"))
+    monkeypatch.setattr(
+        github, "label_created", lambda repo, name: "2026-11-30T10:00:00Z" if name == "never-landed" else None
+    )
     monkeypatch.setattr(github, "feature_issues", lambda: issues)
     pr_facts = {12: PR, 14: replace(PR, number=14)}
     monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: pr_facts[n] for n in numbers})
@@ -288,6 +291,7 @@ def test_export_writes_a_line_per_feature_ship_tracks_and_names_the_issues_it_le
     old, kept_inline, record = (stats.loads(line) for line in out.read_text().splitlines())
     assert "review_history" not in issues[0]["body"]
     assert (record.issue, record.pr.number, record.problems[0].closed_as) == (9, 12, "fixed")
+    assert record.repo == stats.Repo("R_1", "o/r", never_landed_since="2026-11-30T10:00:00Z")
     assert [r.run for r in record.rounds] == [1]
     assert (kept_inline.issue, kept_inline.pr.number, [r.run for r in kept_inline.rounds]) == (6, 14, [1, 2])
     assert record.problems[0].closed_at == "2026-11-02T09:00:00Z"
@@ -391,6 +395,7 @@ def test_export_reads_the_comments_of_the_features_whose_records_they_hold_in_on
 
 def _export_issues(monkeypatch, tmp_path, issues: list[dict]):
     monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_1", "o", "r"))
+    monkeypatch.setattr(github, "label_created", lambda repo, name: None)
     monkeypatch.setattr(github, "feature_issues", lambda: issues)
     monkeypatch.setattr(github, "pr_facts", lambda numbers: {})
     monkeypatch.setattr(github, "problems_by_number", lambda numbers: dict.fromkeys(numbers))

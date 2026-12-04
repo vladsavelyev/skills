@@ -55,7 +55,7 @@ def _feature(rounds: list[tuple[Round, list[Problem]]], *, files=3, lines=50, ou
     )
     judged = {p.number: p for _, found in rounds for p in found}
     return Feature(
-        Repo("R_1", "o/r"),
+        Repo("R_1", "o/r", None),
         1,
         "t",
         "b",
@@ -262,30 +262,44 @@ def test_a_close_outs_never_landed_problems_stay_unjudged_whatever_became_of_the
     assert ("Problems closed as never-landed", 2) in _table(features, "Overview").rows
 
 
-def test_a_wontfix_once_a_repos_close_outs_mark_theirs_is_a_dismissal_whenever_it_closed():
-    marked = replace(_feature([_round(1, [_find(40, closed="never-landed", closed_at=AFTER_CLOSE)])]), issue=2)
+def _in_a_repo_labelled(feature: Feature, since: str | None) -> Feature:
+    return replace(feature, repo=replace(feature.repo, never_landed_since=since))
+
+
+def test_a_wontfix_once_its_repo_has_the_never_landed_label_is_a_dismissal_whenever_it_closed():
     finds = [
         _find(30),
         _find(31, closed="wontfix", closed_at=AFTER_CLOSE),
         _find(32, closed="wontfix", closed_at=LATER),
     ]
-    closed = _feature([_round(1, finds)], outcome="close")
+    closed = _in_a_repo_labelled(_feature([_round(1, finds)], outcome="close"), AFTER_CLOSE)
     no_pr = replace(_feature([_round(1, [_find(33, closed="wontfix", closed_at=LATER)])], outcome="close"), pr=None)
-    assert _confirmed([marked, closed]) == Share(1, 3)
-    assert _confirmed([marked, replace(no_pr, issue=3)]) == Share(0, 1)
+    assert _confirmed([closed]) == Share(1, 3)
+    assert _confirmed([_in_a_repo_labelled(no_pr, AFTER_CLOSE)]) == Share(0, 1)
 
 
-def test_a_wontfix_from_before_its_repos_first_never_landed_close_keeps_the_old_timing_rule():
-    marked = replace(_feature([_round(1, [_find(40, closed="never-landed", closed_at=LATER)])]), issue=2)
-    other_repo = replace(marked, repo=Repo("R_2", "o/other"))
+def test_a_wontfix_from_before_its_repo_got_the_never_landed_label_keeps_the_old_timing_rule():
     finds = [
         _find(30),
         _find(31, closed="wontfix", closed_at=AFTER_CLOSE),
         _find(32, closed="wontfix", closed_at=LATER),
     ]
     closed = _feature([_round(1, finds)], outcome="close")
-    assert _confirmed([marked, closed]) == Share(1, 2)
-    assert _confirmed([other_repo, closed]) == Share(1, 1)
+    assert _confirmed([_in_a_repo_labelled(closed, LATER)]) == Share(1, 2)
+    assert _confirmed([closed]) == Share(1, 1)
+
+
+def test_a_never_landed_problem_reopened_leaves_every_other_wontfix_of_its_repo_judged_as_it_was():
+    """The close-outs of a repo began marking theirs when it got the label, which a reopen doesn't move: one of its
+    plain wontfixes stays a dismissal, made at a close-out after the PR closed or not, whatever became of the rest."""
+    marked = _in_a_repo_labelled(
+        _feature([_round(1, [_find(40, closed="never-landed", closed_at=LATER)])]), AFTER_CLOSE
+    )
+    dismissed = _feature([_round(1, [_find(30, closed="wontfix", closed_at=LATER)])], outcome="close")
+    dismissed = replace(_in_a_repo_labelled(dismissed, AFTER_CLOSE), issue=2)
+    reopened = replace(marked, problems=(replace(marked.problems[0], closed_as="open", closed_at=None),))
+    assert _confirmed([marked, dismissed]) == _confirmed([reopened, dismissed]) == Share(0, 1)
+    assert _confirmed([dismissed]) == Share(0, 1)
 
 
 def test_an_old_wontfix_of_a_feature_closed_unmerged_that_no_pr_is_linked_to_anymore_is_unjudged():

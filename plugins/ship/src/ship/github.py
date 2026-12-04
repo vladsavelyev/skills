@@ -94,6 +94,29 @@ def current_repository() -> Repository:
     return Repository(*out.split("\t"))
 
 
+def label_created(repo: Repository, name: str) -> str | None:
+    """When `repo`'s label `name` was made, or None while it has none."""
+    q = "query($o:String!,$r:String!,$l:String!){repository(owner:$o,name:$r){label(name:$l){createdAt}}}"
+    cmd = [
+        "gh",
+        "api",
+        "graphql",
+        "-f",
+        f"query={q}",
+        "-f",
+        f"o={repo.owner}",
+        "-f",
+        f"r={repo.name}",
+        "-f",
+        f"l={name}",
+    ]
+    if (label := json.loads(_gh(cmd))["data"]["repository"]["label"]) is None:
+        return None
+    if label["createdAt"] is None:
+        raise RuntimeError(f"GitHub gives no time {repo.full_name}'s label {name!r} was made.")
+    return label["createdAt"]
+
+
 def create_issue(title: str, body: str, labels: list[str]) -> int:
     args = ["gh", "issue", "create", "--title", title, "--body", body]
     for label in labels:

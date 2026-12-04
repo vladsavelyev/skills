@@ -1292,7 +1292,7 @@ class _Export(NamedTuple):
 
 def _export() -> _Export:
     here = github.current_repository()
-    repo = stats.Repo(here.id, here.full_name)
+    repo = stats.Repo(here.id, here.full_name, github.label_created(here, problems.NEVER_LANDED))
     blocks: list[tuple[dict, dict]] = []
     skipped: list[tuple[int, str]] = []
     for row in github.feature_issues():

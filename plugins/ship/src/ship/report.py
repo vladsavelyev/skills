@@ -79,39 +79,29 @@ class _Judged:
     with_finds: tuple[_RoundWithFinds, ...]
 
 
-def _verdict(feature: Feature, problem: stats.Problem, marked_since: str | None) -> _Verdict | None:
+def _verdict(feature: Feature, problem: stats.Problem) -> _Verdict | None:
     """How `problem`'s close judged it, read off how it closed (its labels): a close-out's `never-landed` judged
-    nothing, and a `wontfix` dismissed it, but for one from before its repo's close-outs marked theirs."""
+    nothing, and a `wontfix` dismissed it, but for one from before its repo could mark a close-out's."""
     if problem.closed_as in (stats.OPEN, problems.UNKNOWN_CLOSE, problems.NEVER_LANDED):
         return None
     if problem.closed_as == problems.FIXED:
         return _Verdict.CONFIRMED
-    if problem.closed_as == problems.WONTFIX and _unmarked_close_out(feature, problem, marked_since):
+    if problem.closed_as == problems.WONTFIX and _unmarked_close_out(feature, problem):
         return None
     return _Verdict.DISMISSED
 
 
-def _unmarked_close_out(feature: Feature, problem: stats.Problem, marked_since: str | None) -> bool:
-    """Kept ON PURPOSE for the wontfixes of a repo from before its close-outs marked the problems they close
-    `never-landed` (`marked_since`, None while none has): those don't say whether a review judged them or a close-out
-    closed them unjudged, so they keep the rule the report judged them by until then. A feature closed unmerged's
-    wontfix that closed once its PR had is its close-out's, and so is any of one no PR is linked to anymore (`adopt
-    --as`), with no close to time it against; one unlinked at the sub-issue limit, which keeps no time, is a
-    dismissal. Whatever reopened or merged the PR since, as the rule had it."""
-    if problem.unlinked or (marked_since is not None and problem.closed_at >= marked_since):
+def _unmarked_close_out(feature: Feature, problem: stats.Problem) -> bool:
+    """Kept ON PURPOSE for the wontfixes that closed before their repo got its `never-landed` label
+    (`Repo.never_landed_since`): those don't say whether a review judged them or a close-out closed them unjudged,
+    so they keep the rule the report judged them by until then. A feature closed unmerged's wontfix that closed once
+    its PR had is its close-out's, and so is any of one no PR is linked to anymore (`adopt --as`), with no close to
+    time it against; one unlinked at the sub-issue limit, which keeps no time, is a dismissal. Whatever reopened or
+    merged the PR since, as the rule had it."""
+    since = feature.repo.never_landed_since
+    if problem.unlinked or (since is not None and problem.closed_at >= since):
         return False
     return feature.outcome == Outcome.CLOSE and (feature.pr is None or problem.closed_at >= feature.pr.closed_at)
-
-
-def _marked_since(features: list[Feature]) -> dict[str, str]:
-    """When each repo's close-outs began marking the problems they close `never-landed`: its first one's close. Read
-    off the repo's own problems, as the CLI that marks them reached each repo when it did."""
-    since: dict[str, str] = {}
-    for f in features:
-        for p in f.problems:
-            if p.closed_as == problems.NEVER_LANDED and p.closed_at is not None:
-                since[f.repo.id] = min(since.get(f.repo.id, p.closed_at), p.closed_at)
-    return since
 
 
 type _Problems = dict[tuple[str, int], _Problem]
@@ -121,11 +111,8 @@ def _judge(features: list[Feature]) -> _Problems:
     """Each problem the features found, by its repo and number, judged once: by the feature of the highest issue
     number that found it, as a feature's own problems are by the last round that found each, so one moved by hand to
     a later feature is that feature's."""
-    marked_since = _marked_since(features)
     return {
-        (f.repo.id, p.number): _Problem(
-            f.repo.id, p.number, p.serious, p.closed_as, _verdict(f, p, marked_since.get(f.repo.id))
-        )
+        (f.repo.id, p.number): _Problem(f.repo.id, p.number, p.serious, p.closed_as, _verdict(f, p))
         for f in sorted(features, key=lambda f: f.issue)
         for p in f.problems
     }

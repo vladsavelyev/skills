@@ -150,6 +150,10 @@ class Repo:
     # GitHub's node id, which a rename keeps, beside the `OWNER/NAME` it had when exported.
     id: str
     name: str
+    # When the repo got its `never-landed` label, None while it has none: the CLI that marks a close-out's problems
+    # so makes it (`github.init_labels`) before it closes any, and no later event moves the time, so a `wontfix`
+    # from before it is one that can't say whether a review dismissed it or a close-out closed it unjudged.
+    never_landed_since: str | None
 
 
 @dataclass(frozen=True)
