@@ -1076,9 +1076,14 @@ def cmd_split(args: argparse.Namespace) -> None:
     branch = args.branch or current_branch()
     with feature.changing(branch) as change:
         issue, state = change.issue, change.state
-        refusal = f"Refusing to record a split of #{issue}"
-        if (pr := state["pr"]) is None:
-            sys.exit(f"{refusal}: no PR is linked, so nothing was split.")
+        pr = args.pr
+        refusal = f"Refusing to record a split of PR #{pr} on #{issue}"
+        if state["pr"] != pr:
+            linked = "no PR" if state["pr"] is None else f"PR #{state['pr']}"
+            sys.exit(
+                f"{refusal}: the feature links {linked} now (`feature pr` moved the link since the split was decided), "
+                "and a split is of the PR the decision split."
+            )
         split = outcomes.Split.of(run=state["review_runs"], pr=pr, into=args.into, reason=args.reason, at=_now())
         done = f"the split of PR #{pr} into {split.parts} after run {split.run}"
         if outcomes.recorded(state, split) is not None:
@@ -2456,6 +2461,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.set_defaults(func=cmd_escalate)
 
     c = sub.add_parser("split", help="Record that parts of the feature's PR moved to other PRs")
+    c.add_argument("--pr", type=int, required=True, help="The PR split, the one the feature links")
     c.add_argument("--into", type=int, nargs="+", required=True, metavar="PR", help="The PRs the parts moved to")
     c.add_argument("--reason", required=True, type=_said, help="Why the PR was split, and what went where")
     c.add_argument("--branch")

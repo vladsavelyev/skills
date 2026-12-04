@@ -220,8 +220,8 @@ def _stub_split(monkeypatch, *, splits=(), pr_state="OPEN") -> _Feature:
     return tracked
 
 
-def _split(*into: int) -> None:
-    cli.main(["split", "--into", *map(str, into), "--reason", "the API half and the UI half"])
+def _split(*into: int, pr: int = 12) -> None:
+    cli.main(["split", "--pr", str(pr), "--into", *map(str, into), "--reason", "the API half and the UI half"])
 
 
 def _splits(tracked: _Feature) -> list[tuple]:
@@ -264,6 +264,18 @@ def test_split_refuses_the_pr_itself_a_pr_that_isnt_there_and_a_pr_that_merged(m
     tracked = _stub_split(monkeypatch, pr_state=pr_state)
     with pytest.raises(SystemExit, match=refusal):
         _split(*into)
+    assert _splits(tracked) == [] and tracked.said() == []
+
+
+@pytest.mark.parametrize("relinked", [13, None])
+def test_split_refuses_a_pr_the_feature_no_longer_links_though_a_round_reviewed_it(monkeypatch, relinked):
+    tracked = _stub_split(monkeypatch)
+    tracked.body = tracked.comments.block(
+        {**tracked.state(), "pr": relinked, "review_history": [_round(1, pr=13), _round(2, pr=12)]}, 7
+    )
+    tracked.seeded = len(tracked.comments.on[7])
+    with pytest.raises(SystemExit, match=r"links (PR #13|no PR) now .* a split is of the PR the decision split"):
+        _split(20, 21)
     assert _splits(tracked) == [] and tracked.said() == []
 
 
@@ -650,14 +662,14 @@ def test_escalate_asks_on_each_problem_it_names_before_it_writes_the_record(monk
 @pytest.mark.parametrize("next_step", [cli.gate._NEXT_DECISION, cli.gate._NEXT_REDESIGN_FAILED])
 def test_each_needs_decision_next_step_names_feature_split_as_the_cli_takes_it(next_step):
     (command,) = re.findall(r"`(feature split [^`]*)`", next_step)
-    words = shlex.split(command.replace("<PR#>…", "20 21"))
+    words = shlex.split(command.replace("<this PR#>", "12").replace("<PR#>…", "20 21"))
     assert cli.build_parser().parse_args(words[1:]).func is cli.cmd_split
 
 
 @pytest.mark.parametrize(
     "words",
     [
-        ["split", "--into", "20", "--reason", " "],
+        ["split", "--pr", "12", "--into", "20", "--reason", " "],
         ["escaped", "40", "--pr", "12", "--sev", "low", "--reason", ""],
     ],
 )

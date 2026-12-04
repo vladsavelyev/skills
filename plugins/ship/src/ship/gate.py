@@ -48,8 +48,8 @@ _NEXT_MERGED = "Don't review: the PR has merged. Close the feature out with `Ski
 # an agent at a spent budget left real problems open that it could have fixed in minutes. Nothing
 # ships as debt: every open problem is fixed, or closed as `wontfix` because it isn't relevant.
 _SPLIT = (
-    "split it (move parts to new PRs, then `feature split --into <PR#>… --reason '<what went where>'` on this "
-    "PR's branch)"
+    "split it (move parts to new PRs, then `feature split --pr <this PR#> --into <PR#>… --reason '<what went where>'` "
+    "on this PR's branch)"
 )
 _NEXT_DECISION = (
     "STOP reviewing, but still close every open problem (`Skill(ship:fix)`: it fixes each, or closes it "

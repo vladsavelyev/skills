@@ -183,7 +183,7 @@ Without T3's tools, end `STOPPED` with the refusal's message.
   reviewed.
 - At `NEEDS_DECISION`, splitting the PR is one of the user's options. If they choose it, move the
   parts to new PRs (`Skill(ship:start)`, stacked where one needs another), then `feature split
-  --into <PR#>… --reason "<what went where>"` on this PR's branch, which records it for the stats.
+  --pr <this PR#> --into <PR#>… --reason "<what went where>"` on this PR's branch, which records it for the stats.
 - The CLI fails fast. Report its errors, don't work around them.
 
 ## Reply
