@@ -84,8 +84,6 @@ class _Judged:
 
 
 def _judged_as(closed_as: str) -> _Verdict | None:
-    """How an issue that closed as `closed_as` judges what it reported: fixed is confirmed, closed without a fix
-    (wontfix, not planned, a duplicate) dismissed, and one still open or gone is not judged."""
     if closed_as in (stats.OPEN, problems.UNKNOWN_CLOSE):
         return None
     return _Verdict.CONFIRMED if closed_as == problems.FIXED else _Verdict.DISMISSED

@@ -1009,8 +1009,6 @@ def _escalate(args: argparse.Namespace, branch: str, change: feature.Draft) -> N
     set_status(state, "needs-decision")
     outcomes.add(state, escalation)
     feature.check(change)
-    # Every comment before the one write: the escalation is what ends a held ship run, so it must never land without
-    # each problem saying what the user is asked, and a retry that finds it recorded has nothing left to post.
     for number in asked:
         github.comment(number, f"⏸ Waiting on the user's call: {args.reason}")
     needs = f"Needs the user's call: {', '.join(f'#{n}' for n in asked)}\n\n" if asked else ""

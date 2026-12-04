@@ -1,9 +1,3 @@
-"""The outcomes a feature's state block records beside its rounds, each read and written by this module alone: an
-escalation to a human (`feature escalate`), a split of a PR into others (`feature split`), and a bug that got past a
-merged PR's review (`feature escaped`). Each names the PR it is about, which `feature pr` may move the feature's link
-off, and is recorded once: a command retried after a failure finds its record (`recorded`) and only finishes what it
-started."""
-
 from collections.abc import Callable
 from dataclasses import dataclass, fields
 from typing import ClassVar

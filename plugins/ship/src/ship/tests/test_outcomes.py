@@ -116,7 +116,6 @@ def test_a_bug_that_got_past_the_prs_review_is_counted_against_that_pr_at_the_se
 
 
 def test_a_split_and_an_escape_keep_the_pr_they_name_and_its_facts_once_the_feature_links_another():
-    """#1062, #1069: the feature relinked from #12 to #21 after its records."""
     relinked = replace(PR, number=21, state="OPEN")
     history = [_round(1, pr=12), _round(2, pr=12), _round(3, pr=21)]
     record = _record(
@@ -412,7 +411,6 @@ def test_export_reads_each_escaped_bug_of_a_feature_by_its_number(monkeypatch, t
 
 
 def test_export_refuses_a_bug_two_features_record_naming_both(monkeypatch, tmp_path):
-    """#1071: two `feature escaped` runs raced, each under its own feature's lock."""
     features = {
         9: _merged(escapes=[{"issue": 40, "pr": 12, "sev": "high", "reason": "r", "at": "t"}]),
         10: _merged(pr=13, escapes=[_RECORDED]),
@@ -477,7 +475,6 @@ def test_escalate_records_the_escalation_after_the_last_round_of_the_pr(monkeypa
 
 
 def test_escalate_retried_after_it_was_recorded_records_and_posts_it_once(monkeypatch):
-    """#1064: the first run's hold release failed after its write, so the run is still held and the caller retries."""
     change, said = _stub_escalate(
         monkeypatch, {**new_state(branch="b", base="main", updated="t"), "pr": 12, "review_runs": 3}
     )
