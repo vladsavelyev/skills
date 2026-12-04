@@ -4,9 +4,9 @@ import pytest
 
 from ship import records
 from ship.problems import FIXED
-from ship.state import new_state, record_fix, record_redesign, record_review, record_unlinked, relink
+from ship.state import new_state, record_fix, record_redesign, record_unlinked, relink
 
-from .factories import problem
+from .factories import problem, record_round
 
 
 def _state() -> dict:
@@ -14,7 +14,7 @@ def _state() -> dict:
 
 
 def _round(state: dict, sha: str) -> None:
-    record_review(state, sha=sha, new_blocking=1, new_low=0, regressions=0, summary=f"at {sha}")
+    record_round(state, sha=sha, new_blocking=1, new_low=0, regressions=0, summary=f"at {sha}")
 
 
 def _post(comments: list[dict], recorded: dict, state: dict, head: int | None) -> tuple[dict, int]:
@@ -71,7 +71,7 @@ def test_a_broken_chain_is_refused():
 
 def test_a_record_survives_text_that_would_end_its_html_comment():
     state = _state()
-    record_review(state, sha="aaa", new_blocking=0, new_low=0, regressions=0, summary="s")
+    record_round(state, sha="aaa", new_blocking=0, new_low=0, regressions=0, summary="s")
     state["review_history"][-1]["grade"] = {"why": "a --> b, <!--ship-record"}
     body = records.comment("note", {"prev": None} | records.delta(records.empty(), records.logged(state)))
     assert "a --> b" not in body

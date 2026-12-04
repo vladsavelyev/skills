@@ -35,9 +35,9 @@ from ship.placement import Repo, Run
 from ship.reviewer import Reviewer
 from ship.shell import CommandFailed, run
 from ship.issuebody import ROUNDS_BEGIN, ROUNDS_END, STATE_BEGIN, STATE_END
-from ship.state import SCHEMA, StaleSchema, new_state, record_review
+from ship.state import SCHEMA, StaleSchema, new_state
 
-from .factories import Comments, inline_block, problem
+from .factories import Comments, inline_block, problem, record_round
 
 # The comments on the feature issues of the test running, which hold their states' records (`records`).
 _comments = Comments()
@@ -2078,7 +2078,7 @@ def test_a_commit_made_mid_round_is_left_for_the_next_round(pr_repo, capsys, mon
     _git(pr_repo.clone, "commit", "--quiet", "-m", "mid-round")
     monkeypatch.setattr(github, "pr_base_branch", lambda number: "main")
     pr_repo.state["review_budget"] = 3
-    record_review(pr_repo.state, sha=printed.group(1), new_blocking=0, new_low=0, regressions=0, summary="s")
+    record_round(pr_repo.state, sha=printed.group(1), new_blocking=0, new_low=0, regressions=0, summary="s")
     assert feature.decide("add-oauth", pr_repo.state, [], merged=False).verdict == "REVIEW_AGAIN"
 
 

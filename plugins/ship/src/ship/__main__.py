@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum, auto
-from functools import cached_property, partial
+from functools import cached_property
 from pathlib import Path
 from time import monotonic, sleep
 from typing import NamedTuple
@@ -576,15 +576,6 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
         )
     size = _round_size(issue, args.base, args.sha, state["review_history"])
     earlier = found_in(state["review_history"])
-    review = partial(
-        with_review,
-        state,
-        sha=args.sha,
-        new_blocking=new_serious,
-        new_low=new_low,
-        regressions=len(regressed),
-        summary=args.summary,
-    )
     details = {
         "reviewers": [c.stored() for c in reviewers],
         "found": found,
@@ -606,8 +597,23 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     # verdict here is the point of the command — it's when the agent learns whether to fix and
     # review again or to stop and escalate.
     blocking = problems.blocking(subs)
-    decision = feature.decide(branch, review(details=details), subs, feature.pr_merged(state))
-    state.update(review(details=details | {"measured": measure.Measured(size, decision.verdict).stored()}))
+    merged = feature.pr_merged(state)
+
+    def judge(reviewed: dict) -> tuple[gate.GateDecision, dict]:
+        decision = feature.decide(branch, reviewed, subs, merged)
+        return decision, {"measured": measure.Measured(size, decision.verdict).stored()}
+
+    reviewed, decision = with_review(
+        state,
+        sha=args.sha,
+        new_blocking=new_serious,
+        new_low=new_low,
+        regressions=len(regressed),
+        summary=args.summary,
+        details=details,
+        judge=judge,
+    )
+    state.update(reviewed)
     run_num = state["review_runs"]
     published = _publish_block(change)
     _save(
