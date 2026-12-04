@@ -106,6 +106,32 @@ def _stub_github(monkeypatch, *, calls: list[str], failing: str | None = None) -
     monkeypatch.setattr(github, "get_issue_body", lambda number: render_block(_merged_state()))
 
 
+@pytest.mark.parametrize(
+    "move",
+    [
+        lambda s: s.__setitem__("pr", 124),
+        lambda s: s.update(pr=124),
+        lambda s: s.__ior__({"pr": 124}),
+        lambda s: s.__setitem__("pr", None),
+    ],
+)
+def test_a_write_that_moves_the_features_pr_off_one_without_recording_the_move_is_refused(monkeypatch, move):
+    stored = _stub_issue(monkeypatch, _merged_state())
+    change = _draft("add-oauth")
+    move(change.state)
+    with pytest.raises(ValueError, match="moves its link off PR #123 without recording the move"):
+        cli._save(change)
+    assert parse_block(stored["body"])["pr"] == 123
+
+
+def test_a_write_that_moves_the_features_pr_through_state_link_records_the_move(monkeypatch):
+    stored = _stub_issue(monkeypatch, _merged_state())
+    change = _draft("add-oauth")
+    state.link(change.state, 124)
+    cli._save(change)
+    assert (parse_block(stored["body"])["pr"], parse_block(stored["body"])["links"]) == (124, [{"pr": 123, "until": 0}])
+
+
 def test_record_outcome_closes_then_writes_state(monkeypatch):
     calls: list[str] = []
     _stub_github(monkeypatch, calls=calls)

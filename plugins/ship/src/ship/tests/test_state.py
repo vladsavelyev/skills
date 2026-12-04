@@ -1,9 +1,5 @@
-import ast
-from pathlib import Path
-
 import pytest
 
-import ship
 from ship import records
 from ship.gate import rounds_since_invalidation
 from ship.problems import closed_as, severity
@@ -252,30 +248,3 @@ def test_an_unlinked_problem_reads_with_the_title_severity_and_close_it_had(clos
     [read] = unlinked(state)
     assert (read["number"], read["title"], read["state"]) == (30, "problem 30", "CLOSED")
     assert (severity(read), closed_as(read)) == (severity(sub), closed_as(sub))
-
-
-def _assigns_pr(node: ast.AST) -> bool:
-    targets = {
-        ast.Assign: lambda n: n.targets,
-        ast.AugAssign: lambda n: [n.target],
-        ast.AnnAssign: lambda n: [n.target],
-    }.get(type(node), lambda n: [])(node)
-    return any(
-        isinstance(t, ast.Subscript) and isinstance(t.slice, ast.Constant) and t.slice.value == "pr" for t in targets
-    )
-
-
-def test_only_state_link_moves_a_features_pr():
-    """A move that skips `state.link` records no `links`, so the rounds before it would read as reviewing the PR the
-    feature links after it."""
-    moves = []
-    for path in sorted(Path(ship.__file__).parent.glob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        allowed = {
-            id(n)
-            for f in ast.walk(tree)
-            if isinstance(f, ast.FunctionDef) and (path.name, f.name) == ("state.py", "link")
-            for n in ast.walk(f)
-        }
-        moves += [f"{path.name}:{n.lineno}" for n in ast.walk(tree) if _assigns_pr(n) and id(n) not in allowed]
-    assert moves == []

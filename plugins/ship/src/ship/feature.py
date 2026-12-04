@@ -142,6 +142,8 @@ class Draft:
     # The records as the comments the state points to hold them (`records`), apart from the state the command changes:
     # what its write adds to them goes out as the next comment.
     recorded: dict = field(init=False)
+    # The PR the feature linked as read: a write that moves it off records the move (`_planned`).
+    linked: int | None = field(init=False)
 
     def __post_init__(self) -> None:
         self._read_back()
@@ -152,6 +154,7 @@ class Draft:
         # A schema-1 block, read for `migrate`, has no `records` key, and a schema-2 one points to no comment: their
         # records are in none yet.
         self.recorded = records.empty() if self.state.get("records") is None else records.logged(self.state)
+        self.linked = self.state.get("pr")
 
     def snapshot(self) -> Snapshot:
         return Snapshot(self.issue, self.state, problems_of(self.issue, self.state))
@@ -234,6 +237,13 @@ def _planned(
     a line saying what it records), or None if it adds nothing. Refused past GitHub's limit, as the body that will
     point to it is (`_sized`): GitHub would refuse either after the command had done the rest."""
     record = records.delta(change.recorded, records.logged(change.state))
+    if change.linked not in (None, change.state["pr"]) and change.linked not in {
+        moved["pr"] for moved in (record or {}).get("links", [])
+    }:
+        raise ValueError(
+            f"the state moves its link off PR #{change.linked} without recording the move (`state.link`), so the "
+            "rounds before it would read as reviewing the PR it links now"
+        )
     if note is not None and record is None:
         raise ValueError("a note to record with a write that records nothing")
     head = change.state["records"] if record is None else _LONGEST_ID
