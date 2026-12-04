@@ -36,8 +36,8 @@ requests already announced. The log, with every popup and every failed poll, is
 `~/Library/Logs/review-notifier.log`.
 
 It doesn't read notification threads: a thread's reason stays `review_requested` for every later
-event on the PR, so a push after your review would pop up as a new request. Gitify and other OAuth
-apps also see nothing from an org that hasn't approved them; gh's token can.
+event on the PR, so a push after your review would pop up as a new request. An OAuth
+app's token also sees nothing from an org that hasn't approved the app; gh's token can.
 
 ## The PRs waiting on you
 

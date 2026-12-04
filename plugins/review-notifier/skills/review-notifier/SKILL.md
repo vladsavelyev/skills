@@ -1,6 +1,6 @@
 ---
 name: review-notifier
-description: Desktop popups on the Mac for GitHub review requests, from a launchd job, and a list of the PRs waiting on the user's review. Use when the user asks which PRs wait on their review, to set up, check or fix those popups, says one didn't show or showed for a PR they'd already reviewed, or asks why Gitify shows nothing.
+description: Desktop popups on the Mac for GitHub review requests, from a launchd job, and a list of the PRs waiting on the user's review. Use when the user asks which PRs wait on their review, to set up, check or fix those popups, or says one didn't show or showed for a PR they'd already reviewed.
 ---
 
 Read the plugin's README, `${CLAUDE_PLUGIN_ROOT}/README.md`, before you answer or act: it is the
