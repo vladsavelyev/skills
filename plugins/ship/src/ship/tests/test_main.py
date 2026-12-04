@@ -1175,7 +1175,11 @@ def test_review_record_refuses_a_drop_that_is_no_problem_matched_or_reason_and_c
     [
         ("8", "has #8 as matched, but this round filed or brought it back (--found): credit it there instead"),
         ("99", "has #99 as matched, which is no problem of this feature"),
-        ("5", "has #5 as matched, but it closed as fixed: a finding the same as a fixed problem is a regression"),
+        (
+            "5",
+            "has #5 as matched, but it closed as fixed, by a fix the round's head holds: a finding the same as a fixed "
+            "problem is a regression",
+        ),
     ],
 )
 def test_review_record_refuses_a_dropped_finding_matched_to_a_problem_it_cant_have_repeated(
@@ -1197,6 +1201,25 @@ def test_review_record_tells_a_finding_matched_to_a_fixed_problem_to_come_back_a
     _stub_review_record(monkeypatch, subs=[problem(8, "sev:med"), problem(5, sev, closed="fixed")])
     with pytest.raises(SystemExit, match=re.escape(f"is a regression. `feature problem block` it and {retry}")):
         cli.main(_recording(("8",), (*_GEMINI, "8", "matched=5"), _OPUS))
+
+
+@pytest.mark.parametrize("in_head", [True, False], ids=["fix reviewed", "fix pushed after the round's head"])
+def test_review_record_takes_a_finding_matched_to_a_fixed_problem_as_a_regression_only_once_the_head_holds_the_fix(
+    monkeypatch, in_head
+):
+    state = _merged_state() | {"fixes": {"fix5": [5]}}
+    stored, _ = _stub_review_record(
+        monkeypatch, state, subs=[problem(8, "sev:med"), problem(5, "sev:med", closed="fixed")]
+    )
+    ancestry = {("f00", "refs/remotes/origin/main")} | ({("fix5", "abc")} if in_head else set())
+    monkeypatch.setattr(cli, "is_ancestor", lambda commit, of: (commit, of) in ancestry)
+    recording = _recording(("8",), (*_GEMINI, "8", "matched=5"), _OPUS)
+    if in_head:
+        with pytest.raises(SystemExit, match=re.escape("by a fix the round's head holds")):
+            cli.main(recording)
+    else:
+        cli.main(recording)
+        assert parse_block(stored["body"])["review_history"][-1]["reviewers"][0]["dropped"]["matched"] == [5]
 
 
 @pytest.mark.parametrize(

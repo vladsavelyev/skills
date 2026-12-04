@@ -293,8 +293,12 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
        `rejected`), or by hand on GitHub as not planned or a duplicate → skip, kept as
        `matched=<#>`, unless the new repro answers why it was closed. Then `block` it. A problem
        disputed twice goes to the human: escalate with both sides.
-     - Fixed → regression. `feature problem block <#> --reason "rediscovered: <repro>"`, and pass
-       it in `--found` (and, if high/med, in `--regressions`). Never `gh issue reopen`.
+     - Fixed, by a fix the round's head holds (`git merge-base --is-ancestor <fix> <head>` for one of
+       its fix commits, or any fix when it has none) → regression. `feature problem block <#> --reason
+       "rediscovered: <repro>"`, and pass it in `--found` (and, if high/med, in `--regressions`).
+       Never `gh issue reopen`.
+     - Fixed, by a fix pushed after the round's head → skip, kept as `matched=<#>`: the head the
+       reviewers read doesn't have the fix yet.
    - A new bug, but the same mistake as a CLOSED fixed problem in a new place: a fix at the root of
      that problem's cause would have prevented this one too → file it with `--repeats <#>`. It tells
      the gate the fix patched an instance, not the cause. A shared category isn't enough: two
@@ -348,8 +352,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    the others as `<reason>=<count>` (`matched=41 unconfirmed=2 pre-existing=1`), leaving out a reason
    with none. A problem several reviewers found goes after each of them, and every problem of
    `--found` after at least one: the CLI refuses a problem no reviewer found, and a `matched` one
-   that is in `--found`, isn't the feature's or closed as fixed (a regression, as step 5's bullet on
-   a repeated problem says). The drops
+   that is in `--found`, isn't the feature's or closed as fixed by a fix the round's head holds (a
+   regression, as step 5's bullet on a repeated problem says). The drops
    are what the review stats measure each reviewer's false positives by, a matched one by how its
    problem closes, so record every one.
 

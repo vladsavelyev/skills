@@ -479,8 +479,15 @@ def _numbered(numbers: list[int]) -> str:
     return ", ".join(f"#{n}" for n in numbers)
 
 
+def _fix_reviewed(problem: int, fixes: dict[str, list[int]], head: str) -> bool:
+    """Whether the round at `head` holds the fix of `problem`, closed as fixed: one of its fix commits, or any fix, when
+    none is recorded (closed by hand)."""
+    commits = [commit for commit, fixed in fixes.items() if problem in fixed]
+    return not commits or any(is_ancestor(commit, head) for commit in commits)
+
+
 def _checked_reviewers(
-    issue: int, credits: list[assess.Credit], found: list[int], subs: list[dict]
+    issue: int, credits: list[assess.Credit], found: list[int], subs: list[dict], fixes: dict[str, list[int]], head: str
 ) -> list[assess.Credit]:
     refuse = f"Refusing to record a review for #{issue}:"
     if (runs := sum(c.reviewer.code_review for c in credits)) != 1:
@@ -509,13 +516,13 @@ def _checked_reviewers(
                 f"{refuse} {credit.reviewer.heading} has {_numbered(strangers)} as {assess.MATCHED}, which is no "
                 f"problem of this feature."
             )
-        if fixed := sorted(n for n in matched if closes[n] == problems.FIXED):
+        if fixed := sorted(n for n in matched if closes[n] == problems.FIXED and _fix_reviewed(n, fixes, head)):
             serious = [n for n in fixed if problems.severity(by_number[n]) != problems.LOW_SEV]
             regressions = f", and {_numbered(serious)} in --regressions too" if serious else ""
             sys.exit(
                 f"{refuse} {credit.reviewer.heading} has {_numbered(fixed)} as {assess.MATCHED}, but it closed as "
-                f"fixed: a finding the same as a fixed problem is a regression. `feature problem block` it and pass "
-                f"it in --found{regressions}."
+                f"fixed, by a fix the round's head holds: a finding the same as a fixed problem is a regression. "
+                f"`feature problem block` it and pass it in --found{regressions}."
             )
     if orphans := sorted(numbers - {n for c in credits for n in c.found}):
         sys.exit(
@@ -559,7 +566,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     linked = github.sub_issues(issue)
     subs = feature.with_unlinked(linked, state)
     found, new_serious, new_low = _round_finds(issue, linked, args.found)
-    reviewers = _checked_reviewers(issue, args.reviewers, args.found, subs)
+    reviewers = _checked_reviewers(issue, args.reviewers, args.found, subs, state["fixes"], args.sha)
     serious = problems.serious(found)
     regressed = sorted(set(args.regressions))
     if stray := [n for n in regressed if n not in serious]:
