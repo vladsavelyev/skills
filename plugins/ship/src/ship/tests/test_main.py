@@ -892,7 +892,7 @@ def test_resolve_without_a_commit_records_no_fix(monkeypatch):
 
 def _recording(found: tuple[str, ...], *reviewers: tuple[str, ...]) -> list[str]:
     return [
-        *("review record --sha abc --base f00 --found".split()),
+        *("review record --pr 123 --sha abc --base f00 --found".split()),
         *found,
         *("--summary s --risk low --door two-way --blast-radius b --complexity low --why w --branch add-oauth").split(),
         *(arg for reviewer in reviewers for arg in reviewer),
@@ -932,6 +932,16 @@ def _stub_problem_bodies(monkeypatch, bodies: dict[int, str]) -> None:
 
 def _changed_on_the_laptop() -> None:
     github.set_issue_body(7, render_block(parse_block(github.get_issue_body(7)) | {"last_prompt": "from the laptop"}))
+
+
+def test_review_record_refuses_a_round_of_a_pr_the_feature_no_longer_links(monkeypatch):
+    stored, did = _stub_review_record(monkeypatch)
+    before = stored["body"]
+    relinked = [*_RECORD]
+    relinked[relinked.index("--pr") + 1] = "122"
+    with pytest.raises(SystemExit, match=r"the round reviewed PR #122, but the feature links PR #123 now"):
+        cli.main(relinked)
+    assert did == [] and stored["body"] == before
 
 
 def test_review_record_refuses_before_publishing_anything_when_the_state_changed_since_its_read(monkeypatch):
@@ -1933,6 +1943,7 @@ def test_reviewer_pins_the_prs_head_and_base_for_every_reviewer_in_its_worktree(
         "/code-review reviewer: provider prov-c, model model-c, named C, "
         f"runs `/code-review high {base}...{head} --max-findings all`\n"
         f"All read code only in PR #9's worktree {pr_repo.clone}\n"
+        "PR: #9, the round's to record\n"
         f"PR #9's head: {head}, the round's to record\n"
         f"PR #9's base: main at {base}, the round's to record\n"
         f"PR #9's diff: `git diff {base}...{head}`\n"

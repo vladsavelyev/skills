@@ -358,6 +358,7 @@ def cmd_reviewer(args: argparse.Namespace) -> None:
         f"/code-review reviewer: {_pin(reviewer.CODE_REVIEW)}, runs `{reviewer.code_review_command(str(pinned.diff_range))}`"
     )
     print(f"All read code only in PR #{pinned.pr}'s worktree {pinned.worktree}")
+    print(f"PR: #{pinned.pr}, the round's to record")
     print(f"PR #{pinned.pr}'s head: {pinned.diff_range.head}, the round's to record")
     print(f"PR #{pinned.pr}'s base: {pinned.base_branch} at {pinned.diff_range.base}, the round's to record")
     print(f"PR #{pinned.pr}'s diff: `git diff {pinned.diff_range}`")
@@ -536,6 +537,12 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
             f"Refusing to record a review for #{issue}: no PR is linked. Push the branch and "
             f"open a PR, then `feature pr <number>`. Reviews scope against the PR diff, which is "
             f"defined against the feature's true base (the parent branch for a stacked feature)."
+        )
+    if args.pr != state["pr"]:
+        sys.exit(
+            f"Refusing to record a review for #{issue}: the round reviewed PR #{args.pr}, but the feature links PR "
+            f"#{state['pr']} now (`feature pr` moved the link while the reviewers ran), and a round is of the PR "
+            f"its reviewers read. Pin a round of PR #{state['pr']} (`feature reviewer`) and review it."
         )
     # The PR's diff is `git diff <baseRefName>...HEAD`, so the review scope is only correct when
     # the PR targets the feature's tracked parent. A PR opened against `main` for a stacked
@@ -2165,6 +2172,7 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser("review", help="Review subcommands")
     rsub = c.add_subparsers(dest="review_command", required=True)
     r = rsub.add_parser("record", help="Record an in-session review run (moves the gate)")
+    r.add_argument("--pr", required=True, type=int, help="The PR `feature reviewer` printed, which the round reviewed")
     r.add_argument(
         "--sha",
         required=True,
