@@ -516,11 +516,11 @@ A PR **closed without merging** is the same orphan from the other side: an open 
 work that will never land. Those close too, at `status: abandoned` — a second terminal status, added
 because `merged` would put a claim in the permanent record that is simply false, and leaving them
 `in-review` was the status quo that produced the graveyard. The note states only what is known (the
-tracked PR closed unmerged) and says how to correct the record if the work resumed elsewhere; the
-feature's still-open problem sub-issues are *named, not closed*, since whether a finding was moot or
-pre-existing is a reviewer's call; each is then closed with `feature problem wontfix --never-landed`, the
-close that says its PR never landed it, not that anyone judged it. One case is exempted: if the branch has since been re-proposed
-under a new open PR, the feature is alive, so the sweep hands it back instead of burying work in
+tracked PR closed unmerged) and says how to correct the record if the work resumed elsewhere. The sweep
+closes no problem itself: while the feature has an open one it names them and leaves the feature open, until
+each is closed with `feature problem wontfix --never-landed`, the close that says its PR never landed it, not
+that anyone judged it (or with a plain `feature problem wontfix`, for one judged not relevant), and only then
+closes it as abandoned. One case is exempted: if the branch has since been re-proposed under a new open PR, the feature is alive, so the sweep hands it back instead of burying work in
 flight. It checks each open PR on the branch (one per base it's proposed to), and one counts as a
 re-proposal only when no other feature issue's state block links it: a branch name gets reused, and
 a later feature's PR on it is that feature's, not the old one come back. The feature closes only
