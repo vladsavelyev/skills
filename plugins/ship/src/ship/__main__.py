@@ -2020,7 +2020,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument(
         "--merged",
         action="store_true",
-        help="Every linked worktree of the repo whose feature merged and that no live session or T3 thread is rooted in",
+        help="Every linked worktree of the repo whose feature merged and that no live session, T3 thread, process or Docker "
+        "container is rooted in",
     )
     c.set_defaults(func=cmd_tidy)
 
