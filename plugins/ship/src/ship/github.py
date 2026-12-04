@@ -566,8 +566,8 @@ def close_issue(number: int, comment_text: str, *, not_planned: bool = False) ->
     _gh(["gh", "issue", "close", str(number), "--comment", comment_text, *reason])
 
 
-def reopen_issue(number: int, comment_text: str) -> None:
-    _gh(["gh", "issue", "reopen", str(number), "--comment", comment_text])
+def reopen_issue(number: int, comment_text: str | None = None) -> None:
+    _gh(["gh", "issue", "reopen", str(number), *(["--comment", comment_text] if comment_text is not None else [])])
 
 
 def link_sub_issue(parent: int, child: int) -> None:

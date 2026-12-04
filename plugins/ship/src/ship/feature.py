@@ -230,12 +230,22 @@ def _with(current: issuebody.Body, state: dict, rounds: list[str] | None) -> iss
 _LONGEST_ID = 2**63 - 1
 
 
+@dataclass(frozen=True)
+class _Comment:
+    """The comment a write posts on the feature issue: `text`, which holds a record (`records.comment`) or is a note
+    alone."""
+
+    text: str
+    record: bool
+
+
 def _planned(
     change: Draft, current: issuebody.Body, rounds: list[str] | None, *, note: str | None, written: str
-) -> str | None:
-    """The comment that records what `change` adds to its records (`records.delta`), `note` for people above it (else
-    a line saying what it records), or None if it adds nothing. Refused past GitHub's limit, as the body that will
-    point to it is (`_sized`): GitHub would refuse either after the command had done the rest."""
+) -> _Comment | None:
+    """The comment `change`'s write posts: the one that records what it adds to its records (`records.delta`), `note`
+    for people above it (else a line saying what it records), or `note` alone when it adds none, or None when it has
+    neither. Refused past GitHub's limit, as the body that will point to it is (`_sized`): GitHub would refuse either
+    after the command had done the rest."""
     record = records.delta(change.recorded, records.logged(change.state))
     if change.linked not in (None, change.state["pr"]) and change.linked not in {
         moved["pr"] for moved in (record or {}).get("links", [])
@@ -244,39 +254,44 @@ def _planned(
             f"the state moves its link off PR #{change.linked} without recording the move (`state.link`), so the "
             "rounds before it would read as reviewing the PR it links now"
         )
-    if note is not None and record is None:
-        raise ValueError("a note to record with a write that records nothing")
     head = change.state["records"] if record is None else _LONGEST_ID
     _sized(change, _with(current, change.state | {"schema": SCHEMA, "records": head}, rounds), written=written)
-    if record is None:
+    if record is None and note is None:
         return None
-    text = records.comment(note or records.describe(record), {"prev": change.state["records"]} | record)
-    if len(text) > ISSUE_BODY_LIMIT:
+    if record is None:
+        comment = _Comment(note, record=False)
+    else:
+        comment = _Comment(
+            records.comment(note or records.describe(record), {"prev": change.state["records"]} | record), True
+        )
+    if len(comment.text) > ISSUE_BODY_LIMIT:
         raise Refusal(
-            f"#{change.issue}'s record comment would be {len(text)} characters, past GitHub's limit of "
+            f"#{change.issue}'s comment would be {len(comment.text)} characters, past GitHub's limit of "
             f"{ISSUE_BODY_LIMIT}, so {written}."
         )
-    return text
+    return comment
 
 
 def _write(change: Draft, current: issuebody.Body, rounds: list[str] | None, *, note: str | None, written: str) -> None:
-    """Write `change`'s state over `current`: what it adds to its records as one comment (`_planned`), then the body,
-    its block in this CLI's schema and pointing to that comment. The comment goes first, so a body write that fails
-    leaves it off the chain (`records`), counting for nothing, and the retry posts it again."""
+    """Write `change`'s state over `current`: its comment (`_planned`), then the body, its block in this CLI's schema
+    and pointing to that comment when it holds a record. The comment goes first, so a body write that fails leaves it
+    off the chain (`records`), counting for nothing, and the retry posts it again."""
     comment = _planned(change, current, rounds, note=note, written=written)
     change.state["schema"] = SCHEMA
     if comment is not None:
-        change.state["records"] = github.add_comment(change.issue, comment)
+        posted = github.add_comment(change.issue, comment.text)
+        if comment.record:
+            change.state["records"] = posted
     github.set_issue_body(change.issue, _with(current, change.state, rounds).render())
     change._read_back()
 
 
-def check(change: Draft, *, rounds: list[str] | None = None, done: str | None = None) -> None:
-    """Refuse, as `save` with the same `rounds` would, before a command publishes something: the body changed since
-    the read, or it or the comment recording the state's records would be past GitHub's limit. `done` names what the
+def check(change: Draft, *, rounds: list[str] | None = None, note: str | None = None, done: str | None = None) -> None:
+    """Refuse, as `save` with the same `rounds` and `note` would, before a command publishes something: the body
+    changed since the read, or it or the comment the write posts would be past GitHub's limit. `done` names what the
     command did before, for the refusal to say."""
     written = _unwritten(done)
-    _planned(change, _unchanged_body(change, written=written), rounds, note=None, written=written)
+    _planned(change, _unchanged_body(change, written=written), rounds, note=note, written=written)
 
 
 def save(
@@ -288,7 +303,8 @@ def save(
     note: str | None = None,
 ) -> None:
     """Write `change`'s state into its issue as it is now (`_write`): what it adds to its records as a comment, with
-    `note` for people, then the body, so an edit to the prose around the block is kept, and, when given, the issue's
+    `note` for people (`note` alone if it adds none: every comment a command posts on the feature issue is the one its
+    write posts), then the body, so an edit to the prose around the block is kept, and, when given, the issue's
     `rounds` table (`issuebody`, from `assess.issue_rounds`) with it, in the one write: no body holds the new table
     beside the old state. Refuses if the state changed since the read: a command on another machine, which the lock
     doesn't reach, or a hand edit. Writing it back would undo that change. Refuses too a comment or body past

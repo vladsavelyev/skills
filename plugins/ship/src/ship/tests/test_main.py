@@ -25,6 +25,7 @@ from ship import (
     issuebody,
     placement,
     prbody,
+    records,
     problems,
     reviewer,
     state,
@@ -369,9 +370,8 @@ def _stub_adopt_as(monkeypatch, *features: dict) -> dict:
     def row(number):
         return next(row for row in did["other_features"] if row["number"] == number)
 
-    def reopen(number, note):
+    def reopen(number):
         did["reopened"].append(number)
-        did["notes"].append((number, note))
         row(number)["state"] = "OPEN"
 
     monkeypatch.setattr(github, "get_issue", lambda number: dict(row(number)))
@@ -381,6 +381,9 @@ def _stub_adopt_as(monkeypatch, *features: dict) -> dict:
     monkeypatch.setattr(github, "comment", lambda number, note: did["notes"].append((number, note)))
     monkeypatch.setattr(github, "set_pr_block", lambda pr, content, issue: did["blocks"].append((pr, issue)) or True)
     did["state"] = lambda number: parse_block(row(number)["body"])
+    did["said"] = lambda number: [note for note in _comments.notes(number) if note != "seed"]
+    # Every comment the command posted, on any issue.
+    did["posted"] = lambda: [*did["notes"], *((n, note) for n in sorted(_comments.on) for note in did["said"](n))]
     return did
 
 
@@ -397,10 +400,11 @@ def test_adopt_as_wires_the_branch_to_the_chosen_issue_and_unlinks_the_pr_from_t
     assert (did["state"](10)["pr"], did["state"](10)["status"]) == (None, "in-progress")
     assert (did["state"](11)["pr"], did["state"](11)["status"]) == (None, "merged")
     assert did["blocks"] == [(25, 9)]
-    assert did["notes"] == [
-        (10, "🔗 Unlinked PR #25: `feature adopt --as 9` made #9 its feature issue."),
-        (11, "🔗 Unlinked PR #25: `feature adopt --as 9` made #9 its feature issue."),
+    unlinked = "🔗 Unlinked PR #25: `feature adopt --as 9` made #9 its feature issue."
+    assert did["posted"]() == [
         (9, "🔗 Reopened at in-review: `feature adopt --as 9` made this PR #25's feature issue, on branch 'child'."),
+        (10, unlinked),
+        (11, unlinked),
     ]
     assert capsys.readouterr().out == (
         "Branch 'child' is feature #9's, PR #25's one feature issue now: unlinked the PR from #10, #11, and reopened "
@@ -462,7 +466,7 @@ def test_adopt_as_refuses_what_it_cant_settle_and_changes_nothing(monkeypatch, a
     bodies = [row["body"] for row in did["other_features"]]
     with pytest.raises(SystemExit, match=refusal):
         cli.main(["adopt", "--branch", "child", *argv])
-    assert ([row["body"] for row in did["other_features"]], did["wired"], did["notes"]) == (bodies, [], [])
+    assert ([row["body"] for row in did["other_features"]], did["wired"], did["posted"]()) == (bodies, [], [])
 
 
 def test_adopt_as_refuses_a_branch_with_no_open_pr(monkeypatch):
@@ -484,7 +488,7 @@ def test_adopt_as_refuses_once_the_chosen_issue_stopped_linking_the_pr_meanwhile
     monkeypatch.setattr(github, "feature_issues", read_then_relink)
     with pytest.raises(SystemExit, match=r"^#9 no longer links PR #25, changed by another command meanwhile"):
         cli.main(["adopt", "--branch", "child", "--as", "9"])
-    assert (did["state"](10)["pr"], did["wired"], did["notes"]) == (25, [], [])
+    assert (did["state"](10)["pr"], did["wired"], did["posted"]()) == (25, [], [])
 
 
 def test_merge_refuses_while_any_problem_is_open(monkeypatch):
@@ -2819,6 +2823,15 @@ def test_linking_a_pr_writes_the_issue_s_state_and_rounds_table_in_one_write_the
     assert "closes #7" in blocks[-1]
 
 
+def test_moving_the_link_posts_one_comment_saying_so_that_holds_the_record_of_the_move(monkeypatch):
+    _stub_pr_block(monkeypatch, _graded_state(), [problem(30, "sev:med", closed="fixed")])
+    seeded = len(_comments.on.get(7, []))
+    cli.main(["pr", "124", "--branch", "add-oauth"])
+    (posted,) = _comments.on[7][seeded:]
+    assert _comments.notes(7)[seeded:] == ["🔗 Linked PR #124."]
+    assert records.parse(posted["body"])["links"] == [{"pr": 123, "until": 2}]
+
+
 def test_closing_a_problem_no_round_found_leaves_the_block_alone(monkeypatch):
     subs = [problem(30, "sev:med", closed="fixed"), problem(50, "sev:med")]
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
@@ -3482,7 +3495,7 @@ def test_adopt_holds_the_feature_from_its_tracking_check_to_its_last_write(monke
 
 def test_adopt_as_holds_every_claimants_feature_while_it_unlinks_the_pr(monkeypatch, lock_waited):
     did = _stub_adopt_as(monkeypatch, _linking(9, 25), _linking(10, 25, branch="bar"))
-    written = did["notes"]
+    written = did["blocks"]
     _waits_for_the_lock(lock_waited, "bar", lambda: cli.main(["adopt", "--branch", "child", "--as", "9"]), written)
     assert did["state"](10)["pr"] is None
 

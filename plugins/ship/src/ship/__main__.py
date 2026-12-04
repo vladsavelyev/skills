@@ -253,8 +253,12 @@ def cmd_pr(args: argparse.Namespace) -> None:
         # The block goes first: it is what the merge guard finds the feature by, so the issue never
         # links a PR that doesn't link it back.
         published = _publish_block(change)
-        _save(change, rounds=published.rounds, published=f"PR #{args.number}'s ship block")
-    github.comment(change.issue, f"🔗 Linked PR #{args.number}.")
+        _save(
+            change,
+            rounds=published.rounds,
+            published=f"PR #{args.number}'s ship block",
+            note=f"🔗 Linked PR #{args.number}.",
+        )
     print(f"Linked PR #{args.number} to feature #{change.issue}")
 
 
@@ -1057,19 +1061,18 @@ def _escalate(args: argparse.Namespace, branch: str, change: feature.Draft) -> N
         return
     set_status(state, "needs-decision")
     outcomes.add(state, escalation)
-    feature.check(change)
-    for number in asked:
-        github.comment(number, f"⏸ Waiting on the user's call: {args.reason}")
     needs = f"Needs the user's call: {_numbered(asked)}\n\n" if asked else ""
-    _save(
-        change,
-        published=f"the question on {_numbered(asked)}" if asked else None,
-        note=f"🚧 **Escalated for a human decision.** {args.reason}\n\n"
+    note = (
+        f"🚧 **Escalated for a human decision.** {args.reason}\n\n"
         f"{needs}"
         f"Gate: {decision}\n\n"
         f"Open problems, every one blocking: {len(blocking)} — {feature.blocking_refs(blocking)}\n\n"
-        f"Next: {decision.next_step}",
+        f"Next: {decision.next_step}"
     )
+    feature.check(change, note=note)
+    for number in asked:
+        github.comment(number, f"⏸ Waiting on the user's call: {args.reason}")
+    _save(change, published=f"the question on {_numbered(asked)}" if asked else None, note=note)
 
 
 def cmd_split(args: argparse.Namespace) -> None:
@@ -1911,23 +1914,25 @@ def _settle(name: str, pr: int, chosen: int, claims: list[_Claim]) -> None:
             f"`feature adopt` again."
         )
     others = [other for other in drafts.values() if other is not None]
+    unlinked = f"🔗 Unlinked PR #{pr}: `feature adopt --as {chosen}` made #{chosen} its feature issue."
     for other in others:
-        note = f"🔗 Unlinked PR #{pr}: `feature adopt --as {chosen}` made #{chosen} its feature issue."
-        github.comment(other.issue, note)
         link(other.state, None)
         if other.state["status"] not in TERMINAL_STATUS:
             set_status(other.state, "in-progress")
-        _save(other, published="the comment saying so")
+        feature.check(other, note=unlinked)
     finished = change.state["status"] in TERMINAL_STATUS
     if finished:
         set_status(change.state, "in-review")
-    record = f"`feature adopt --as {chosen}` made this PR #{pr}'s feature issue, on branch '{name}'."
-    if rows[chosen]["state"] != "OPEN":
-        github.reopen_issue(chosen, f"🔗 Reopened at {change.state['status']}: {record}")
-    else:
-        github.comment(chosen, f"🔗 {record}")
     change.state["branch"] = name
-    _save(change, published="the comment saying so")
+    record = f"`feature adopt --as {chosen}` made this PR #{pr}'s feature issue, on branch '{name}'."
+    reopened = rows[chosen]["state"] != "OPEN"
+    adopted = f"🔗 Reopened at {change.state['status']}: {record}" if reopened else f"🔗 {record}"
+    feature.check(change, note=adopted)
+    for other in others:
+        _save(other, note=unlinked)
+    if reopened:
+        github.reopen_issue(chosen)
+    _save(change, published="its reopening" if reopened else None, note=adopted)
     _publish_block(change, done=f"feature issue #{chosen}'s link to PR #{pr}")
     set_feature_issue(name, chosen)
     unlinked = f"unlinked the PR from {', '.join(f'#{other.issue}' for other in others)}" if others else ""
@@ -2112,7 +2117,7 @@ def cmd_sync(args: argparse.Namespace) -> None:
 
 
 def _record_sync(change: feature.Draft, after: str) -> None:
-    issue, state = change.issue, change.state
+    state = change.state
 
     last = state["last_review"]
     if last is None:
@@ -2130,12 +2135,8 @@ def _record_sync(change: feature.Draft, after: str) -> None:
         state["review_history"].append({"event": "base-advanced", "sha": after, "at": _now()})
     state["last_review"] = None
     note = f"🔄 Synced with base — now at {after} (reviewed at {last['sha']}), resolving conflicts in a merge."
-    if stale:
-        # The marker is the comment's record.
-        _save(change, note=note + " Previous review invalidated; re-review and `feature review record` before merge.")
-    else:
-        _save(change)
-        github.comment(issue, note)
+    invalidated = " Previous review invalidated; re-review and `feature review record` before merge."
+    _save(change, note=note + (invalidated if stale else ""))
     print(f"Synced to {after}." + (" The merge resolved conflicts, so the review was invalidated." if stale else ""))
 
 

@@ -586,7 +586,7 @@ def _stub_escalate(monkeypatch, state: dict) -> tuple[feature.Draft, list[tuple[
     decision = cli.gate.GateDecision(cli.gate.Verdict.NEEDS_DECISION, ["spent"], "decide", 3, 3)
     said: list[tuple[int, str]] = []
     monkeypatch.setattr(feature, "judge", lambda branch, issue, state: ([], decision))
-    monkeypatch.setattr(feature, "check", lambda change: None)
+    monkeypatch.setattr(feature, "check", lambda change, note=None: None)
     monkeypatch.setattr(cli, "_save", lambda change, published=None, note=None: said.append((change.issue, note)))
     monkeypatch.setattr(github, "comment", lambda n, text: said.append((n, text)))
     return feature.Draft(7, state), said
@@ -657,6 +657,19 @@ def test_escalate_asks_on_each_problem_it_names_before_it_writes_the_record(monk
     ((asked, published, note),) = saved
     assert asked == [(30, "⏸ Waiting on the user's call: split or ship?")] and published == "the question on #30"
     assert note.startswith("🚧 **Escalated for a human decision.** split or ship?\n\nNeeds the user's call: #30")
+
+
+def test_escalate_refuses_a_note_too_long_to_post_before_it_asks_on_any_problem(monkeypatch):
+    tracked = _Feature(monkeypatch, {**new_state(branch="b", base="main", updated="t"), "pr": 12, "review_runs": 3})
+    decision = cli.gate.GateDecision(cli.gate.Verdict.NEEDS_DECISION, ["spent"], "decide", 3, 3)
+    monkeypatch.setattr(feature, "judge", lambda branch, issue, state: ([problem(30)], decision))
+    asked: list[int] = []
+    monkeypatch.setattr(github, "comment", lambda n, text: asked.append(n))
+    change = feature.Draft(*feature.load_state("b"))
+    reason = "x" * (feature.ISSUE_BODY_LIMIT // 2)
+    with pytest.raises(Refusal, match="#7's comment would be .* past GitHub's limit"):
+        cli._escalate(cli.argparse.Namespace(reason=reason, problem=[30]), "b", change)
+    assert (asked, tracked.said()) == ([], [])
 
 
 @pytest.mark.parametrize("next_step", [cli.gate._NEXT_DECISION, cli.gate._NEXT_REDESIGN_FAILED])
