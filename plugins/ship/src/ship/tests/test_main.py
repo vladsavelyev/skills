@@ -645,12 +645,26 @@ def test_wontfix_never_landed_labels_it_so_beside_wontfix_once_the_pr_closed_unm
     assert did == ["init_labels", f"+{problems.WONTFIX} +{problems.NEVER_LANDED}", "close not_planned=True"]
 
 
-@pytest.mark.parametrize("pr_state", ["OPEN", "MERGED"])
-def test_wontfix_never_landed_refuses_while_the_pr_is_open_or_once_it_merged(monkeypatch, pr_state):
+def test_wontfix_never_landed_refuses_while_the_pr_is_open(monkeypatch):
+    did = _stub_problem_edits(monkeypatch, problem(8, "sev:med"))
+    _stub_pr(monkeypatch, "OPEN")
+    with pytest.raises(
+        SystemExit, match="Refusing --never-landed for #8: the feature's PR hasn't closed unmerged \\(OPEN\\)"
+    ):
+        cli.cmd_problem_wontfix(_wontfix_args(never_landed=True))
+    assert did == []
+
+
+@pytest.mark.parametrize(("pr_state", "status"), [("MERGED", "in-review"), ("CLOSED", "merged")])
+def test_wontfix_never_landed_refuses_once_the_feature_landed_its_pr_merged_or_merge_force_recorded(
+    monkeypatch, pr_state, status
+):
     did = _stub_problem_edits(monkeypatch, problem(8, "sev:med"))
     _stub_pr(monkeypatch, pr_state)
+    monkeypatch.setattr(feature, "load_state", lambda branch, raw=False: (7, _merged_state() | {"status": status}))
     with pytest.raises(
-        SystemExit, match=f"Refusing --never-landed for #8: the feature's PR hasn't closed unmerged \\({pr_state}\\)"
+        SystemExit,
+        match=f"Refusing --never-landed for #8: the feature's work landed \\(PR {pr_state}, status '{status}'\\)",
     ):
         cli.cmd_problem_wontfix(_wontfix_args(never_landed=True))
     assert did == []
@@ -666,10 +680,27 @@ def test_wontfix_never_landed_refuses_while_an_open_pr_proposes_the_branch_again
     _stub_pr(monkeypatch, "CLOSED", open_prs=(130,))
     with pytest.raises(
         SystemExit,
-        match="Refusing --never-landed for #8: PR #123 closed unmerged, but branch 'add-oauth' has open PR #130, "
-        "which no other feature issue is known to link",
+        match="Refusing --never-landed for #8: PR #123 was closed unmerged, but branch 'add-oauth' has open PR #130 "
+        "— run `feature pr 130`. Another PR may still carry this feature on",
     ):
         cli.cmd_problem_wontfix(_wontfix_args(never_landed=True))
+    assert did == []
+
+
+def test_wontfix_never_landed_names_the_unreadable_block_that_may_link_the_open_pr_instead_of_asking_to_link_it(
+    monkeypatch,
+):
+    did = _stub_problem_edits(monkeypatch, problem(8, "sev:med"))
+    broken = {"number": 9, "title": "Hand-edited", "state": "OPEN", "body": _MANGLED}
+    _stub_pr(monkeypatch, "CLOSED", open_prs=(130,), other_features=(broken,))
+    with pytest.raises(SystemExit) as refused:
+        cli.cmd_problem_wontfix(_wontfix_args(never_landed=True))
+    assert str(refused.value).startswith(
+        "Refusing --never-landed for #8: PR #123 was closed unmerged, and branch 'add-oauth' has open PR #130. "
+        "Can't tell whether PR #130 is another feature's, as these feature issues' state blocks can't be read: #9: "
+        "FEATURE-STATE block is malformed"
+    )
+    assert "`feature pr " not in str(refused.value)
     assert did == []
 
 

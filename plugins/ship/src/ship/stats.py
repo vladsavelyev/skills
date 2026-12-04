@@ -9,7 +9,7 @@ from .assess import Credit, Door, Level, Reviewer
 from .errors import Refusal
 from .feature import problems_among
 from .github import PullRequest
-from .state import found, found_in, redesigns, repeats, unlinked
+from .state import found, found_in, landed, redesigns, repeats, unlinked
 
 OPEN = "open"
 
@@ -211,7 +211,7 @@ def feature_record(
 
 
 def _outcome(status: str, pr: PullRequest | None, *, reproposed: bool) -> Outcome:
-    if (pr is not None and pr.state == "MERGED") or status == "merged":
+    if landed(status, None if pr is None else pr.state):
         return Outcome.MERGE
     if pr is None:
         if status == "abandoned":

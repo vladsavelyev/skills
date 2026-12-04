@@ -68,6 +68,7 @@ from .state import (
     TERMINAL_STATUS,
     VALID_STATUS,
     found_in,
+    landed,
     migrate,
     new_state,
     record_fix,
@@ -697,7 +698,8 @@ def cmd_problem_wontfix(args: argparse.Namespace) -> None:
     `--never-landed` is the close-out of a feature whose PR closed unmerged: its problems aren't judged
     irrelevant, the PR just never landed them, so they get `never-landed` beside `wontfix`, which the
     stats read as unjudged rather than dismissed. Refused while the feature's work may still land: its PR
-    hasn't closed unmerged, or an open PR proposes its branch again (`_proposed_again`).
+    hasn't closed unmerged, the feature is recorded merged, or an open PR proposes its branch again
+    (`_require_never_landed`).
     """
     branch = args.branch or current_branch()
     closes_as = problems.NEVER_LANDED if args.never_landed else problems.WONTFIX
@@ -705,9 +707,11 @@ def cmd_problem_wontfix(args: argparse.Namespace) -> None:
         sub = change.snapshot().problem(args.number)
         closing = not _closed_already(sub, closes_as)
         if closing:
-            note = (
-                _never_landed_note(args, change) if args.never_landed else f"🙅 Won't fix — not relevant: {args.reason}"
-            )
+            if args.never_landed:
+                _require_never_landed(args.number, change)
+                note = f"🙅 Won't fix — never landed: PR #{change.state['pr']} closed unmerged. {args.reason}"
+            else:
+                note = f"🙅 Won't fix — not relevant: {args.reason}"
             _close_problem(sub, closes_as, note)
         _reconcile_block(change, args.number, done=f"#{args.number}'s close" if closing else None)
     print(f"Problem #{args.number} [{problems.severity(sub)}] closed as {closes_as}")
@@ -740,25 +744,30 @@ def _close_problem(sub: dict, closes_as: str, note: str) -> None:
     github.close_issue(sub["number"], note, not_planned=closes_as != problems.FIXED)
 
 
-def _never_landed_note(args: argparse.Namespace, change: feature.Draft) -> str:
-    """The closing note of a `problem wontfix --never-landed`, refusing it while the feature's work may still land."""
+def _require_never_landed(number: int, change: feature.Draft) -> None:
+    """Refuse `problem wontfix --never-landed` of problem `number` unless feature `change`'s work never landed and no
+    longer can: its PR closed unmerged, the feature isn't recorded merged, and no open PR carries it on."""
     state, pr = change.state, change.state["pr"]
     pr_state = github.pr_state(pr) if pr is not None else None
+    other_ways = (
+        "Fix it (`feature problem resolve`) or, if it isn't relevant, `feature problem wontfix` without --never-landed."
+    )
+    if landed(state["status"], pr_state):
+        sys.exit(
+            f"Refusing --never-landed for #{number}: the feature's work landed (PR {pr_state or 'none linked'}, status "
+            f"'{state['status']}'), and the problem with it. {other_ways}"
+        )
     if pr_state != "CLOSED":
         sys.exit(
-            f"Refusing --never-landed for #{args.number}: the feature's PR hasn't closed unmerged "
-            f"({pr_state or 'no PR linked'}), so it may still land the problem. Fix it (`feature problem resolve`) "
-            f"or, if it isn't relevant, `feature problem wontfix` without --never-landed."
+            f"Refusing --never-landed for #{number}: the feature's PR hasn't closed unmerged "
+            f"({pr_state or 'no PR linked'}), so it may still land the problem. {other_ways}"
         )
-    repo = github.current_repository()
-    if again := _proposed_again(repo, change.issue, state, pr_state, _Claims(_every_claim)):
+    if carried := _proposed_again(github.current_repository(), change.issue, state, pr_state, _Claims(_every_claim)):
         sys.exit(
-            f"Refusing --never-landed for #{args.number}: PR #{pr} closed unmerged, but branch '{state['branch']}' "
-            f"has open {_prs(again)}, which no other feature issue is known to link, so it may carry this feature "
-            f"on and land the problem. Link the one that does (`feature pr <number>`), then fix the problem or, if "
-            f"it isn't relevant, `feature problem wontfix` it."
+            f"Refusing --never-landed for #{number}: PR #{pr} was closed unmerged, {carried}. Another PR may still "
+            f"carry this feature on and land the problem: settle that, then fix it or, if it isn't relevant, `feature "
+            f"problem wontfix` it."
         )
-    return f"🙅 Won't fix — never landed: PR #{pr} closed unmerged. {args.reason}"
 
 
 def cmd_problem_hand_off(args: argparse.Namespace) -> None:
@@ -1348,9 +1357,8 @@ def _export() -> _Export:
                 state=t.state,
                 pr=pr,
                 issues=issues,
-                reproposed=bool(
-                    _proposed_again(here, t.row["number"], t.state, None if pr is None else pr.state, claims)
-                ),
+                reproposed=_proposed_again(here, t.row["number"], t.state, None if pr is None else pr.state, claims)
+                is not None,
             )
         records.append(record)
     return _Export(repo, records, skipped)
@@ -1746,26 +1754,16 @@ def _decide(repo: github.Repository, row: dict, state: dict, pr_state: str, clai
         # re-proposed under a new PR the state block doesn't know about. Closing that feature
         # would bury work in flight, so hand it back with the number to link instead.
         if owners := _owners_of_open_prs_of_branch(repo, row["number"], state, claims):
-            branch, open_prs = f"branch '{state['branch']}'", [each.pr for each in owners]
-            if unclaimed := [each.pr for each in owners if each.nobodys]:
-                pick = "`feature pr <number>` with the one that carries this feature on"
-                link = f"`feature pr {unclaimed[0]}`" if len(unclaimed) == 1 else pick
-                return _Decision(
-                    Outcome.HUMAN,
-                    f"{subject}: PR #{pr} was closed unmerged, but {branch} has open {_prs(unclaimed)} — run {link}",
-                )
-            if unknown := next((each for each in owners if each.may_carry_on), None):
-                return _Decision(
-                    Outcome.HUMAN,
-                    f"{subject}: PR #{pr} was closed unmerged, and {branch} has open {_prs(open_prs)}. {unknown.unknown()}",
-                )
+            if carried := _carried_on(owners, state["branch"]):
+                return _Decision(Outcome.HUMAN, f"{subject}: PR #{pr} was closed unmerged, {carried}")
             # Every open PR is another feature's as the sweep read them, before this feature's lock: confirm it of
             # the few claimants now, since closing this feature on a claim since dropped would bury work in flight.
             if moved := [each.pr for each in owners if not each.still_held()]:
                 return _Decision(
                     Outcome.HUMAN,
-                    f"{subject}: PR #{pr} was closed unmerged, and {branch} has open {_prs(moved)}, which another "
-                    f"feature issue linked when the sweep read it but no longer does — run `feature reconcile` again",
+                    f"{subject}: PR #{pr} was closed unmerged, and branch '{state['branch']}' has open {_prs(moved)}, "
+                    f"which another feature issue linked when the sweep read it but no longer does — run `feature "
+                    f"reconcile` again",
                 )
     blocking = _blocking(row["number"], state)
     # Every open problem needs a decision first, merged or abandoned alike: once the feature is
@@ -1790,16 +1788,56 @@ def _owners_of_open_prs_of_branch(repo: github.Repository, issue: int, state: di
     return [claims.on(n, other_than=issue) for n in github.open_prs_for_branch(repo, state["branch"])]
 
 
+@dataclass(frozen=True)
+class _ToLink:
+    """Open PRs of a feature's branch that no feature issue links, nor might: one of them carries the feature on, and
+    the feature should link it."""
+
+    branch: str
+    prs: list[int]
+
+    def __str__(self) -> str:
+        pick = "`feature pr <number>` with the one that carries this feature on"
+        link = f"`feature pr {self.prs[0]}`" if len(self.prs) == 1 else pick
+        return f"but branch '{self.branch}' has open {_prs(self.prs)} — run {link}"
+
+
+@dataclass(frozen=True)
+class _MaybeOwned:
+    """Open PRs of a feature's branch, one of which only feature issues whose block can't be read might link: until
+    those read again, nobody can tell whether it carries the feature on."""
+
+    branch: str
+    prs: list[int]
+    owners: _Owners
+
+    def __str__(self) -> str:
+        return f"and branch '{self.branch}' has open {_prs(self.prs)}. {self.owners.unknown()}"
+
+
+type _CarriedOn = _ToLink | _MaybeOwned
+
+
+def _carried_on(owners: list[_Owners], branch: str) -> _CarriedOn | None:
+    """How the open PRs of a feature's `branch` (`owners`, `_owners_of_open_prs_of_branch`) may carry it on though its
+    PR closed unmerged, or None when no feature issue but another is known to link any of them: each is that
+    feature's, on a reused branch name. The one test of it, for `reconcile` (`_decide`), the export and `problem
+    wontfix --never-landed`, each saying what it takes in `_decide`'s words (`str`)."""
+    if unclaimed := [each.pr for each in owners if each.nobodys]:
+        return _ToLink(branch, unclaimed)
+    if (unknown := next((each for each in owners if each.may_carry_on), None)) is not None:
+        return _MaybeOwned(branch, [each.pr for each in owners], unknown)
+    return None
+
+
 def _proposed_again(
     repo: github.Repository, issue: int, state: dict, pr_state: str | None, claims: _Claims
-) -> list[int]:
-    """The open PRs that keep feature `issue` alive though its PR (in `pr_state`) closed unmerged, the feature not
-    closed out, as `reconcile` leaves it: those of its branch that may carry it on (`_Owners.may_carry_on`). The test of
-    whether its work can still land, for the export and `problem wontfix --never-landed`, as `_decide` puts it to each
-    open PR."""
+) -> _CarriedOn | None:
+    """How open PRs of its branch keep feature `issue` alive though its PR (in `pr_state`) closed unmerged, the feature
+    not closed out, as `reconcile` leaves it (`_carried_on`), or None when none does."""
     if pr_state != "CLOSED" or state["status"] in TERMINAL_STATUS:
-        return []
-    return [each.pr for each in _owners_of_open_prs_of_branch(repo, issue, state, claims) if each.may_carry_on]
+        return None
+    return _carried_on(_owners_of_open_prs_of_branch(repo, issue, state, claims), state["branch"])
 
 
 def _prs(numbers: list[int]) -> str:

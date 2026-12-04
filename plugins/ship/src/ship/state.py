@@ -21,6 +21,13 @@ VALID_STATUS = {"planning", "in-progress", "in-review", "needs-decision", "ready
 TERMINAL_STATUS = frozenset({"merged", "abandoned"})
 
 
+def landed(status: str, pr_state: str | None) -> bool:
+    """Whether a feature at `status`, its PR in `pr_state` (None while none is linked), landed its work: the PR merged,
+    or the feature is recorded `merged`, which `feature merge --force` records over an unmerged PR for work that
+    shipped some other way."""
+    return pr_state == "MERGED" or status == "merged"
+
+
 class StaleSchema(ValueError):
     """The state block was written by a different CLI version. Distinct type so the SessionStart
     hook can recognise THIS failure — the one with a known one-command fix — without also
