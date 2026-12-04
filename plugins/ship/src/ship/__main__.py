@@ -1491,7 +1491,6 @@ class _Claim:
 
     @classmethod
     def of(cls, row: dict, state: dict) -> "_Claim":
-        """Feature issue `row`'s claim, its state block read as `state`, which links a PR."""
         return cls(row["number"], state["pr"], state["status"], row["state"] == "OPEN", state["branch"])
 
     @property

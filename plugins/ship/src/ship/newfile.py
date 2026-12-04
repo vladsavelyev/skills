@@ -90,8 +90,6 @@ def _probe_link(path: str, staging: str, directory: str, at: int) -> None:
 
 @contextmanager
 def _refused(path: str, directory: str, cant: str) -> Iterator[None]:
-    """Refuse `path` when a step that proves it can be made fails: `directory`, where it would be made, `cant` do it,
-    for the reason the OS gives."""
     try:
         yield
     except OSError as exc:

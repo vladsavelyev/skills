@@ -302,8 +302,7 @@ def test_a_never_landed_problem_reopened_leaves_every_other_wontfix_of_its_repo_
     assert _confirmed([dismissed]) == Share(0, 1)
 
 
-def test_an_old_wontfix_of_a_feature_closed_unmerged_that_no_pr_is_linked_to_anymore_is_unjudged():
-    """`adopt --as` gave its PR to another feature issue: no close to time the wontfix against."""
+def test_an_old_wontfix_of_a_feature_closed_unmerged_whose_pr_adopt_as_gave_another_feature_is_unjudged():
     finds = [
         _find(30),
         _find(31, closed="wontfix", closed_at=AFTER_CLOSE),
@@ -367,7 +366,6 @@ def test_a_problem_two_features_found_is_one_problem_judged_by_the_later_feature
 
 
 def test_a_problem_a_later_feature_holds_only_the_unlinked_record_of_is_judged_by_its_live_issue():
-    """#20 was unlinked from feature #12 as fixed, then moved by hand to feature #10, reopened and found again."""
     live = replace(_feature([_round(1, [_find(20, sev="low", closed="open")])], outcome="pending"), issue=10)
     record = replace(_feature([_round(1, [_find(20, source=Source.RECORD)])]), issue=12)
     overview = dict(_table([live, record], "Overview").rows)
