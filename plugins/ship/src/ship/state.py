@@ -181,10 +181,20 @@ def repeats(entry: dict) -> dict[int, int]:
 
 
 def reviewed(entry: dict, state: dict) -> int | None:
-    """The PR review round `entry` of feature `state` reviewed. A round recorded before rounds named their PR is
-    taken as reviewing the PR the feature links now, as the stats took every round before: kept ON PURPOSE, as those
-    rounds are in the feature issues, and nothing else tells which PR they reviewed."""
+    """The PR review round `entry` of feature `state` reviewed. A round recorded before rounds named their PR reviewed
+    the PR the feature links now, as the stats took every round before, since `link` names that PR on it before the
+    link moves: kept ON PURPOSE, as those rounds are in the feature issues, and nothing else tells which PR they
+    reviewed."""
     return entry.get("pr", state["pr"])
+
+
+def link(state: dict, pr: int | None) -> None:
+    """Link feature `state` to PR `pr` (None: to none), the one way to, naming first the PR it links now on each round
+    that names none (`reviewed`)."""
+    for entry in state["review_history"]:
+        if "event" not in entry:
+            entry.setdefault("pr", state["pr"])
+    state["pr"] = pr
 
 
 def reviewed_prs(state: dict) -> set[int]:

@@ -70,6 +70,7 @@ from .state import (
     TERMINAL_STATUS,
     VALID_STATUS,
     found_in,
+    link,
     migrate,
     new_state,
     record_fix,
@@ -115,7 +116,7 @@ def _reconcile_block(change: feature.Draft, number: int, *, done: str | None) ->
 def _open_feature_issue(name: str, base: str, title: str | None, pr: int | None) -> feature.Draft:
     state = new_state(branch=name, base=base, updated=_now())
     if pr is not None:
-        state["pr"] = pr
+        link(state, pr)
         set_status(state, "in-review")
     resolved_title = title or name.replace("-", " ").capitalize()
     body = issuebody.new_body(
@@ -238,7 +239,7 @@ def cmd_prompt(args: argparse.Namespace) -> None:
 def cmd_pr(args: argparse.Namespace) -> None:
     branch = args.branch or current_branch()
     with feature.changing(branch) as change:
-        change.state["pr"] = args.number
+        link(change.state, args.number)
         set_status(change.state, "in-review")
         # Native link: `closes #<issue>` in the PR body so GitHub shows the connection in the PR
         # sidebar and the issue timeline — not just a comment that no linked-issues view reads.
@@ -1770,7 +1771,7 @@ def _settle(name: str, pr: int, chosen: int, claims: list[_Claim]) -> None:
     for other in others:
         note = f"🔗 Unlinked PR #{pr}: `feature adopt --as {chosen}` made #{chosen} its feature issue."
         github.comment(other.issue, note)
-        other.state["pr"] = None
+        link(other.state, None)
         if other.state["status"] not in TERMINAL_STATUS:
             set_status(other.state, "in-progress")
         _save(other, published="the comment saying so")

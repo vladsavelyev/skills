@@ -444,3 +444,19 @@ def test_split_and_escaped_refuse_a_blank_reason(capsys, words):
     with pytest.raises(SystemExit):
         cli.build_parser().parse_args(words)
     assert "it's blank: say it" in capsys.readouterr().err
+
+
+def test_rounds_recorded_before_rounds_named_their_pr_keep_the_pr_they_reviewed_once_feature_pr_moves_the_link(
+    monkeypatch,
+):
+    legacy = [_round(1), _round(2), _round(3)]
+    split = {"run": 3, "pr": 12, "into": [20, 21], "reason": "s", "at": "t"}
+    state = {**new_state(branch="b", base="main", updated="t"), "pr": 12, "review_history": legacy, "splits": [split]}
+    stored = _stub_feature(monkeypatch, state)
+    monkeypatch.setattr(cli, "_publish_block", lambda change, done=None: cli._Published([], True))
+    monkeypatch.setattr(github, "comment", lambda n, text: None)
+    cli.main(["pr", "21"])
+    relinked = issuebody.parse(stored["body"]).state
+    record = _record(relinked, history=relinked["review_history"], prs={12: PR, 21: replace(PR, number=21)})
+    assert [r.pr for r in record.rounds] == [12, 12, 12]
+    assert record.splits[0].pr == 12
