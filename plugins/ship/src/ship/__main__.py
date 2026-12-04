@@ -692,7 +692,8 @@ def cmd_problem_wontfix(args: argparse.Namespace) -> None:
 
     `--never-landed` is the close-out of a feature whose PR closed unmerged: its problems aren't judged
     irrelevant, the PR just never landed them, so they get `never-landed` beside `wontfix`, which the
-    stats read as unjudged rather than dismissed. Refused unless the PR closed unmerged.
+    stats read as unjudged rather than dismissed. Refused while the feature's work may still land: its PR
+    hasn't closed unmerged, or an open PR proposes its branch again (`_proposed_again`).
     """
     branch = args.branch or current_branch()
     closes_as = problems.NEVER_LANDED if args.never_landed else problems.WONTFIX
@@ -721,14 +722,22 @@ def cmd_problem_wontfix(args: argparse.Namespace) -> None:
 
 
 def _never_landed_note(args: argparse.Namespace, change: feature.Draft) -> str:
-    """The closing note of a `problem wontfix --never-landed`, refusing it unless the feature's PR closed unmerged."""
-    pr = change.state["pr"]
+    """The closing note of a `problem wontfix --never-landed`, refusing it while the feature's work may still land."""
+    state, pr = change.state, change.state["pr"]
     pr_state = github.pr_state(pr) if pr is not None else None
     if pr_state != "CLOSED":
         sys.exit(
             f"Refusing --never-landed for #{args.number}: the feature's PR hasn't closed unmerged "
             f"({pr_state or 'no PR linked'}), so it may still land the problem. Fix it (`feature problem resolve`) "
             f"or, if it isn't relevant, `feature problem wontfix` without --never-landed."
+        )
+    repo = github.current_repository()
+    if again := _proposed_again(repo, change.issue, state, pr_state, _Claims(_every_claim)):
+        sys.exit(
+            f"Refusing --never-landed for #{args.number}: PR #{pr} closed unmerged, but branch '{state['branch']}' "
+            f"has open {_prs(again)}, which no other feature issue is known to link, so it may carry this feature "
+            f"on and land the problem. Link the one that does (`feature pr <number>`), then fix the problem or, if "
+            f"it isn't relevant, `feature problem wontfix` it."
         )
     return f"🙅 Won't fix — never landed: PR #{pr} closed unmerged. {args.reason}"
 
@@ -1320,7 +1329,9 @@ def _export() -> _Export:
                 state=t.state,
                 pr=pr,
                 issues=issues,
-                reproposed=_proposed_again(here, t.row["number"], t.state, None if pr is None else pr.state, claims),
+                reproposed=bool(
+                    _proposed_again(here, t.row["number"], t.state, None if pr is None else pr.state, claims)
+                ),
             )
         records.append(record)
     return _Export(repo, records, skipped)
@@ -1513,6 +1524,12 @@ class _Owners:
     pr: int
     claims: list[_Claim]
     unreadable: list[tuple[int, str]]
+
+    @property
+    def may_carry_on(self) -> bool:
+        """No feature issue but the one asking is known to link the PR, so it may carry that one on: one that links
+        it is its own feature's, on a reused branch name."""
+        return not self.claims
 
     @property
     def nobodys(self) -> bool:
@@ -1718,7 +1735,7 @@ def _decide(repo: github.Repository, row: dict, state: dict, pr_state: str, clai
                     Outcome.HUMAN,
                     f"{subject}: PR #{pr} was closed unmerged, but {branch} has open {_prs(unclaimed)} — run {link}",
                 )
-            if unknown := next((each for each in owners if not each.claims), None):
+            if unknown := next((each for each in owners if each.may_carry_on), None):
                 return _Decision(
                     Outcome.HUMAN,
                     f"{subject}: PR #{pr} was closed unmerged, and {branch} has open {_prs(open_prs)}. {unknown.unknown()}",
@@ -1754,13 +1771,16 @@ def _owners_of_open_prs_of_branch(repo: github.Repository, issue: int, state: di
     return [claims.on(n, other_than=issue) for n in github.open_prs_for_branch(repo, state["branch"])]
 
 
-def _proposed_again(repo: github.Repository, issue: int, state: dict, pr_state: str | None, claims: _Claims) -> bool:
-    """Whether feature `issue`, its PR (in `pr_state`) closed unmerged and the feature not closed out, is alive all
-    the same, as `reconcile` leaves it: its branch has an open PR no other feature issue's state block links, or
-    one that can't be read might."""
+def _proposed_again(
+    repo: github.Repository, issue: int, state: dict, pr_state: str | None, claims: _Claims
+) -> list[int]:
+    """The open PRs that keep feature `issue` alive though its PR (in `pr_state`) closed unmerged, the feature not
+    closed out, as `reconcile` leaves it: those of its branch that may carry it on (`_Owners.may_carry_on`). The test of
+    whether its work can still land, for the export and `problem wontfix --never-landed`, as `_decide` puts it to each
+    open PR."""
     if pr_state != "CLOSED" or state["status"] in TERMINAL_STATUS:
-        return False
-    return any(not each.claims for each in _owners_of_open_prs_of_branch(repo, issue, state, claims))
+        return []
+    return [each.pr for each in _owners_of_open_prs_of_branch(repo, issue, state, claims) if each.may_carry_on]
 
 
 def _prs(numbers: list[int]) -> str:
@@ -2094,7 +2114,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--never-landed",
         action="store_true",
         help="The close-out of a feature whose PR closed unmerged: also label it never-landed, so the stats "
-        "leave it unjudged rather than dismissed (refused unless the PR closed unmerged)",
+        "leave it unjudged rather than dismissed (refused unless the PR closed unmerged, and while an open PR "
+        "proposes the branch again)",
     )
     pw.add_argument("--branch")
     pw.set_defaults(func=cmd_problem_wontfix)

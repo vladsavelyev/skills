@@ -656,6 +656,30 @@ def test_wontfix_never_landed_refuses_while_the_pr_is_open_or_once_it_merged(mon
     assert did == []
 
 
+def _feature_issue_linking(number: int, pr: int) -> dict:
+    state = new_state(branch="add-oauth", base="main", updated="2026-08-21T00:00:00Z") | {"pr": pr}
+    return {"number": number, "title": "A later feature", "state": "OPEN", "body": render_block(state)}
+
+
+def test_wontfix_never_landed_refuses_while_an_open_pr_proposes_the_branch_again(monkeypatch):
+    did = _stub_problem_edits(monkeypatch, problem(8, "sev:med"))
+    _stub_pr(monkeypatch, "CLOSED", open_prs=(130,))
+    with pytest.raises(
+        SystemExit,
+        match="Refusing --never-landed for #8: PR #123 closed unmerged, but branch 'add-oauth' has open PR #130, "
+        "which no other feature issue is known to link",
+    ):
+        cli.cmd_problem_wontfix(_wontfix_args(never_landed=True))
+    assert did == []
+
+
+def test_wontfix_never_landed_closes_it_while_another_features_pr_is_open_on_the_reused_branch(monkeypatch):
+    did = _stub_problem_edits(monkeypatch, problem(8, "sev:med"))
+    _stub_pr(monkeypatch, "CLOSED", open_prs=(130,), other_features=(_feature_issue_linking(9, 130),))
+    cli.cmd_problem_wontfix(_wontfix_args(never_landed=True))
+    assert did[-1] == "close not_planned=True"
+
+
 @pytest.mark.parametrize(("closed", "never_landed"), [("wontfix", True), ("never-landed", False), ("fixed", False)])
 @pytest.mark.parametrize("pr_state", ["CLOSED", "OPEN"])
 def test_wontfix_refuses_a_problem_closed_another_way_naming_block_to_reopen_it(
