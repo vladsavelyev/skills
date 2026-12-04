@@ -223,6 +223,8 @@ def test_the_features_outcome_reads_its_prs_state_before_its_status():
     assert outcome("needs-decision", "OPEN") == ("escalate", "escalate")
     assert outcome("in-review", "OPEN") == ("pending", "pending")
     assert outcome("merged", None) == ("merge", "merge")
+    assert outcome("abandoned", None) == ("close", "close")
+    assert outcome("in-review", None) == ("pending", "pending")
 
 
 def test_the_pr_is_none_before_one_is_linked():

@@ -210,7 +210,10 @@ def feature_record(
 def _outcome(status: str, pr: PullRequest | None, *, reproposed: bool) -> Outcome:
     if (pr is not None and pr.state == "MERGED") or status == "merged":
         return Outcome.MERGE
-    if pr is not None and pr.state == "CLOSED" and not reproposed:
+    if pr is None:
+        if status == "abandoned":
+            return Outcome.CLOSE
+    elif pr.state == "CLOSED" and not reproposed:
         return Outcome.CLOSE
     if status == "needs-decision":
         return Outcome.ESCALATE
