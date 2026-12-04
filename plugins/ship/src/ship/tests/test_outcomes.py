@@ -494,6 +494,18 @@ def test_escalate_again_once_its_escalation_is_no_longer_in_force_escalates_agai
     assert len(outcomes.read(change.state, outcomes.Escalation)) == 2 and len(said) == 2
 
 
+def test_escalate_again_once_a_budget_set_bought_a_round_refuses_and_records_nothing(monkeypatch):
+    change, said = _stub_escalate(
+        monkeypatch, {**new_state(branch="b", base="main", updated="t"), "pr": 12, "review_runs": 3}
+    )
+    _escalate(change)
+    bought = cli.gate.GateDecision(cli.gate.Verdict.REVIEW_AGAIN, ["budget set"], "review", 3, 4)
+    monkeypatch.setattr(feature, "judge", lambda branch, issue, state: ([], bought))
+    with pytest.raises(SystemExit, match="review budget remains"):
+        _escalate(change)
+    assert len(outcomes.read(change.state, outcomes.Escalation)) == 1 and len(said) == 1
+
+
 def test_escalate_posts_every_comment_before_it_writes_the_record(monkeypatch):
     change, said = _stub_escalate(
         monkeypatch, {**new_state(branch="b", base="main", updated="t"), "pr": 12, "review_runs": 3}

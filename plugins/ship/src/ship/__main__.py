@@ -1000,13 +1000,13 @@ def _escalate(args: argparse.Namespace, branch: str, change: feature.Draft) -> N
     issue, state = change.issue, change.state
     asked = sorted(set(args.problem))
     escalation = outcomes.Escalation(state["review_runs"], state["pr"], args.reason, tuple(asked), _now())
+    blocking, decision = feature.judge(branch, issue, state)
+    if refusal := gate.escalation_refusal(decision, open_problems=[s["number"] for s in blocking], named=asked):
+        sys.exit(f"Refusing to escalate #{issue}: {refusal}")
     earlier = outcomes.read(state, outcomes.Escalation)
     if state["status"] == "needs-decision" and earlier and earlier[-1].same(escalation):
         print(f"#{issue} records this escalation after run {escalation.run} already, and what it posted went out.")
         return
-    blocking, decision = feature.judge(branch, issue, state)
-    if refusal := gate.escalation_refusal(decision, open_problems=[s["number"] for s in blocking], named=asked):
-        sys.exit(f"Refusing to escalate #{issue}: {refusal}")
     set_status(state, "needs-decision")
     outcomes.add(state, escalation)
     feature.check(change)
