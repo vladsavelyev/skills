@@ -8,7 +8,7 @@ from ship import __main__ as cli
 from ship import feature, github, issuebody, outcomes, stats
 from ship.errors import Refusal
 from ship.issuebody import render_block
-from ship.state import new_state, record_review
+from ship.state import new_state, record_review, set_status
 from ship.stats import Escalation, Escape, Split
 from ship.tests.factories import problem
 from ship.tests.test_stats import PR, _round
@@ -432,6 +432,17 @@ def test_escalate_retried_after_it_was_recorded_records_and_posts_it_once(monkey
     _escalate(change)
     _escalate(change)
     assert len(outcomes.read(change.state, outcomes.Escalation)) == 1 and len(said) == 1
+
+
+def test_escalate_again_once_its_escalation_is_no_longer_in_force_escalates_again(monkeypatch):
+    change, said = _stub_escalate(
+        monkeypatch, {**new_state(branch="b", base="main", updated="t"), "pr": 12, "review_runs": 3}
+    )
+    _escalate(change)
+    set_status(change.state, "in-review")
+    _escalate(change)
+    assert change.state["status"] == "needs-decision"
+    assert len(outcomes.read(change.state, outcomes.Escalation)) == 2 and len(said) == 2
 
 
 def test_escalate_posts_every_comment_before_it_writes_the_record(monkeypatch):

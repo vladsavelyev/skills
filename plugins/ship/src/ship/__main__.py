@@ -999,7 +999,8 @@ def _escalate(args: argparse.Namespace, branch: str, change: feature.Draft) -> N
     issue, state = change.issue, change.state
     asked = sorted(set(args.problem))
     escalation = outcomes.Escalation(state["review_runs"], state["pr"], args.reason, tuple(asked), _now())
-    if outcomes.recorded(state, escalation) is not None:
+    earlier = outcomes.read(state, outcomes.Escalation)
+    if state["status"] == "needs-decision" and earlier and earlier[-1].same(escalation):
         print(f"#{issue} records this escalation after run {escalation.run} already, and what it posted went out.")
         return
     blocking, decision = feature.judge(branch, issue, state)

@@ -118,8 +118,9 @@ reason and the problems it asked the user about; `splits` each `feature split`, 
 came after, the PR it split, the PRs it was split into and the reason; and `escapes` each bug
 `feature escaped` recorded as getting past a merged PR's review, with the bug's issue, that PR, the
 severity a review would have filed it at and how the PR brought it in. Each command finds its own
-record before it adds one (`outcomes.recorded`: an escalation by its run, PR, reason and problems, a
-split by its run, PR and parts, an escape by its bug, PR and severity), and posts everything before
+record before it adds one (an escalation by its run, PR, reason and problems, only while it is the
+last one recorded and the feature is still at `needs-decision`, so one no longer in force is made
+again, judged, posted and parked; with `outcomes.recorded`, a split by its run, PR and parts, an escape by its bug, PR and severity), and posts everything before
 the one write that saves it, so a record saved means all of it went out, and a retry that finds it
 only finishes (escalate releases the hold) and adds nothing. Each list is oldest first, and absent
 from a block written before it existed, which reads as empty. Each round in `review_history` names
