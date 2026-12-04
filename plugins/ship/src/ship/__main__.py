@@ -85,7 +85,7 @@ from .state import (
     set_status,
 )
 
-SEV_LABELS = {"high": "sev:high", "med": "sev:med", "low": "sev:low"}
+SEV_LABELS = {sev: f"sev:{sev}" for sev in problems.SEVERITIES}
 
 
 def _now() -> str:
@@ -1071,21 +1071,21 @@ def cmd_escaped(args: argparse.Namespace) -> None:
         )
     escape = outcomes.Escape(args.issue, args.pr, args.sev, args.reason, _now())
     blocks = _feature_blocks(refusal)
-    for row, state in blocks:
-        _refuse_another_escape(refusal, row["number"], state, escape)
-    reviewers = [(row, state) for row, state in blocks if args.pr in reviewed_prs(state)]
+    for block in blocks:
+        _refuse_another_escape(refusal, block.number, block.escapes, escape)
+    reviewers = [block for block in blocks if args.pr in reviewed_prs(block.state)]
     if len(reviewers) != 1:
         which = f"the rounds of feature issues {_issues(reviewers)} each" if reviewers else "no feature's rounds"
         sys.exit(f"{refusal}: {which} reviewed it, so no one feature's review is the one it got past.")
-    ((row, state),) = reviewers
-    with feature.locked(state["branch"]):
-        change = _reread(github.get_issue(row["number"]))
+    (reviewer,) = reviewers
+    with feature.locked(reviewer.state["branch"]):
+        change = _reread(github.get_issue(reviewer.number))
         if args.pr not in reviewed_prs(change.state):
             sys.exit(f"{refusal}: feature issue #{change.issue} no longer records a round of the PR.")
         if outcomes.recorded(change.state, escape) is not None:
             print(f"#{change.issue} records #{args.issue} as escaping the review of PR #{args.pr} already.")
             return
-        _refuse_another_escape(refusal, change.issue, change.state, escape)
+        _refuse_another_escape(refusal, change.issue, outcomes.read(change.state, outcomes.Escape), escape)
         if args.issue in stats.named_in(change.state["review_history"]) or args.issue in {
             s["number"] for s in feature.problems_of(change.issue, change.state)
         }:
@@ -1097,8 +1097,10 @@ def cmd_escaped(args: argparse.Namespace) -> None:
     print(f"Recorded #{args.issue} on feature #{change.issue} as escaping the review of PR #{args.pr}")
 
 
-def _refuse_another_escape(refusal: str, number: int, state: dict, escape: outcomes.Escape) -> None:
-    if (other := next((e for e in outcomes.escapes_of(state, escape.issue) if not e.same(escape)), None)) is not None:
+def _refuse_another_escape(
+    refusal: str, number: int, recorded: tuple[outcomes.Escape, ...], escape: outcomes.Escape
+) -> None:
+    if (other := next((e for e in recorded if e.issue == escape.issue and not e.same(escape)), None)) is not None:
         sys.exit(
             f"{refusal}: feature issue #{number} records it as escaping the review of PR #{other.pr}, at "
             f"{other.sev}. If that's wrong, withdraw it first: `feature escaped {escape.issue} --pr {other.pr} "
@@ -1108,18 +1110,15 @@ def _refuse_another_escape(refusal: str, number: int, state: dict, escape: outco
 
 def _withdraw_escape(args: argparse.Namespace) -> None:
     refusal = f"Refusing to withdraw #{args.issue} as escaping the review of PR #{args.pr}"
-    holders = [
-        (row, state)
-        for row, state in _feature_blocks(refusal)
-        if _escape_of_pr(state, args.issue, args.pr) is not None
-    ]
+    holders = [b for b in _feature_blocks(refusal) if _escape_of_pr(b.escapes, args.issue, args.pr) is not None]
     if len(holders) != 1:
         which = f"feature issues {_issues(holders)} each record it" if holders else "no feature issue records it"
         sys.exit(f"{refusal}: {which}.")
-    ((row, state),) = holders
-    with feature.locked(state["branch"]):
-        change = _reread(github.get_issue(row["number"]))
-        if (escape := _escape_of_pr(change.state, args.issue, args.pr)) is None:
+    (holder,) = holders
+    with feature.locked(holder.state["branch"]):
+        change = _reread(github.get_issue(holder.number))
+        recorded = outcomes.read(change.state, outcomes.Escape)
+        if (escape := _escape_of_pr(recorded, args.issue, args.pr)) is None:
             sys.exit(f"{refusal}: feature issue #{change.issue} no longer records it.")
         outcomes.remove(change.state, escape)
         feature.check(change)
@@ -1130,21 +1129,30 @@ def _withdraw_escape(args: argparse.Namespace) -> None:
     print(f"Withdrew #{args.issue} from feature #{change.issue} as escaping the review of PR #{args.pr}")
 
 
-def _escape_of_pr(state: dict, issue: int, pr: int) -> outcomes.Escape | None:
-    return next((e for e in outcomes.escapes_of(state, issue) if e.pr == pr), None)
+def _escape_of_pr(recorded: tuple[outcomes.Escape, ...], issue: int, pr: int) -> outcomes.Escape | None:
+    return next((e for e in recorded if (e.issue, e.pr) == (issue, pr)), None)
 
 
-def _issues(blocks: list[tuple[dict, dict]]) -> str:
-    return ", ".join(f"#{row['number']}" for row, _ in blocks)
+class _Block(NamedTuple):
+    """Feature issue `number`'s state block, and the escapes it records."""
+
+    number: int
+    state: dict
+    escapes: tuple[outcomes.Escape, ...]
 
 
-def _feature_blocks(refusal: str) -> list[tuple[dict, dict]]:
+def _issues(blocks: list[_Block]) -> str:
+    return ", ".join(f"#{block.number}" for block in blocks)
+
+
+def _feature_blocks(refusal: str) -> list[_Block]:
     unreadable: list[tuple[int, str]] = []
-    blocks = [
-        (row, migrate(state))
-        for row in github.feature_issues()
-        if issuebody.has_block(row["body"]) and (state := _swept_state(row, unreadable)) is not None
-    ]
+    blocks: list[_Block] = []
+    for row in github.feature_issues():
+        if issuebody.has_block(row["body"]) and (state := _swept_state(row, unreadable)) is not None:
+            with _of_feature_issue(row["number"]):
+                state = migrate(state)
+                blocks.append(_Block(row["number"], state, outcomes.read(state, outcomes.Escape)))
     if unreadable:
         sys.exit(
             f"{refusal}: these feature issues' state blocks can't be read, and any of them might have reviewed the PR "

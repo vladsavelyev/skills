@@ -85,6 +85,20 @@ def test_a_recorded_outcome_that_isnt_one_is_refused():
         _record({"splits": [{"run": 3, "pr": 12, "into": ["20"], "reason": "s", "at": "t"}]})
 
 
+@pytest.mark.parametrize(
+    ("stored", "refusal"),
+    [
+        ({}, "Its `escapes` is not a list of them: {}"),
+        ("xy", "Its `escapes` is not a list of them: 'xy'"),
+        ([{"issue": 40, "pr": 12, "sev": "lo", "reason": "r", "at": "t"}], "recorded escape's sev can't be read"),
+        ([{"issue": 40, "pr": 0, "sev": "low", "reason": "r", "at": "t"}], "recorded escape's pr can't be read"),
+    ],
+)
+def test_recorded_escapes_that_arent_a_list_of_them_are_refused(stored, refusal):
+    with pytest.raises(ValueError, match=re.escape(refusal)):
+        outcomes.read({"escapes": stored}, outcomes.Escape)
+
+
 def test_a_bug_that_got_past_the_prs_review_is_counted_against_that_pr_at_the_severity_it_was_recorded_at():
     recorded = [
         {"issue": 31, "pr": 12, "sev": "low", "reason": "r", "at": "t"},
@@ -337,6 +351,16 @@ def test_escaped_refuses_a_bug_its_feature_recorded_at_another_severity_after_th
     with pytest.raises(SystemExit, match=r"feature issue #9 records it as escaping the review of PR #12, at high\."):
         _escaped("low")
     assert repo.escapes(9) == [(40, 12, "high", "r")] and repo.said == []
+
+
+@pytest.mark.parametrize("command", [_escaped, _withdraw])
+def test_escaped_names_the_feature_issue_whose_recorded_escapes_cant_be_read(monkeypatch, command):
+    malformed = {"issue": 41, "pr": 13, "sev": "lo", "reason": "r", "at": "t"}
+    repo = _EscapeRepo(monkeypatch, {9: _merged(), 10: _merged(pr=13, escapes=[malformed])})
+    with pytest.raises(ValueError, match="sev can't be read") as raised:
+        command()
+    assert raised.value.__notes__ == ["in feature issue #10"]
+    assert (repo.written, repo.said) == ([], [])
 
 
 def test_escaped_refuses_a_sub_issue_of_the_feature(monkeypatch):

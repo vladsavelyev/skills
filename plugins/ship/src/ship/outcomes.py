@@ -68,29 +68,43 @@ class Escape:
 type Outcome = Escalation | Split | Escape
 
 
+def _count(value: object) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _number(value: object) -> bool:
+    return type(value) is int and value > 0
+
+
 def _numbers(value: object) -> bool:
-    return isinstance(value, list) and all(type(n) is int for n in value)
+    return isinstance(value, list) and all(_number(n) for n in value)
 
 
 def _number_or_none(value: object) -> bool:
-    return value is None or type(value) is int
+    return value is None or _number(value)
 
 
-def _a(kind: type) -> Callable[[object], bool]:
-    return lambda value: type(value) is kind
+def _text(value: object) -> bool:
+    return type(value) is str
+
+
+def _severity(value: object) -> bool:
+    return value in problems.SEVERITIES
 
 
 _FIELDS: dict[type, dict[str, Callable[[object], bool]]] = {
-    Escalation: {"run": _a(int), "pr": _number_or_none, "reason": _a(str), "problems": _numbers, "at": _a(str)},
-    Split: {"run": _a(int), "pr": _a(int), "into": _numbers, "reason": _a(str), "at": _a(str)},
-    Escape: {"issue": _a(int), "pr": _a(int), "sev": _a(str), "reason": _a(str), "at": _a(str)},
+    Escalation: {"run": _count, "pr": _number_or_none, "reason": _text, "problems": _numbers, "at": _text},
+    Split: {"run": _count, "pr": _number, "into": _numbers, "reason": _text, "at": _text},
+    Escape: {"issue": _number, "pr": _number, "sev": _severity, "reason": _text, "at": _text},
 }
 
 
 def read[T: Outcome](state: dict, kind: type[T]) -> tuple[T, ...]:
     """The `kind` outcomes `state` records, oldest first. A block without the key records none: kept ON PURPOSE, as
     blocks written before the outcomes were recorded are in the feature issues."""
-    return tuple(_parse(kind, stored) for stored in state.get(kind.KEY, []))
+    if not isinstance(stored := state.get(kind.KEY, []), list):
+        raise ValueError(f"Its `{kind.KEY}` is not a list of them: {stored!r}")
+    return tuple(_parse(kind, s) for s in stored)
 
 
 def add(state: dict, outcome: Outcome) -> None:
@@ -105,10 +119,6 @@ def recorded[T: Outcome](state: dict, outcome: T) -> T | None:
     """The outcome `state` records that `outcome` is the same as (`same`), or None: a command that finds one is a retry
     of the one that recorded it."""
     return next((r for r in read(state, type(outcome)) if r.same(outcome)), None)
-
-
-def escapes_of(state: dict, issue: int) -> tuple[Escape, ...]:
-    return tuple(e for e in read(state, Escape) if e.issue == issue)
 
 
 def _stored(outcome: Outcome) -> dict:
