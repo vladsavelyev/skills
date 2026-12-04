@@ -362,6 +362,15 @@ def test_a_problem_two_features_found_is_one_problem_judged_by_the_later_feature
     assert [row[1] for row in _table(features, "By round").rows] == [2]
 
 
+def test_a_problem_a_later_feature_holds_only_the_unlinked_record_of_is_judged_by_its_live_issue():
+    """#20 was unlinked from feature #12 as fixed, then moved by hand to feature #10, reopened and found again."""
+    live = replace(_feature([_round(1, [_find(20, sev="low", closed="open")])], outcome="pending"), issue=10)
+    record = replace(_feature([_round(1, [_find(20, unlinked=True)])]), issue=12)
+    overview = dict(_table([live, record], "Overview").rows)
+    assert overview["Problems confirmed (fixed, of those judged)"] == Share(0, 0)
+    assert (overview["Problems still open"], overview["Problems found, high/med"]) == (1, 1)
+
+
 def test_the_size_note_names_the_buckets_the_pr_body_labels_by(monkeypatch):
     monkeypatch.setattr(report.assess, "SIZE_CEILINGS", (SizeCeiling("S", 2, 10), SizeCeiling("M", 9, 90)))
     assert _table([], "By PR size").note.endswith(

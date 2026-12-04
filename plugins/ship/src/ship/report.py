@@ -108,13 +108,16 @@ type _Problems = dict[tuple[str, int], _Problem]
 
 
 def _judge(features: list[Feature]) -> _Problems:
-    """Each problem the features found, by its repo and number, judged once: by the feature of the highest issue
-    number that found it, as a feature's own problems are by the last round that found each, so one moved by hand to
-    a later feature is that feature's."""
+    """Each problem the features found, by its repo and number, judged once: by how its issue reads live wherever a
+    feature reads it so, and by a feature's record of it, unlinked at the sub-issue limit, only where none does, as
+    the record keeps how it closed when it was that feature's; among those, by the feature of the highest issue
+    number, as a feature's own problems are by the last round that found each, so one moved by hand to a later
+    feature is that feature's. Its severity is the one the highest-numbered feature that found it filed it at."""
+    found = sorted(((f, p) for f in features for p in f.problems), key=lambda found: found[0].issue)
+    serious = {(f.repo.id, p.number): p.serious for f, p in found}
+    read = {(f.repo.id, p.number): (f, p) for f, p in sorted(found, key=lambda found: not found[1].unlinked)}
     return {
-        (f.repo.id, p.number): _Problem(f.repo.id, p.number, p.serious, p.closed_as, _verdict(f, p))
-        for f in sorted(features, key=lambda f: f.issue)
-        for p in f.problems
+        key: _Problem(f.repo.id, p.number, serious[key], p.closed_as, _verdict(f, p)) for key, (f, p) in read.items()
     }
 
 

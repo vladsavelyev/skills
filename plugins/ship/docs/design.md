@@ -770,7 +770,9 @@ unlinked at the sub-issue limit, which keeps no time, is a dismissal. A find a f
 fixed is still confirmed. Each problem is judged once, for every round that found it and every
 table: how its issue closed, and the severity the last round that found it filed it at, so a problem
 relabelled between rounds is one problem, never a high in one table and a low in the next. It is one problem
-of its repo whichever features found it: one moved by hand to a later feature is judged by the later one. A round
+of its repo whichever features found it: one moved by hand to a later feature is judged by the later one, and
+by how its issue reads now wherever a feature reads it so, a feature's record of it, unlinked at the sub-issue
+limit, counting only where no feature does. A round
 recorded before ship kept its finds has only its count of new problems: its split into high/med and low
 can't be told from the one the schema-1 migration guessed for the round it rebuilt (`state.migrate`
 counted every problem as high/med, and the round it writes has the keys of any round of its time), so
