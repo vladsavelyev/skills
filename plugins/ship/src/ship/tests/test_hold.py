@@ -149,16 +149,22 @@ def _folder_in_a_checkout(path) -> str:
     return str(folder)
 
 
+def _file(path) -> str:
+    path.write_text("")
+    return str(path)
+
+
 @pytest.mark.parametrize(
     ("make", "why"),
     [
-        (lambda path: str(path), "is gone"),
+        (lambda path: str(path), "isn't a folder"),
+        (_file, "isn't a folder"),
         (lambda path: _checkout(path, origin=None), "isn't a checkout of a GitHub repository"),
         (lambda path: _checkout(path, origin="https://gitlab.com/o/n.git"), "isn't a checkout of a GitHub repository"),
         (lambda path: _checkout(path, origin="https://[github.com/o/n.git"), "isn't a checkout of a GitHub repository"),
         (_folder_in_a_checkout, "isn't a checkout of a GitHub repository"),
     ],
-    ids=["gone", "no-origin", "not-github", "malformed-origin", "folder-in-a-checkout"],
+    ids=["gone", "file", "no-origin", "not-github", "malformed-origin", "folder-in-a-checkout"],
 )
 def test_a_hold_before_it_named_its_repo_that_cant_tell_it_is_dropped_out_loud_and_the_rest_kept(tmp_path, make, why):
     stale = make(tmp_path / "stale")
@@ -172,12 +178,20 @@ def test_a_hold_before_it_named_its_repo_that_cant_tell_it_is_dropped_out_loud_a
     assert _stored() == [{"repo": "azu-oncology-rd/navari", "branch": "b", "checkout": "/navari"}]
 
 
+def test_a_hold_before_it_named_its_repo_whose_checkout_is_empty_is_dropped_not_read_as_the_working_directory(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(_checkout(tmp_path / "skills"))
+    _write_hold_file([{"branch": "old", "checkout": ""}])
+    assert hold.held_and_dropped("s1") == ([], ["ship: stopped holding `old`: its checkout path is empty."])
+
+
 def test_a_dropped_hold_from_before_it_named_its_repo_is_told_on_stderr_to_a_command_that_reads_the_holds(
     tmp_path, capsys
 ):
     _write_hold_file([{"branch": "old", "checkout": str(tmp_path / "gone")}])
     assert hold.held("s1") == []
-    assert f"ship: stopped holding `old`: its checkout {tmp_path / 'gone'} is gone." in capsys.readouterr().err
+    assert f"ship: stopped holding `old`: its checkout {tmp_path / 'gone'} isn't a folder." in capsys.readouterr().err
     assert _nothing_for_the_stop_hook_wrapper()
 
 

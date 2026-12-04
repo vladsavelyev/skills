@@ -69,6 +69,8 @@ When using a worktree, do not remove the worktree, stay in the worktree, until i
 
 **Never leave a bare branch.** Every branch you push gets a PR right away: open it as a draft (`git town propose` / `gh pr create --draft`) on the first push, before any review or polish, then mark it ready when the work is. A pushed branch without a PR is invisible to me and to the tooling. Creating the branch IS the authorization to open its draft PR; don't ask first.
 
+**In T3, a thread keeps its worktree's PR linked.** The moment the PR exists, or the thread takes on a worktree whose branch has one, `link_pull_request` it; when you launch a thread on a PR's worktree, link it to that thread too (`threadId`). A thread without its PR shows none of the PR's state, never settles on the merge, and offers T3's Create PR button, where one click opens a duplicate PR.
+
 Use short names for feature branches. E.g. prefer `snowflake-nl2sql` over `feature/snowflake-nl2sql-instructions`.
 
 I have two gh accounts: the active one is work; the other logged-in one (`gh auth status`) is personal. A repo owned by the work account or one of its orgs (`gh api user/orgs`) uses the active account; every other repo uses the personal one, per command: `GH_TOKEN=$(gh auth token --user <personal login>) git push`. Never `gh auth switch`: the active account is machine-wide and other sessions rely on it. `feature` picks the account by itself.
@@ -83,7 +85,19 @@ To ask a colleague of mine at AstraZeneca to review a PR, take their GitHub logi
 
 ### Issue tracker
 
-In every project, Matt Pocock's engineering skills track work in the GitHub Issues of the project's own repo, with its triage labels, following `~/.claude/plugins/marketplaces/vlad-skills/agents/issue-tracker.md`: the `mattpocock-skills:wayfinder` skill (Claude Code only: its plugin's only copy is the version Claude Code installs, which Codex can't keep a link to), the `mattpocock-skills:to-tickets` skill (Claude Code only: the same plugin), the `mattpocock-skills:to-spec` skill (Claude Code only: the same plugin) and the `mattpocock-skills:triage` skill (Claude Code only: the same plugin). No per-repo `/setup-matt-pocock-skills` is needed. A project whose `CLAUDE.md` or `AGENTS.md` has its own `## Agent skills` block follows that block instead.
+In every project, work is tracked in the GitHub Issues of the project's own repo, with `gh`.
+
+**Label every issue you file, and give it a milestone.** Take the labels from the repo's own (`gh label list`), and create one only when none fits. A project's own rules may name its labels; they win over this list.
+
+- **One type**: `bug` for something broken, `enhancement` for something new or better, `tech-debt` for code that works but costs us. Add `ux`, `security` or `performance` beside it where one applies.
+- **Its area**: the component, toolkit or app label its PRs carry, where the repo has one.
+- **Scores only when measured**: an impact, frequency or effort score follows the repo's scale (often in the label's description); leave it off rather than guess.
+- **`in-progress` goes with the assignee**, where the repo has the label: add both when an open PR or a running agent works on the issue, and take both off when the work stops.
+- **A milestone, which is its priority.** Put it in the earliest open milestone it is needed for, judged from the milestones' titles, descriptions and due dates (`gh api repos/<owner>/<repo>/milestones`). When the issue could go in more than one, or none clearly fits, ask me. Never create a milestone, and never add a priority label or priority field: the milestone already says when.
+
+No triage labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`): an open issue with no milestone is untriaged, one waiting on someone is assigned to them, and one we won't do is closed as not planned, with the reason.
+
+Ship owns its labels, and only it sets or removes them: `feature` (its tracking issue), `problem` (a review finding), `sev:*`, `ship`, `handed-off` and `wontfix`, and its older `deferred`, `follow-up` and `rejected`. Neither `feature` nor `problem` is a type for any other issue. An issue labelled `ship` is ship's bookkeeping for an open PR: leave it out of triage, milestones and ranking.
 
 ### Fleet of machines
 
