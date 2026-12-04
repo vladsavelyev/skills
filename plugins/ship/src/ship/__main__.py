@@ -1079,7 +1079,7 @@ def cmd_escaped(args: argparse.Namespace) -> None:
         sys.exit(f"{refusal}: {which} reviewed it, so no one feature's review is the one it got past.")
     (reviewer,) = reviewers
     with feature.locked(reviewer.state["branch"]):
-        change = _reread(github.get_issue(reviewer.number))
+        change = _draft_of(github.get_issue(reviewer.number))
         if args.pr not in reviewed_prs(change.state):
             sys.exit(f"{refusal}: feature issue #{change.issue} no longer records a round of the PR.")
         if outcomes.recorded(change.state, escape) is not None:
@@ -1116,7 +1116,7 @@ def _withdraw_escape(args: argparse.Namespace) -> None:
         sys.exit(f"{refusal}: {which}.")
     (holder,) = holders
     with feature.locked(holder.state["branch"]):
-        change = _reread(github.get_issue(holder.number))
+        change = _draft_of(github.get_issue(holder.number))
         recorded = outcomes.read(change.state, outcomes.Escape)
         if (escape := _escape_of_pr(recorded, args.issue, args.pr)) is None:
             sys.exit(f"{refusal}: feature issue #{change.issue} no longer records it.")
@@ -1819,13 +1819,11 @@ def _settle(name: str, pr: int, chosen: int, claims: list[_Claim]) -> None:
 
 
 def _claimant(row: dict, pr: int) -> feature.Draft | None:
-    """Feature issue `row` read again for `_settle` to write (`_reread`), or None once it no longer links PR `pr`."""
-    change = _reread(row)
+    change = _draft_of(row)
     return change if change.state["pr"] == pr else None
 
 
-def _reread(row: dict) -> feature.Draft:
-    """Feature issue `row` read again for a command to write, upgraded to this CLI's schema."""
+def _draft_of(row: dict) -> feature.Draft:
     unreadable: list[tuple[int, str]] = []
     if (state := _swept_state(row, unreadable)) is None:
         sys.exit(f"#{row['number']}'s state block can't be read now, so nothing was changed: {unreadable[0][1]}")
