@@ -64,8 +64,10 @@ def _checked_directory_fd(path: str, name: str, directory: str) -> int:
         raise _exists(path)
     if not os.path.isdir(directory):
         raise Refusal(f"Refusing to write to {path}: its directory {directory} doesn't exist. Make it first.")
-    longest = os.pathconf(directory, "PC_NAME_MAX")
-    if (length := len(os.fsencode(name))) > longest:
+    with _refused(path, directory, "won't say how long a name it takes"):
+        longest = os.pathconf(directory, "PC_NAME_MAX")
+    # -1 when the filesystem sets no limit, as pathconf(3) has it.
+    if longest != -1 and (length := len(os.fsencode(name))) > longest:
         raise Refusal(
             f"Refusing to write to {path}: its name is {length} bytes, and {directory} takes names of up to "
             f"{longest}. Pass a shorter one."

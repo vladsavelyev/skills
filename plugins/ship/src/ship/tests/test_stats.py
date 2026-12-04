@@ -627,6 +627,28 @@ def test_stats_make_an_out_whose_name_is_as_long_as_its_directory_takes(tmp_path
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted([export.name, out.name])
 
 
+def test_stats_make_an_out_in_a_directory_whose_filesystem_sets_no_name_length_limit(monkeypatch, tmp_path):
+    export, out = _export_file(tmp_path), tmp_path / "out.html"
+    # pathconf(3) gives -1 for a limit the filesystem doesn't set, which Python passes on.
+    monkeypatch.setattr(os, "pathconf", lambda path, name: -1)
+    cli.main(["stats", "report", str(export), "--out", str(out)])
+    assert out.exists()
+
+
+def test_stats_refuse_an_out_in_a_directory_that_wont_say_its_name_length_limit(monkeypatch, tmp_path):
+    def pathconf(path, name):
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(os, "pathconf", pathconf)
+    out = tmp_path / "out.html"
+    with pytest.raises(
+        SystemExit,
+        match=f"Refusing to write to {out}: {tmp_path} won't say how long a name it takes: Input/output error",
+    ):
+        cli.main(["stats", "report", str(tmp_path / "unread.jsonl"), "--out", str(out)])
+    assert list(tmp_path.iterdir()) == []
+
+
 def _stats_run(monkeypatch, tmp_path, command: str, *, before_output):
     export, out = _export_file(tmp_path), tmp_path / "out"
     if command == "export":
