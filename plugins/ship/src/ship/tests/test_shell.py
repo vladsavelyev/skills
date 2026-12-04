@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from ship.shell import CommandFailed, nul_fields, run, run_raw_with_stderr, try_run
+from ship.shell import CommandFailed, Ran, nul_fields, run, run_bytes, try_run
 
 
 def test_run_returns_stripped_stdout():
@@ -39,5 +39,11 @@ def test_try_run_still_raises_on_other_failures():
         try_run(["sh", "-c", "echo bad >&2; exit 2"])
 
 
-def test_run_raw_with_stderr_returns_a_successful_command_s_warning():
-    assert run_raw_with_stderr(["sh", "-c", "printf 'a\\0'; echo careful >&2"]) == (b"a\0", "careful\n")
+def test_run_bytes_returns_a_successful_command_s_warning():
+    assert run_bytes(["sh", "-c", "printf 'a\\0'; echo careful >&2"]) == Ran(0, b"a\0", "careful\n")
+
+
+def test_run_bytes_returns_an_exit_code_it_was_told_is_no_failure_and_raises_on_any_other():
+    assert run_bytes(["sh", "-c", "printf a; exit 1"], ok=(0, 1)) == Ran(1, b"a", "")
+    with pytest.raises(CommandFailed, match="bad"):
+        run_bytes(["sh", "-c", "echo bad >&2; exit 2"], ok=(0, 1))

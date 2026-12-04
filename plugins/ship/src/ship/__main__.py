@@ -31,6 +31,7 @@ from . import (
     handover,
     hold,
     issuebody,
+    measure,
     newfile,
     placement,
     problems,
@@ -40,14 +41,17 @@ from . import (
     tidy,
 )
 from .errors import Refusal
+from .shell import CommandFailed
 from .gitwiring import (
     CommitRange,
     commits_since,
     create_branch_and_worktree,
     current_branch,
     feature_issue,
+    fetched_tip,
     full_sha,
     git_town_sync,
+    is_ancestor,
     local_only_commits,
     main_checkout_root,
     merge_base,
@@ -72,12 +76,12 @@ from .state import (
     new_state,
     record_fix,
     record_redesign,
-    record_review,
     record_unlinked,
     relink,
     set_budget,
     unlinked,
     set_status,
+    with_review,
 )
 
 SEV_LABELS = {"high": "sev:high", "med": "sev:med", "low": "sev:low"}
@@ -347,6 +351,7 @@ def cmd_handover(args: argparse.Namespace) -> None:
 
 
 def cmd_reviewer(args: argparse.Namespace) -> None:
+    measure.require_git()
     pinned = _pin_round(args.branch or current_branch())
     for brief in reviewer.BRIEF:
         print(f"Default reviewer: {_pin(brief)}")
@@ -355,7 +360,7 @@ def cmd_reviewer(args: argparse.Namespace) -> None:
     )
     print(f"All read code only in PR #{pinned.pr}'s worktree {pinned.worktree}")
     print(f"PR #{pinned.pr}'s head: {pinned.diff_range.head}, the round's to record")
-    print(f"PR #{pinned.pr}'s base: {pinned.base_branch} at {pinned.diff_range.base}")
+    print(f"PR #{pinned.pr}'s base: {pinned.base_branch} at {pinned.diff_range.base}, the round's to record")
     print(f"PR #{pinned.pr}'s diff: `git diff {pinned.diff_range}`")
 
 
@@ -471,7 +476,20 @@ def _round_finds(issue: int, linked: list[dict], numbers: list[int]) -> tuple[di
     return found, len(set(numbers)) - new_low, new_low
 
 
-def _checked_reviewers(issue: int, credits: list[assess.Credit], found: list[int]) -> list[assess.Credit]:
+def _numbered(numbers: list[int]) -> str:
+    return ", ".join(f"#{n}" for n in numbers)
+
+
+def _fix_reviewed(problem: int, fixes: dict[str, list[int]], head: str) -> bool:
+    """Whether the round at `head` holds the fix of `problem`, closed as fixed: one of its fix commits, or any fix, when
+    none is recorded (closed by hand)."""
+    commits = [commit for commit, fixed in fixes.items() if problem in fixed]
+    return not commits or any(is_ancestor(commit, head) for commit in commits)
+
+
+def _checked_reviewers(
+    issue: int, credits: list[assess.Credit], found: list[int], subs: list[dict], fixes: dict[str, list[int]], head: str
+) -> list[assess.Credit]:
     refuse = f"Refusing to record a review for #{issue}:"
     if (runs := sum(c.reviewer.code_review for c in credits)) != 1:
         sys.exit(f"{refuse} a round runs /code-review once, but --code-review is given {runs} times.")
@@ -482,12 +500,34 @@ def _checked_reviewers(issue: int, credits: list[assess.Credit], found: list[int
     for credit in credits:
         if stray := sorted(credit.found - numbers):
             sys.exit(
-                f"{refuse} {credit.reviewer.heading} is credited with {', '.join(f'#{n}' for n in stray)}, which is "
+                f"{refuse} {credit.reviewer.heading} is credited with {_numbered(stray)}, which is "
                 f"not in --found, the problems this round filed or brought back."
+            )
+    by_number = {sub["number"]: sub for sub in subs}
+    closes = {n: problems.closed_as(sub) for n, sub in by_number.items()}
+    for credit in credits:
+        matched = credit.dropped.matched
+        if credited := sorted(matched & numbers):
+            sys.exit(
+                f"{refuse} {credit.reviewer.heading} has {_numbered(credited)} as {assess.MATCHED}, but this round "
+                f"filed or brought it back (--found): credit it there instead."
+            )
+        if strangers := sorted(matched - closes.keys()):
+            sys.exit(
+                f"{refuse} {credit.reviewer.heading} has {_numbered(strangers)} as {assess.MATCHED}, which is no "
+                f"problem of this feature."
+            )
+        if fixed := sorted(n for n in matched if closes[n] == problems.FIXED and _fix_reviewed(n, fixes, head)):
+            serious = [n for n in fixed if problems.severity(by_number[n]) != problems.LOW_SEV]
+            regressions = f", and {_numbered(serious)} in --regressions too" if serious else ""
+            sys.exit(
+                f"{refuse} {credit.reviewer.heading} has {_numbered(fixed)} as {assess.MATCHED}, but it closed as "
+                f"fixed, by a fix the round's head holds: a finding the same as a fixed problem is a regression. "
+                f"`feature problem block` it and pass it in --found{regressions}."
             )
     if orphans := sorted(numbers - {n for c in credits for n in c.found}):
         sys.exit(
-            f"{refuse} no reviewer found {', '.join(f'#{n}' for n in orphans)} in --found. Name each problem "
+            f"{refuse} no reviewer found {_numbered(orphans)} in --found. Name each problem "
             f"after the model of every reviewer whose finding went into it."
         )
     return credits
@@ -500,6 +540,7 @@ def cmd_review_record(args: argparse.Namespace) -> None:
 
 
 def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft) -> None:
+    measure.require_git()
     issue, state = change.issue, change.state
     if state["pr"] is None:
         sys.exit(
@@ -520,12 +561,13 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
             f"wrong diff (pulling in the base branch's own commits). Reopen the PR against "
             f"'{expected_base}' (`gh pr edit {state['pr']} --base {expected_base}`), then retry."
         )
+    _check_round_base(issue, state["pr"], pr_base, args.base, args.sha)
     # The round's finds by severity come from the problems themselves: the PR body lists them per
     # round, and the gate's counts can't disagree with the labels the gate reads.
     linked = github.sub_issues(issue)
     subs = feature.with_unlinked(linked, state)
     found, new_serious, new_low = _round_finds(issue, linked, args.found)
-    reviewers = _checked_reviewers(issue, args.reviewers, args.found)
+    reviewers = _checked_reviewers(issue, args.reviewers, args.found, subs, state["fixes"], args.sha)
     serious = problems.serious(found)
     regressed = sorted(set(args.regressions))
     if stray := [n for n in regressed if n not in serious]:
@@ -533,28 +575,22 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
             f"Refusing to record a review for #{issue}: --regressions {', '.join(f'#{n}' for n in stray)} is not "
             f"a high/med problem in --found, and a regression is one of those."
         )
+    base = measure.Base(pr_base, args.base)
+    size = _round_size(issue, base, args.sha, state["review_history"])
     earlier = found_in(state["review_history"])
-    run_num = record_review(
-        state,
-        sha=args.sha,
-        new_blocking=new_serious,
-        new_low=new_low,
-        regressions=len(regressed),
-        summary=args.summary,
-        details={
-            "reviewers": [c.stored() for c in reviewers],
-            "found": found,
-            "regressed": regressed,
-            "repeats": problems.repeat_links(found, earlier=earlier, body=github.get_issue_body),
-            "grade": {
-                "risk": args.risk,
-                "door": args.door,
-                "blast_radius": args.blast_radius,
-                "complexity": args.complexity,
-                "why": args.why,
-            },
+    details = {
+        "reviewers": [c.stored() for c in reviewers],
+        "found": found,
+        "regressed": regressed,
+        "repeats": problems.repeat_links(found, earlier=earlier, body=github.get_issue_body),
+        "grade": {
+            "risk": args.risk,
+            "door": args.door,
+            "blast_radius": args.blast_radius,
+            "complexity": args.complexity,
+            "why": args.why,
         },
-    )["run"]
+    }
 
     # ORDER IS THE RETRY STRATEGY: every fallible call happens BEFORE the single state write, so a
     # failure anywhere leaves the round unrecorded and re-running the command records it exactly
@@ -563,8 +599,25 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     # verdict here is the point of the command — it's when the agent learns whether to fix and
     # review again or to stop and escalate.
     blocking = problems.blocking(subs)
+    merged = feature.pr_merged(state)
+
+    def judge(reviewed: dict) -> tuple[gate.GateDecision, dict]:
+        decision = feature.decide(branch, reviewed, subs, merged)
+        return decision, {"measured": measure.Measured(base, size, decision.verdict).stored()}
+
+    reviewed, decision = with_review(
+        state,
+        sha=args.sha,
+        new_blocking=new_serious,
+        new_low=new_low,
+        regressions=len(regressed),
+        summary=args.summary,
+        details=details,
+        judge=judge,
+    )
+    state.update(reviewed)
+    run_num = state["review_runs"]
     published = _publish_block(change)
-    decision = feature.decide(branch, state, subs, feature.pr_merged(state))
     _save(
         change,
         rounds=published.rounds,
@@ -577,6 +630,32 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     print(f"Recorded review run {run_num} for #{issue}")
     print(f"GATE {decision}")
     print(f"  → {decision.next_step}")
+
+
+def _check_round_base(issue: int, pr: int, branch: str, base: str, sha: str) -> None:
+    """Refuse a round's `base` that isn't where PR #`pr`'s base `branch` was when `feature reviewer` pinned it: one
+    origin's branch, as the clone last fetched it, holds (it may have moved on since), and one that doesn't hold the
+    round's head `sha`."""
+    refuse = f"Refusing to record a review for #{issue}:"
+    if not is_ancestor(base, f"refs/remotes/origin/{branch}"):
+        sys.exit(
+            f"{refuse} --base {base} is not on origin's '{branch}', PR #{pr}'s base, so it isn't where the round's "
+            f"diff is from. Pass the base sha `feature reviewer` printed."
+        )
+    if is_ancestor(sha, base):
+        sys.exit(
+            f"{refuse} --base {base} holds --sha {sha}, so the round's diff from it is empty. Pass the PR's base and "
+            f"head as `feature reviewer` printed them."
+        )
+
+
+def _round_size(issue: int, base: measure.Base, sha: str, history: list[dict]) -> measure.RoundSize:
+    before = measure.previous_pin(history)
+    old_base_now = fetched_tip(before.base.branch) if isinstance(before, measure.Reviewed) else None
+    size = measure.round_size(base.tip, sha, before, old_base_now=old_base_now)
+    if size is None:
+        sys.exit(f"Refusing to record a review for #{issue}: {sha} has no commit in common with its base {base.tip}.")
+    return size
 
 
 # GitHub refuses a 101st sub-issue on one parent.
@@ -1273,9 +1352,9 @@ def _export() -> _Export:
             if (why := _swept_fields_wrong(parsed)) is not None:
                 raise Refusal(why)
             state = migrate(parsed)
-            tracked.append(_Tracked(row, state, state["pr"], found_in(state["review_history"])))
+            tracked.append(_Tracked(row, state, state["pr"], stats.named_in(state["review_history"])))
     prs = github.pr_facts([t.pr for t in tracked if t.pr is not None])
-    issues = github.problems_by_number([n for t in tracked for n in t.found])
+    issues = github.problems_by_number([n for t in tracked for n in t.named])
     claims = _Claims(lambda: ([_Claim.of(t.row, t.state) for t in tracked if t.pr is not None], []))
     records: list[stats.Feature] = []
     for t in sorted(tracked, key=lambda t: t.row["number"]):
@@ -1301,7 +1380,7 @@ class _Tracked(NamedTuple):
     row: dict
     state: dict
     pr: int | None
-    found: set[int]
+    named: set[int]
 
 
 @contextmanager
@@ -1855,20 +1934,45 @@ def _model_name(value: str) -> str:
     return name
 
 
+def _is_number(text: str) -> bool:
+    return text.isascii() and text.isdigit()
+
+
+_DROP_REASONS_HELP = "; ".join(f"{r} ({r.meaning})" for r in assess.DropReason)
+
+
 class _AppendCredit(argparse.Action):
     def __init__(self, *args, code_review: bool, **kwargs):
         super().__init__(*args, **kwargs)
         self.code_review = code_review
 
     def __call__(self, parser, namespace, values, option_string=None):
-        model, *numbers = values
+        model, *rest = values
         try:
             name = _model_name(model)
         except argparse.ArgumentTypeError as e:
             raise argparse.ArgumentError(self, str(e)) from e
-        if bad := [n for n in numbers if not (n.isascii() and n.isdigit())]:
+        numbers = [v for v in rest if "=" not in v]
+        if bad := [n for n in numbers if not _is_number(n)]:
             raise argparse.ArgumentError(self, f"a problem is its issue number, not {bad[0]!r}")
-        credit = assess.Credit(assess.Reviewer(name, self.code_review), frozenset(int(n) for n in numbers))
+        counts = dict.fromkeys(assess.DropReason, 0)
+        matched: set[int] = set()
+        for key, _, value in (v.partition("=") for v in rest if "=" in v):
+            if key == assess.MATCHED and _is_number(value):
+                matched.add(int(value))
+            elif key in assess.DropReason and _is_number(value):
+                counts[assess.DropReason(key)] += int(value)
+            else:
+                raise argparse.ArgumentError(
+                    self,
+                    f"a drop is {assess.MATCHED}=<problem>, or <reason>=<count> with the reason one of "
+                    f"{', '.join(assess.DropReason)}: not {key}={value}",
+                )
+        credit = assess.Credit(
+            assess.Reviewer(name, self.code_review),
+            frozenset(int(n) for n in numbers),
+            assess.Drops(frozenset(matched), counts),
+        )
         setattr(namespace, self.dest, [*(getattr(namespace, self.dest) or []), credit])
 
 
@@ -1883,6 +1987,13 @@ def _inside_arg(c: argparse.ArgumentParser, help: str) -> None:
 
 def _the_run(args: argparse.Namespace) -> placement.Run:
     return placement.Run(args.repo, args.branch)
+
+
+def _full_commit_sha(rev: str) -> str:
+    try:
+        return full_sha(rev)
+    except CommandFailed as failed:
+        raise argparse.ArgumentTypeError(f"{rev} is no single commit of this clone: {failed.stderr.strip()}") from None
 
 
 def _said(text: str) -> str:
@@ -1983,7 +2094,18 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser("review", help="Review subcommands")
     rsub = c.add_subparsers(dest="review_command", required=True)
     r = rsub.add_parser("record", help="Record an in-session review run (moves the gate)")
-    r.add_argument("--sha", required=True)
+    r.add_argument(
+        "--sha",
+        required=True,
+        type=_full_commit_sha,
+        help="The head `feature reviewer` printed, which the round reviewed",
+    )
+    r.add_argument(
+        "--base",
+        required=True,
+        type=_full_commit_sha,
+        help="The base sha `feature reviewer` printed, which the round's diff is from",
+    )
     r.add_argument(
         "--found",
         type=int,
@@ -2021,9 +2143,12 @@ def build_parser() -> argparse.ArgumentParser:
             code_review=code_review,
             nargs="+",
             required=True,
-            metavar=("MODEL", "PROBLEM"),
+            metavar=("MODEL", "PROBLEM|matched=PROBLEM|REASON=COUNT"),
             help=f"{who}: the model it ran, as T3 lists it (its label, else its id), which names its column in "
-            f"the PR body's rounds table, then the problems of --found its findings went into",
+            f"the PR body's rounds table, then the problems of --found its findings went into, and its findings "
+            f"the round dropped instead of filing: each problem of the feature one repeated, open or closed as not "
+            f"relevant, as {assess.MATCHED}=<problem>, and how many of the others it dropped, as <reason>=<count> "
+            f"with the reason one of {_DROP_REASONS_HELP}",
         )
     r.add_argument("--branch")
     r.set_defaults(func=cmd_review_record)

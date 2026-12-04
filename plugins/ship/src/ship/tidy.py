@@ -60,7 +60,7 @@ from pathlib import Path
 from . import account, feature, github, gitwiring, rooted, roots
 from .errors import Refusal
 from .gitwiring import ListedWorktree, feature_issue, fetch_tip, probe, status
-from .shell import nul_fields, run, run_raw, run_raw_with_stderr, try_run
+from .shell import nul_fields, run, run_bytes, run_raw, try_run
 
 # Folder names whose contents any checkout rebuilds: environments, dependency trees, bytecode, tool caches.
 REBUILDABLE = frozenset(
@@ -288,7 +288,7 @@ def _check_attr(declared: dict[str, bytes], paths: list[str]) -> tuple[dict[str,
         )
         run_raw([*git, "update-index", "-z", "--add", "--index-info"], input_bytes=index, env=env)
         asked = b"".join(os.fsencode(path) + b"\0" for path in paths)
-        out, warned = run_raw_with_stderr(
+        _, out, warned = run_bytes(
             [*git, "check-attr", "--cached", "--stdin", "-z", RUN_ARTIFACT], input_bytes=asked, env=env
         )
     fields = nul_fields(out)

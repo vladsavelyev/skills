@@ -2,6 +2,8 @@
 problems, which grow with each and so live in comments on the issue that the block points to (`records`), and what
 changes it."""
 
+from collections.abc import Callable
+
 from . import problems
 from .records import fold
 
@@ -218,7 +220,7 @@ def review_entry(*, run: int, sha: str, new_blocking: int, new_low: int, regress
     }
 
 
-def record_review(
+def with_review[Judgement](
     state: dict,
     *,
     sha: str,
@@ -227,9 +229,11 @@ def record_review(
     regressions: int,
     summary: str,
     details: dict | None = None,
-) -> dict:
-    """Record a review run into `state` as a new round, with `details` (its reviewers, finds, grade…) beside its
-    counts. Always appends; never rewrites history. Returns the round's `last_review`.
+    judge: Callable[[dict], tuple[Judgement, dict]],
+) -> tuple[dict, Judgement]:
+    """`state` as it is with a review run recorded as a new round, and the verdict `judge` gave it; `state` itself is
+    left as it is. `judge` judges `state` with the round, its counts and `details` (its reviewers, finds, grade…), and
+    returns its verdict and what the round keeps of it beside them. Always appends; never rewrites history.
 
     The round's summary is kept in `last_review` only: the round's comment on the feature issue carries it
     (`feature review record`), as the round's record. Rounds recorded before keep theirs: it is in their records.
@@ -248,13 +252,20 @@ def record_review(
         new_low=new_low,
         regressions=regressions,
     ) | (details or {})
-    state["review_runs"] = entry["run"]
-    state["review_history"].append(entry)
-    state["last_review"] = entry | {"summary": summary}
+    verdict, judged = judge(_with_round(state, entry, summary))
+    return _with_round(state, entry | judged, summary), verdict
+
+
+def _with_round(state: dict, entry: dict, summary: str) -> dict:
+    reviewed = state | {
+        "review_runs": entry["run"],
+        "review_history": [*state["review_history"], entry],
+        "last_review": entry | {"summary": summary},
+    }
     # Work resumed, so a feature parked for a human decision is back in review.
     if state["status"] == "needs-decision":
-        set_status(state, "in-review")
-    return state["last_review"]
+        set_status(reviewed, "in-review")
+    return reviewed
 
 
 # A round that happened before the schema-2 upgrade: it spends budget (schema 1 counted it) but

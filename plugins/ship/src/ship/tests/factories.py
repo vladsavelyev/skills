@@ -79,3 +79,12 @@ def inline_block(state: dict) -> str:
 
     block = {k: v for k, v in state.items() if k != "records"} | {"schema": 2}
     return "\n".join([STATE_BEGIN, "```json", json.dumps(block, indent=2), "```", STATE_END])
+
+
+def record_round(state: dict, **review) -> dict:
+    """Record a review run into `state` as `with_review` makes it, judged by a gate that keeps nothing of its own in
+    the round. Returns the round's `last_review`."""
+    from ship.state import with_review
+
+    state.update(with_review(state, **review, judge=lambda reviewed: (None, {}))[0])
+    return state["last_review"]

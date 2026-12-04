@@ -12,14 +12,14 @@ from ship.state import (
     migrate,
     new_state,
     record_fix,
-    record_review,
     record_unlinked,
     require_schema,
     set_status,
     unlinked,
+    with_review,
 )
 
-from .factories import problem
+from .factories import problem, record_round
 
 
 def test_a_stale_schema_is_refused_with_the_fix():
@@ -118,7 +118,7 @@ def test_migrate_is_idempotent_and_refuses_unknown_versions():
 
 
 def _recorded(state: dict, sha: str, blocking: int) -> dict:
-    return record_review(state, sha=sha, new_blocking=blocking, new_low=0, regressions=0, summary=f"at {sha}")
+    return record_round(state, sha=sha, new_blocking=blocking, new_low=0, regressions=0, summary=f"at {sha}")
 
 
 def test_only_the_last_review_keeps_its_summary():
@@ -129,7 +129,7 @@ def test_only_the_last_review_keeps_its_summary():
         {"run": 1, "sha": "aaa", "new_blocking": 1, "new_low": 0, "regressions": 0, "summary": "old prose"}
     ]
     state["review_runs"] = 1
-    last = record_review(
+    last = record_round(
         state, sha="bbb", new_blocking=0, new_low=1, regressions=0, summary="new prose", details={"found": {"low": [9]}}
     )
     assert [e.get("summary") for e in state["review_history"]] == ["old prose", None]
@@ -144,7 +144,27 @@ def test_only_the_last_review_keeps_its_summary():
     assert last == state["last_review"] == state["review_history"][-1] | {"summary": "new prose"}
 
 
-def test_record_review_spends_one_round_per_call():
+def test_a_review_run_is_judged_with_the_round_and_keeps_what_the_judge_gives_it():
+    state = new_state(branch="feat-x", base="main", updated="t0")
+    judged = []
+
+    def judge(reviewed: dict) -> tuple[str, dict]:
+        judged.append(reviewed)
+        return "OPEN", {"measured": {"verdict": "OPEN"}}
+
+    reviewed, verdict = with_review(
+        state, sha="aaa", new_blocking=0, new_low=0, regressions=0, summary="s", details={"found": {}}, judge=judge
+    )
+    (seen,) = judged
+    assert verdict == "OPEN" and state == new_state(branch="feat-x", base="main", updated="t0")
+    assert seen["review_history"] == [
+        {"run": 1, "sha": "aaa", "new_blocking": 0, "new_low": 0, "regressions": 0, "found": {}}
+    ]
+    assert reviewed["review_history"] == [seen["review_history"][0] | {"measured": {"verdict": "OPEN"}}]
+    assert reviewed["last_review"] == reviewed["review_history"][0] | {"summary": "s"}
+
+
+def test_a_review_run_spends_one_round():
     state = new_state(branch="feat-x", base="main", updated="t0")
     _recorded(state, "aaa", 2)
     _recorded(state, "bbb", 1)
