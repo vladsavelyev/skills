@@ -981,15 +981,17 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
               ├─ matches a WONTFIX one      ─▶ skip (`matched=<#>`), unless the repro answers its reason
               └─ distinct                   ─▶ `feature problem add --sev high|med|low`
                                                     (spec, design and comment findings: always low)
-   5. `feature review record --sha <the head feature reviewer printed> --base <the base sha it printed>
+   5. `feature review record --pr <the PR feature reviewer printed>
+                             --sha <the head it printed> --base <the base sha it printed>
                              --found <problems filed & regressed>
                              --regressions <high/med reopened #s> --risk --door --blast-radius --complexity --why
                              --reviewer <model> <#s> [matched=<#> …] [<reason>=<count> …] …
                              --code-review <model> <#s> [matched=<#> …] [<reason>=<count> …]`
                              (each finding dropped: the problem it repeated as matched=<#>, else
                              unconfirmed (only cited, or it didn't hold up) or pre-existing)
-                             (refuses if no PR linked;
-                             it writes state last, so a failed call records nothing and a retry records once)
+                             (refuses if no PR linked, or if it isn't --pr: `feature pr` moved the link
+                             while the reviewers ran; it writes state last, so a failed call records
+                             nothing and a retry records once)
    6. report ─▶ the ship run: the verdict and every open problem, which it fixes before the next round
       or an escalation, whatever the verdict (a merged PR stops at step 1: the ship run hands it to
       Skill(ship:close))
