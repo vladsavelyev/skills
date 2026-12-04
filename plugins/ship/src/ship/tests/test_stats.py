@@ -571,6 +571,20 @@ def test_stats_refuse_an_out_they_cant_make_before_their_work(monkeypatch, tmp_p
 
 
 @pytest.mark.parametrize("command", ["export", "report"])
+def test_stats_refuse_an_out_in_a_directory_they_cant_write_before_their_work(monkeypatch, tmp_path, command):
+    locked = tmp_path / "locked"
+    locked.mkdir(mode=0o555)
+    out = locked / "out"
+    monkeypatch.setattr(github, "current_repository", lambda: pytest.fail("swept GitHub for an export it can't write"))
+    read = [str(tmp_path / "unread.jsonl")] if command == "report" else []
+    with pytest.raises(
+        SystemExit, match=f"Refusing to write to {out}: {locked} won't take a new file: Permission denied"
+    ):
+        cli.main(["stats", command, *read, "--out", str(out)])
+    assert list(locked.iterdir()) == []
+
+
+@pytest.mark.parametrize("command", ["export", "report"])
 def test_stats_fail_before_their_work_where_the_directory_takes_no_hard_links(monkeypatch, tmp_path, command):
     def link(*args, **kwargs):
         raise OSError(errno.EPERM, "Operation not permitted")
