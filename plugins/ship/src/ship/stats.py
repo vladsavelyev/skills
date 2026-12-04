@@ -313,19 +313,20 @@ def _facts(prs: Mapping[int, PullRequest | None], number: int) -> PullRequest:
 
 
 def escaped_once(features: Iterable[Feature]) -> None:
-    """Refuse a bug two features record as escaping a review: counted for both, it would be two misses, where one
-    review let it through."""
+    """Refuse a bug recorded twice as escaping a review, by two features or by one: counted twice, it would be two
+    misses, where one review let it through."""
     by: dict[tuple[str, int], tuple[Feature, Escape]] = {}
     for feature in features:
         for escape in feature.escapes:
-            other, first = by.setdefault((feature.repo.id, escape.issue), (feature, escape))
-            if other is not feature:
+            if (recorded := by.get((feature.repo.id, escape.issue))) is not None:
+                other, first = recorded
                 raise Refusal(
                     f"Bug {feature.repo.name}#{escape.issue} is recorded as escaping the review of PR #{first.pr} by "
                     f"feature #{other.issue}, and of PR #{escape.pr} by feature #{feature.issue}, where only one "
                     f"review let it through. Withdraw the wrong one: `feature escaped {escape.issue} --pr <its PR#> "
                     "--withdraw --reason '<why>'`."
                 )
+            by[feature.repo.id, escape.issue] = feature, escape
 
 
 def named_in(history: list[dict]) -> set[int]:

@@ -1072,12 +1072,7 @@ def cmd_escaped(args: argparse.Namespace) -> None:
     escape = outcomes.Escape(args.issue, args.pr, args.sev, args.reason, _now())
     blocks = _feature_blocks(refusal)
     for row, state in blocks:
-        if (other := outcomes.escape_of(state, args.issue)) is not None and not other.same(escape):
-            sys.exit(
-                f"{refusal}: feature issue #{row['number']} records it as escaping the review of PR #{other.pr}, at "
-                f"{other.sev}. If that's wrong, withdraw it first: `feature escaped {args.issue} --pr {other.pr} "
-                "--withdraw --reason '<why>'`."
-            )
+        _refuse_another_escape(refusal, row["number"], state, escape)
     reviewers = [(row, state) for row, state in blocks if args.pr in reviewed_prs(state)]
     if len(reviewers) != 1:
         which = f"the rounds of feature issues {_issues(reviewers)} each" if reviewers else "no feature's rounds"
@@ -1090,6 +1085,7 @@ def cmd_escaped(args: argparse.Namespace) -> None:
         if outcomes.recorded(change.state, escape) is not None:
             print(f"#{change.issue} records #{args.issue} as escaping the review of PR #{args.pr} already.")
             return
+        _refuse_another_escape(refusal, change.issue, change.state, escape)
         if args.issue in stats.named_in(change.state["review_history"]) or args.issue in {
             s["number"] for s in feature.problems_of(change.issue, change.state)
         }:
@@ -1101,12 +1097,21 @@ def cmd_escaped(args: argparse.Namespace) -> None:
     print(f"Recorded #{args.issue} on feature #{change.issue} as escaping the review of PR #{args.pr}")
 
 
+def _refuse_another_escape(refusal: str, number: int, state: dict, escape: outcomes.Escape) -> None:
+    if (other := next((e for e in outcomes.escapes_of(state, escape.issue) if not e.same(escape)), None)) is not None:
+        sys.exit(
+            f"{refusal}: feature issue #{number} records it as escaping the review of PR #{other.pr}, at "
+            f"{other.sev}. If that's wrong, withdraw it first: `feature escaped {escape.issue} --pr {other.pr} "
+            "--withdraw --reason '<why>'`."
+        )
+
+
 def _withdraw_escape(args: argparse.Namespace) -> None:
     refusal = f"Refusing to withdraw #{args.issue} as escaping the review of PR #{args.pr}"
     holders = [
         (row, state)
         for row, state in _feature_blocks(refusal)
-        if (e := outcomes.escape_of(state, args.issue)) is not None and e.pr == args.pr
+        if _escape_of_pr(state, args.issue, args.pr) is not None
     ]
     if len(holders) != 1:
         which = f"feature issues {_issues(holders)} each record it" if holders else "no feature issue records it"
@@ -1114,7 +1119,7 @@ def _withdraw_escape(args: argparse.Namespace) -> None:
     ((row, state),) = holders
     with feature.locked(state["branch"]):
         change = _reread(github.get_issue(row["number"]))
-        if (escape := outcomes.escape_of(change.state, args.issue)) is None or escape.pr != args.pr:
+        if (escape := _escape_of_pr(change.state, args.issue, args.pr)) is None:
             sys.exit(f"{refusal}: feature issue #{change.issue} no longer records it.")
         outcomes.remove(change.state, escape)
         feature.check(change)
@@ -1123,6 +1128,10 @@ def _withdraw_escape(args: argparse.Namespace) -> None:
         )
         _save(change, published=f"the comment on #{args.issue}")
     print(f"Withdrew #{args.issue} from feature #{change.issue} as escaping the review of PR #{args.pr}")
+
+
+def _escape_of_pr(state: dict, issue: int, pr: int) -> outcomes.Escape | None:
+    return next((e for e in outcomes.escapes_of(state, issue) if e.pr == pr), None)
 
 
 def _issues(blocks: list[tuple[dict, dict]]) -> str:

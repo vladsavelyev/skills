@@ -107,8 +107,8 @@ def recorded[T: Outcome](state: dict, outcome: T) -> T | None:
     return next((r for r in read(state, type(outcome)) if r.same(outcome)), None)
 
 
-def escape_of(state: dict, issue: int) -> Escape | None:
-    return next((e for e in read(state, Escape) if e.issue == issue), None)
+def escapes_of(state: dict, issue: int) -> tuple[Escape, ...]:
+    return tuple(e for e in read(state, Escape) if e.issue == issue)
 
 
 def _stored(outcome: Outcome) -> dict:

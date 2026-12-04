@@ -329,6 +329,16 @@ def test_escaped_refuses_a_bug_no_one_merged_review_let_through(monkeypatch, fea
     assert (repo.written, repo.said) == ([], [])
 
 
+def test_escaped_refuses_a_bug_its_feature_recorded_at_another_severity_after_the_sweep_read_it(monkeypatch):
+    repo = _EscapeRepo(monkeypatch, {9: _merged()})
+    swept = repo.issue(9)
+    repo.bodies[9] = render_block(_merged(escapes=[{"issue": 40, "pr": 12, "sev": "high", "reason": "r", "at": "t"}]))
+    monkeypatch.setattr(github, "feature_issues", lambda: [swept])
+    with pytest.raises(SystemExit, match=r"feature issue #9 records it as escaping the review of PR #12, at high\."):
+        _escaped("low")
+    assert repo.escapes(9) == [(40, 12, "high", "r")] and repo.said == []
+
+
 def test_escaped_refuses_a_sub_issue_of_the_feature(monkeypatch):
     repo = _EscapeRepo(monkeypatch, {9: _merged()})
     repo.subs[9] = [problem(40, "sev:low")]
@@ -393,6 +403,24 @@ def test_reading_exports_refuses_a_bug_two_features_record_naming_both():
     second = replace(first, issue=8, escapes=(Escape(40, 13, "low", "open"),))
     with pytest.raises(Refusal, match=r"o/r#40 .* PR #12 by feature #7, and of PR #13 by feature #8"):
         stats.escaped_once([first, second])
+
+
+_TWICE = [
+    {"issue": 40, "pr": 12, "sev": "high", "reason": "r", "at": "t"},
+    {"issue": 40, "pr": 12, "sev": "low", "reason": "r", "at": "t"},
+]
+
+
+def test_reading_exports_refuses_a_bug_one_feature_records_twice():
+    record = _record({"escapes": _TWICE}, issues={40: None})
+    with pytest.raises(Refusal, match=r"o/r#40 .* PR #12 by feature #7, and of PR #12 by feature #7"):
+        stats.escaped_once([record])
+
+
+def test_withdraw_takes_back_one_of_two_records_of_a_bug_on_one_feature(monkeypatch):
+    repo = _EscapeRepo(monkeypatch, {9: _merged(escapes=_TWICE)})
+    _withdraw()
+    assert repo.escapes(9) == [(40, 12, "low", "r")]
 
 
 def _stub_escalate(monkeypatch, state: dict) -> tuple[feature.Draft, list[tuple[int, str]]]:
