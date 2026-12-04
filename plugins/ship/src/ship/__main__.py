@@ -65,6 +65,7 @@ from .gitwiring import (
     worktree_for_branch,
 )
 from .state import (
+    READ,
     SCHEMA,
     TERMINAL_STATUS,
     VALID_STATUS,
@@ -89,8 +90,10 @@ def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _save(change: feature.Draft, *, rounds: list[str] | None = None, published: str | None = None) -> None:
-    feature.save(change, updated=_now(), rounds=rounds, published=published)
+def _save(
+    change: feature.Draft, *, rounds: list[str] | None = None, published: str | None = None, note: str | None = None
+) -> None:
+    feature.save(change, updated=_now(), rounds=rounds, published=published, note=note)
 
 
 def _blocking(issue: int, state: dict) -> list[dict]:
@@ -253,7 +256,7 @@ def _review(feat: feature.Snapshot) -> assess.Review | None:
     state = feat.state
     # `feature reconcile` reads schema-1 states too; those predate grading, so they show the
     # reference alone.
-    history = state["review_history"] if state["schema"] == SCHEMA else []
+    history = state["review_history"] if state["schema"] in READ else []
     grade = assess.last_grade(history)
     if grade is None:
         return None
@@ -586,21 +589,23 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
 
     # ORDER IS THE RETRY STRATEGY: every fallible call happens BEFORE the single state write, so a
     # failure anywhere leaves the round unrecorded and re-running the command records it exactly
-    # once. (A duplicated timeline comment, the one thing a retry can repeat, is harmless noise; a
-    # half-recorded round is not.) Reporting the verdict here is the point of the command — it's when
-    # the agent learns whether to fix and review again or to stop and escalate.
+    # once. (The round's comment, its record, goes out just before the body points to it; one a
+    # failed body write left behind is off the chain (`records`), harmless noise.) Reporting the
+    # verdict here is the point of the command — it's when the agent learns whether to fix and
+    # review again or to stop and escalate.
     blocking = problems.blocking(subs)
     decision = feature.decide(branch, state, subs, feature.pr_merged(state))
     record_measured(state, measure.Measured(size, decision.verdict).stored())
     published = _publish_block(change)
-    github.comment(
-        issue,
-        f"🔍 Review run {run_num} ({args.sha}): {new_serious} new high/med, {new_low} new low, "
+    _save(
+        change,
+        rounds=published.rounds,
+        published="the PR's ship block",
+        note=f"🔍 Review run {run_num} ({args.sha}): {new_serious} new high/med, {new_low} new low, "
         f"{len(regressed)} regression(s). {len(blocking)} problem(s) open, every one blocking. "
         f"{args.summary}\n\n"
         f"Gate: {decision}",
     )
-    _save(change, rounds=published.rounds, published="the PR's ship block and the round's comment")
     print(f"Recorded review run {run_num} for #{issue}")
     print(f"GATE {decision}")
     print(f"  → {decision.next_step}")
@@ -1039,15 +1044,13 @@ def _record_redesign(args: argparse.Namespace, branch: str, change: feature.Draf
     rounds = max(decision.budget, used + 1)
     chains = gate.redesign_chains(state["review_history"], dismissed=feature.dismissed(subs))
     record_redesign(state, rounds=rounds, chains=chains, reason=args.reason)
-    feature.check(change)
-    github.comment(
-        issue,
-        f"🔁 **Redesigned** after run {state['review_runs']}. {args.reason}\n\n"
+    _save(
+        change,
+        note=f"🔁 **Redesigned** after run {state['review_runs']}. {args.reason}\n\n"
         f"Why: {'; '.join(decision.reasons)}\n\n"
         f"Review budget {rounds} round(s), so a review covers the redesign: "
         f"{', '.join(sha[:9] for sha in commits)}.",
     )
-    _save(change, published="the redesign's comment")
     print(f"Recorded the redesign on #{issue}; review budget {rounds} round(s). Review it next.")
 
 
@@ -1291,16 +1294,21 @@ class _Export(NamedTuple):
 def _export() -> _Export:
     here = github.current_repository()
     repo = stats.Repo(here.id, here.full_name)
-    rows = github.feature_issues()
-    tracked: list[_Tracked] = []
+    blocks: list[tuple[dict, dict]] = []
     skipped: list[tuple[int, str]] = []
-    for row in rows:
+    for row in github.feature_issues():
         with _of_feature_issue(row["number"]):
             try:
-                parsed = issuebody.parse(row["body"]).state
+                blocks.append((row, issuebody.block(row["body"])))
             except issuebody.NoStateBlock as exc:
                 skipped.append((row["number"], str(exc)))
-                continue
+    comments = github.issues_comments(
+        [row["number"] for row, block in blocks if issuebody.records_head(block) is not None]
+    )
+    tracked: list[_Tracked] = []
+    for row, _ in blocks:
+        with _of_feature_issue(row["number"]):
+            parsed = issuebody.parse(row["body"], lambda: comments[row["number"]]).state
             if (why := _swept_fields_wrong(parsed)) is not None:
                 raise Refusal(why)
             state = migrate(parsed)
@@ -1322,7 +1330,7 @@ def _export() -> _Export:
                 state=t.state,
                 pr=pr,
                 issues=issues,
-                reproposed=_proposed_again(t.row["number"], t.state, None if pr is None else pr.state, claims),
+                reproposed=_proposed_again(here, t.row["number"], t.state, None if pr is None else pr.state, claims),
             )
         records.append(record)
     return _Export(repo, records, skipped)
@@ -1382,17 +1390,18 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
             pending.append((row, state))
 
     states = github.pr_states([state["pr"] for _, state in pending])
+    repo = github.current_repository()
     claims = _Claims(_every_claim if args.branch else lambda: _claims_in(rows))
     tally: Counter[Outcome] = Counter()
     for row, swept in pending:
         pr_state = states[swept["pr"]]
         try:
             if args.dry_run:
-                decision = _decide(row, swept, pr_state, claims)
+                decision = _decide(repo, row, _whole(row), pr_state, claims)
                 print(decision.line)
                 tally[decision.outcome] += 1
                 continue
-            outcome = _reconcile_one(row, swept, pr_state, claims, unreadable)
+            outcome = _reconcile_one(repo, row, swept, pr_state, claims, unreadable)
         except Refusal as refusal:
             unreadable.append((row["number"], str(refusal)))
             continue
@@ -1426,17 +1435,24 @@ def _swept_state(row: dict, unreadable: list[tuple[int, str]]) -> dict | None:
     could mean anything), and nothing is written back until the block has been migrated.
     """
     try:
-        state = issuebody.parse(row["body"]).state
+        state = issuebody.block(row["body"])
     except issuebody.UnreadableBody as exc:
         unreadable.append((row["number"], str(exc)))
         return None
-    if state.get("schema") not in (1, SCHEMA):
+    if state.get("schema") not in {1, *READ}:
         unreadable.append((row["number"], f"state block has unknown schema {state.get('schema')!r}"))
         return None
     if (why := _swept_fields_wrong(state)) is not None:
         unreadable.append((row["number"], why))
         return None
     return state
+
+
+def _whole(row: dict) -> dict:
+    """The whole state of feature issue `row`, records and all (`issuebody.parse`), for a feature the sweep goes on
+    with: `_swept_state` reads only the block of each, which is all it needs of most. A body ship can't read is
+    refused (`issuebody.UnreadableBody`)."""
+    return issuebody.parse(row["body"], lambda: github.issue_comments(row["number"])).state
 
 
 def _swept_fields_wrong(state: dict) -> str | None:
@@ -1670,7 +1686,7 @@ def _claimant(row: dict, pr: int) -> feature.Draft | None:
         sys.exit(f"#{row['number']}'s state block can't be read now, so nothing was changed: {unreadable[0][1]}")
     if state["pr"] != pr:
         return None
-    change = feature.Draft(row["number"], state)
+    change = feature.Draft(row["number"], _whole(row))
     change.state = migrate(change.state)
     return change
 
@@ -1689,7 +1705,7 @@ class _Decision:
     blocking: list[dict] = field(default_factory=list)
 
 
-def _decide(row: dict, state: dict, pr_state: str, claims: _Claims) -> _Decision:
+def _decide(repo: github.Repository, row: dict, state: dict, pr_state: str, claims: _Claims) -> _Decision:
     subject, pr = f"#{row['number']} ({row['title']})", state["pr"]
     if pr_state == "OPEN":
         # Still in flight. Repair its PR body's block if it is stale (a reference from before the
@@ -1704,7 +1720,7 @@ def _decide(row: dict, state: dict, pr_state: str, claims: _Claims) -> _Decision
         # First rule out the one case where the feature is alive anyway — the branch was
         # re-proposed under a new PR the state block doesn't know about. Closing that feature
         # would bury work in flight, so hand it back with the number to link instead.
-        if owners := _owners_of_open_prs_of_branch(row["number"], state, claims):
+        if owners := _owners_of_open_prs_of_branch(repo, row["number"], state, claims):
             branch, open_prs = f"branch '{state['branch']}'", [each.pr for each in owners]
             if unclaimed := [each.pr for each in owners if each.nobodys]:
                 pick = "`feature pr <number>` with the one that carries this feature on"
@@ -1744,17 +1760,17 @@ def _decide(row: dict, state: dict, pr_state: str, claims: _Claims) -> _Decision
     )
 
 
-def _owners_of_open_prs_of_branch(issue: int, state: dict, claims: _Claims) -> list[_Owners]:
-    return [claims.on(n, other_than=issue) for n in github.open_prs_for_branch(state["branch"])]
+def _owners_of_open_prs_of_branch(repo: github.Repository, issue: int, state: dict, claims: _Claims) -> list[_Owners]:
+    return [claims.on(n, other_than=issue) for n in github.open_prs_for_branch(repo, state["branch"])]
 
 
-def _proposed_again(issue: int, state: dict, pr_state: str | None, claims: _Claims) -> bool:
+def _proposed_again(repo: github.Repository, issue: int, state: dict, pr_state: str | None, claims: _Claims) -> bool:
     """Whether feature `issue`, its PR (in `pr_state`) closed unmerged and the feature not closed out, is alive all
     the same, as `reconcile` leaves it: its branch has an open PR no other feature issue's state block links, or
     one that can't be read might."""
     if pr_state != "CLOSED" or state["status"] in TERMINAL_STATUS:
         return False
-    return any(not each.claims for each in _owners_of_open_prs_of_branch(issue, state, claims))
+    return any(not each.claims for each in _owners_of_open_prs_of_branch(repo, issue, state, claims))
 
 
 def _prs(numbers: list[int]) -> str:
@@ -1770,7 +1786,7 @@ def _upgrade(state: dict) -> str:
 
 
 def _reconcile_one(
-    row: dict, swept: dict, pr_state: str, claims: _Claims, unreadable: list[tuple[int, str]]
+    repo: github.Repository, row: dict, swept: dict, pr_state: str, claims: _Claims, unreadable: list[tuple[int, str]]
 ) -> Outcome | None:
     with feature.locked(swept["branch"]):
         row = github.get_issue(row["number"])
@@ -1782,8 +1798,9 @@ def _reconcile_one(
                 f"#{now['pr']} and '{now['status']}', so left as it is"
             )
             return None
-        decision = _decide(row, now, pr_state, claims)
-        return decision.outcome if _carry_out(decision, row, feature.Draft(row["number"], now), unreadable) else None
+        whole = _whole(row)
+        decision = _decide(repo, row, whole, pr_state, claims)
+        return decision.outcome if _carry_out(decision, row, feature.Draft(row["number"], whole), unreadable) else None
 
 
 def _carry_out(decision: _Decision, row: dict, change: feature.Draft, unreadable: list[tuple[int, str]]) -> bool:
@@ -1853,11 +1870,13 @@ def _record_sync(change: feature.Draft, after: str) -> None:
     if stale:
         state["review_history"].append({"event": "base-advanced", "sha": after, "at": _now()})
     state["last_review"] = None
-    _save(change)
     note = f"🔄 Synced with base — now at {after} (reviewed at {last['sha']}), resolving conflicts in a merge."
     if stale:
-        note += " Previous review invalidated; re-review and `feature review record` before merge."
-    github.comment(issue, note)
+        # The marker is the comment's record.
+        _save(change, note=note + " Previous review invalidated; re-review and `feature review record` before merge.")
+    else:
+        _save(change)
+        github.comment(issue, note)
     print(f"Synced to {after}." + (" The merge resolved conflicts, so the review was invalidated." if stale else ""))
 
 
@@ -1920,6 +1939,10 @@ class _AppendCredit(argparse.Action):
 def _run_args(c: argparse.ArgumentParser) -> None:
     c.add_argument("--repo", required=True, type=placement.Repo.parse, help="The PR's repository, OWNER/NAME")
     c.add_argument("--branch", required=True, help="The PR's head branch")
+
+
+def _inside_arg(c: argparse.ArgumentParser, help: str) -> None:
+    c.add_argument("--inside", required=True, type=placement.thread_checkout, help=help)
 
 
 def _the_run(args: argparse.Namespace) -> placement.Run:
@@ -2011,7 +2034,7 @@ def build_parser() -> argparse.ArgumentParser:
         "changing nothing, one that isn't on disk inside the thread's checkout or a checkout of another repo",
     )
     _run_args(c)
-    c.add_argument("--inside", required=True, help="This thread's checkout, where every reviewer starts")
+    _inside_arg(c, "This thread's checkout, where every reviewer starts")
     c.set_defaults(func=cmd_worktree)
 
     c = sub.add_parser(
@@ -2020,7 +2043,7 @@ def build_parser() -> argparse.ArgumentParser:
         "checkout that can hold the PR, when this thread's can't; refuse when none can",
     )
     _run_args(c)
-    c.add_argument("--inside", required=True, help="This thread's checkout, which can't hold the PR")
+    _inside_arg(c, "This thread's checkout, which can't hold the PR")
     c.add_argument(
         "--projects-file",
         required=True,
@@ -2187,7 +2210,7 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser("round", help="Hold the branch for this session, and name the round of its ship run it starts")
     c.add_argument("kind", choices=hold.ROUND_KINDS, help="The round: a review or a batch of fixes")
     _run_args(c)
-    c.add_argument("--inside", required=True, help="This thread's checkout, where every reviewer starts")
+    _inside_arg(c, "This thread's checkout, where every reviewer starts")
     c.set_defaults(func=cmd_round)
 
     c = sub.add_parser("release", help="Let this session end its turn with the gate still shut, on the record")
@@ -2224,7 +2247,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument(
         "--merged",
         action="store_true",
-        help="Every linked worktree of the repo whose feature merged and that no live session or T3 thread is rooted in",
+        help="Every linked worktree of the repo whose feature merged and that no live session, T3 thread, process or Docker "
+        "container is rooted in",
     )
     c.set_defaults(func=cmd_tidy)
 

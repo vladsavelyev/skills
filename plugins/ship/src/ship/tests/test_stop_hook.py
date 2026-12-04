@@ -135,7 +135,7 @@ def test_a_hold_from_before_it_named_its_repo_whose_checkout_is_gone_is_dropped_
     stop_hook.main()
     out = json.loads(capsys.readouterr().out)
     assert out["decision"] == "block" and "`feat`" in out["reason"] and "`fix-it`" in out["reason"]
-    assert f"ship: stopped holding `old`: its checkout {tmp_path / 'gone'} is gone." in out["systemMessage"]
+    assert f"ship: stopped holding `old`: its checkout {tmp_path / 'gone'} isn't a folder." in out["systemMessage"]
     assert [h.run.branch for h in hold.held("s1")] == ["feat", "fix-it"]
 
 

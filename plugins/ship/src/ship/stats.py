@@ -193,9 +193,10 @@ def feature_record(
     issues: Mapping[int, dict | None],
     reproposed: bool,
 ) -> Feature:
-    """The stats record of feature `issue` of `repo`: its schema-2 `state`, its PR (`github.pr_facts`, None while
-    no PR is linked), the issues of the problems its rounds found (`github.problems_by_number`), and
-    whether an open PR proposes its branch again after its PR closed unmerged (`__main__._proposed_again`)."""
+    """The stats record of feature `issue` of `repo`: its `state`, records and all, as `issuebody.parse` reads it and
+    `state.migrate` upgrades it, its PR (`github.pr_facts`, None while no PR is linked), the issues of the problems
+    its rounds found (`github.problems_by_number`), and whether an open PR proposes its branch again after its PR
+    closed unmerged (`__main__._proposed_again`)."""
     history = state["review_history"]
     subs = problems_among(issue, state, {n: issues[n] for n in named_in(history)})
     records = unlinked(state)
@@ -234,7 +235,10 @@ def _labelled(sub: dict | None) -> str:
 def _outcome(status: str, pr: PullRequest | None, *, reproposed: bool) -> Outcome:
     if (pr is not None and pr.state == "MERGED") or status == "merged":
         return Outcome.MERGE
-    if pr is not None and pr.state == "CLOSED" and not reproposed:
+    if pr is None:
+        if status == "abandoned":
+            return Outcome.CLOSE
+    elif pr.state == "CLOSED" and not reproposed:
         return Outcome.CLOSE
     if status == "needs-decision":
         return Outcome.ESCALATE

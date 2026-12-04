@@ -297,6 +297,18 @@ def test_a_problem_filed_at_another_severity_in_a_later_round_has_the_later_one_
     ]
 
 
+def test_a_problem_two_features_found_is_one_problem_judged_by_the_later_feature():
+    earlier = _feature([_round_and_problems(1, [_find(20)])])
+    later = replace(_feature([_round_and_problems(1, [_find(20, sev="low", by=(OPUS,))])]), issue=2)
+    features = [later, earlier]
+    overview = dict(_table(features, "Overview").rows)
+    assert (overview["Problems found, high/med"], overview["Problems found, low"]) == (0, 1)
+    assert overview["Problems confirmed (fixed, of those judged)"] == Share(1, 1)
+    reviewers = {row[0]: row[2:4] for row in _table(features, "Reviewers").rows}
+    assert reviewers == {"sol": (0, 1), "opus /code-review": (0, 1)}
+    assert [row[1] for row in _table(features, "By round").rows] == [2]
+
+
 def test_the_size_note_names_the_buckets_the_pr_body_labels_by(monkeypatch):
     monkeypatch.setattr(report.assess, "SIZE_CEILINGS", (SizeCeiling("S", 2, 10), SizeCeiling("M", 9, 90)))
     assert _table([], "By PR size").note.endswith(

@@ -23,6 +23,9 @@ The rounds table is the PR body's (`assess.render`) with every problem numbered:
 without their numbers, so a reader of the PR finds what was serious, and the numbers are here. It is rewritten
 whenever the PR's block is (`feature.save`, `feature.save_rounds`), and absent while the PR's block has no table.
 
+The block holds the feature's state but for its records, the rounds and problems it grows by, which are in comments
+on the issue that the block points to (`records`): `parse` reads them back into the state it returns.
+
 `parse` reads a body as `Body.render` writes it, from the same frames, and refuses any other line that holds just a
 marker: it could be ship's part or a damaged one. A marker inline in a sentence or indented is text. The rounds
 table has to be one ship renders from the state's rounds (`assess.is_issue_rounds`), so nothing typed into it is
@@ -30,11 +33,13 @@ read as ship's and written over.
 """
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from . import assess
+from . import assess, records
 from .errors import Refusal
+from .records import LOGGED
+from .state import SCHEMA, load
 
 STATE_BEGIN = "<!--FEATURE-STATE:BEGIN-->"
 STATE_END = "<!--FEATURE-STATE:END-->"
@@ -71,6 +76,10 @@ class MalformedBody(UnreadableBody):
     pass
 
 
+class LostRecords(UnreadableBody):
+    """The block points to record comments that can't be read: one deleted, or edited to hold no record."""
+
+
 @dataclass(frozen=True)
 class Body:
     above: str
@@ -83,6 +92,8 @@ class Body:
             raise ValueError(f"Ship would write a rounds table it can't read back: {self.rounds}")
 
     def render(self) -> str:
+        """The body, its block holding `state` but for its records (`LOGGED`): they have to be in the comments the
+        block points to already (`feature.save`)."""
         section = [*_framed(_SECTION, self.rounds), ""] if self.rounds else []
         return self.above + "\n".join([*section, *_block_lines(self.state)]) + self.below
 
@@ -110,9 +121,12 @@ def _block_lines(state: dict) -> list[str]:
 
     `parse` reads whatever JSON the frame holds, and so ON PURPOSE also the `indent=2` form ship wrote before this,
     which every block not written since still has: the next save writes it compact."""
+    if state.get("records") is None and any(state.get(key) for key in LOGGED):
+        raise ValueError("A state block would point to no comment holding its records")
     keys = [
         f"{json.dumps(key)}: {json.dumps(value, ensure_ascii=False, separators=(',', ':'))}"
         for key, value in state.items()
+        if key not in LOGGED
     ]
     return _framed(_BLOCK, ["{", *(f"{line}," for line in keys[:-1]), *keys[-1:], "}"])
 
@@ -144,7 +158,9 @@ def has_block(text: str) -> bool:
     return bool(_marked(text.split("\n")))
 
 
-def parse(text: str) -> Body:
+def _split(text: str) -> tuple[list[str], list[int], int, int, dict]:
+    """`text`'s lines, the indexes of the rounds section's markers (none without one), of the state block's, and the
+    block's dict, every marker line checked to be where ship writes it."""
     lines = text.split("\n")
     marked = _marked(lines)
     if not marked:
@@ -158,12 +174,37 @@ def parse(text: str) -> Body:
     if inner is None:
         raise MalformedBody(_STATE_MALFORMED)
     try:
-        state = json.loads("\n".join(inner))
+        block = json.loads("\n".join(inner))
     # Not only a JSONDecodeError: an integer past Python's digit limit is a plain ValueError.
     except ValueError as exc:
         raise MalformedBody(f"FEATURE-STATE block is malformed: its JSON doesn't parse ({exc})") from exc
-    if not isinstance(state, dict):
+    if not isinstance(block, dict):
         raise MalformedBody("FEATURE-STATE block is malformed: its JSON is not an object")
+    return lines, section, begin, end, block
+
+
+def block(text: str) -> dict:
+    """The dict `text`'s state block holds, as written: no records, and the rounds section above it unread, for a
+    reader of every feature issue at once (`feature reconcile`), where a comment read per issue would cost a request
+    each."""
+    return _split(text)[-1]
+
+
+def records_head(block: dict) -> int | None:
+    """The comment holding the newest of the records of state `block` (`block`), or None for a block that points to
+    none: one with no records yet, and one of a schema that kept them in the block."""
+    return block.get("records") if block.get("schema") == SCHEMA else None
+
+
+def parse(text: str, comments: Callable[[], list[dict]]) -> Body:
+    """`text` read as ship writes it, its state with the records of the issue's `comments` (`records.chain`),
+    which are read only for a block that points to some (`records_head`)."""
+    lines, section, begin, end, written = _split(text)
+    head = records_head(written)
+    try:
+        state = load(written, [] if head is None else records.chain(head, comments()))
+    except ValueError as exc:
+        raise LostRecords(f"The feature's records can't be read: {exc}") from exc
     start, rounds = begin, ()
     if section:
         start, last = section
