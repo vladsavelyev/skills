@@ -69,6 +69,8 @@ When using a worktree, do not remove the worktree, stay in the worktree, until i
 
 **Never leave a bare branch.** Every branch you push gets a PR right away: open it as a draft (`git town propose` / `gh pr create --draft`) on the first push, before any review or polish, then mark it ready when the work is. A pushed branch without a PR is invisible to me and to the tooling. Creating the branch IS the authorization to open its draft PR; don't ask first.
 
+**In T3, a thread keeps its worktree's PR linked.** The moment the PR exists, or the thread takes on a worktree whose branch has one, `link_pull_request` it; when you launch a thread on a PR's worktree, link it to that thread too (`threadId`). A thread without its PR shows none of the PR's state, never settles on the merge, and offers T3's Create PR button, where one click opens a duplicate PR.
+
 Use short names for feature branches. E.g. prefer `snowflake-nl2sql` over `feature/snowflake-nl2sql-instructions`.
 
 I have two gh accounts: the active one is work; the other logged-in one (`gh auth status`) is personal. A repo owned by the work account or one of its orgs (`gh api user/orgs`) uses the active account; every other repo uses the personal one, per command: `GH_TOKEN=$(gh auth token --user <personal login>) git push`. Never `gh auth switch`: the active account is machine-wide and other sessions rely on it. `feature` picks the account by itself.
