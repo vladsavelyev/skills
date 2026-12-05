@@ -1,5 +1,9 @@
+import json
+import shutil
 import sqlite3
 import subprocess
+import sys
+from collections.abc import Callable
 from contextlib import closing
 
 import pytest
@@ -20,7 +24,7 @@ def _no_real_holds(monkeypatch, tmp_path_factory):
 def _no_real_github(monkeypatch):
     """No test reaches GitHub: one whose fakes miss a `gh` call fails on it, rather than writing to the repo of the
     checkout the suite runs in. A test faking `gh` itself patches `github.run_gh` (or `account.run_gh`) over this, or
-    `subprocess.run` under it, which this lets through to."""
+    `subprocess.run` under it, which this lets through to, or runs the `fake_gh` executable."""
     process = subprocess.run
 
     def refuse(cmd, **kwargs):
@@ -30,6 +34,47 @@ def _no_real_github(monkeypatch):
 
     monkeypatch.setattr(github, "run_gh", refuse)
     monkeypatch.setattr(account, "run_gh", refuse)
+
+
+# Answers each command it is given the exact arguments of in `answers.json` beside it, and fails on any other. Colours
+# its answer the way gh colours `--json` and `--jq` output: unless CLICOLOR_FORCE is unset or 0, even with NO_COLOR set.
+_FAKE_GH = """#!{python}
+import json, os, sys
+from pathlib import Path
+
+here = Path(__file__).parent
+args = " ".join(sys.argv[1:])
+with (here / "calls.jsonl").open("a") as calls:
+    calls.write(json.dumps({{"args": args, "GH_TOKEN": os.environ.get("GH_TOKEN")}}) + "\\n")
+answers = json.loads((here / "answers.json").read_text())
+if args not in answers:
+    sys.exit(f"fake gh: no answer for {{args!r}}")
+out = answers[args]
+if os.environ.get("CLICOLOR_FORCE", "0") not in ("", "0"):
+    out = f"\\033[1;38m{{out}}\\033[m"
+print(out)
+"""
+
+
+@pytest.fixture
+def fake_gh(monkeypatch, tmp_path_factory) -> Callable[[dict[str, str]], Callable[[], list[dict]]]:
+    """Make `gh` an executable that answers `answers`, on a PATH that holds only it and git, and let ship's `gh` calls
+    through `_no_real_github` to it. With no real gh left on the PATH, a fake that can't run fails the call rather than
+    reaching GitHub. Returns the calls it has had, each its arguments and the `GH_TOKEN` it ran with."""
+    bin_dir = tmp_path_factory.mktemp("fake-gh")
+
+    def install(answers: dict[str, str]) -> Callable[[], list[dict]]:
+        (bin_dir / "answers.json").write_text(json.dumps(answers))
+        (bin_dir / "gh").write_text(_FAKE_GH.format(python=sys.executable))
+        (bin_dir / "gh").chmod(0o755)
+        (bin_dir / "git").symlink_to(shutil.which("git"))
+        monkeypatch.setenv("PATH", str(bin_dir))
+        monkeypatch.setattr(github, "run_gh", shell.run_gh)
+        monkeypatch.setattr(account, "run_gh", shell.run_gh)
+        calls = bin_dir / "calls.jsonl"
+        return lambda: [json.loads(line) for line in calls.read_text().splitlines()]
+
+    return install
 
 
 # The tables and columns of T3's state database that `t3.py` reads, as T3 makes them.

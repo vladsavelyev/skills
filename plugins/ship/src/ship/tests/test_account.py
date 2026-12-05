@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from ship import account, github, gitwiring, shell
+from ship import account, github, gitwiring
 from ship.errors import Refusal
 from ship.shell import CommandFailed
 
@@ -131,39 +131,26 @@ def test_the_account_is_picked_by_origins_owner_through_an_ssh_alias(monkeypatch
     assert os.environ["GH_TOKEN"] == "token-of-vladsavelyev" and os.environ["GH_REPO"] == "vladsavelyev/skills"
 
 
-# Answers like gh does with this repo's two accounts, and colours its answer the way gh colours `--json` and `--jq`
-# output: unless CLICOLOR_FORCE is unset or 0, even with NO_COLOR set.
-_COLOURING_GH = r"""#!/bin/sh
-case "$*" in
-"auth status --json hosts") out='{"hosts": {"github.com": [{"login": "work", "active": true, "state": "success"},
-  {"login": "vladsavelyev", "active": false, "state": "success"}]}}' ;;
-"api user/orgs --paginate --jq .[].login") out=work-org ;;
-"auth token --user vladsavelyev") out=token-of-vladsavelyev ;;
-*) out=$(printf 'R_skills\t%s\t%s' "$GH_TOKEN" "$GH_REPO") ;;
-esac
-if [ -n "$CLICOLOR_FORCE" ] && [ "$CLICOLOR_FORCE" != 0 ]; then out=$(printf '\033[1;38m%s\033[m' "$out"); fi
-printf '%s\n' "$out"
-"""
-
-
-def test_gh_output_parses_and_the_picked_account_reaches_gh_with_colour_forced(monkeypatch, tmp_path):
-    """With CLICOLOR_FORCE=1 exported, gh coloured its JSON and the account pick failed to parse it."""
+def test_gh_output_parses_and_the_picked_account_reaches_gh_with_colour_forced(monkeypatch, tmp_path, fake_gh):
     monkeypatch.chdir(_clone(tmp_path / "clone", origin="https://github.com/vladsavelyev/skills"))
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "gh").write_text(_COLOURING_GH)
-    (bin_dir / "gh").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-    # The `gh` on the PATH is this fake, so the calls may go out for real.
-    monkeypatch.setattr(account, "run_gh", shell.run_gh)
-    monkeypatch.setattr(github, "run_gh", shell.run_gh)
+    accounts = [
+        {"login": "work", "active": True, "state": "success"},
+        {"login": "vladsavelyev", "active": False, "state": "success"},
+    ]
+    calls = fake_gh(
+        {
+            "auth status --json hosts": json.dumps({"hosts": {"github.com": accounts}}),
+            "api user/orgs --paginate --jq .[].login": "work-org",
+            "auth token --user vladsavelyev": "token-of-vladsavelyev",
+            "api repos/{owner}/{repo} --jq [.node_id, .owner.login, .name] | @tsv": "R_skills\tvladsavelyev\tskills",
+        }
+    )
     monkeypatch.setenv("CLICOLOR_FORCE", "1")
     monkeypatch.delenv("GH_TOKEN", raising=False)
     monkeypatch.delenv("GH_REPO", raising=False)
     account.use_origin()
-    assert os.environ["GH_TOKEN"] == "token-of-vladsavelyev"
-    # The fake gh answers a repo query with the token and repository it was given.
-    assert github.current_repository() == github.Repository("R_skills", "token-of-vladsavelyev", "vladsavelyev/skills")
+    assert github.current_repository() == github.Repository("R_skills", "vladsavelyev", "skills")
+    assert calls()[-1]["GH_TOKEN"] == "token-of-vladsavelyev"
 
 
 def test_is_work_repo_by_active_account_or_its_orgs():
