@@ -17,7 +17,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum, auto
-from functools import cached_property
+
+from functools import cache, cached_property
 from pathlib import Path
 from time import monotonic, sleep
 from typing import NamedTuple
@@ -25,6 +26,7 @@ from typing import NamedTuple
 from . import (
     account,
     assess,
+    escaped,
     feature,
     gate,
     github,
@@ -33,6 +35,7 @@ from . import (
     issuebody,
     measure,
     newfile,
+    outcomes,
     placement,
     problems,
     report,
@@ -48,9 +51,13 @@ from .gitwiring import (
     create_branch_and_worktree,
     current_branch,
     feature_issue,
+    fetch_pr_head,
     fetched_tip,
+    commit_of,
     full_sha,
     git_town_sync,
+    has_object,
+    is_shallow,
     is_ancestor,
     local_only_commits,
     main_checkout_root,
@@ -73,19 +80,21 @@ from .state import (
     VALID_STATUS,
     found_in,
     landed,
+    link,
     migrate,
     new_state,
     record_fix,
     record_redesign,
     record_unlinked,
     relink,
+    reviewed_prs,
     set_budget,
     unlinked,
     set_status,
     with_review,
 )
 
-SEV_LABELS = {"high": "sev:high", "med": "sev:med", "low": "sev:low"}
+SEV_LABELS = {sev: f"sev:{sev}" for sev in problems.SEVERITIES}
 
 
 def _now() -> str:
@@ -118,7 +127,7 @@ def _reconcile_block(change: feature.Draft, number: int, *, done: str | None) ->
 def _open_feature_issue(name: str, base: str, title: str | None, pr: int | None) -> feature.Draft:
     state = new_state(branch=name, base=base, updated=_now())
     if pr is not None:
-        state["pr"] = pr
+        link(state, pr)
         set_status(state, "in-review")
     resolved_title = title or name.replace("-", " ").capitalize()
     body = issuebody.new_body(
@@ -241,15 +250,19 @@ def cmd_prompt(args: argparse.Namespace) -> None:
 def cmd_pr(args: argparse.Namespace) -> None:
     branch = args.branch or current_branch()
     with feature.changing(branch) as change:
-        change.state["pr"] = args.number
+        link(change.state, args.number)
         set_status(change.state, "in-review")
         # Native link: `closes #<issue>` in the PR body so GitHub shows the connection in the PR
         # sidebar and the issue timeline — not just a comment that no linked-issues view reads.
         # The block goes first: it is what the merge guard finds the feature by, so the issue never
         # links a PR that doesn't link it back.
         published = _publish_block(change)
-        _save(change, rounds=published.rounds, published=f"PR #{args.number}'s ship block")
-    github.comment(change.issue, f"🔗 Linked PR #{args.number}.")
+        _save(
+            change,
+            rounds=published.rounds,
+            published=f"PR #{args.number}'s ship block",
+            note=f"🔗 Linked PR #{args.number}.",
+        )
     print(f"Linked PR #{args.number} to feature #{change.issue}")
 
 
@@ -360,6 +373,7 @@ def cmd_reviewer(args: argparse.Namespace) -> None:
         f"/code-review reviewer: {_pin(reviewer.CODE_REVIEW)}, runs `{reviewer.code_review_command(str(pinned.diff_range))}`"
     )
     print(f"All read code only in PR #{pinned.pr}'s worktree {pinned.worktree}")
+    print(f"PR: #{pinned.pr}, the round's to record")
     print(f"PR #{pinned.pr}'s head: {pinned.diff_range.head}, the round's to record")
     print(f"PR #{pinned.pr}'s base: {pinned.base_branch} at {pinned.diff_range.base}, the round's to record")
     print(f"PR #{pinned.pr}'s diff: `git diff {pinned.diff_range}`")
@@ -549,6 +563,12 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
             f"open a PR, then `feature pr <number>`. Reviews scope against the PR diff, which is "
             f"defined against the feature's true base (the parent branch for a stacked feature)."
         )
+    if args.pr != state["pr"]:
+        sys.exit(
+            f"Refusing to record a review for #{issue}: the round reviewed PR #{args.pr}, but the feature links PR "
+            f"#{state['pr']} now (`feature pr` moved the link while the reviewers ran), and a round is of the PR "
+            f"its reviewers read. Pin a round of PR #{state['pr']} (`feature reviewer`) and review it."
+        )
     # The PR's diff is `git diff <baseRefName>...HEAD`, so the review scope is only correct when
     # the PR targets the feature's tracked parent. A PR opened against `main` for a stacked
     # feature would silently review the parent's commits too. Abort on mismatch — same base
@@ -583,6 +603,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
         "reviewers": [c.stored() for c in reviewers],
         "found": found,
         "regressed": regressed,
+        "at": _now(),
         "repeats": problems.repeat_links(found, earlier=earlier, body=github.get_issue_body),
         "grade": {
             "risk": args.risk,
@@ -1098,25 +1119,197 @@ def _run_hold(run: placement.Run) -> hold.Hold | None:
 
 def _escalate(args: argparse.Namespace, branch: str, change: feature.Draft) -> None:
     issue, state = change.issue, change.state
+    asked = sorted(set(args.problem))
+    escalation = outcomes.Escalation(state["review_runs"], state["pr"], args.reason, tuple(asked), _now())
     blocking, decision = feature.judge(branch, issue, state)
-    if refusal := gate.escalation_refusal(decision, open_problems=[s["number"] for s in blocking], named=args.problem):
+    if refusal := gate.escalation_refusal(decision, open_problems=[s["number"] for s in blocking], named=asked):
         sys.exit(f"Refusing to escalate #{issue}: {refusal}")
-    # The questions first: the escalation is what ends a held ship run, so it must never land without
-    # each problem saying what the user is asked.
+    earlier = outcomes.read(state, outcomes.Escalation)
+    if state["status"] == "needs-decision" and earlier and earlier[-1].same(escalation):
+        print(f"#{issue} records this escalation after run {escalation.run} already, and what it posted went out.")
+        return
     set_status(state, "needs-decision")
-    feature.check(change)
-    for number in args.problem:
-        github.comment(number, f"⏸ Waiting on the user's call: {args.reason}")
-    _save(change, published="the question on each problem" if args.problem else None)
-    asked = f"Needs the user's call: {', '.join(f'#{n}' for n in args.problem)}\n\n" if args.problem else ""
-    github.comment(
-        issue,
+    outcomes.add(state, escalation)
+    needs = f"Needs the user's call: {_numbered(asked)}\n\n" if asked else ""
+    note = (
         f"🚧 **Escalated for a human decision.** {args.reason}\n\n"
-        f"{asked}"
+        f"{needs}"
         f"Gate: {decision}\n\n"
         f"Open problems, every one blocking: {len(blocking)} — {feature.blocking_refs(blocking)}\n\n"
-        f"Next: {decision.next_step}",
+        f"Next: {decision.next_step}"
     )
+    feature.check(change, note=note)
+    for number in asked:
+        github.comment(number, f"⏸ Waiting on the user's call: {args.reason}")
+    _save(change, published=f"the question on {_numbered(asked)}" if asked else None, note=note)
+
+
+def cmd_split(args: argparse.Namespace) -> None:
+    branch = args.branch or current_branch()
+    with feature.changing(branch) as change:
+        issue, state = change.issue, change.state
+        pr = args.pr
+        refusal = f"Refusing to record a split of PR #{pr} on #{issue}"
+        if state["pr"] != pr:
+            linked = "no PR" if state["pr"] is None else f"PR #{state['pr']}"
+            sys.exit(
+                f"{refusal}: the feature links {linked} now (`feature pr` moved the link since the split was decided), "
+                "and a split is of the PR the decision split."
+            )
+        split = outcomes.Split.of(run=state["review_runs"], pr=pr, into=args.into, reason=args.reason, at=_now())
+        done = f"the split of PR #{pr} into {split.parts} after run {split.run}"
+        if outcomes.recorded(state, split) is not None:
+            print(f"#{issue} records {done} already, and its comment went out.")
+            return
+        if pr in split.into:
+            sys.exit(f"{refusal}: PR #{pr} is the one split, not a part of it.")
+        if pr not in reviewed_prs(state):
+            sys.exit(f"{refusal}: no review round of it reviewed PR #{pr}, so no review split it.")
+        facts = github.pr_facts([pr, *split.into])
+        if missing := [n for n, part in facts.items() if part is None]:
+            sys.exit(f"{refusal}: this repo has no PR {', '.join(f'#{n}' for n in missing)}.")
+        if facts[pr].state == "MERGED":
+            sys.exit(f"{refusal}: PR #{pr} merged, so it went in whole.")
+        outcomes.add(state, split)
+        _save(change, note=f"✂️ **Split** of PR #{pr} after run {split.run} into {split.parts}. {args.reason}")
+    print(f"Recorded {done} on #{issue}")
+
+
+def cmd_escaped(args: argparse.Namespace) -> None:
+    if args.withdraw:
+        if args.commit is not None:
+            sys.exit("Refusing to withdraw an escape by its commit: name it by its bug and its PR alone.")
+        _withdraw_escape(args)
+        return
+    refusal = f"Refusing to record #{args.issue} as escaping the review of PR #{args.pr}"
+    if args.commit is None:
+        sys.exit(f"{refusal}: name the commit that brought it in, which blame found (`--commit <sha>`).")
+    if args.feature is not None:
+        sys.exit(
+            f"{refusal}: `--feature` names the feature to withdraw an escape from; ship picks the one to record on."
+        )
+    if (pr := github.pr_facts([args.pr])[args.pr]) is None:
+        sys.exit(f"{refusal}: this repo has no PR #{args.pr}.")
+    if pr.state != "MERGED":
+        sys.exit(f"{refusal}: the PR is {pr.state.lower()}, and a bug only gets past a merged PR's review.")
+    if (bug := github.problems_by_number([args.issue])[args.issue]) is None:
+        sys.exit(f"{refusal}: this repo has no issue #{args.issue}.")
+    if "feature" in bug["labels"]:
+        sys.exit(
+            f"{refusal}: it is a feature's tracking issue, not a bug. File the bug an issue of its own "
+            "(`gh issue create`) and record that one."
+        )
+    if is_shallow():
+        # Its cut-off hides the history between a commit and a round's head, so a reviewed commit would read as missed.
+        sys.exit(
+            f"{refusal}: this clone is shallow, so its history can't tell which rounds held the commit: fetch the rest (`git fetch --unshallow`), then run it again."
+        )
+    # Fetched once a command: judged again under the owner's lock, a head still missing is gone for good. Ancestry
+    # between two commits the clone holds never changes, so it is asked once.
+    clone = escaped.Clone(has_object, cache(is_ancestor), cache(fetch_pr_head), _merged_at)
+    if (commit := commit_of(args.commit)) is None:
+        clone.fetch_pr_head(args.pr)
+        if (commit := commit_of(args.commit)) is None:
+            sys.exit(f"{refusal}: `{args.commit}` names no commit of this clone or of PR #{args.pr}'s head.")
+    escape = outcomes.Escape(args.issue, args.pr, commit, args.sev, args.reason, _now())
+    features = _features_of_repo(refusal)
+    match escaped.resolve(features, escape, bug, clone):
+        case escaped.Retry(holder):
+            print(f"#{holder.number} records #{args.issue} as escaping the review of PR #{args.pr} already.")
+            return
+        case escaped.Refused(why):
+            sys.exit(f"{refusal}: {why}")
+        case escaped.Owner(owner):
+            pass
+    with feature.locked(owner.state["branch"]):
+        change = _draft_of(github.get_issue(owner.number))
+        # Read again under its lock, the owner's state may have changed since the sweep: judged again with it, the
+        # escape is recorded only if the owner is still the one.
+        now = [escaped.Feature.of(change.issue, change.state) if f.number == owner.number else f for f in features]
+        match escaped.resolve(now, escape, bug, clone):
+            case escaped.Retry(holder):
+                print(f"#{holder.number} records #{args.issue} as escaping the review of PR #{args.pr} already.")
+                return
+            case escaped.Refused(why):
+                sys.exit(f"{refusal}: {why}")
+            case escaped.Owner(still) if still.number != owner.number:
+                sys.exit(
+                    f"{refusal}: feature issue #{owner.number} changed since this command read it, and the escape is "
+                    f"#{still.number}'s now: run the command again."
+                )
+        outcomes.add(change.state, escape)
+        feature.check(change)
+        github.comment(
+            args.issue,
+            f"🕳️ Got past the review of #{args.pr} (feature #{change.issue}), brought in by {escape.commit}: "
+            f"{args.reason}",
+        )
+        _save(change, published=f"the comment on #{args.issue}")
+    print(f"Recorded #{args.issue} on feature #{change.issue} as escaping the review of PR #{args.pr}")
+
+
+def _merged_at(numbers: list[int]) -> dict[int, str | None]:
+    return {n: None if pr is None else pr.merged_at for n, pr in github.pr_facts(numbers).items()}
+
+
+def _withdraw_escape(args: argparse.Namespace) -> None:
+    refusal = f"Refusing to withdraw #{args.issue} as escaping the review of PR #{args.pr}"
+    holders = [f for f in _features_of_repo(refusal) if _escape_of_pr(f.escapes, args.issue, args.pr) is not None]
+    if args.feature is not None:
+        holders = [f for f in holders if f.number == args.feature]
+    if len(holders) != 1:
+        if not holders:
+            sys.exit(f"{refusal}: {'no feature issue' if args.feature is None else f'#{args.feature}'} records it.")
+        sys.exit(
+            f"{refusal}: feature issues {', '.join(f'#{f.number}' for f in holders)} each record it: name the one to "
+            "withdraw it from (`--feature <issue#>`)."
+        )
+    (holder,) = holders
+    with feature.locked(holder.state["branch"]):
+        change = _draft_of(github.get_issue(holder.number))
+        recorded = outcomes.read(change.state, outcomes.Escape)
+        if (escape := _escape_of_pr(recorded, args.issue, args.pr)) is None:
+            sys.exit(f"{refusal}: feature issue #{change.issue} no longer records it.")
+        outcomes.remove(change.state, escape)
+        note = f"↩️ Withdrew #{args.issue} as getting past the review of #{args.pr}: {args.reason}"
+        feature.check(change, note=note)
+        bug_there = github.problems_by_number([args.issue])[args.issue] is not None
+        if bug_there:
+            github.comment(
+                args.issue,
+                f"↩️ Withdrawn as getting past the review of #{args.pr} (feature #{change.issue}): {args.reason}",
+            )
+        _save(change, published=f"the comment on #{args.issue}" if bug_there else None, note=note)
+    print(f"Withdrew #{args.issue} from feature #{change.issue} as escaping the review of PR #{args.pr}")
+
+
+def _escape_of_pr(recorded: tuple[outcomes.Escape, ...], issue: int, pr: int) -> outcomes.Escape | None:
+    return next((e for e in recorded if (e.issue, e.pr) == (issue, pr)), None)
+
+
+def _features_of_repo(refusal: str) -> list[escaped.Feature]:
+    """Every feature issue of the repo, with its state whole, records and all: refused when one can't be read, as it
+    might have reviewed the PR or record the bug."""
+    unreadable: list[tuple[int, str]] = []
+    rows = [
+        (row, block)
+        for row in github.feature_issues()
+        if issuebody.has_block(row["body"]) and (block := _swept_state(row, unreadable)) is not None
+    ]
+    if unreadable:
+        sys.exit(
+            f"{refusal}: these feature issues' state blocks can't be read, and any of them might have reviewed the PR "
+            f"or record the bug: {'; '.join(f'#{number}: {why.rstrip(".")}' for number, why in unreadable)}"
+        )
+    comments = github.issues_comments(
+        [row["number"] for row, block in rows if issuebody.records_head(block) is not None]
+    )
+    features: list[escaped.Feature] = []
+    for row, _ in rows:
+        with _of_feature_issue(row["number"]):
+            state = migrate(issuebody.parse(row["body"], lambda: comments[row["number"]]).state)
+            features.append(escaped.Feature.of(row["number"], state))
+    return features
 
 
 def cmd_redesign(args: argparse.Namespace) -> None:
@@ -1418,9 +1611,9 @@ def _export() -> _Export:
             if (why := _swept_fields_wrong(parsed)) is not None:
                 raise Refusal(why)
             state = migrate(parsed)
-            tracked.append(_Tracked(row, state, state["pr"], stats.named_in(state["review_history"])))
-    prs = github.pr_facts([t.pr for t in tracked if t.pr is not None])
-    issues = github.problems_by_number([n for t in tracked for n in t.named])
+            tracked.append(_Tracked(row, state, state["pr"], stats.prs_read(state), stats.issues_read(state)))
+    prs = github.pr_facts(sorted({n for t in tracked for n in t.prs}))
+    issues = github.problems_by_number([n for t in tracked for n in t.issues])
     claims = _Claims(lambda: ([_Claim.of(t.row, t.state) for t in tracked if t.pr is not None], []))
     records: list[stats.Feature] = []
     for t in sorted(tracked, key=lambda t: t.row["number"]):
@@ -1435,11 +1628,13 @@ def _export() -> _Export:
                 title=t.row["title"],
                 state=t.state,
                 pr=pr,
+                prs=prs,
                 issues=issues,
                 reproposed=_proposed_again(here, t.row["number"], t.state, None if pr is None else pr.state, claims)
                 is not None,
             )
         records.append(record)
+    stats.escaped_once(records)
     return _Export(repo, records, skipped)
 
 
@@ -1447,7 +1642,8 @@ class _Tracked(NamedTuple):
     row: dict
     state: dict
     pr: int | None
-    named: set[int]
+    prs: set[int]
+    issues: set[int]
 
 
 @contextmanager
@@ -1746,23 +1942,25 @@ def _settle(name: str, pr: int, chosen: int, claims: list[_Claim]) -> None:
             f"`feature adopt` again."
         )
     others = [other for other in drafts.values() if other is not None]
+    unlinked = f"🔗 Unlinked PR #{pr}: `feature adopt --as {chosen}` made #{chosen} its feature issue."
     for other in others:
-        note = f"🔗 Unlinked PR #{pr}: `feature adopt --as {chosen}` made #{chosen} its feature issue."
-        github.comment(other.issue, note)
-        other.state["pr"] = None
+        link(other.state, None)
         if other.state["status"] not in TERMINAL_STATUS:
             set_status(other.state, "in-progress")
-        _save(other, published="the comment saying so")
+        feature.check(other, note=unlinked)
     finished = change.state["status"] in TERMINAL_STATUS
     if finished:
         set_status(change.state, "in-review")
-    record = f"`feature adopt --as {chosen}` made this PR #{pr}'s feature issue, on branch '{name}'."
-    if rows[chosen]["state"] != "OPEN":
-        github.reopen_issue(chosen, f"🔗 Reopened at {change.state['status']}: {record}")
-    else:
-        github.comment(chosen, f"🔗 {record}")
     change.state["branch"] = name
-    _save(change, published="the comment saying so")
+    record = f"`feature adopt --as {chosen}` made this PR #{pr}'s feature issue, on branch '{name}'."
+    reopened = rows[chosen]["state"] != "OPEN"
+    adopted = f"🔗 Reopened at {change.state['status']}: {record}" if reopened else f"🔗 {record}"
+    feature.check(change, note=adopted)
+    for other in others:
+        _save(other, note=unlinked)
+    if reopened:
+        github.reopen_issue(chosen)
+    _save(change, published="its reopening" if reopened else None, note=adopted)
     _publish_block(change, done=f"feature issue #{chosen}'s link to PR #{pr}")
     set_feature_issue(name, chosen)
     unlinked = f"unlinked the PR from {', '.join(f'#{other.issue}' for other in others)}" if others else ""
@@ -1772,13 +1970,14 @@ def _settle(name: str, pr: int, chosen: int, claims: list[_Claim]) -> None:
 
 
 def _claimant(row: dict, pr: int) -> feature.Draft | None:
-    """Feature issue `row` read again for `_settle` to write, upgraded to this CLI's schema, or None once it no longer
-    links PR `pr`."""
+    change = _draft_of(row)
+    return change if change.state["pr"] == pr else None
+
+
+def _draft_of(row: dict) -> feature.Draft:
     unreadable: list[tuple[int, str]] = []
-    if (state := _swept_state(row, unreadable)) is None:
+    if _swept_state(row, unreadable) is None:
         sys.exit(f"#{row['number']}'s state block can't be read now, so nothing was changed: {unreadable[0][1]}")
-    if state["pr"] != pr:
-        return None
     change = feature.Draft(row["number"], _whole(row))
     change.state = migrate(change.state)
     return change
@@ -2004,7 +2203,7 @@ def cmd_sync(args: argparse.Namespace) -> None:
 
 
 def _record_sync(change: feature.Draft, after: str) -> None:
-    issue, state = change.issue, change.state
+    state = change.state
 
     last = state["last_review"]
     if last is None:
@@ -2022,12 +2221,8 @@ def _record_sync(change: feature.Draft, after: str) -> None:
         state["review_history"].append({"event": "base-advanced", "sha": after, "at": _now()})
     state["last_review"] = None
     note = f"🔄 Synced with base — now at {after} (reviewed at {last['sha']}), resolving conflicts in a merge."
-    if stale:
-        # The marker is the comment's record.
-        _save(change, note=note + " Previous review invalidated; re-review and `feature review record` before merge.")
-    else:
-        _save(change)
-        github.comment(issue, note)
+    invalidated = " Previous review invalidated; re-review and `feature review record` before merge."
+    _save(change, note=note + (invalidated if stale else ""))
     print(f"Synced to {after}." + (" The merge resolved conflicts, so the review was invalidated." if stale else ""))
 
 
@@ -2205,6 +2400,7 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser("review", help="Review subcommands")
     rsub = c.add_subparsers(dest="review_command", required=True)
     r = rsub.add_parser("record", help="Record an in-session review run (moves the gate)")
+    r.add_argument("--pr", required=True, type=int, help="The PR `feature reviewer` printed, which the round reviewed")
     r.add_argument(
         "--sha",
         required=True,
@@ -2357,6 +2553,31 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _run_args(c)
     c.set_defaults(func=cmd_escalate)
+
+    c = sub.add_parser("split", help="Record that parts of the feature's PR moved to other PRs")
+    c.add_argument("--pr", type=int, required=True, help="The PR split, the one the feature links")
+    c.add_argument("--into", type=int, nargs="+", required=True, metavar="PR", help="The PRs the parts moved to")
+    c.add_argument("--reason", required=True, type=_said, help="Why the PR was split, and what went where")
+    c.add_argument("--branch")
+    c.set_defaults(func=cmd_split)
+
+    c = sub.add_parser("escaped", help="Record an issue as a bug that got past a merged PR's review, on its feature")
+    c.add_argument("issue", type=int, help="The bug's issue")
+    c.add_argument("--pr", type=int, required=True, help="The merged PR that brought the bug in")
+    c.add_argument("--commit", help="The commit of the PR that brought the bug in, which blame named (with --sev)")
+    how = c.add_mutually_exclusive_group(required=True)
+    how.add_argument("--sev", choices=list(SEV_LABELS), help="The bug's severity, as a review would grade it")
+    how.add_argument("--withdraw", action="store_true", help="Withdraw the record: the PR didn't bring the bug in")
+    c.add_argument(
+        "--feature", type=int, metavar="ISSUE", help="With --withdraw: the feature issue to withdraw it from"
+    )
+    c.add_argument(
+        "--reason",
+        required=True,
+        type=_said,
+        help="How the commit brought it in: the lines, and what they do wrong (with --withdraw: why the PR didn't)",
+    )
+    c.set_defaults(func=cmd_escaped)
 
     c = sub.add_parser(
         "redesign", help="Record the redesign a recurring bug asked for, and buy the round that reviews it"

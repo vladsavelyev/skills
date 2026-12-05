@@ -2,10 +2,11 @@
 problems, which grow with each and so live in comments on the issue that the block points to (`records`), and what
 changes it."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Hashable, Iterable
+from dataclasses import dataclass
 
 from . import problems
-from .records import fold
+from .records import empty, fold
 
 SCHEMA = 3
 # Schema 2 kept the records in the block itself. Read ON PURPOSE: the feature issues of PRs in flight hold it, and so do
@@ -62,9 +63,11 @@ def load(block: dict, records: list[dict]) -> dict:
         raise ValueError(f"a schema-{block.get('schema')} state block points to no record comments")
     if block.get("schema") not in (INLINE, 1):
         return block
-    # Blocks from before `redesigns`, `fixes` and `unlinked` existed have none of them: kept ON PURPOSE, as they are
-    # in the feature issues of PRs in flight.
-    return {"redesigns": [], "fixes": {}, "unlinked": []} | block | {"records": None}
+    # Blocks from before `redesigns`, `fixes`, `unlinked`, `links` and the outcomes existed have none of them: kept ON
+    # PURPOSE, as they are in the feature issues of PRs in flight and in the closed ones the review stats read. Every
+    # schema-2 block has `review_history`, which `migrate` makes for a schema-1 one.
+    since = {key: none for key, none in empty().items() if key != "review_history"}
+    return since | block | {"records": None}
 
 
 def set_status(state: dict, status: str) -> None:
@@ -75,7 +78,7 @@ def set_status(state: dict, status: str) -> None:
 
 
 def new_state(*, branch: str, base: str, updated: str) -> dict:
-    """Initial state for a freshly created feature."""
+    """Initial state for a freshly created feature, with its records empty (`records.empty`)."""
     return {
         "schema": SCHEMA,
         "branch": branch,
@@ -88,24 +91,14 @@ def new_state(*, branch: str, base: str, updated: str) -> dict:
         # The run `review_budget` was set after: the override answers that round's escalation, not
         # a later round's (`gate.evaluate`).
         "review_budget_run": None,
-        # Each redesign the run made (`feature redesign`): the run it answered, the recurrence chains it
-        # covered, and why. A chain back after its redesign goes to a human (`gate.evaluate`).
-        "redesigns": [],
         "review_runs": 0,
-        # Every review run ever, plus `{"event": ...}` markers when a base sync invalidates the
-        # runs before it. The gate reads the trend from here; `last_review` is only the currently
-        # valid clean-pass evidence (nulled on invalidation).
-        "review_history": [],
         "last_prompt": None,
+        # The currently valid clean-pass evidence: the last round, nulled when a base sync invalidates it.
         "last_review": None,
-        # Fix commit (full sha) -> the problems it fixed, from `feature problem resolve --commit`.
-        "fixes": {},
-        # The problems unlinked at GitHub's sub-issue limit (`_make_room`), each as `record_unlinked` keeps it: still the feature's.
-        "unlinked": [],
-        # The comment holding the newest of the records above (`records`): the block holds all but those.
+        # The comment holding the newest of the records (`records`): the block holds all but those.
         "records": None,
         "updated": updated,
-    }
+    } | empty()
 
 
 def budget_run(state: dict) -> int | None:
@@ -218,6 +211,89 @@ def repeats(entry: dict) -> dict[int, int]:
     return {int(problem): repeated for problem, repeated in entry.get("repeats", {}).items()}
 
 
+def reviewed(entry: dict, state: dict) -> int | None:
+    """The PR review round `entry` of feature `state` reviewed. A round recorded before rounds named their PR reviewed
+    the PR linked when it ran: the first the feature moved off after it (`links`), else the one it links now, as the
+    stats took every round before: kept ON PURPOSE, as those rounds are in the feature issues, and nothing else tells
+    which PR they reviewed."""
+    if not is_round(entry):
+        raise ValueError(f"a `{entry['event']}` marker is no review round, and reviewed no PR")
+    if "pr" in entry:
+        return entry["pr"]
+    return next((left["pr"] for left in links(state) if left["until"] >= entry["run"]), state["pr"])
+
+
+def links(state: dict) -> list[dict]:
+    """Every PR the feature moved its link off, oldest first, each with the last run recorded while it linked it
+    (`until`)."""
+    recorded = state["links"]
+    if not (
+        isinstance(recorded, list)
+        and all(isinstance(e, dict) and e.keys() == {"pr", "until"} for e in recorded)
+        and all(type(e["pr"]) is int and type(e["until"]) is int for e in recorded)
+    ):
+        raise ValueError(f"Its `links` is not the PRs it moved off, each with its last run: {recorded!r}")
+    return recorded
+
+
+def link(state: dict, pr: int | None) -> None:
+    """Link feature `state` to PR `pr` (None: to none), appending the PR it moves off to `links`, never changing a
+    recorded round."""
+    if state["pr"] is not None and state["pr"] != pr:
+        state["links"] = [*links(state), {"pr": state["pr"], "until": state["review_runs"]}]
+    state["pr"] = pr
+
+
+def is_round(entry: dict) -> bool:
+    """Whether `review_history` entry `entry` is a review round (a placeholder for one included), not the marker a
+    base sync appends (`{"event": …}`), which reviewed nothing. Every reader of the history tells them apart by this."""
+    return "event" not in entry
+
+
+def review_rounds(history: list[dict]) -> list[dict]:
+    """The review rounds of `history`, oldest first, without its markers (`is_round`)."""
+    return [e for e in history if is_round(e)]
+
+
+def rounds_of(state: dict, pr: int) -> list[dict]:
+    """The recorded rounds of feature `state` that reviewed PR `pr`, each at the head it reviewed (`sha`): a placeholder
+    kept none."""
+    return [e for e in review_rounds(state["review_history"]) if "sha" in e and reviewed(e, state) == pr]
+
+
+@dataclass(frozen=True)
+class Recorded[T]:
+    """`round`, a review round of the feature `feature` names, recorded as run `run` at `at` (None for a round recorded
+    before rounds kept when)."""
+
+    feature: Hashable
+    run: int
+    at: str | None
+    round: T
+
+
+def last_recorded[T](rounds: Iterable[Recorded[T]]) -> T | None:
+    """The round of `rounds` recorded last, or None when nothing orders the last of them. Within a feature its rounds
+    are in the order of their runs. Across features only when each was recorded (`at`, to the second) orders them, and a
+    round that keeps it came after every one that doesn't: rounds kept it from some day on, and before that nothing
+    kept their order across features. So the last rounds of several features that kept none, or two that tie at the
+    latest `at`, have no last."""
+    last: dict[Hashable, Recorded[T]] = {}
+    for r in rounds:
+        if r.feature not in last or r.run > last[r.feature].run:
+            last[r.feature] = r
+    if len(last) == 1:
+        return next(iter(last.values())).round
+    timed = sorted((r for r in last.values() if r.at is not None), key=lambda r: r.at)
+    if not timed or (len(timed) > 1 and timed[-1].at == timed[-2].at):
+        return None
+    return timed[-1].round
+
+
+def reviewed_prs(state: dict) -> set[int]:
+    return {n for e in review_rounds(state["review_history"]) if (n := reviewed(e, state)) is not None}
+
+
 def review_entry(*, run: int, sha: str, new_blocking: int, new_low: int, regressions: int) -> dict:
     """One review run's record, as stored in `review_history` (`last_review` adds the round's summary).
 
@@ -259,13 +335,17 @@ def with_review[Judgement](
     sha are legitimate (`problem wontfix` makes progress without committing), so it silently rewrote a
     real round's counts and never spent budget, which made the review loop unbounded again.
     """
-    entry = review_entry(
-        run=state["review_runs"] + 1,
-        sha=sha,
-        new_blocking=new_blocking,
-        new_low=new_low,
-        regressions=regressions,
-    ) | (details or {})
+    entry = (
+        review_entry(
+            run=state["review_runs"] + 1,
+            sha=sha,
+            new_blocking=new_blocking,
+            new_low=new_low,
+            regressions=regressions,
+        )
+        | {"pr": state["pr"]}
+        | (details or {})
+    )
     verdict, judged = judge(_with_round(state, entry, summary))
     return _with_round(state, entry | judged, summary), verdict
 

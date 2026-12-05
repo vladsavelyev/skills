@@ -24,6 +24,7 @@ from collections.abc import Callable
 
 from .errors import Refusal
 
+SEVERITIES = ("high", "med", "low")
 UNKNOWN_SEV = "sev:?"
 LOW_SEV = "sev:low"
 WONTFIX = "wontfix"

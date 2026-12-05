@@ -49,7 +49,7 @@ def _record(
         "schema": 2,
         "branch": "b",
         "base": "main",
-        "pr": 12,
+        "pr": None if pr is None else pr.number,
         "status": status,
         "review_history": history,
         **({"redesigns": redesigns} if redesigns is not None else {}),
@@ -62,6 +62,7 @@ def _record(
         title="T",
         state=state,
         pr=pr,
+        prs={} if pr is None else {pr.number: pr},
         issues={n: None for n in stats.named_in(history)}
         | {s["number"]: {"parent": 7, "closed_at": None, **s} for s in subs},
         reproposed=reproposed,
@@ -186,7 +187,7 @@ def test_the_round_a_schema_1_migration_rebuilt_counts_its_problems_without_find
 def test_a_placeholder_round_is_unrecorded_and_base_advance_markers_are_not_rounds():
     history = [{"run": 1, "placeholder": True, "summary": "…"}, {"event": "base-advanced", "sha": "x"}, _round(2)]
     rounds = _record(history).rounds
-    assert rounds[0] == Unrecorded(1, "review again", redesigned=False)
+    assert rounds[0] == Unrecorded(1, 12, "review again", redesigned=False, escalated=False, split=False)
     assert [r.run for r in rounds] == [1, 2]
 
 
@@ -307,7 +308,7 @@ def test_a_record_reads_back_as_it_was_written():
             ],
             grade=GRADE,
         ),
-        _round(5, found={}, reviewers=_DROPPING, **_MEASURED),
+        _round(5, found={}, reviewers=_DROPPING, at="2026-12-04T10:00:00Z", **_MEASURED),
         *(
             _round(run, found={}, measured={**_MEASURED["measured"], "since_last": since})
             for run, since in ((6, {"unmeasured": "gone"}), (7, {"unmeasured": "unrecorded"}), (8, None))
@@ -316,6 +317,7 @@ def test_a_record_reads_back_as_it_was_written():
     record = _record(
         history, redesigns=[{"run": 2, "chains": [5], "reason": "why"}], subs=[problem(60, closed="fixed")]
     )
+    assert [r.at for r in record.rounds[1:5]] == [None, None, None, "2026-12-04T10:00:00Z"]
     assert stats.loads(stats.dumps(record)) == record
     assert stats.loads(stats.dumps(_record([], pr=None))) == _record([], pr=None)
 

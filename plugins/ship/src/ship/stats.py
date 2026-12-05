@@ -4,13 +4,13 @@ from dataclasses import dataclass, fields, is_dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from . import assess, problems
+from . import assess, outcomes, problems
 from .assess import Credit, Door, Level, Reviewer
 from .errors import Refusal
 from .feature import problems_among
 from .github import PullRequest
 from .measure import Measured
-from .state import found, found_in, landed, redesigns, repeats, unlinked
+from .state import found, found_in, landed, redesigns, repeats, review_rounds, reviewed, reviewed_prs, unlinked
 
 OPEN = "open"
 
@@ -136,7 +136,13 @@ class Credited:
 @dataclass(frozen=True)
 class Round:
     run: int
+    # The PR the round reviewed (`state.reviewed`), None for a round recorded before rounds named their PR of a
+    # feature that links none now.
+    pr: int | None
     sha: str
+    # When the round was recorded, None for one recorded before rounds kept it, and so before every round that does.
+    # Kept ON PURPOSE: those rounds are already written into feature issues, which the stats read in full.
+    at: str | None
     # How many problems the round filed. Only its finds split them by severity: a round recorded before them
     # can't be told from the one the schema-1 migration rebuilt, which counted every problem as high/med.
     filed: int
@@ -152,6 +158,8 @@ class Round:
     measured: Measured | None
     after: AfterRound
     redesigned: bool
+    escalated: bool
+    split: bool
 
 
 @dataclass(frozen=True)
@@ -159,14 +167,45 @@ class Unrecorded:
     """A round reviewed before the schema-2 upgrade, which kept nothing of it (`state.migrate`)."""
 
     run: int
+    pr: int | None
     after: AfterRound
     redesigned: bool
+    escalated: bool
+    split: bool
 
 
 @dataclass(frozen=True)
 class Redesign:
     run: int
     reason: str
+
+
+@dataclass(frozen=True)
+class Escalation:
+    run: int
+    reason: str
+
+
+@dataclass(frozen=True)
+class Split:
+    run: int
+    pr: int
+    into: tuple[int, ...]
+    reason: str
+
+
+@dataclass(frozen=True)
+class Escape:
+    """A bug that got past the review of merged PR `pr`, which the feature's rounds reviewed (`feature escaped`)."""
+
+    issue: int
+    pr: int
+    severity: str
+    closed_as: str
+
+    @property
+    def serious(self) -> bool:
+        return problems.is_serious(self.severity)
 
 
 @dataclass(frozen=True)
@@ -190,7 +229,11 @@ class Feature:
     status: str
     outcome: Outcome
     pr: PullRequest | None
+    reviewed: tuple[PullRequest, ...]
     redesigns: tuple[Redesign, ...]
+    escalations: tuple[Escalation, ...]
+    splits: tuple[Split, ...]
+    escapes: tuple[Escape, ...]
     problems: tuple[Problem, ...]
     rounds: tuple[Round | Unrecorded, ...]
 
@@ -202,22 +245,39 @@ def feature_record(
     title: str,
     state: dict,
     pr: PullRequest | None,
+    prs: Mapping[int, PullRequest | None],
     issues: Mapping[int, dict | None],
     reproposed: bool,
 ) -> Feature:
     """The stats record of feature `issue` of `repo`: its `state`, records and all, as `issuebody.parse` reads it and
-    `state.migrate` upgrades it, its PR (`github.pr_facts`, None while no PR is linked), the issues of the problems
-    its rounds found (`github.problems_by_number`), and whether an open PR proposes its branch again after its PR
-    closed unmerged (`__main__._proposed_again`)."""
+    `state.migrate` upgrades it, its PR (`github.pr_facts`, None while no PR is linked), the PRs (`prs_read`, by
+    `github.pr_facts`) and issues (`issues_read`, by `github.problems_by_number`) it names, and whether an open PR
+    proposes its branch again after its PR closed unmerged (`__main__._proposed_again`)."""
     history = state["review_history"]
     subs = problems_among(issue, state, {n: issues[n] for n in named_in(history)})
     records = unlinked(state)
     filed_at = {n: sev for entry in history for sev, numbers in (found(entry) or {}).items() for n in numbers}
     unfiled_at = {n: _labelled(subs[n]) for n in assess.matched_in(history) - filed_at.keys()}
-    entries = [e for e in history if "event" not in e]
+    entries = review_rounds(history)
     runs = [e["run"] for e in entries]
     redesigned = {r["run"] for r in redesigns(state)}
+    escalations = outcomes.read(state, outcomes.Escalation)
+    splits = outcomes.read(state, outcomes.Split)
+    escapes = outcomes.read(state, outcomes.Escape)
+    of_rounds = reviewed_prs(state)
+    if unreviewed := sorted({o.pr for o in (*splits, *escapes)} - of_rounds):
+        raise Refusal(
+            f"Its state block records a split or an escaped bug of PR {', '.join(f'#{n}' for n in unreviewed)}, which "
+            "none of its rounds reviewed."
+        )
+    if (gone := next((e for e in escapes if issues[e.issue] is None), None)) is not None:
+        raise Refusal(
+            f"Its state block records bug #{gone.issue} as escaping the review of PR #{gone.pr}, but this repo has no "
+            f"issue #{gone.issue} (deleted, or moved to another repo). Withdraw it: `feature escaped {gone.issue} "
+            f"--pr {gone.pr} --feature {issue} --withdraw --reason '<why>'`."
+        )
     outcome = _outcome(state["status"], pr, reproposed=reproposed)
+    escalated, split = _runs_answered_by(escalations, entries, state), _runs_answered_by(splits, entries, state)
     return Feature(
         repo=repo,
         issue=issue,
@@ -227,12 +287,65 @@ def feature_record(
         status=state["status"],
         outcome=outcome,
         pr=pr,
+        reviewed=tuple(_facts(prs, n) for n in sorted(of_rounds)),
         redesigns=tuple(Redesign(r["run"], r["reason"]) for r in redesigns(state)),
+        escalations=tuple(Escalation(e.run, e.reason) for e in escalations),
+        splits=tuple(Split(s.run, s.pr, s.into, s.reason) for s in splits),
+        escapes=tuple(Escape(e.issue, e.pr, e.sev, _closed_as(issues[e.issue])) for e in escapes),
         problems=tuple(_problem(n, sev, subs[n], records) for n, sev in sorted((filed_at | unfiled_at).items())),
         rounds=tuple(
-            _round(e, after=_after(k, runs, outcome), redesigned=e["run"] in redesigned) for k, e in enumerate(entries)
+            _round(
+                e,
+                pr=reviewed(e, state),
+                after=_after(k, runs, outcome),
+                redesigned=e["run"] in redesigned,
+                escalated=e["run"] in escalated,
+                split=e["run"] in split,
+            )
+            for k, e in enumerate(entries)
         ),
     )
+
+
+def _runs_answered_by(
+    recorded: Iterable[outcomes.Escalation | outcomes.Split], entries: list[dict], state: dict
+) -> set[int]:
+    answered = (
+        max((e["run"] for e in entries if e["run"] <= o.run and reviewed(e, state) == o.pr), default=None)
+        for o in recorded
+    )
+    return {run for run in answered if run is not None}
+
+
+def issues_read(state: dict) -> set[int]:
+    return named_in(state["review_history"]) | {e.issue for e in outcomes.read(state, outcomes.Escape)}
+
+
+def prs_read(state: dict) -> set[int]:
+    return reviewed_prs(state) | ({state["pr"]} - {None})
+
+
+def _facts(prs: Mapping[int, PullRequest | None], number: int) -> PullRequest:
+    if (pr := prs[number]) is None:
+        raise Refusal(f"One of its rounds reviewed PR #{number}, which this repo has none of.")
+    return pr
+
+
+def escaped_once(features: Iterable[Feature]) -> None:
+    """Refuse a bug recorded twice as escaping a review, by two features or by one: counted twice, it would be two
+    misses, where one review let it through."""
+    by: dict[tuple[str, int], tuple[Feature, Escape]] = {}
+    for feature in features:
+        for escape in feature.escapes:
+            if (recorded := by.get((feature.repo.id, escape.issue))) is not None:
+                other, first = recorded
+                raise Refusal(
+                    f"Bug {feature.repo.name}#{escape.issue} is recorded as escaping the review of PR #{first.pr} by "
+                    f"feature #{other.issue}, and of PR #{escape.pr} by feature #{feature.issue}, where only one "
+                    f"review let it through. Withdraw the wrong one: `feature escaped {escape.issue} --pr <its PR#> "
+                    "--feature <its feature issue#> --withdraw --reason '<why>'`."
+                )
+            by[feature.repo.id, escape.issue] = feature, escape
 
 
 def named_in(history: list[dict]) -> set[int]:
@@ -261,16 +374,20 @@ def _after(index: int, runs: list[int], outcome: Outcome) -> AfterRound:
     return Rework.REVIEW_AGAIN if index + 1 < len(runs) else outcome
 
 
-def _round(entry: dict, *, after: AfterRound, redesigned: bool) -> Round | Unrecorded:
+def _round(
+    entry: dict, *, pr: int | None, after: AfterRound, redesigned: bool, escalated: bool, split: bool
+) -> Round | Unrecorded:
     if entry.get("placeholder"):
-        return Unrecorded(entry["run"], after, redesigned)
+        return Unrecorded(entry["run"], pr, after, redesigned, escalated, split)
     by_severity = found(entry)
     credits = assess.credits(entry)
     if credits is not None and by_severity is None:
         raise ValueError(f"Run {entry['run']} credits its reviewers with finds it doesn't record (`found`).")
     return Round(
         run=entry["run"],
+        pr=pr,
         sha=entry["sha"],
+        at=entry.get("at"),
         filed=entry["new_blocking"] + entry["new_low"],
         grade=None if "grade" not in entry else Grade.parse(entry["grade"]),
         attribution=_attribution(entry, credits),
@@ -278,6 +395,8 @@ def _round(entry: dict, *, after: AfterRound, redesigned: bool) -> Round | Unrec
         measured=None if "measured" not in entry else Measured.parse(entry["measured"]),
         after=after,
         redesigned=redesigned,
+        escalated=escalated,
+        split=split,
     )
 
 
@@ -293,13 +412,17 @@ def _finds(entry: dict, by_severity: dict[str, list[int]]) -> tuple[Find, ...]:
     return tuple(sorted(finds, key=lambda f: f.number))
 
 
+def _closed_as(issue: dict | None) -> str:
+    return problems.UNKNOWN_CLOSE if issue is None else problems.closed_as(issue) or OPEN
+
+
 def _problem(number: int, severity: str, sub: dict | None, records: list[dict]) -> Problem:
     if sub is None:
         return Problem(number, severity, problems.UNKNOWN_CLOSE, closed_at=None, handed_off=False, source=Source.GONE)
     return Problem(
         number,
         severity,
-        problems.closed_as(sub) or OPEN,
+        _closed_as(sub),
         closed_at=sub["closed_at"],
         handed_off=problems.is_handed_off(sub),
         source=Source.RECORD if sub in records else Source.ISSUE,
@@ -328,7 +451,7 @@ def _fields(part: object) -> dict:
 
 def read(exports: Iterable[str]) -> list[Feature]:
     """Every feature of the files `exports`. Refuses one that two of them hold (or one twice): counted twice, it
-    would weigh every table toward it."""
+    would weigh every table toward it. Refuses too a bug two of them record as escaping (`escaped_once`)."""
     features: list[Feature] = []
     seen: dict[tuple[str, int], str] = {}
     for path in exports:
@@ -345,6 +468,7 @@ def read(exports: Iterable[str]) -> list[Feature]:
                 )
             seen[feature.repo.id, feature.issue] = path
             features.append(feature)
+    escaped_once(features)
     return features
 
 
@@ -356,7 +480,11 @@ def loads(line: str) -> Feature:
             "repo": Repo(**stored["repo"]),
             "outcome": Outcome(stored["outcome"]),
             "pr": None if stored["pr"] is None else PullRequest(**stored["pr"]),
+            "reviewed": tuple(PullRequest(**p) for p in stored["reviewed"]),
             "redesigns": tuple(Redesign(**r) for r in stored["redesigns"]),
+            "escalations": tuple(Escalation(**e) for e in stored["escalations"]),
+            "splits": tuple(Split(**{**s, "into": tuple(s["into"])}) for s in stored["splits"]),
+            "escapes": tuple(Escape(**e) for e in stored["escapes"]),
             "problems": tuple(Problem(**p | {"source": Source(p["source"])}) for p in stored["problems"]),
             "rounds": tuple(_load_round(r) for r in stored["rounds"]),
         }

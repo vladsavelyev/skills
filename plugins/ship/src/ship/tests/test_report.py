@@ -8,7 +8,9 @@ from ship.report import Mean, Median, Share
 from ship.gate import Verdict
 from ship.github import PullRequest
 from ship.measure import Base, Measured, RoundSize, Size, Unmeasured
-from ship.stats import Credited, Feature, Find, Grade, Problem, Redesign, Repo, Roster, Round, Source
+from ship.stats import Credited, Escape, Feature, Find, Grade, Problem, Redesign, Repo, Roster, Round, Source, Split
+
+RISKY = Grade(Level.HIGH, Level.LOW, "w", Door.TWO_WAY, "b")
 
 SOL, OPUS, GEMINI = Reviewer("sol", False), Reviewer("opus", True), Reviewer("gemini", False)
 CLOSED_AT = "2026-11-20T00:00:00Z"
@@ -29,15 +31,19 @@ def _round_and_problems(
     run: int,
     finds: list[tuple[Problem, tuple[Reviewer, ...]]] | None,
     *,
+    pr: int = 1,
     reviewers=(SOL, OPUS),
     after="merge",
     redesigned=False,
+    escalated=False,
+    split=False,
     grade=None,
     credited=True,
     filed: int = 0,
     dropped: dict[Reviewer, Drops] | None = None,
     matched: tuple[Problem, ...] = (),
     measured: Measured | None = None,
+    at: str | None = None,
 ) -> tuple[Round, list[Problem]]:
     credits = tuple(
         Credit(r, frozenset(p.number for p, by in finds or () if r in by), None if dropped is None else dropped[r])
@@ -45,7 +51,9 @@ def _round_and_problems(
     )
     round_ = Round(
         run=run,
+        pr=pr,
         sha="s",
+        at=at,
         filed=filed if finds is None else len(finds),
         grade=grade,
         attribution=Credited(credits) if credited and finds is not None else Roster(reviewers),
@@ -53,27 +61,49 @@ def _round_and_problems(
         measured=measured,
         after=after,
         redesigned=redesigned,
+        escalated=escalated,
+        split=split,
     )
     return round_, [*(p for p, _ in finds or ()), *matched]
 
 
-def _feature(rounds: list[tuple[Round, list[Problem]]], *, files=3, lines=50, outcome="merge", redesigns=()) -> Feature:
-    pr = PullRequest(
-        1, "MERGED", lines, 0, files, created_at="2026-11-01T00:00:00Z", merged_at=CLOSED_AT, closed_at=CLOSED_AT
-    )
+def _feature(
+    rounds: list[tuple[Round, list[Problem]]],
+    *,
+    files=3,
+    lines=50,
+    outcome="merge",
+    redesigns=(),
+    splits=(),
+    escapes=(),
+    pr_state="MERGED",
+    issue=1,
+    reviewed: tuple[PullRequest, ...] | None = None,
+) -> Feature:
+    pr = _pr(1, pr_state, files=files, lines=lines)
     judged = {p.number: p for _, found in rounds for p in found}
     return Feature(
         Repo("R_1", "o/r", None),
-        1,
+        issue,
         "t",
         "b",
         "main",
         "in-review",
         outcome,
         pr,
+        ((pr,) if rounds else ()) if reviewed is None else reviewed,
         tuple(redesigns),
+        (),
+        tuple(splits),
+        tuple(escapes),
         tuple(judged[n] for n in sorted(judged)),
         tuple(r for r, _ in rounds),
+    )
+
+
+def _pr(number: int, state: str = "MERGED", *, files: int = 3, lines: int = 50) -> PullRequest:
+    return PullRequest(
+        number, state, lines, 0, files, created_at="2026-11-01T00:00:00Z", merged_at=CLOSED_AT, closed_at=CLOSED_AT
     )
 
 
@@ -151,7 +181,7 @@ def test_by_round_sets_each_features_round_n_beside_the_others_and_counts_what_c
     ]
     rows = _table(features, "By round").rows
     assert rows[0][:7] == (1, 2, Mean(1, 2), Mean(1, 1), Mean(0, 1), Share(0, 1), Share(1, 1))
-    assert rows[0][7:] == (1, 1, 0, 1, 0, 0)
+    assert rows[0][7:] == (1, 0, 0, 1, 0, 1, 0, 0)
     assert rows[1][:6] == (2, 1, Mean(0, 1), Mean(0, 1), Mean(0, 1), Share(1, 1))
 
 
@@ -180,6 +210,66 @@ def test_by_size_buckets_features_as_the_pr_bodys_size_label_does():
     )
     assert rows[1][:6] == ("L", 1, Median((1000,), digits=0), Mean(2, 1), Mean(2, 2), Median((2.0,)))
     assert rows[1][6] == Share(1, 1)
+
+
+def _reviewed(features: list[Feature]) -> dict[str, tuple]:
+    return {row[0]: row[1:] for row in _table(features, "By reviewed PR").rows}
+
+
+def test_bugs_escaped_per_merged_pr_divide_by_the_reviewed_prs_that_merged_each_counted_once():
+    escaped = _feature(
+        [_round_and_problems(1, [])], escapes=[Escape(40, 1, "high", "open"), Escape(41, 1, "low", "open")]
+    )
+    again = _feature([_round_and_problems(1, [])], issue=2)
+    unmerged = _feature([_round_and_problems(1, [], pr=3)], issue=3, reviewed=(_pr(3, "CLOSED"),))
+    assert _reviewed([escaped, again, unmerged])["Size S"] == (2, Share(0, 2), Share(1, 2), Mean(1, 1))
+
+
+def test_an_escaped_bug_whose_issue_closed_without_a_fix_isnt_counted():
+    escapes = [Escape(40, 1, "high", "fixed"), Escape(41, 1, "high", "not planned"), Escape(42, 1, "med", "duplicate")]
+    feature = _feature([_round_and_problems(1, [])], escapes=escapes)
+    assert _reviewed([feature])["Size S"][-1] == Mean(1, 1)
+    assert ("Bugs that got past a merged PR's review, high/med", 1) in _table([feature], "Overview").rows
+
+
+def test_a_split_and_an_escape_count_for_the_pr_they_name_by_its_size_and_grade_after_the_feature_relinked():
+    split_one = _pr(12, "CLOSED", files=20, lines=1000)
+    rounds = [_round_and_problems(1, [], pr=12, grade=RISKY, after="review again"), _round_and_problems(2, [])]
+    relinked = _feature(rounds, reviewed=(_pr(1), split_one), splits=[Split(1, 12, (20, 21), "s")])
+    reviewed = _reviewed([relinked])
+    assert reviewed["Size L"] == (1, Share(1, 1), Share(0, 1), Mean(0, 0))
+    assert reviewed["Size S"] == (1, Share(0, 1), Share(1, 1), Mean(0, 1))
+    assert reviewed["Risk high"] == (1, Share(1, 1), Share(0, 1), Mean(0, 0))
+    assert ("Reviewed PRs split", 1) in _table([relinked], "Overview").rows
+
+
+LOW_RISK = replace(RISKY, risk=Level.LOW)
+
+
+def _graded_by_two_features(earlier: str | None, later: str | None) -> dict[str, tuple]:
+    handed_to = _feature([_round_and_problems(1, [], grade=RISKY, at=later)], issue=9)
+    handed_from = _feature([_round_and_problems(1, [], grade=LOW_RISK, at=earlier)], issue=12)
+    return _reviewed([handed_to, handed_from])
+
+
+def test_a_pr_two_features_graded_is_graded_by_the_round_recorded_last():
+    reviewed = _graded_by_two_features("2026-12-01T10:00:00Z", "2026-12-02T10:00:00Z")
+    assert "Risk high" in reviewed and "Risk low" not in reviewed
+
+
+def test_a_round_that_kept_when_it_was_recorded_came_after_one_that_didnt():
+    reviewed = _graded_by_two_features(None, "2026-12-02T10:00:00Z")
+    assert "Risk high" in reviewed and "Risk low" not in reviewed
+
+
+def test_a_pr_graded_by_two_features_only_before_rounds_kept_when_has_no_grade():
+    reviewed = _graded_by_two_features(None, None)
+    assert "Size S" in reviewed and not any(label.startswith("Risk") for label in reviewed)
+
+
+def test_a_pr_two_features_graded_in_the_same_second_has_no_grade():
+    reviewed = _graded_by_two_features("2026-12-02T10:00:00Z", "2026-12-02T10:00:00Z")
+    assert "Size S" in reviewed and not any(label.startswith("Risk") for label in reviewed)
 
 
 def test_a_feature_with_a_round_that_kept_no_finds_has_no_density():
