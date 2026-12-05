@@ -10,7 +10,7 @@ import fcntl
 import hashlib
 import json
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
@@ -66,6 +66,13 @@ def load_state(branch: str, *, raw: bool = False) -> tuple[int, dict]:
 def problems_of(issue: int, state: dict) -> list[dict]:
     """The problems of feature `issue` (`with_unlinked`)."""
     return with_unlinked(github.sub_issues(issue), state)
+
+
+def problems_among(issue: int, state: dict, issues: Mapping[int, dict | None]) -> dict[int, dict | None]:
+    """`issues` by number (`github.problems_by_number`), each as feature `issue` reads it (`with_unlinked`): one it
+    unlinked at the sub-issue limit is its record of it, unless that issue is its sub-issue again."""
+    linked = [i for i in issues.values() if i is not None and i["parent"] == issue]
+    return {**issues, **{p["number"]: p for p in with_unlinked(linked, state)}}
 
 
 def with_unlinked(linked: list[dict], state: dict) -> list[dict]:
@@ -374,9 +381,9 @@ def unreviewed(state: dict, head: str, subs: list[dict]) -> list[str]:
     return gate.needs_review(changes, low_fixes=low_fixes, sensitive=sensitive_patterns())
 
 
-def dismissed(subs: list[dict]) -> frozenset[int]:
-    """The problems closed without a fix (`problems.is_dismissed`): no find among them recurs (`gate.recurrences`)."""
-    return frozenset(s["number"] for s in subs if problems.is_dismissed(s))
+def closed_unfixed(subs: list[dict]) -> frozenset[int]:
+    """The problems closed without a fix (`problems.is_closed_unfixed`): no find among them recurs (`gate.recurrences`)."""
+    return frozenset(s["number"] for s in subs if problems.is_closed_unfixed(s))
 
 
 def decide(branch: str, state: dict, subs: list[dict], merged: bool, *, head: str | None = None) -> gate.GateDecision:
@@ -391,7 +398,7 @@ def decide(branch: str, state: dict, subs: list[dict], merged: bool, *, head: st
         unreviewed=unreviewed(state, head or review_head(branch, state, merged), subs),
         budget_answers=budget_run(state) if pinned else None,
         redesigns=redesigns(state),
-        dismissed=dismissed(subs),
+        closed_unfixed=closed_unfixed(subs),
         pr_merged=merged,
     )
 
