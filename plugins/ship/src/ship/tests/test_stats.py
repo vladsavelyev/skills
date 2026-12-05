@@ -267,6 +267,14 @@ def test_a_round_keeps_each_reviewers_drops_its_size_and_the_gates_verdict():
     )
 
 
+def test_a_round_recorded_before_out_of_scope_drops_existed_dropped_none_as_out_of_scope():
+    old = {"matched": [], "unconfirmed": 1, "pre-existing": 0}
+    (round_,) = _record(
+        [_round(1, found={}, reviewers=[{"model": "sol", "code_review": False, "found": [], "dropped": old}])]
+    ).rounds
+    assert round_.attribution.credits[0].dropped.counts[DropReason.OUT_OF_SCOPE] == 0
+
+
 @pytest.mark.parametrize(
     ("dropped", "error"),
     [

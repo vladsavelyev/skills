@@ -393,6 +393,22 @@ own thread anyway, to keep the work organized.
 Its pin went with it: bringing it back is the one line #23 added to `reviewer.py`, with the
 OpenCode provider, since Antigravity lists the model with no reasoning-effort option.
 
+**27. Every real finding filed → only what the PR should change.** #8 filed spec, design and comment
+findings `low` so a judgement call couldn't hold the gate; #11 then made every `low` hold it, so a
+"possible Primitive Obsession" blocked the merge as a crash does, and the fixer built it. Judged
+blind against each PR's stated goal, 14% of the 4,864 problems ship had filed by 5 Dec 2026 (navari
+and this repo) were scope creep the PR didn't need. Over half of it was smells and taste on code that
+read fine (Primitive Obsession, Duplicated Code, Mysterious Name, Data Clumps); contrived races and
+edge cases filed as defects were most of the rest. Creep grew each round, from 8% of round 1's
+problems to 19% from round 5 on, as the defects ran out and taste was what was left. Sol 6.2's finds
+no other reviewer made were 22% creep, `/code-review`'s 5%. The brief now asks for a smell only with
+its cost in this PR and a fix that costs less, keeps defects to realistic paths, and says that every
+finding blocks; the triage drops what isn't the PR's to change as `out-of-scope`, which the stats
+count against the reviewer, rather than filing it `low`. The cost test is for smells only: a
+documented rule broken in the PR's own code, a claim the code doesn't bear out, and the comments
+check (#17) keep their own bar. A replay of the triage rule on 120 past problems, half of them creep,
+dropped about half the creep and kept 54 of the 60 real ones.
+
 ## Deliberately deferred
 
 - Mirroring problems to PR review threads (native resolved-thread UX).

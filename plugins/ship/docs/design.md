@@ -785,7 +785,8 @@ hold up against the code before filing it, so wontfix is rare and every confirme
 100%. That is why each round keeps, per reviewer, the findings it dropped (`assess.Drops`): the
 problem each one that repeated a problem of the feature matched, which the report judges by how
 that problem closes, as it does a filed finding (and leaves out while it's open), and how many of
-the others it dropped and why (`assess.DropReason`: unconfirmed didn't hold up, pre-existing did),
+the others it dropped and why (`assess.DropReason`: unconfirmed didn't hold up, pre-existing did, out-of-scope was real
+but not the PR's to change, which counts against the reviewer as unconfirmed does),
 which the report reads as how much of what each reviewer reported held up; a round from before
 then has none of it and is left out of that table. The bugs every reviewer
 missed show up only once someone finds them after the merge and records the bug's issue with
@@ -1141,7 +1142,8 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
                              --reviewer <model> <#s> [matched=<#> …] [<reason>=<count> …] …
                              --code-review <model> <#s> [matched=<#> …] [<reason>=<count> …]`
                              (each finding dropped: the problem it repeated as matched=<#>, else
-                             unconfirmed (only cited, or it didn't hold up) or pre-existing)
+                             unconfirmed (only cited, or it didn't hold up), pre-existing, or
+                             out-of-scope (real, but not the PR's to change))
                              (refuses if no PR linked, or if it isn't --pr: `feature pr` moved the link
                              while the reviewers ran; it writes state last, so a failed call records
                              nothing and a retry records once)

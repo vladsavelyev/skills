@@ -166,6 +166,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    format, a DB column or stored file another reader parses, a config key or feature flag,
    another language reading the same bytes, code a few hops downstream, the source of a library
    the change leans on. Check each against the code before reporting it. Skip style and taste.
+   A realistic path is one a user, operator or deploy of this repo reaches in normal use. Skip a
+   scenario that needs several unlikely events at once, a timing window nobody will hit, a caller
+   or configuration nothing has, or a one-off deploy window, unless the PR is about exactly that.
 
    For each finding give: a title; severity (high = data loss, security hole, crash or silently
    wrong result on a realistic path; med = a real bug on a narrower path; low = anything else);
@@ -176,6 +179,10 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 
    Then, separately from the defects, three more checks, each under its own heading. Give each
    finding a title, file:line where there is one, and the root-cause fix; no severity.
+   Every finding of these checks blocks the merge until it's fixed, so report only what this PR
+   should change: its own code, and what it breaks. Not what main already does that the PR doesn't
+   make worse, not a case or guarantee its intent never asked for, and not a restructuring of code
+   the PR barely touches.
    - Spec: what the PR's intent asks for that the diff leaves missing or partial, and behaviour
      the diff adds that nothing asked for. The intent is the PR description's prose (its evidence
      shows what was built, not what was asked), the issues it or its
@@ -185,7 +192,10 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      it with the defects above.
    - Design: breaches of the repo's documented coding rules (AGENTS.md, CLAUDE.md,
      CONTRIBUTING.md and the like, and your own instructions), citing the file and the rule; and
-     these smells in the PR's own code, each a judgement call ("possible Feature Envy"):
+     these smells in the PR's own code, each only with its cost here: the bug it invites or the
+     change it makes harder, named in this codebase, and a fix within the PR's own code that costs
+     less than that. A smell's name alone is no finding, and neither is code that reads clearly as
+     it is:
      - Mysterious Name: a name that hides or misstates what the thing does or holds.
      - Duplicated Code: the same logic shape in more than one place in the change.
      - Feature Envy: a function that works on another object's data more than its own.
@@ -272,8 +282,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    else its reason: `unconfirmed` (stuck at cited, or it didn't
    hold up against the code: a citation that doesn't say what it claims, a spec gap whose quoted
    intent doesn't, a rule breach the cited rule doesn't cover, a comment the brief's keep list
-   covers) or `pre-existing` (real, but this PR didn't cause it: a smell outside the PR's own code
-   and a comment the PR didn't add or rewrite among them). A finding merged into a problem this
+   covers), `pre-existing` (real, but this PR didn't cause it: a smell outside the PR's own code
+   and a comment the PR didn't add or rewrite among them) or `out-of-scope` (real, but not this
+   PR's to change, by the bullet below). A finding merged into a problem this
    round files or blocks is credited, not dropped, whoever else found it, and two findings of one
    reviewer that are the same defect are one finding of it.
    - The same defect from several reviewers is one finding: merge them, keeping the better
@@ -284,8 +295,15 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      root or by a uid the host doesn't know, chown it from a container (`docker run --rm -v <dir>:/d
      alpine chown -R <uid>:<gid> /d/<path>`), and hand it back the same way once done, so the
      scratch dir can be deleted.
-   - Outside the PR's intent (other paths, rare cases, small perf) → `low`. So is code, a test or
-     a guard the intent doesn't need.
+   - Not this PR's to change → drop it as `out-of-scope`, since a filed problem holds the merge
+     until it's fixed: a scenario off the brief's realistic paths, a case or guarantee the intent
+     never asked for, a smell whose finding names no cost in this PR or whose fix costs more than
+     it does, a restructuring of code the PR barely touches, evidence the repo's rules don't ask
+     of this change. The cost test is for smells only. Always the PR's: a breach of a documented
+     rule in its own code, a claim of its own (the description, a test, a comment, a name) its
+     code doesn't bear out, and what the brief's comments check sorts, by that check's own bar.
+   - A real bug the PR causes outside its intent (another path, a rare but realistic case, small
+     perf) → `low`. So is code, a test or a guard the intent doesn't need.
    - Same meaning as a problem of the feature: a repeated problem, sorted by how it closed, as
      `feature problem list` shows it:
      - Open → skip, kept as `matched=<#>`.
@@ -315,7 +333,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    - Spec, design and comment findings (the `/code-review` reviewer's broken-rule and cleanup findings are design findings) go through the same dedup, then `--sev low`, always. They
      block like any other problem. Their evidence is a citation, not a trace: drop a spec gap whose
      quoted intent doesn't say what the reviewer claims, a rule breach the cited rule doesn't cover, a smell
-     outside the PR's own code, a comment the PR didn't add or rewrite, and one the brief's keep
+     outside the PR's own code, a smell out of scope by the bullet above, a comment the PR didn't add or rewrite, and one the brief's keep
      list covers (read the code for the external constraint or the runtime read it claims). Title
      them `Spec: …`, `Design: …` or `Comments: …`. A comment that covers a flaw is a design
      finding: file it as `Design: …` on the code it names, with the comment quoted in the body, and
