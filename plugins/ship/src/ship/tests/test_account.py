@@ -118,20 +118,39 @@ def test_the_account_is_picked_by_origins_owner_through_an_ssh_alias(monkeypatch
         {"login": "work", "active": True, "state": "success"},
         {"login": "vladsavelyev", "active": False, "state": "success"},
     ]
-    real = account.run
 
     def gh(cmd, **kwargs):
-        if cmd[0] != "gh":
-            return real(cmd, **kwargs)
         return {
             "status": json.dumps({"hosts": {"github.com": accounts}}),
             "api": "",
             "token": f"token-of-{cmd[-1]}",
         }[cmd[1] if cmd[1] != "auth" else cmd[2]]
 
-    monkeypatch.setattr(account, "run", gh)
+    monkeypatch.setattr(account, "run_gh", gh)
     account.use_origin()
     assert os.environ["GH_TOKEN"] == "token-of-vladsavelyev" and os.environ["GH_REPO"] == "vladsavelyev/skills"
+
+
+def test_gh_output_parses_and_the_picked_account_reaches_gh_with_colour_forced(monkeypatch, tmp_path, fake_gh):
+    monkeypatch.chdir(_clone(tmp_path / "clone", origin="https://github.com/vladsavelyev/skills"))
+    accounts = [
+        {"login": "work", "active": True, "state": "success"},
+        {"login": "vladsavelyev", "active": False, "state": "success"},
+    ]
+    calls = fake_gh(
+        {
+            "auth status --json hosts": json.dumps({"hosts": {"github.com": accounts}}),
+            "api user/orgs --paginate --jq .[].login": "work-org",
+            "auth token --user vladsavelyev": "token-of-vladsavelyev",
+            "api repos/{owner}/{repo} --jq [.node_id, .owner.login, .name] | @tsv": "R_skills\tvladsavelyev\tskills",
+        }
+    )
+    monkeypatch.setenv("CLICOLOR_FORCE", "1")
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GH_REPO", raising=False)
+    account.use_origin()
+    assert github.current_repository() == github.Repository("R_skills", "vladsavelyev", "skills")
+    assert calls()[-1]["GH_TOKEN"] == "token-of-vladsavelyev"
 
 
 def test_is_work_repo_by_active_account_or_its_orgs():
@@ -173,7 +192,7 @@ def _record(monkeypatch, pick=None) -> list:
         return "false" if "--is-shallow-repository" in cmd else ""
 
     monkeypatch.setattr(account, "use_origin", fake_pick)
-    monkeypatch.setattr(github, "run", fake_run)
+    monkeypatch.setattr(github, "run_gh", fake_run)
     monkeypatch.setattr(gitwiring, "run", fake_run)
     return events
 

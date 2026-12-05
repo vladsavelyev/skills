@@ -11,7 +11,7 @@ from dataclasses import dataclass, fields
 from urllib.parse import quote
 
 from . import account, prbody
-from .shell import CommandFailed, run
+from .shell import CommandFailed, run_gh
 
 # On every issue ship files, so a human browsing the tracker (or a project board) can filter out ship's
 # own bookkeeping: it needs no triage, milestone or priority. A handed-off problem loses it, since it
@@ -34,7 +34,7 @@ LABELS = [
 def _gh(cmd: list[str], **kwargs) -> str:
     """Every `gh` call goes out as the account `account` picks for this repo."""
     account.before_github()
-    return run(cmd, **kwargs)
+    return run_gh(cmd, **kwargs)
 
 
 def init_labels() -> None:
