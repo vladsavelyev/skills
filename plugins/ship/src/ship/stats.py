@@ -9,6 +9,7 @@ from .assess import Credit, Door, Level, Reviewer
 from .errors import Refusal
 from .feature import problems_among
 from .github import PullRequest
+from .measure import Measured
 from .state import found, found_in, landed, redesigns, repeats, unlinked
 
 OPEN = "open"
@@ -72,8 +73,8 @@ class Source(StrEnum):
 
 @dataclass(frozen=True)
 class Problem:
-    """A problem the feature's rounds found, judged once for all of them: its severity is the one the last round
-    that found it filed it at."""
+    """A problem the feature's rounds found, or dropped a finding as repeating, judged once for all of them: its
+    severity is the one the last round that found it filed it at, else its issue's."""
 
     number: int
     severity: str
@@ -108,6 +109,9 @@ class Roster:
     def found_by(self, number: int) -> tuple[Reviewer, ...]:
         return ()
 
+    def matched(self) -> dict[int, tuple[Reviewer, ...]]:
+        return {}
+
 
 @dataclass(frozen=True)
 class Credited:
@@ -119,6 +123,14 @@ class Credited:
 
     def found_by(self, number: int) -> tuple[Reviewer, ...]:
         return tuple(c.reviewer for c in self.credits if number in c.found)
+
+    def matched(self) -> dict[int, tuple[Reviewer, ...]]:
+        """Each problem a dropped finding repeated, with the reviewers whose finding it was."""
+        by: dict[int, list[Reviewer]] = {}
+        for c in self.credits:
+            for n in () if c.dropped is None else sorted(c.dropped.matched):
+                by.setdefault(n, []).append(c.reviewer)
+        return {n: tuple(reviewers) for n, reviewers in sorted(by.items())}
 
 
 @dataclass(frozen=True)
@@ -135,6 +147,9 @@ class Round:
     # None for a round recorded before ship kept its finds. Kept ON PURPOSE: those rounds are already written into
     # feature issues, which the stats read in full.
     finds: tuple[Find, ...] | None
+    # None for a round recorded before ship measured its rounds. Kept ON PURPOSE: those rounds are already written
+    # into feature issues, which the stats read in full.
+    measured: Measured | None
     after: AfterRound
     redesigned: bool
 
@@ -195,9 +210,10 @@ def feature_record(
     its rounds found (`github.problems_by_number`), and whether an open PR proposes its branch again after its PR
     closed unmerged (`__main__._proposed_again`)."""
     history = state["review_history"]
-    subs = problems_among(issue, state, {n: issues[n] for n in found_in(history)})
+    subs = problems_among(issue, state, {n: issues[n] for n in named_in(history)})
     records = unlinked(state)
     filed_at = {n: sev for entry in history for sev, numbers in (found(entry) or {}).items() for n in numbers}
+    unfiled_at = {n: _labelled(subs[n]) for n in assess.matched_in(history) - filed_at.keys()}
     entries = [e for e in history if "event" not in e]
     runs = [e["run"] for e in entries]
     redesigned = {r["run"] for r in redesigns(state)}
@@ -212,11 +228,20 @@ def feature_record(
         outcome=outcome,
         pr=pr,
         redesigns=tuple(Redesign(r["run"], r["reason"]) for r in redesigns(state)),
-        problems=tuple(_problem(n, filed_at[n], subs[n], records) for n in sorted(filed_at)),
+        problems=tuple(_problem(n, sev, subs[n], records) for n, sev in sorted((filed_at | unfiled_at).items())),
         rounds=tuple(
             _round(e, after=_after(k, runs, outcome), redesigned=e["run"] in redesigned) for k, e in enumerate(entries)
         ),
     )
+
+
+def named_in(history: list[dict]) -> set[int]:
+    """Every problem the recorded rounds of `history` found, or dropped a finding as repeating."""
+    return found_in(history) | assess.matched_in(history)
+
+
+def _labelled(sub: dict | None) -> str:
+    return (problems.UNKNOWN_SEV if sub is None else problems.severity(sub)).removeprefix("sev:")
 
 
 def _outcome(status: str, pr: PullRequest | None, *, reproposed: bool) -> Outcome:
@@ -250,6 +275,7 @@ def _round(entry: dict, *, after: AfterRound, redesigned: bool) -> Round | Unrec
         grade=None if "grade" not in entry else Grade.parse(entry["grade"]),
         attribution=_attribution(entry, credits),
         finds=None if by_severity is None else _finds(entry, by_severity),
+        measured=None if "measured" not in entry else Measured.parse(entry["measured"]),
         after=after,
         redesigned=redesigned,
     )
@@ -287,7 +313,7 @@ def dumps(feature: Feature) -> str:
 
 def _stored(part: object) -> dict:
     match part:
-        case Credit():
+        case Credit() | Measured():
             return part.stored()
         case Round() | Unrecorded():
             return {"recorded": isinstance(part, Round), **_fields(part)}
@@ -348,6 +374,7 @@ def _load_round(stored: dict) -> Round | Unrecorded:
             "attribution": _load_attribution(fields["attribution"]),
             "grade": None if fields["grade"] is None else Grade.parse(fields["grade"]),
             "finds": None if finds is None else tuple(Find(**f) for f in finds),
+            "measured": None if fields["measured"] is None else Measured.parse(fields["measured"]),
         }
     )
 

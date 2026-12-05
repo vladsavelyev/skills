@@ -110,19 +110,72 @@ class Reviewer:
         return f"{self.model}{CODE_REVIEW_MARK}" if self.code_review else self.model
 
 
+class DropReason(StrEnum):
+    """Why the review dropped a reviewer's finding that repeats no problem of the feature instead of filing it."""
+
+    UNCONFIRMED = "unconfirmed"
+    PRE_EXISTING = "pre-existing"
+
+    @property
+    def meaning(self) -> str:
+        return _DROP_MEANINGS[self]
+
+
+_DROP_MEANINGS = {
+    DropReason.UNCONFIRMED: "didn't hold up against the code, or its citation doesn't say what it claims",
+    DropReason.PRE_EXISTING: "real, but not caused by the PR",
+}
+
+MATCHED = "matched"
+
+
+@dataclass(frozen=True)
+class Drops:
+    """A reviewer's findings a round dropped instead of filing: the problems of the feature they repeated
+    (`matched`), and how many of the others it dropped, by reason."""
+
+    matched: frozenset[int]
+    counts: Mapping[DropReason, int]
+
+    @classmethod
+    def parse(cls, stored: dict) -> "Drops":
+        counts = {key: count for key, count in stored.items() if key != MATCHED}
+        return cls(frozenset(stored[MATCHED]), {DropReason(reason): count for reason, count in counts.items()})
+
+    def stored(self) -> dict:
+        return {MATCHED: sorted(self.matched), **{reason.value: count for reason, count in self.counts.items()}}
+
+
 @dataclass(frozen=True)
 class Credit:
-    """A reviewer of a round, and the problems of the round's `found` its findings went into."""
+    """A reviewer of a round, the problems of the round's `found` its findings went into, and those of its findings
+    the round dropped."""
 
     reviewer: Reviewer
     found: frozenset[int]
+    dropped: Drops | None
 
     @classmethod
     def parse(cls, stored: dict) -> "Credit":
-        return cls(Reviewer(stored["model"], stored["code_review"]), frozenset(stored["found"]))
+        # A round recorded before the drops were counted has none: None, not zero. Kept ON PURPOSE, as those
+        # rounds are written into the feature issues.
+        dropped = stored.get("dropped")
+        return cls(
+            Reviewer(stored["model"], stored["code_review"]),
+            frozenset(stored["found"]),
+            None if dropped is None else Drops.parse(dropped),
+        )
 
     def stored(self) -> dict:
-        return {"model": self.reviewer.model, "code_review": self.reviewer.code_review, "found": sorted(self.found)}
+        stored = {"model": self.reviewer.model, "code_review": self.reviewer.code_review, "found": sorted(self.found)}
+        if self.dropped is not None:
+            stored["dropped"] = self.dropped.stored()
+        return stored
+
+
+def matched_in(history: list[dict]) -> set[int]:
+    """Every problem a finding the recorded rounds of `history` dropped repeated."""
+    return {n for entry in history for c in credits(entry) or () if c.dropped is not None for n in c.dropped.matched}
 
 
 def _refs(numbers: list[int]) -> str:

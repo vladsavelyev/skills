@@ -2,13 +2,15 @@ import html
 import statistics
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from itertools import combinations
 
 from . import assess, problems, stats
-from .assess import Door, Level, Reviewer
+from .assess import Credit, Door, DropReason, Level, Reviewer
+from .gate import Verdict
 from .github import PullRequest
+from .measure import Size, Unmeasured
 from .stats import AFTER_ROUND, Credited, Feature, Outcome, Round, Unrecorded
 
 
@@ -58,15 +60,16 @@ class _Problem:
 
 
 @dataclass(frozen=True)
-class _Find:
+class _Attributed:
     problem: _Problem
-    found_by: tuple[Reviewer, ...]
+    by: tuple[Reviewer, ...]
 
 
 @dataclass(frozen=True)
 class _RoundWithFinds:
     round: Round
-    finds: tuple[_Find, ...]
+    finds: tuple[_Attributed, ...]
+    matched: tuple[_Attributed, ...]
 
     @property
     def reviewers(self) -> tuple[Reviewer, ...]:
@@ -128,7 +131,11 @@ def _judged(feature: Feature, problems_judged: _Problems) -> _Judged:
     with_finds = tuple(
         _RoundWithFinds(
             r,
-            tuple(_Find(problems_judged[feature.repo.id, f.number], r.attribution.found_by(f.number)) for f in r.finds),
+            tuple(
+                _Attributed(problems_judged[feature.repo.id, f.number], r.attribution.found_by(f.number))
+                for f in r.finds
+            ),
+            tuple(_Attributed(problems_judged[feature.repo.id, n], by) for n, by in r.attribution.matched().items()),
         )
         for r in feature.rounds
         if isinstance(r, Round) and r.finds is not None
@@ -148,7 +155,10 @@ def tables(features: list[Feature]) -> list[Table]:
         _agreement(credited),
         *_reviewer_sets(credited),
         _by_round(rounds, with_finds),
+        _drops(credited),
         _by_size(judged),
+        _by_round_size(with_finds),
+        _by_change_since(with_finds),
         *(_by_grade(judged, dimension) for dimension in _GRADE_DIMENSIONS),
     ]
 
@@ -214,10 +224,10 @@ def _reviewers(credited: list[_RoundWithFinds]) -> Table:
         for reviewer in round_.reviewers:
             ran[reviewer] += 1
             serious_confirmed_in_its_rounds[reviewer] += len(serious_confirmed)
-            serious_confirmed_found[reviewer] += sum(reviewer in f.found_by for f in serious_confirmed)
-            found[reviewer] |= {f.problem for f in round_.finds if reviewer in f.found_by}
+            serious_confirmed_found[reviewer] += sum(reviewer in f.by for f in serious_confirmed)
+            found[reviewer] |= {f.problem for f in round_.finds if reviewer in f.by}
             if assess.has_several_reviewers(round_.reviewers):
-                alone[reviewer] |= {f.problem for f in round_.finds if f.found_by == (reviewer,)}
+                alone[reviewer] |= {f.problem for f in round_.finds if f.by == (reviewer,)}
     rows = []
     for reviewer in sorted(ran, key=lambda r: -ran[r]):
         mine = found[reviewer]
@@ -257,7 +267,7 @@ def _agreement(credited: list[_RoundWithFinds]) -> Table:
     by_count: dict[tuple[int, int], list[_Problem]] = defaultdict(list)
     for round_ in credited:
         for f in round_.finds:
-            by_count[len(round_.reviewers), len(f.found_by)].append(f.problem)
+            by_count[len(round_.reviewers), len(f.by)].append(f.problem)
     rows = [
         (ran, found_by, len(finds), Share(sum(p.serious for p in finds), len(finds)), _confirmed(finds))
         for (ran, found_by), finds in sorted(by_count.items())
@@ -288,7 +298,7 @@ def _reviewer_sets(credited: list[_RoundWithFinds]) -> Iterator[Table]:
         rows = []
         for size in range(len(reviewers), 0, -1):
             for subset in combinations(reviewers, size):
-                kept = {f.problem for f in finds if set(f.found_by) & set(subset)}
+                kept = {f.problem for f in finds if set(f.by) & set(subset)}
                 rows.append(
                     (
                         _names(subset),
@@ -422,6 +432,128 @@ def _by_size(features: list[_Judged]) -> Table:
     )
 
 
+@dataclass
+class _ReviewerDrops:
+    rounds: int = 0
+    filed: int = 0
+    matched: int = 0
+    verdicts: Counter[_Verdict | None] = field(default_factory=Counter)
+    dropped: Counter[DropReason] = field(default_factory=Counter)
+
+    def add(self, credit: Credit, round_: _RoundWithFinds) -> None:
+        self.rounds += 1
+        self.filed += sum(credit.reviewer in f.by for f in round_.finds)
+        self.matched += len(credit.dropped.matched)
+        self.verdicts.update(f.problem.verdict for f in (*round_.finds, *round_.matched) if credit.reviewer in f.by)
+        self.dropped.update(credit.dropped.counts)
+
+    @property
+    def reported(self) -> int:
+        return self.filed + self.matched + self.dropped.total()
+
+    @property
+    def held_up(self) -> Share:
+        confirmed = self.verdicts[_Verdict.CONFIRMED] + self.dropped[DropReason.PRE_EXISTING]
+        return Share(confirmed, confirmed + self.verdicts[_Verdict.DISMISSED] + self.dropped[DropReason.UNCONFIRMED])
+
+
+def _drops(credited: list[_RoundWithFinds]) -> Table:
+    tallies: dict[Reviewer, _ReviewerDrops] = defaultdict(_ReviewerDrops)
+    for round_ in credited:
+        credits = round_.round.attribution.credits
+        if any(c.dropped is None for c in credits):
+            continue
+        for c in credits:
+            tallies[c.reviewer].add(c, round_)
+    rows = [
+        (
+            reviewer.heading,
+            tally.rounds,
+            tally.reported,
+            tally.filed,
+            tally.matched,
+            *(tally.dropped[reason] for reason in DropReason),
+            tally.held_up,
+        )
+        for reviewer, tally in sorted(tallies.items(), key=lambda item: -item[1].rounds)
+    ]
+    return Table(
+        "Findings dropped before filing",
+        "Rounds that count each reviewer's dropped findings. Reported: its findings in the round, filed or "
+        "dropped. Matched: dropped as the same as a problem of the feature, open or closed as not relevant. "
+        f"{' '.join(f'{r.capitalize()}: {r.meaning}.' for r in DropReason)} Held up: of what it reported, the "
+        "share that held up: a finding filed, or matched to a problem, by how that problem closed (confirmed if "
+        "fixed), left out while it is open; one dropped as pre-existing held up, one dropped as unconfirmed didn't.",
+        ("Reviewer", "Rounds", "Reported", "Filed", "Matched", *(r.capitalize() for r in DropReason), "Held up"),
+        rows,
+    )
+
+
+def _by_round_size(with_finds: list[_RoundWithFinds]) -> Table:
+    groups: dict[str, list[_Sized]] = defaultdict(list)
+    for r in with_finds:
+        if (measured := r.round.measured) is None:
+            continue
+        pr = measured.size.pr
+        groups[assess.size_bucket(pr.files, pr.lines)].append(_Sized(r, pr, measured.verdict))
+    return Table(
+        "By PR size at the round",
+        f"Rounds by the size of the PR's diff when they reviewed it, bucketed as the PR body's size label is: "
+        f"{_buckets()}. Gate open: the share after which the gate let the PR merge.",
+        ("Size", *_SIZED_COLUMNS),
+        [_sized_row(size, groups[size]) for size in assess.SIZES if groups[size]],
+    )
+
+
+_NOTHING_WRITTEN = "nothing written"
+_WRITTEN_CEILINGS = ((20, "up to 20 lines"), (100, "up to 100"), (500, "up to 500"))
+_MORE_WRITTEN = "more"
+
+
+def _written(since: Size) -> str:
+    if not since.files:
+        return _NOTHING_WRITTEN
+    return next((label for ceiling, label in _WRITTEN_CEILINGS if since.lines <= ceiling), _MORE_WRITTEN)
+
+
+def _by_change_since(with_finds: list[_RoundWithFinds]) -> Table:
+    groups: dict[str, list[_Sized]] = defaultdict(list)
+    for r in with_finds:
+        if (measured := r.round.measured) is not None and isinstance(since := measured.size.since_last, Size):
+            groups[_written(since)].append(_Sized(r, since, measured.verdict))
+    labels = [_NOTHING_WRITTEN, *(label for _, label in _WRITTEN_CEILINGS), _MORE_WRITTEN]
+    return Table(
+        "By what was written since the round before",
+        "Rounds after the first by the lines the branch changed since the round before, leaving out what its base "
+        "brought in, by a merge or a rebase (a change of no lines, of binary files, renames or modes, is up to 20 "
+        "lines): whether a round after a small fix still finds anything. A round is left out when its round before can't "
+        f"be compared with it: {'; '.join(u.meaning for u in Unmeasured)}.",
+        ("Written since", *_SIZED_COLUMNS),
+        [_sized_row(label, groups[label]) for label in labels if groups[label]],
+    )
+
+
+@dataclass(frozen=True)
+class _Sized:
+    round: _RoundWithFinds
+    size: Size
+    verdict: Verdict
+
+
+_SIZED_COLUMNS = ("Rounds", "Median changed lines", "High/med per round", "Clean", "Gate open")
+
+
+def _sized_row(label: str, rounds: list[_Sized]) -> tuple:
+    return (
+        label,
+        len(rounds),
+        Median(tuple(r.size.lines for r in rounds), digits=0),
+        Mean(sum(_serious(r.round) for r in rounds), len(rounds)),
+        Share(sum(not _serious(r.round) for r in rounds), len(rounds)),
+        Share(sum(r.verdict == Verdict.OPEN for r in rounds), len(rounds)),
+    )
+
+
 @dataclass(frozen=True)
 class _GradeDimension[T: (Level, Door)]:
     name: str
@@ -514,9 +646,9 @@ _INTRO = (
     "is gone, and one closed as never-landed (by the close-out of a feature whose PR closed unmerged, which judges "
     "nothing) are not judged either way. Nor, from before a repo's close-outs marked theirs never-landed, is a "
     "wontfix one of a feature closed unmerged that closed only once its PR had (one unlinked at the sub-issue limit "
-    "counts as dismissed). What a round dropped before filing isn't recorded, and neither is a bug "
-    "every reviewer missed, so a reviewer's share is of what the reviewers found between them, not of the bugs in "
-    "the PR."
+    "counts as dismissed). A bug every reviewer missed isn't recorded, so a reviewer's share is of what the "
+    "reviewers found between them, not of the bugs in the PR. What a round dropped before filing has a table of its "
+    "own."
 )
 
 
