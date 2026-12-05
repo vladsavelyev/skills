@@ -241,7 +241,7 @@ def test_a_round_whose_found_isnt_its_finds_by_severity_is_refused_not_read_as_f
         found_in([{"run": 3, "found": bad}])
 
 
-@pytest.mark.parametrize("closed", ["fixed", "wontfix", "not planned", "duplicate", "rejected"])
+@pytest.mark.parametrize("closed", ["fixed", "wontfix", "never-landed", "not planned", "duplicate", "rejected"])
 @pytest.mark.parametrize("labelled", [True, False])
 def test_an_unlinked_problem_reads_with_the_title_severity_and_close_it_had(closed, labelled):
     sub = problem(30, "sev:low", closed=closed)

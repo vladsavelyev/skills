@@ -19,5 +19,7 @@ later, when the user asks to ship it (`Skill(ship:ship)`).
    message says what to do.
 4. **Move in**: `EnterWorktree` with `path: <worktree>` from the output (never `name:`). Editing
    from the main checkout edits the base branch.
+5. **Link it**, under T3: `link_pull_request` with the draft PR's URL, so this thread shows the PR
+   and settles on its merge.
 
 Then do the work, committing and pushing as you go.

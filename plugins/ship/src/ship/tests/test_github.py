@@ -583,3 +583,24 @@ def test_every_reader_of_an_issue_body_gets_it_with_its_line_ends_normalised(mon
     read = {github.get_issue_body(7), github.get_issue(7)["body"], github.feature_issues()[0]["body"]}
     assert read == {body.replace("\r\n", "\n")}
     assert problems.repeated(github.get_issue_body(7)) == 42
+
+
+@pytest.mark.parametrize(
+    ("label", "created"), [({"createdAt": "2026-11-30T10:00:00Z"}, "2026-11-30T10:00:00Z"), (None, None)]
+)
+def test_label_created_reads_when_the_repo_got_a_label_and_none_while_it_has_none(monkeypatch, label, created):
+    asked: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        asked.append(cmd)
+        return json.dumps({"data": {"repository": {"label": label}}})
+
+    monkeypatch.setattr(github, "run", fake_run)
+    assert github.label_created(github.Repository("R_1", "o", "r"), "never-landed") == created
+    assert asked[0][-2:] == ["-f", "l=never-landed"]
+
+
+def test_label_created_refuses_a_label_github_gives_no_creation_time_for(monkeypatch):
+    monkeypatch.setattr(github, "run", lambda cmd, **kwargs: '{"data": {"repository": {"label": {"createdAt": null}}}}')
+    with pytest.raises(RuntimeError, match="GitHub gives no time o/r's label 'never-landed' was made"):
+        github.label_created(github.Repository("R_1", "o", "r"), "never-landed")

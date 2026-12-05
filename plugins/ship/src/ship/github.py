@@ -26,6 +26,7 @@ LABELS = [
     ("sev:med", "fbca04", "Medium severity problem (blocks the merge gate until closed)"),
     ("sev:low", "0e8a16", "Low severity problem (blocks the merge gate until closed)"),
     ("wontfix", "ffffff", "Not relevant, closed as not planned (reason on the issue)"),
+    ("never-landed", "ffffff", "With wontfix: closed out unjudged, as its PR closed unmerged and never landed it"),
     ("handed-off", "1d76db", "Open problem of a merged PR, handed to a separate fix PR or kept as an issue"),
 ]
 
@@ -91,6 +92,29 @@ def current_repository() -> Repository:
     # Not `gh repo view`, which ignores `GH_REPO` and picks a remote itself.
     out = _gh(["gh", "api", "repos/{owner}/{repo}", "--jq", "[.node_id, .owner.login, .name] | @tsv"])
     return Repository(*out.split("\t"))
+
+
+def label_created(repo: Repository, name: str) -> str | None:
+    """When `repo`'s label `name` was made, or None while it has none."""
+    q = "query($o:String!,$r:String!,$l:String!){repository(owner:$o,name:$r){label(name:$l){createdAt}}}"
+    cmd = [
+        "gh",
+        "api",
+        "graphql",
+        "-f",
+        f"query={q}",
+        "-f",
+        f"o={repo.owner}",
+        "-f",
+        f"r={repo.name}",
+        "-f",
+        f"l={name}",
+    ]
+    if (label := json.loads(_gh(cmd))["data"]["repository"]["label"]) is None:
+        return None
+    if label["createdAt"] is None:
+        raise RuntimeError(f"GitHub gives no time {repo.full_name}'s label {name!r} was made.")
+    return label["createdAt"]
 
 
 def create_issue(title: str, body: str, labels: list[str]) -> int:
@@ -403,19 +427,10 @@ def pr_changed_paths(number: int, *, expected: int) -> list[str]:
     return paths
 
 
-def add_label(number: int, label: str) -> None:
-    """Add a label to an issue (used to stamp `wontfix` on a problem closed as not relevant)."""
-    _gh(["gh", "issue", "edit", str(number), "--add-label", label])
-
-
-def swap_label(number: int, add: str, remove: str) -> None:
-    """Add one label and remove another in one edit, so the issue never shows both or neither."""
-    _gh(["gh", "issue", "edit", str(number), "--add-label", add, "--remove-label", remove])
-
-
-def remove_label(number: int, label: str) -> None:
-    """Remove a label from an issue (used to clear `wontfix` from a reopened problem)."""
-    _gh(["gh", "issue", "edit", str(number), "--remove-label", label])
+def relabel(number: int, *, add: Iterable[str] = (), remove: Iterable[str] = ()) -> None:
+    """Add labels to an issue and remove others in one edit, so it never shows a mix of the two sets."""
+    edits = [*(("--add-label", label) for label in add), *(("--remove-label", label) for label in remove)]
+    _gh(["gh", "issue", "edit", str(number), *(arg for edit in edits for arg in edit)])
 
 
 def _issue(fields: dict) -> dict:

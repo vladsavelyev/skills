@@ -30,7 +30,7 @@ def _record(state_extra: dict, *, history=None, status="in-review", issues=None,
     }
     prs = {12: PR} if prs is None else prs
     return stats.feature_record(
-        repo=stats.Repo("R_1", "o/r"),
+        repo=stats.Repo("R_1", "o/r", None),
         issue=7,
         title="T",
         state=state,
@@ -688,6 +688,7 @@ def test_an_escape_whose_bug_issue_is_gone_is_refused_naming_how_to_withdraw_it(
 
 def _export(monkeypatch, tmp_path, features: dict[int, dict], issues: dict) -> list[stats.Feature]:
     monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_1", "o", "r"))
+    monkeypatch.setattr(github, "label_created", lambda repo, name: None)
     comments = Comments().install(monkeypatch)
     rows = [{"number": n, "title": "T", "state": "OPEN", "body": comments.block(s, n)} for n, s in features.items()]
     monkeypatch.setattr(github, "feature_issues", lambda: rows)

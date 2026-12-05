@@ -79,6 +79,8 @@ says. Don't ask them to start it.
    user asked of the run and what you know that the code and the PR don't say. On an error or no
    reply, call it again with the same arguments, which T3 makes one thread. If that fails too, end
    `STOPPED`, saying a thread with that `clientRequestId` may have started.
+   Then `link_pull_request` with the new thread's `threadId` and the PR's URL, so the thread that
+   ships the PR shows it and settles on its merge.
 3. **Release.** `feature release <the run> --handed-over <the new thread's link>`, which drops
    what an earlier round held, and end `HANDED OVER` with the link. A launch reply with no `link`:
    `t3_thread_read` the `threadId` it gives, whose reply names it; with neither, launch again with
@@ -87,6 +89,8 @@ says. Don't ask them to start it.
 Without T3's tools, end `STOPPED` with the refusal's message.
 
 ## The run
+
+Under T3, `link_pull_request` the PR to this thread before the first round, unless it's linked.
 
 1. **Review.** A review round, with `args` naming the PR and anything the user asked of the
    review (a fresh one past an `OPEN` gate). If the user named a reviewer ("ship

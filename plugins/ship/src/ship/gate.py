@@ -164,11 +164,11 @@ def chain_root(problem: int, history: list[dict]) -> int:
     return problem
 
 
-def recurrences(history: list[dict], *, dismissed: frozenset[int]) -> dict[int, int]:
+def recurrences(history: list[dict], *, closed_unfixed: frozenset[int]) -> dict[int, int]:
     """What the last round of `history` found again of a kind an earlier fix should have ruled out, each
     find with the problem it brings back: a fixed problem re-opened (a regression, `_regressed`, which brings
     back itself), or a new one filed as repeating a fixed one (`problem add --repeats`, kept as `repeats`). A
-    find since closed without a fix (`dismissed`, `problems.is_dismissed`) is no recurrence: it wasn't a bug.
+    find since closed without a fix (`closed_unfixed`, `problems.is_closed_unfixed`) is no recurrence: it wasn't a bug.
 
     Like the trend, it reads high/med finds only (`problems.serious`): a nit back again is not evidence
     the design is wrong. A low find's link still counts in the chains it bridges (`chain_root`).
@@ -180,7 +180,7 @@ def recurrences(history: list[dict], *, dismissed: frozenset[int]) -> dict[int, 
     serious = problems.serious(found(entry) or {})
     back = {problem: repeated for problem, repeated in repeats(entry).items() if problem in serious}
     back |= {problem: problem for problem in _regressed(entry, serious, earlier=found_in(history[:-1]))}
-    return {problem: back[problem] for problem in sorted(back) if problem not in dismissed}
+    return {problem: back[problem] for problem in sorted(back) if problem not in closed_unfixed}
 
 
 def _regressed(entry: dict, serious: set[int], *, earlier: set[int]) -> list[int]:
@@ -318,10 +318,10 @@ def redesign_refusal(decision: GateDecision, *, open_problems: list[int], commit
     return None
 
 
-def redesign_chains(history: list[dict], *, dismissed: frozenset[int]) -> list[int]:
+def redesign_chains(history: list[dict], *, closed_unfixed: frozenset[int]) -> list[int]:
     """The recurrence chains (`chain_root`) the last round of `history` brought back, which a redesign
     answering it covers."""
-    back = recurrences(history, dismissed=dismissed)
+    back = recurrences(history, closed_unfixed=closed_unfixed)
     return sorted({chain_root(repeated, history) for repeated in back.values()})
 
 
@@ -334,7 +334,7 @@ def evaluate(
     unreviewed: list[str],
     budget_answers: int | None = None,
     redesigns: Sequence[dict] = (),
-    dismissed: frozenset[int] = frozenset(),
+    closed_unfixed: frozenset[int] = frozenset(),
     pr_merged: bool = False,
 ) -> GateDecision:
     """Decide the gate from the open problems and whether a review covers the current code.
@@ -361,7 +361,7 @@ def evaluate(
     Then the round that reviews it is due whatever it touched. A chain back after its redesign is one
     the redesign didn't stop, which goes to a human; another chain gets its own redesign.
 
-    `dismissed` are the problems closed without a fix (`problems.is_dismissed`): a recurrence among them is none.
+    `closed_unfixed` are the problems closed without a fix (`problems.is_closed_unfixed`): a recurrence among them is none.
 
     `pr_merged` short-circuits to MERGED but keeps the reasons: the loop is over either way, and the
     close-out record names what was still outstanding when the PR went in.
@@ -385,7 +385,7 @@ def evaluate(
         reasons.append(f"the redesign after run {last['run']} has not been reviewed")
 
     judged = last is not None and last["run"] not in {budget_answers, *redesigned}
-    back = recurrences(history, dismissed=dismissed) if judged else {}
+    back = recurrences(history, closed_unfixed=closed_unfixed) if judged else {}
 
     if pr_merged:
         return GateDecision(Verdict.MERGED, reasons, _NEXT_MERGED, used, budget)

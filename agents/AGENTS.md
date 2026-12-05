@@ -69,6 +69,8 @@ When using a worktree, do not remove the worktree, stay in the worktree, until i
 
 **Never leave a bare branch.** Every branch you push gets a PR right away: open it as a draft (`git town propose` / `gh pr create --draft`) on the first push, before any review or polish, then mark it ready when the work is. A pushed branch without a PR is invisible to me and to the tooling. Creating the branch IS the authorization to open its draft PR; don't ask first.
 
+**In T3, a thread keeps its worktree's PR linked.** The moment the PR exists, or the thread takes on a worktree whose branch has one, `link_pull_request` it; when you launch a thread on a PR's worktree, link it to that thread too (`threadId`). A thread without its PR shows none of the PR's state, never settles on the merge, and offers T3's Create PR button, where one click opens a duplicate PR.
+
 Use short names for feature branches. E.g. prefer `snowflake-nl2sql` over `feature/snowflake-nl2sql-instructions`.
 
 I have two gh accounts: the active one is work; the other logged-in one (`gh auth status`) is personal. A repo owned by the work account or one of its orgs (`gh api user/orgs`) uses the active account; every other repo uses the personal one, per command: `GH_TOKEN=$(gh auth token --user <personal login>) git push`. Never `gh auth switch`: the active account is machine-wide and other sessions rely on it. `feature` picks the account by itself.
@@ -80,6 +82,8 @@ NEVER run `git reset --hard`. It destroys staged changes irreversibly. If you ne
 PR descriptions are minimal and have no headers. Open with the motivation, brief and informal, then the evidence (see "Prove the PR works"). Ship adds its own block when it reviews the PR. No "Generated with <tool>" attribution lines.
 
 To ask a colleague of mine at AstraZeneca to review a PR, take their GitHub login from `docs/project_management/people.md` in `azu-oncology-rd/cra_agent` (`~/git/cra_agent`, else `gh api repos/azu-oncology-rd/cra_agent/contents/docs/project_management/people.md`), not from a search of the org's members. Their names and logins stay there: this repo is public.
+
+The PRs waiting on my review come from the `review-notifier` plugin in vlad-skills: a macOS popup for each review request I get, and `review-notifier pending` to list them (`/prs`). When I ask which PRs wait on me, or about those popups, read its README first: `~/.claude/plugins/marketplaces/vlad-skills/plugins/review-notifier/README.md`.
 
 ### Issue tracker
 
@@ -95,7 +99,7 @@ In every project, work is tracked in the GitHub Issues of the project's own repo
 
 No triage labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`): an open issue with no milestone is untriaged, one waiting on someone is assigned to them, and one we won't do is closed as not planned, with the reason.
 
-Ship owns its labels, and only it sets or removes them: `feature` (its tracking issue), `problem` (a review finding), `sev:*`, `ship`, `handed-off` and `wontfix`, and its older `deferred`, `follow-up` and `rejected`. Neither `feature` nor `problem` is a type for any other issue. An issue labelled `ship` is ship's bookkeeping for an open PR: leave it out of triage, milestones and ranking.
+Ship owns its labels, and only it sets or removes them: `feature` (its tracking issue), `problem` (a review finding), `sev:*`, `ship`, `handed-off`, `wontfix` and `never-landed`, and its older `deferred`, `follow-up` and `rejected`. Neither `feature` nor `problem` is a type for any other issue. An issue labelled `ship` is ship's bookkeeping for an open PR: leave it out of triage, milestones and ranking.
 
 ### Fleet of machines
 

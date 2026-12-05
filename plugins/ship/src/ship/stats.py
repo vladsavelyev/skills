@@ -10,7 +10,7 @@ from .errors import Refusal
 from .feature import problems_among
 from .github import PullRequest
 from .measure import Measured
-from .state import found, found_in, redesigns, repeats, review_rounds, reviewed, reviewed_prs, unlinked
+from .state import found, found_in, landed, redesigns, repeats, review_rounds, reviewed, reviewed_prs, unlinked
 
 OPEN = "open"
 
@@ -60,6 +60,17 @@ class Grade:
         )
 
 
+class Source(StrEnum):
+    """What a feature read one of its problems from, the strongest first: its issue as it is now; the feature's record
+    of it, unlinked at the sub-issue limit (`state.unlinked`), which keeps how it closed when it was that feature's but
+    no time (`_make_room` unlinks only a closed problem, so all it proves is that it had closed); or nothing, its issue
+    gone and no record kept, so it closed as `problems.UNKNOWN_CLOSE`."""
+
+    ISSUE = "issue"
+    RECORD = "record"
+    GONE = "gone"
+
+
 @dataclass(frozen=True)
 class Problem:
     """A problem the feature's rounds found, or dropped a finding as repeating, judged once for all of them: its
@@ -68,13 +79,10 @@ class Problem:
     number: int
     severity: str
     closed_as: str
-    # When its issue closed, None while it is open, and for one whose issue is gone or that is `unlinked`.
+    # When its issue closed, None while it is open, and for one read from anything but its issue (`source`).
     closed_at: str | None
     handed_off: bool
-    # Read from the feature's record of it, unlinked at the sub-issue limit (`state.unlinked`), which keeps no time
-    # it closed, but `_make_room` unlinks only a closed problem, as a review round files another: it closed while
-    # the PR was under review.
-    unlinked: bool
+    source: Source
 
     @property
     def serious(self) -> bool:
@@ -205,6 +213,10 @@ class Repo:
     # GitHub's node id, which a rename keeps, beside the `OWNER/NAME` it had when exported.
     id: str
     name: str
+    # When the repo got its `never-landed` label, None while it has none: the CLI that marks a close-out's problems
+    # so makes it (`github.init_labels`) before it closes any, and no later event moves the time, so a `wontfix`
+    # from before it is one that can't say whether a review dismissed it or a close-out closed it unjudged.
+    never_landed_since: str | None
 
 
 @dataclass(frozen=True)
@@ -346,7 +358,7 @@ def _labelled(sub: dict | None) -> str:
 
 
 def _outcome(status: str, pr: PullRequest | None, *, reproposed: bool) -> Outcome:
-    if (pr is not None and pr.state == "MERGED") or status == "merged":
+    if landed(status, None if pr is None else pr.state):
         return Outcome.MERGE
     if pr is None:
         if status == "abandoned":
@@ -406,14 +418,14 @@ def _closed_as(issue: dict | None) -> str:
 
 def _problem(number: int, severity: str, sub: dict | None, records: list[dict]) -> Problem:
     if sub is None:
-        return Problem(number, severity, _closed_as(sub), closed_at=None, handed_off=False, unlinked=False)
+        return Problem(number, severity, problems.UNKNOWN_CLOSE, closed_at=None, handed_off=False, source=Source.GONE)
     return Problem(
         number,
         severity,
         _closed_as(sub),
         closed_at=sub["closed_at"],
         handed_off=problems.is_handed_off(sub),
-        unlinked=sub in records,
+        source=Source.RECORD if sub in records else Source.ISSUE,
     )
 
 
@@ -473,7 +485,7 @@ def loads(line: str) -> Feature:
             "escalations": tuple(Escalation(**e) for e in stored["escalations"]),
             "splits": tuple(Split(**{**s, "into": tuple(s["into"])}) for s in stored["splits"]),
             "escapes": tuple(Escape(**e) for e in stored["escapes"]),
-            "problems": tuple(Problem(**p) for p in stored["problems"]),
+            "problems": tuple(Problem(**p | {"source": Source(p["source"])}) for p in stored["problems"]),
             "rounds": tuple(_load_round(r) for r in stored["rounds"]),
         }
     )
