@@ -102,19 +102,15 @@ def commits_since(since: str, head: str, cwd: str | None = None) -> list[tuple[s
 
 @dataclass(frozen=True)
 class CommitRange:
-    """The three-dot range `<base>...<head>`: what `head` changed since its merge base with
-    `base`, the diff GitHub shows of a PR."""
+    """The range `<fork>..<head>`: what `head` changed since `fork`, where it left its base, the diff GitHub shows of
+    a PR. `git diff` reads it as the diff of the two commits alone, never their history, so no replace ref of the
+    clone moves its start, as one would a three-dot range's merge base."""
 
-    base: str
+    fork: str
     head: str
 
     def __str__(self) -> str:
-        return f"{self.base}...{self.head}"
-
-
-def merge_base(a: str, b: str, cwd: str | None = None) -> str | None:
-    """The best common ancestor of two commits, or None when the checkout has none of theirs."""
-    return try_run(["git", "merge-base", a, b], cwd=cwd)
+        return f"{self.fork}..{self.head}"
 
 
 def fetch_with_history(*branches: str, cwd: str | None = None) -> dict[str, str]:
