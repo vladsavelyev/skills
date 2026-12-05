@@ -1,11 +1,13 @@
 import itertools
+import json
 
-from ship.problems import LEGACY_WONTFIX, WONTFIX
+from ship.problems import LEGACY_WONTFIX, NEVER_LANDED, WONTFIX
 
 _CLOSES = {
     None: ("OPEN", None, ()),
     "fixed": ("CLOSED", "COMPLETED", ()),
     "wontfix": ("CLOSED", "NOT_PLANNED", (WONTFIX,)),
+    "never-landed": ("CLOSED", "NOT_PLANNED", (WONTFIX, NEVER_LANDED)),
     "not planned": ("CLOSED", "NOT_PLANNED", ()),
     "duplicate": ("CLOSED", "DUPLICATE", ()),
     "rejected": ("CLOSED", "COMPLETED", (LEGACY_WONTFIX,)),
@@ -36,6 +38,7 @@ class Comments:
 
         monkeypatch.setattr(github, "add_comment", self.add)
         monkeypatch.setattr(github, "issue_comments", lambda number: list(self.on.get(number, [])))
+        monkeypatch.setattr(github, "issues_comments", lambda numbers: {n: list(self.on.get(n, [])) for n in numbers})
         return self
 
     def add(self, number: int, text: str) -> int:
@@ -69,3 +72,20 @@ class Comments:
             # A block a test writes by hand, of an older schema or a few keys.
             return issuebody.render_block(state)
         return issuebody.render_block(self.posted(state, number))
+
+
+def inline_block(state: dict) -> str:
+    """`state` as a schema-2 block holds it, its records in the block, as ship wrote it then."""
+    from ship.issuebody import STATE_BEGIN, STATE_END
+
+    block = {k: v for k, v in state.items() if k != "records"} | {"schema": 2}
+    return "\n".join([STATE_BEGIN, "```json", json.dumps(block, indent=2), "```", STATE_END])
+
+
+def record_round(state: dict, **review) -> dict:
+    """Record a review run into `state` as `with_review` makes it, judged by a gate that keeps nothing of its own in
+    the round. Returns the round's `last_review`."""
+    from ship.state import with_review
+
+    state.update(with_review(state, **review, judge=lambda reviewed: (None, {}))[0])
+    return state["last_review"]

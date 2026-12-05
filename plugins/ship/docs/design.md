@@ -84,7 +84,8 @@ which `feature.save` refuses to pass):
 ```
 
 and the feature's records, the parts of its state that grow with every round and problem
-(`review_history`, `redesigns`, `fixes`, `unlinked`), as comments on the issue that the block points
+(`review_history`, `redesigns`, `fixes`, `unlinked`) and with what came of the review (`links`,
+`escalations`, `splits`, `escapes`), as comments on the issue that the block points
 to (`records`, the newest one's id). Each holds what one write added to them, after a line for
 people, and names the comment before it (`prev`):
 
@@ -99,15 +100,19 @@ people, and names the comment before it (`prev`):
 So the body stays the same size however long the feature runs: GitHub refuses a body over 65,536
 characters, and a feature in its 14th round with 71 problems unlinked at the sub-issue limit had
 grown its block to 61,000 of them. `records.chain` walks back from the block's comment to the first
-and `records.fold` adds each up, oldest first: rounds and redesigns are appended, a fix commit gains
-problems, an unlinked problem's record replaces the one before it or is dropped (`relinked`). Only
+and `records.fold` adds each up, oldest first: rounds, redesigns, link moves, escalations, splits and
+escapes are appended, a fix commit gains problems, an unlinked problem's record replaces the one
+before it or is dropped (`relinked`), and an escape `feature escaped --withdraw` takes back is
+dropped (`withdrawn`). Anything else, a recorded round or outcome changed, is refused. Only
 the chain counts. A comment a write posted before its body edit failed, or one posted by a command on
 another machine whose write the conflict check then refused, is off it, so counts for nothing, and
 the retry posts its own. A record's comment deleted, or edited to hold no record, stops every command
 reading the feature, as a mangled block does. The record is out of sight in an HTML comment, with
 each `>` in it escaped so no text it holds can end that comment early. Each round's record is the
-round's own comment, which `review record` posts; a write with no comment of its own (a fix, an
-unlink) posts one saying what it records (`records.describe`).
+round's own comment, which `review record` posts, as a redesign's, an escalation's, a split's and
+a withdrawal's are the comment each posts on the feature issue; a write with no comment of its own
+(a fix, an unlink, a link move, an escape, whose comment is on the bug's issue) posts one saying
+what it records (`records.describe`).
 
 A schema-2 block holds its records itself. It is read ON PURPOSE: the feature issues of PRs in
 flight hold one, and so do the closed ones the review stats read, which no command writes again. Its
@@ -148,7 +153,27 @@ its extra round without anyone re-running a command) or an integer a human pinne
 `feature budget --set`, and `review_budget_run` is the run it was set after. `redesigns` lists the
 run's redesigns (`feature redesign`), each the run it answered, the recurrence chains it covered
 (`gate.chain_root`: the first problem of each kind it redesigned) and its reason; empty if the run
-never redesigned. `review_history` is the append-only audit log the gate reads the
+never redesigned. `escalations`, `splits` and `escapes` are the run's outcomes, each a typed record
+that `outcomes.py` alone reads and writes, naming the PR it is about (the feature's link then, which
+`feature pr` may move on): `escalations` each `feature escalate`, with the run it came after, the
+reason and the problems it asked the user about; `splits` each `feature split`, with the run it
+came after, the PR it split, the PRs it was split into and the reason; and `escapes` each bug
+`feature escaped` recorded as getting past a merged PR's review, with the bug's issue, that PR, the
+commit of it that brought the bug in (full sha), the severity a review would have filed it at and how
+the commit brought it in. Each command finds its own
+record before it adds one (an escalation by its run, PR, reason and problems, only while it is the
+last one recorded and the feature is still at `needs-decision`, so one no longer in force is made
+again, posted and parked, and only once the gate allows it: escalate judges the gate first, every
+time, so a retry after `feature budget --set` bought a round is refused like any escalation; with `outcomes.recorded`, a split by its run, PR and parts, an escape by its bug, PR, commit and severity), and posts everything before
+the one write that saves it, its comment on the feature issue that write's record, so a record saved
+means all of it went out, and a retry that finds it only finishes (escalate releases the hold) and
+adds nothing. Each list is oldest first, and absent from a schema-2 block written before it existed,
+which reads as empty (`state.load`). Each round in `review_history` names
+the PR it reviewed (`pr`) and when it was recorded (`at`); a round recorded before rounds did reads as reviewing the PR
+linked when it ran (`state.reviewed`): the first PR in `links` it ran before, else the one the feature links now.
+`links` lists each PR the feature moved its link off, oldest first, with the last run recorded while it linked it
+(`until`); every command that moves the link (`feature pr`, `adopt --as`) does so through `state.link`, which appends
+to it and never changes a recorded round. `review_history` is the append-only audit log the gate reads the
 convergence trend from; `feature sync` appends an `{"event": "base-advanced", …}` marker to it
 when its merge resolved code by hand, and everything before the newest marker is excluded from both
 the trend and the budget count. `last_review` is only the *currently valid* clean-pass
@@ -241,14 +266,16 @@ and no labels: `5 med (#41, #42, #43, #44, #45)`. Each severity is decided on it
 Low problems are counted without their numbers (`2 low`, `1/2 low (1 fixed, 1 wontfix)`): a reader of the PR wants
 what was serious, and rows of low problems' numbers buried it. Their numbers are in the tracking issue's copy of the
 table (see "The tracking issue's rounds table"). The groups come in the order `fixed` (closed as
-completed, GitHub's `stateReason`), `wontfix` (closed by `problem wontfix`, which labels it), `not
-planned` (closed so by hand on GitHub, without the label), then any other reason GitHub gives, in
+completed, GitHub's `stateReason`), `wontfix` (closed by `problem wontfix`, which labels it),
+`never-landed` (closed by `problem wontfix --never-landed`, the close-out of a PR closed unmerged,
+which labels it so beside `wontfix`), `not planned` (closed so by hand on GitHub, without the label), then any other reason GitHub gives, in
 lower case (`duplicate`). One function (`problems.closed_as`) says how a problem closed, for the
 rounds table, `problem list`, `--repeats`, the gate and the recurrence check alike. That is for the
 user, who compares the reviewers across PRs: which finds what the others miss, and whose problems
 turn out not to be real. How a problem closed is the part to trust, because a fix is a later,
 separate judgement: the review's own verification is one agent's call, and a problem it filed can
-still close as `wontfix`. What it dropped before filing isn't counted. A problem unlinked at
+still close as `wontfix`. What it dropped before filing is counted per reviewer per round, by
+reason (see "Review stats"). A problem unlinked at
 GitHub's sub-issue limit stays the feature's: `_make_room` unlinks only a closed one, and records it
 in the state as it is then, keeping only what readers use (its number, severity, how it closed and
 title: the block's records count toward GitHub's limit on the issue body, which `feature.save`
@@ -385,10 +412,12 @@ made shipping them the default instead of a decision. A PR merged past the gate 
 needs a new PR anyway: close-out (`feature merge`, `feature reconcile`) refuses until each open
 problem is handed off (`feature problem hand-off`, label `handed-off`: a separate fix PR, or kept as
 an issue, the user's call) or closed. Hand-off refuses until the PR has merged, so it can't be
-used to ship debt (a PR closed unmerged never landed its problems: those close as `wontfix`); a handed-off problem stays open on its own, and the close-out record names it.
+used to ship debt (a PR closed unmerged never landed its problems: those close as `wontfix --never-landed`,
+which refuses unless the PR closed unmerged and adds the `never-landed` label, so nothing reads them as judged
+irrelevant); a handed-off problem stays open on its own, and the close-out record names it.
 
 A closed problem gets back in front of the gate through `feature problem block`, which reopens it
-(and drops `wontfix`): a later round rediscovering a fixed problem (a regression), or answering a
+(and drops `wontfix` and `never-landed`): a later round rediscovering a fixed problem (a regression), or answering a
 `wontfix` reason with a repro that changes the call.
 
 **Why not "zero findings".** The original gate demanded a review run that found *nothing*. The
@@ -513,10 +542,11 @@ A PR **closed without merging** is the same orphan from the other side: an open 
 work that will never land. Those close too, at `status: abandoned` — a second terminal status, added
 because `merged` would put a claim in the permanent record that is simply false, and leaving them
 `in-review` was the status quo that produced the graveyard. The note states only what is known (the
-tracked PR closed unmerged) and says how to correct the record if the work resumed elsewhere; the
-feature's still-open problem sub-issues are *named, not closed*, since whether a finding was moot or
-pre-existing is a reviewer's call. One case is exempted: if the branch has since been re-proposed
-under a new open PR, the feature is alive, so the sweep hands it back instead of burying work in
+tracked PR closed unmerged) and says how to correct the record if the work resumed elsewhere. The sweep
+closes no problem itself: while the feature has an open one it names them and leaves the feature open, until
+each is closed with `feature problem wontfix --never-landed`, the close that says its PR never landed it, not
+that anyone judged it (or with a plain `feature problem wontfix`, for one judged not relevant), and only then
+closes it as abandoned. One case is exempted: if the branch has since been re-proposed under a new open PR, the feature is alive, so the sweep hands it back instead of burying work in
 flight. It checks each open PR on the branch (one per base it's proposed to), and one counts as a
 re-proposal only when no other feature issue's state block links it: a branch name gets reused, and
 a later feature's PR on it is that feature's, not the old one come back. The feature closes only
@@ -715,15 +745,17 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature pr <number>` | Link an existing PR number to the current branch: record it in the state block and move status to `in-review`. (Open the PR yourself with `gh`/`git town propose`; `adopt` auto-links an already-open PR.) |
 | `feature status [--branch <b>] [--json]` | Print reconstructed state for a branch (used by the SessionStart hook). |
 | `feature prompt <text>` | Record the latest prompt into the state block. |
-| `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary <text> --risk <r> --door <one-way\|two-way> --blast-radius <text> --complexity <c> --why <text> --reviewer <model> [<problem#> ...] [--reviewer …] --code-review <model> [<problem#> ...]` | Record a review run with the brief reviewers' combined grade (written into the PR body) and each reviewer: its model as T3 lists it and the problems of `--found` credited to it (shown in the round's row in the PR body; see "The PR body"): append to `review_history`, set `last_review`, post a timeline comment, and print the resulting gate verdict + next step. Refuses if no PR is linked, or if the PR's base branch ≠ the feature's tracked parent (either means a wrongly-scoped review). See "The in-session review". |
+| `feature review record --pr <n> --sha <sha> --base <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary <text> --risk <r> --door <one-way\|two-way> --blast-radius <text> --complexity <c> --why <text> --reviewer <model> [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...] [--reviewer …] --code-review <model> [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...]` | Record a review run with the brief reviewers' combined grade (written into the PR body) and each reviewer: its model as T3 lists it, the problems of `--found` credited to it (shown in the round's row in the PR body; see "The PR body") and the findings the round dropped: the problems of the feature they repeated (`matched`), and how many of the others, by reason (`unconfirmed`, `pre-existing`): append to `review_history` with what it measured of the round (`measured`): the PR's size at `--sha`, its diff from where it left `--base` (the head and base `feature reviewer` pinned, so the diff the reviewers read), what was written since the round before, and the resulting gate verdict; set `last_review`, post a timeline comment, and print that verdict + next step. Refuses if no PR is linked, if it isn't `--pr` (the PR `feature reviewer` pinned, which `feature pr` moved the link off while the reviewers ran), or the PR's base branch ≠ the feature's tracked parent (each means a wrongly-scoped review), if `--sha` or `--base` names no single commit of this clone, if `--sha` has no commit in common with `--base`, if a `matched` problem is in `--found` (credit it there), isn't the feature's, or closed as fixed by a fix `--sha` holds (one of its fix commits, or any fix when none is recorded: a regression, to block), if `--base` isn't on origin's base branch or holds `--sha`, or if git is older than 2.43. `--sha` is stored as the full sha it names (the round's `sha`); `--base` is resolved to the commit the PR's diff is measured from: the round stores that diff's start, `measured.fork`, where the PR left `--base`, which `--base` has moved past whenever the base did, and `--base` itself with the PR's base branch, `measured.base`, so a later round knows where that base was. See "The in-session review". |
 | `feature problem add --title <t> --sev <high\|med\|low> [--body <b> \| --body-file <path\|->] [--repeats <number>]` | Create a problem sub-issue linked to the feature. It blocks the gate until closed, at any severity. `--body-file -` reads the detail from stdin (multi-line failure scenarios with code snippets survive intact); mutually exclusive with `--body`. `--repeats` names a fixed problem this one is the same kind of bug as: its body says so, and a round that finds it (high/med) tells the gate to recommend a redesign. Refuses a problem that is open or closed any other way than fixed, naming how it closed. |
-| `feature problem resolve <number> [--commit <sha> …]` | Close a problem sub-issue, recording its fix commits in `fixes`. If a review round found it, rewrite the PR's ship block, which shows that round's row once all its problems are closed. |
-| `feature problem wontfix <number> --reason <why>` | Not relevant (false positive, by design, out of this PR's scope): creates the workflow labels if the repo lacks them, labels it `wontfix` and closes it as not planned with the reason. The only way besides a fix to close a problem. Rewrites the PR's ship block like `resolve`; run again on a problem it already closed, it only rewrites the block. |
+| `feature problem resolve <number> [--commit <sha> …]` | Close a problem sub-issue, recording its fix commits in `fixes`, and clear any `wontfix`, `never-landed` or old `rejected` label a decision whose close failed left on it, as every close sets exactly its own decision's labels; run on a problem closed another way, it refuses. If a review round found it, rewrite the PR's ship block, which shows that round's row once all its problems are closed. |
+| `feature problem wontfix <number> --reason <why> [--never-landed]` | Not relevant (false positive, by design, out of this PR's scope): creates the workflow labels if the repo lacks them, labels it `wontfix`, clearing a `never-landed` a failed close left, and closes it as not planned with the reason. `--never-landed` is the close-out of a feature whose PR closed unmerged, and refuses unless it has, the feature isn't recorded `merged` (`state.landed`, which the export reads too), and no open PR of the branch may carry the feature on, as `reconcile` and the export judge one (`_carried_on`), naming the PR to link or the state blocks that can't be read: it labels the problem `never-landed` beside `wontfix` in the same edit, which `problems.closed_as` reads as `never-landed` and the stats as unjudged; run again on one it closed the other way, it refuses. The only way besides a fix to close a problem. Rewrites the PR's ship block like `resolve`; run again on a problem it already closed, it only rewrites the block. |
 | `feature problem hand-off <number> --reason <why>` | Only once the PR has merged: posts the reason (a separate fix PR, or kept as an issue), then labels the open problem `handed-off` in place of `ship`, which releases the close-out. It stays open, outside the feature. Refuses until then: that would be shipping debt. Old `follow-up` labels count as `handed-off`, and old `rejected` ones as `wontfix`. |
-| `feature problem block <number> --reason <why>` | Reopen a closed problem, dropping `wontfix`, so it holds the merge again: a regression of a fixed problem, or a `wontfix` reason a new repro answers. A problem unlinked at the sub-issue limit is linked again first. If a round found it, then rewrites the PR's ship block, which takes that round's row out. Run on an open problem, which already blocks, it only rewrites the block. |
-| `feature problem list [--open]` | List the feature's problems, the ones unlinked at the sub-issue limit too, with severity and whether each is blocking (open), handed off, or how it closed (`problems.closed_as`): `fixed`, `wontfix`, or the reason GitHub gives for a close by hand (`not planned`, `duplicate`). |
+| `feature problem block <number> --reason <why>` | Reopen a closed problem, dropping `wontfix`, `never-landed` and the old `rejected`, so it holds the merge again: a regression of a fixed problem, or a `wontfix` reason a new repro answers. A problem unlinked at the sub-issue limit is linked again first. If a round found it, then rewrites the PR's ship block, which takes that round's row out. Run on an open problem, which already blocks, it only rewrites the block. |
+| `feature problem list [--open]` | List the feature's problems, the ones unlinked at the sub-issue limit too, with severity and whether each is blocking (open), handed off, or how it closed (`problems.closed_as`): `fixed`, `wontfix`, `never-landed`, or the reason GitHub gives for a close by hand (`not planned`, `duplicate`). |
 | `feature budget [--set <n> \| --auto] [--branch <b>]` | Show the review-round budget and how much of it is used; `--set` pins it, `--auto` returns to diff-sizing. |
-| `feature escalate --repo <OWNER/NAME> --branch <b> --reason <text> [--problem <#> …]` | Park the feature at `needs-decision` and post the gate state + your recommendation for a human, and release this session's hold of the run (see "Driving the loop to the end"), worked in the hold's checkout; unheld, in the cwd, which must be a checkout of `<OWNER/NAME>`. Refuses while an open problem isn't named with `--problem` (each named one gets the question posted on it), while the gate is `REVIEW_AGAIN` or `REDESIGN` and no problem is named; and at `OPEN` or `MERGED`. |
+| `feature escalate --repo <OWNER/NAME> --branch <b> --reason <text> [--problem <#> …]` | Park the feature at `needs-decision`, post the question on each problem it names, then record the escalation in `escalations` (the run it came after, the PR, the reason and the problems it names) in a comment on the tracking issue with the gate state + your recommendation for a human, and release this session's hold of the run (see "Driving the loop to the end"), worked in the hold's checkout; unheld, in the cwd, which must be a checkout of `<OWNER/NAME>`. Refuses while an open problem isn't named with `--problem` (each named one gets the question posted on it), while the gate is `REVIEW_AGAIN` or `REDESIGN` and no problem is named; and at `OPEN` or `MERGED`, a retry of one it recorded included, so a budget set since it doesn't release the hold. |
+| `feature split --pr <PR#> --into <PR#> … --reason <text> [--branch <b>]` | Record in `splits`, in a comment on the tracking issue saying that parts of the feature's PR moved to the PRs named, the last recorded run, the PR split (`--pr`, the one the decision split) and its parts. The PR goes on smaller or closes, and the gate is unchanged: this is the record the review stats read a split from. Refuses a PR the feature doesn't link now (the link moved since the decision), a PR no round of it reviewed, a PR that merged (it went in whole), the PR itself as one of its parts, and a number the repo has no PR of. A split of the PR into the same parts after the same run that it records already is a retry: it records and posts nothing more. |
+| `feature escaped <issue#> --pr <PR#> (--commit <sha> --sev <high\|med\|low> \| --withdraw [--feature <issue#>]) --reason <text>` | Record an issue as a bug that got past the review of merged PR `<PR#>`, brought in by `--commit` (the commit blame named, of the PR's own: for a squash merge, blamed at the PR's head): append it, with the PR, the commit's full sha, `--sev` and the reason, to `escapes` in the records of the feature issue whose rounds reviewed that commit, and post the reason on the bug's issue, whose body and labels it leaves as they are (`escaped.resolve`, over every feature issue of the repo at once). A round of the PR reviewed the commit when it is in the range the round reviewed, from where the PR left its base (`measured.fork`) to the round's head: `git merge-base --is-ancestor` of the head and not of the fork, fetching the PR's head, which GitHub keeps after the merge, once for a range the clone lacks. A round that kept no fork (recorded before ship measured its rounds) missed a commit its head lacks, but can't be judged on one its head holds; nor can a round whose head or fork is gone (force-pushed away): those prove nothing either way, and when no round that can be judged held the commit and one can't be, it refuses naming those rounds, never as unreviewed. It refuses a shallow clone, whose cut-off would hide a round's history. A commit the clone lacks is looked for in the PR's head. A commit that rounds of another PR held too, one that merged before this one, came in with that one (a PR stacked on a parent that squash-merged holds the parent's commits, which the base never got), and it refuses naming it. Where several features' rounds held it (`adopt --as` hands a PR on), the one that links the PR now, else the one whose round was recorded last (`state.last_recorded`, the order the report's grade of a PR takes too), else it refuses; a feature whose rounds can't be judged is one of them, and picked, it refuses. The report counts it against that PR, as a bug every reviewer of it missed. Refuses a PR that isn't there or hasn't merged, an issue that isn't there or is a feature's tracking issue, a PR no ship round reviewed, a commit no ship round reviewed (it landed after the last round or before the PR left its base, or the PR predates ship: no ship review let it through), a feature issue whose block can't be read (it might have reviewed it or record the bug), a bug the review of the PR found (a round of it filed or matched it, or it is a sub-issue of a feature that reviewed it that no round of another PR names: a find while reviewing another PR is how an escape comes to light), and a bug any feature issue records against another PR, commit or severity, naming how to withdraw it; the same record on any feature is a retry, which records and posts nothing more. It judges all of it again under the lock of the feature it writes, with that feature read again, so a run that recorded the bug there meanwhile is seen; two runs writing two features at once can each record it, which the export refuses (`stats.escaped_once`) until `--withdraw --feature` takes one back. `--withdraw` takes the record of the bug against `<PR#>` back off the feature that holds it, or the one `--feature` names when several do (`withdrawn`), with the reason posted on the bug while its issue is there, then in the record's comment on that feature issue, which owns the record, so a wrong one can be recorded right, and one whose bug's issue is gone taken back. |
 | `feature redesign --reason <text> [--branch <b>]` | Record the redesign a `REDESIGN` gate asked for, on the tracking issue, and pin the budget at one round more than used so a review covers it. Refuses unless the gate is `REDESIGN`, every problem is closed, a commit since the last review is there to review, and the branch is pushed (the PR's head). |
 | `feature round <review\|fix> --repo <OWNER/NAME> --branch <b> --inside <checkout>` | Refuse with exit 3, holding nothing, as `feature worktree` does, where the thread's checkout can't hold the PR; else hold the run for the Claude session driving it, by its repo's main checkout, and print the description to give the round's background subagent, by which the Stop hook knows it runs (see "Driving the loop to the end"). Refuses a command outside a Claude session. |
 | `feature release --repo <OWNER/NAME> --branch <b> (--reason <text> \| --handed-over <link>)` | Let this session end its turn with the gate still shut: posts the reason (or, `--handed-over`, the thread the run started on a checkout that can hold the PR, which took it over) and the gate on the run's tracking issue, then drops the hold. For a user who stopped the run, a review that can't run, or a handover. A branch with no tracking issue (a round blocked before `feature adopt`) has no record: its hold just goes, with nothing posted. `--handed-over` of a run the session doesn't hold changes nothing, so a run handed over at its first round, which held nothing, ends through it; `--reason` refuses it, naming what the session holds, since a stop nothing records is a mistyped run. Neither takes blank text: an empty link once posted "stopped with the gate shut. None". |
@@ -733,7 +765,123 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature tidy [--branch <b>] [--accept <path> …]` | Once the feature is closed out (its PR merged and `feature merge` recorded it), remove the feature's checkout and local branch, if they hold nothing the PR doesn't: no modified or untracked file, no commit the PR lacks, no repository inside it and no ignored path that neither the main checkout has, nor a cache explains, nor the `.gitattributes` on the PR's base branch (fetched) marks `run-artifact`, on itself or the nearest folder above it a rule speaks of, where any rule saying otherwise (`-run-artifact`, `!run-artifact`, a value) keeps it and no mark counts while git drops a rule naming the mark or once origin has deleted the base (unless `--accept`ed), no folder you can't empty and no `git worktree lock` (checked before anything is removed). Deletes only what it checked: what is written into the checkout meanwhile stays, and so does the checkout, with its tracked files put back. Keeps a checkout, and its branch, that is the folder of a live session, an unarchived T3 thread or the command itself, that another of your processes runs from (its cwd), or that a Docker container, running or stopped, belongs to (its Compose project's folder, a bind mount, a local volume bound to a folder in it), naming each process or container with how to end it (`kill <pid>`, `kill -HUP` for a shell, `docker compose -p <project> down`, `docker rm -f`). Removes nothing when who is rooted where can't be read: a process whose folder Linux won't show (one that made itself undumpable), or a `docker` that can't list this machine's containers (its daemon down or not answering in 30 s, or set to read another machine's). Keeps a branch another is stacked on. |
 | `feature tidy --merged` | Tidy every linked worktree of the repo whose feature was closed out and that no live session, unarchived T3 thread, process or Docker container is rooted in, with the same refusals; passes over, before asking GitHub, and counts those a session, a thread or the command is rooted in, counts those still open (one only a process or container holds among them, with no stop named), prints each other it kept and why (a process or container, with how to end it, work in it, a folder git can't follow, a lock, merged but not closed out) or couldn't judge, goes on, and fails at the end if any failed; stops before going further when who is rooted where or the repository's account can't be read. |
 | `feature reconcile [--branch <b>] [--dry-run]` | Repo-wide sweep for features the close-out never reached: closes out every feature whose PR merged, closes as `abandoned` those whose PR was closed unmerged (unless the branch has open PRs no other feature issue's state block links, which it lists instead, for `feature pr` with the one that carries the feature on), and repairs ship's block on still-open PRs (a stale reference, or duplicate blocks merged into one). GitHub-only (no git), so it reaches features whose branch is long deleted. |
+| `feature stats export --out <file>` | Write every feature of this repo as one JSON line (`stats.feature_record`): its repo's name, GitHub id and when it got its `never-landed` label (`stats.Repo`), its PR's size, dates and outcome, the size, dates and outcome of every PR its rounds reviewed (`reviewed`), its redesigns, escalations and splits (each split with the PR it split), the bugs that got past the review of a PR it reviewed (`escapes`: each with that PR, its recorded severity and how its issue closed), the problems its rounds found (each with how it closed, whether it was handed off, what it was read from (`source`: its issue, the record of one it unlinked at the sub-issue limit, or nothing, its issue gone), and its one severity), and each review round with the PR it reviewed, when it was recorded (`at`, none before rounds kept it), its grade, its reviewers, each credited with the problems it found where the round kept credits, its count of new problems, and its finds, each with the severity the round filed it at and whether it repeats a fixed problem, whether a redesign was recorded after it (`redesigned`), and whether an escalation or a split answered it (`escalated`, `split`: each answers the last round of the PR it names, of those up to the run it came after), and what came after the round (`after`: `review again`, then the feature's outcome: `merge`, `close`, `escalate`, or `pending` while it is in flight, read off its PR's state before its status, which only the close-out brings up to date (all but `merged`, which stands over an unmerged PR, as `merge --force` records work that shipped some other way), and off its status alone where no PR is linked (`merged` or `abandoned`, as `adopt --as` leaves a closed-out feature whose PR it gave another feature issue), and, as `reconcile` does, leaving alive a feature whose closed PR's branch an open PR no other feature issue links proposes again). GitHub-only, in four sweeps, a read of the repo's `never-landed` label and a call per feature it may find alive again: the feature issues, the comments of each whose block points to record comments (`issuebody.records_head`; a schema-2 block holds its records itself), a page of each issue's in one batched query and the rest of one with more read alone, the PRs they link and their rounds reviewed, and the issue of every find and of every escaped bug by its number, label or none (a feature's own record of a problem it unlinked at the sub-issue limit wins, unless the problem is its sub-issue again); and, for each feature whose PR closed unmerged and that no close-out reached, the open PRs of its branch, as `reconcile` looks for one proposing it again. A `feature`-labelled issue with no state block (the label also marks feature requests) is named on stderr, not exported; a schema-1 block is read as `state.migrate` upgrades it, in memory only, so its rounds are the placeholders and the one count it rebuilt; any other block it can't read (malformed, a schema it doesn't speak, records it points to that are gone, or a `pr`, `status` or `branch` that `reconcile` couldn't read either) aborts the export, naming its issue, and leaves no file, as does a split or an escape of a PR none of its rounds reviewed, a bug recorded as escaping whose issue is gone, and a bug recorded twice as escaping, by two features or by one (naming both). Makes `--out` only once the export is whole (`newfile.making`: written beside it, then linked to it), and never in place of anything there, so a killed export leaves nothing at `--out` and an export never replaces another. Before the sweeps it refuses an `--out` it couldn't make (one that exists, names a directory, has a name too long for it, or sits in a directory that is missing, won't say how long a name it takes, won't open, won't take a new file, or won't take a hard link; a filesystem that sets no limit on a name's length takes any), naming the directory and the reason the OS gives: it makes the file it will write beside it, hard-linked once to prove the directory takes links. It refuses an `--out` that appeared meanwhile. See "Review stats". |
+| `feature stats report <export> … --out <file.html>` | Render one HTML page from exports of one repo or several (`report.py`): the reviewers, their agreement, what each subset of a set of reviewers that ran together would have found alone, and the rounds, PR sizes and grades against what the review found and how the feature ended. Refuses a feature two exports hold, told by its repo's id, which a rename keeps. Reads every export before it makes `--out`, which it makes as the export does. See "Review stats". |
 | `feature sync [--branch <b>] [--stack]` | Sync the branch with its base via `git town sync` (recursive over ancestors; `--stack` for the whole stack). If a merge of the base since the last review resolved code by hand (rerun it after resolving a conflict it stopped at), invalidates that review so the gate reopens and a fresh review + `review record` is required. Delegates to git-town; does not auto-resolve conflicts. |
+
+## Review stats
+
+The stats are for choosing how to ship a PR: how big to make it, which reviewers to run and how many.
+Almost everything they need is already recorded as the run goes (each round in `review_history`, each
+find's close on its problem issue, the outcome in the PR's state and the feature's `status`), spread over every feature issue of every
+repo. `feature stats export`, run in a checkout of each repo, joins them into one file per repo, and
+`feature stats report` reads any number of those files into one page.
+
+The reviewers find blind, each on the same commit range, so a round already holds what any subset of
+its reviewers would have found alone: the finds credited to at least one of them. That is why the
+report can weigh dropping a reviewer, or keeping one, without running a round to find out. A
+reviewer's false positives mostly never reach a problem: the review drops a finding that doesn't
+hold up against the code before filing it, so wontfix is rare and every confirmed share sits near
+100%. That is why each round keeps, per reviewer, the findings it dropped (`assess.Drops`): the
+problem each one that repeated a problem of the feature matched, which the report judges by how
+that problem closes, as it does a filed finding (and leaves out while it's open), and how many of
+the others it dropped and why (`assess.DropReason`: unconfirmed didn't hold up, pre-existing did),
+which the report reads as how much of what each reviewer reported held up; a round from before
+then has none of it and is left out of that table. The bugs every reviewer
+missed show up only once someone finds them after the merge and records the bug's issue with
+`feature escaped` on the feature whose rounds reviewed the commit that brought it in, in its state
+block, where ship alone writes (a bug in a commit no round reviewed, one that landed after the last
+round or a PR from before ship, got past no ship review, and is refused): the report counts each against that PR, once however many features linked it, unless the bug's
+issue closed without a fix, and refuses a bug recorded twice, by two features or by one (`stats.escaped_once`), naming both,
+until `feature escaped --withdraw` takes the wrong one back, as it does a bug whose issue is gone
+(deleted, or moved to another repo), which nothing can grade any more. Until a bug is recorded it counts nowhere,
+so the reviewers' shares are still of what they found between them, never of the bugs in the PR. A
+feature closed unmerged closes its open problems because they never landed, not because someone judged
+them, and says so where it closes them: `wontfix --never-landed`, whose label the report reads as
+neither confirmed nor dismissed, while a plain `wontfix` is a dismissal, whatever the PR did before or
+does after (a reopen, a merge, an adopt). The report reads only the problem for this, never the
+feature's outcome or its PR, which change after the close and once made it misjudge the close (#620,
+#705, #773, #990, #1107, #1126). The wontfixes of a repo from before it got its `never-landed` label are
+kept on the rule from before, on purpose, since nothing on them tells the two apart. The label's creation
+time dates the cutover because no later event moves it: the CLI that marks a close-out's problems creates
+the label (`init_labels`) before it closes any, plain `wontfix` included, whereas the repo's earliest
+`never-landed` problem, which once dated it, changes when that problem is reopened (#1151). Before it, one of a feature
+closed unmerged that closed once its PR had, or of one no PR is linked to anymore, is unjudged, and one
+unlinked at the sub-issue limit, which keeps no time, is a dismissal. A find a feature closed unmerged
+fixed is still confirmed. Each problem is judged once, for every round that found it and every
+table: how its issue closed, and the severity the last round that found it filed it at, so a problem
+relabelled between rounds is one problem, never a high in one table and a low in the next. It is one problem
+of its repo whichever features found it: one moved by hand to a later feature is judged by the later one, and
+by the strongest source a feature read it from (`stats.Source`): its issue as it is now, then a feature's record
+of it, unlinked at the sub-issue limit, then nothing, its issue gone, which can't outrank a record. A round
+recorded before ship kept its finds has only its count of new problems: its split into high/med and low
+can't be told from the one the schema-1 migration guessed for the round it rebuilt (`state.migrate`
+counted every problem as high/med, and the round it writes has the keys of any round of its time), so
+only the rounds that kept their finds split by severity, and the others count where the total is
+enough. Each round keeps what ship measured of it (`measure.Measured`): its PR's base branch and where
+`feature reviewer` pinned it; the PR's size when it
+reviewed it, the diff from where the PR left the base its reviewers read (`fork`, which the round
+keeps), renames counted once as GitHub counts them; what was written since the round before, the
+diff to the round's head from the head as it would be had the branch written nothing since, so what
+the base brought in doesn't count as the fix round's work, however the branch took it in (a merge,
+a rebase, a parent squash-merged into the base and the PR retargeted). That head is the history
+between the round before's head and this one replayed, parents first: a commit the round before
+holds stands for its head, so no base moved means the heads' own diff, whatever the branch
+rewrote; a commit of the base is kept as it is: one the base holds, or, once the base dropped the
+round before's fork, one the base the round before was on holds, its branch as the clone last
+fetched it when that holds where the round before pinned it, else where it was pinned. Without
+that later head, a commit after where it was pinned and not after the round before's head may be
+that base's later work, so the round is left unmeasured. A commit the branch made has what it
+wrote left out. One carrying on from the round before is that line with each other
+side it merged made again (`git merge-tree`), from the merge base git finds for that merge, or, once
+the base dropped the round before's fork, from the newest commit of where the base was that the
+branch held, when git's is older; one on the head's first-parent line that doesn't carry on from it
+is the round before's commits rebuilt onto its side, picked one by one as `git rebase` does,
+leaving out those whose patch the base already holds (`rev-list --cherry-pick`); one off that line
+(a branch merged in) is its side without its commits, so what that branch brought counts. A history
+the replay can't take apart (a merge of more than two, two lines that each carry on from the round
+before) is left unmeasured, and says why. Each merge reads the attributes
+committed in the side merged into, such as a merge driver, as git in its checkout reads them, and
+keeps the branch's side of a conflicting hunk, so a conflict's resolution counts what it changed of
+the branch's code, and keeping the branch's side counts nothing; and the gate's verdict after it.
+Every number is a fact of the commits alone, the fork too, which no replace ref of the clone can
+move: `measure` runs git in a throwaway bare repository over the clone's objects (`_sealed`), in an
+environment built from nothing, so no config or attributes of the clone, the user or the system,
+and no `GIT_*` variable, reaches it; the clone is only asked where its objects are and to fetch
+the ones the sealed repository names, by git as the user runs it, so it is trusted as the user's
+config says (`safe.directory`); git's output is read as bytes, and only counts and object ids are
+decoded, never a path; and nothing it writes lands in the clone. A shallow clone's history is cut
+for the sealed repository where it is for the clone (its `shallow` file), and a fork beyond the cut
+or one it may hide (a cut on one side's history past the fork git finds, the other side holding
+commits there), a round before, or history the replay walks, beyond the cut is refused as such, never stored as
+force-pushed away or replayed the wrong way. A partial clone fetches, through its own promisor
+remote, only the objects the measure reads that it lacks: the measured commits' trees, then the
+blobs of the paths each diff changes; for each merge of the replay those of the paths both sides
+changed, its rename candidates and the attributes files (for a criss-cross, whose base git makes,
+those of every path where its sides and the bases it makes it of differ); and for a rebase's, the trees of the
+commits its patch-id check compares and the blobs of those that change the same paths. The sealed
+repository, which has no remote, works them out from the history it sees, so no replace ref of the
+clone picks them. That needs git 2.43, for `merge-tree -X`; `feature reviewer` and
+`feature review record` refuse an older one, naming it. When the round before can't be compared
+(`measure.Unmeasured`: its head or fork, or, once the base dropped that fork, where its base was,
+gone from the clone, force-pushed away; a base that dropped its fork, the clone holding no later
+head of the base it was on, with commits since that may be that base's; a round before that
+kept neither, from before the schema-2 upgrade or before ship measured rounds; a path the replay
+can't merge line by line, one side having deleted, renamed or replaced what the other changed; or a
+branch that rewrote a patch holding a merge, which a rebase drops or makes again, as the branch
+chose), the round says why and the report leaves it out;
+`None` means only a first round. A round from before then has none of it, and the per-feature
+tables size it by the PR's size now.
+What came after a round is read back from the history (a round after it) and, for the last round,
+from the feature's outcome, with what the run recorded after it kept beside that (a redesign that
+answered it, an escalation to a human, a split into other PRs), so a feature that ends after any of
+them still counts in how features end. A feature from before `escalations` and `splits` were
+recorded has neither, so its escalations show only as its outcome while it is still parked. The
+splits and the escaped bugs are the PR's, not the feature's: "By reviewed PR" counts each PR a round
+reviewed once (keyed by the repo's id and the PR's number), whichever PR its feature links now, by
+its own size and the grades the last round that graded it gave, across features by when each round was
+recorded (`at`). A round recorded before rounds kept `at` came before every one that keeps it, but
+nothing orders those across features, so a PR only they graded, in several features, has no grade.
 
 ## The ship run
 
@@ -947,22 +1095,29 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
       every reviewer's final message read to the end from its child thread
    4. NOW load tracked state, merge the reviewers' findings (the same defect from several is one),
       and for each finding decide (real code + problems):
-       ├─ traced or ran?     no ─▶ drop (only cited: a false positive until shown)
-       ├─ caused by THIS PR? no ─▶ not a problem: reported as pre-existing; the user picks a
+       ├─ traced or ran?     no ─▶ drop (only cited: a false positive until shown): unconfirmed
+       ├─ caused by THIS PR? no ─▶ not a problem: reported as pre-existing (dropped as that); the user picks a
        │                           separate fix PR or a plain issue
        └─ duplicate of a tracked problem? (judged by MEANING)
-              ├─ matches an OPEN issue      ─▶ skip (already tracked)
+              ├─ matches an OPEN issue      ─▶ skip (already tracked): `matched=<#>`
               ├─ matches a CLOSED fixed one ─▶ REGRESSION: `problem block` + name it
               ├─ new, but a root-cause fix of a CLOSED fixed one would have prevented it
               │                             ─▶ `feature problem add --repeats <that one>`
-              ├─ matches a WONTFIX one      ─▶ skip, unless the repro answers its reason
+              ├─ matches one closed unfixed ─▶ skip (`matched=<#>`), unless the repro answers why it closed
+              │  (wontfix, not planned, a duplicate)
               └─ distinct                   ─▶ `feature problem add --sev high|med|low`
                                                     (spec, design and comment findings: always low)
-   5. `feature review record --sha <the head feature reviewer printed> --found <problems filed & regressed>
+   5. `feature review record --pr <the PR feature reviewer printed>
+                             --sha <the head it printed> --base <the base sha it printed>
+                             --found <problems filed & regressed>
                              --regressions <high/med reopened #s> --risk --door --blast-radius --complexity --why
-                             --reviewer <model> <#s> … --code-review <model> <#s>`
-                             (refuses if no PR linked;
-                             it writes state last, so a failed call records nothing and a retry records once)
+                             --reviewer <model> <#s> [matched=<#> …] [<reason>=<count> …] …
+                             --code-review <model> <#s> [matched=<#> …] [<reason>=<count> …]`
+                             (each finding dropped: the problem it repeated as matched=<#>, else
+                             unconfirmed (only cited, or it didn't hold up) or pre-existing)
+                             (refuses if no PR linked, or if it isn't --pr: `feature pr` moved the link
+                             while the reviewers ran; it writes state last, so a failed call records
+                             nothing and a retry records once)
    6. report ─▶ the ship run: the verdict and every open problem, which it fixes before the next round
       or an escalation, whatever the verdict (a merged PR stops at step 1: the ship run hands it to
       Skill(ship:close))

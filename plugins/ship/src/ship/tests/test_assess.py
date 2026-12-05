@@ -1,6 +1,6 @@
 import pytest
 
-from ship import assess
+from ship import assess, budget
 
 
 @pytest.mark.parametrize(
@@ -19,6 +19,12 @@ from ship import assess
 )
 def test_size_bucket(files, lines, size):
     assert assess.size_bucket(files, lines) == size
+
+
+@pytest.mark.parametrize(("files", "lines"), [(15, 500), (16, 1), (1, 501)])
+def test_a_diff_is_labelled_past_m_where_the_budget_gives_it_the_large_diff_round(files, lines):
+    rounds, _ = budget.auto_rounds(changed_files=files, changed_lines=lines, sensitive_hits=[])
+    assert (assess.size_bucket(files, lines) in ("S", "M")) == (rounds == budget.BASE_ROUNDS)
 
 
 def test_path_risk_high_on_a_sensitive_hit():

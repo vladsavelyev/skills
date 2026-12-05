@@ -10,6 +10,8 @@ from urllib.parse import unquote
 import pytest
 
 from ship import github, problems
+from ship.problems import closed_as
+from ship.shell import CommandFailed
 
 
 REPO = "me/skills"
@@ -32,7 +34,7 @@ def _fake_pulls_api(monkeypatch, prs: list[dict], *, origin: str = REPO) -> None
     def fake_run(cmd):
         if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
             assert gh_expand(cmd[2]) in (f"repos/{origin}", f"repos/{REPO}"), cmd
-            return REPO.replace("/", "\t")
+            return "R_skills\t" + REPO.replace("/", "\t")
         assert cmd[:4] == ["gh", "api", "--paginate", "--slurp"], cmd
         path, query = gh_expand(cmd[4]).split("?")
         assert path in (f"repos/{origin}/pulls", f"repos/{REPO}/pulls"), cmd
@@ -193,14 +195,36 @@ def test_set_pr_block_drops_the_old_reference_lines(monkeypatch):
         assert captured["body"] == f"Desc.\n\n{BLOCK}\n"
 
 
+def test_the_current_repository_is_its_id_owner_and_name_of_one_read(monkeypatch):
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return "R_navari\tacme\tnavari"
+
+    monkeypatch.setattr(github, "run_gh", fake_run)
+    repo = github.current_repository()
+    assert (repo.id, repo.full_name) == ("R_navari", "acme/navari")
+    assert calls == [["gh", "api", "repos/{owner}/{repo}", "--jq", "[.node_id, .owner.login, .name] | @tsv"]]
+
+
 def test_pr_states_batches_into_one_aliased_query(monkeypatch):
     calls: list[list[str]] = []
 
     def fake_run(cmd, **kwargs):
         calls.append(cmd)
         if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
-            return "acme\tnavari"
-        return '{"p2494": {"number": 2494, "state": "MERGED"}, "p2506": {"number": 2506, "state": "OPEN"}}'
+            return "R_navari\tacme\tnavari"
+        return json.dumps(
+            {
+                "data": {
+                    "repository": {
+                        "n2494": {"number": 2494, "state": "MERGED"},
+                        "n2506": {"number": 2506, "state": "OPEN"},
+                    }
+                }
+            }
+        )
 
     monkeypatch.setattr(github, "run_gh", fake_run)
     assert github.pr_states([2506, 2494, 2506]) == {2494: "MERGED", 2506: "OPEN"}
@@ -208,8 +232,158 @@ def test_pr_states_batches_into_one_aliased_query(monkeypatch):
     # too slow to run from a hook).
     assert len(calls) == 2
     query = next(arg for arg in calls[1] if arg.startswith("query="))
-    assert "p2494: pullRequest(number:2494)" in query
-    assert "p2506: pullRequest(number:2506)" in query
+    assert "n2494: pullRequest(number:2494)" in query
+    assert "n2506: pullRequest(number:2506)" in query
+
+
+def test_pr_facts_asks_for_each_field_of_a_pull_request_and_decodes_it(monkeypatch):
+    calls: list[list[str]] = []
+    node = {"number": 12, "state": "MERGED", "additions": 120, "deletions": 30, "changedFiles": 4}
+    node |= {
+        "createdAt": "2026-11-01T10:00:00Z",
+        "mergedAt": "2026-11-02T10:00:00Z",
+        "closedAt": "2026-11-02T10:00:00Z",
+    }
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
+            return "R_navari\tacme\tnavari"
+        return json.dumps({"data": {"repository": {"n12": node}}})
+
+    monkeypatch.setattr(github, "run_gh", fake_run)
+    assert github.pr_facts([12]) == {
+        12: github.PullRequest(
+            number=12,
+            state="MERGED",
+            additions=120,
+            deletions=30,
+            changed_files=4,
+            created_at="2026-11-01T10:00:00Z",
+            merged_at="2026-11-02T10:00:00Z",
+            closed_at="2026-11-02T10:00:00Z",
+        )
+    }
+    query = next(arg for arg in calls[1] if arg.startswith("query="))
+    assert (
+        "n12: pullRequest(number:12){number state additions deletions changedFiles createdAt mergedAt closedAt}"
+        in query
+    )
+
+
+def test_pr_facts_reads_a_pr_the_repo_has_none_of_as_none(monkeypatch):
+    gone = {"type": "NOT_FOUND", "path": ["repository", "n99"], "message": "Could not resolve to a PullRequest"}
+    _stub_partial_graphql_failure(monkeypatch, {"n99": None}, [gone])
+    assert github.pr_facts([99]) == {99: None}
+
+
+def test_pr_states_fails_on_a_pr_the_repo_has_none_of(monkeypatch):
+    gone = {"type": "NOT_FOUND", "path": ["repository", "n99"], "message": "Could not resolve to a PullRequest"}
+    _stub_partial_graphql_failure(monkeypatch, {"n99": None}, [gone])
+    with pytest.raises(CommandFailed, match="Could not resolve to a PullRequest"):
+        github.pr_states([99])
+
+
+REPO_ID = "R_navari"
+
+
+def _labels(*names: str) -> dict:
+    return {"totalCount": len(names), "nodes": [{"name": name} for name in names]}
+
+
+def _issue_node(
+    number: int,
+    *,
+    labels: tuple[str, ...] = ("problem", "sev:high"),
+    parent: int | None = None,
+    parent_repo: str = REPO_ID,
+) -> dict:
+    return {
+        "number": number,
+        "title": f"problem {number}",
+        "state": "CLOSED",
+        "stateReason": "COMPLETED",
+        "closedAt": "2026-11-02T09:00:00Z",
+        "labels": _labels(*labels),
+        "parent": None if parent is None else {"number": parent, "repository": {"id": parent_repo}},
+    }
+
+
+def _stub_partial_graphql_failure(
+    monkeypatch, repository: dict | None, errors: list[dict], *, stdout: str | None = None
+):
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
+            return "R_navari\tacme\tnavari"
+        answer = json.dumps({"data": {"repository": repository}, "errors": errors}) if stdout is None else stdout
+        raise CommandFailed(1, cmd, answer, "gh: " + "; ".join(e["message"] for e in errors))
+
+    monkeypatch.setattr(github, "run_gh", fake_run)
+    return calls
+
+
+def test_problems_by_number_reads_an_issue_whatever_its_labels_and_none_for_one_gone(monkeypatch):
+    gone = {"type": "NOT_FOUND", "path": ["repository", "n99"], "message": "Could not resolve to an Issue"}
+    repository = {"n77": _issue_node(77, labels=()), "n78": _issue_node(78, parent=7), "n99": None}
+    calls = _stub_partial_graphql_failure(monkeypatch, repository, [gone])
+    got = github.problems_by_number([99, 77, 78, 77])
+    assert got[99] is None
+    assert (got[77]["labels"], closed_as(got[77]), got[77]["closed_at"], got[77]["parent"]) == (
+        [],
+        "fixed",
+        "2026-11-02T09:00:00Z",
+        None,
+    )
+    assert got[78]["parent"] == 7
+    assert len(calls) == 2
+
+
+def test_problems_by_number_fails_on_any_other_graphql_error(monkeypatch):
+    denied = {"type": "FORBIDDEN", "path": ["repository", "n77"], "message": "Resource not accessible"}
+    _stub_partial_graphql_failure(monkeypatch, {"n77": None}, [denied])
+    with pytest.raises(CommandFailed, match="Resource not accessible"):
+        github.problems_by_number([77])
+
+
+@pytest.mark.parametrize(
+    ("repository", "errors", "stdout"),
+    [
+        ({"n77": None}, [{"message": "502 Bad Gateway"}], "<html>502</html>"),
+        ({"n77": None}, [{"message": "Something went wrong"}], None),
+        (None, [{"type": "NOT_FOUND", "path": ["repository"], "message": "Could not resolve to a Repository"}], None),
+        ({"n77": None}, [{"type": "NOT_FOUND", "path": ["repository", "n78"], "message": "Not asked"}], None),
+    ],
+)
+def test_problems_by_number_fails_as_gh_did_unless_only_issues_it_asked_for_are_missing(
+    monkeypatch, repository, errors, stdout
+):
+    _stub_partial_graphql_failure(monkeypatch, repository, errors, stdout=stdout)
+    with pytest.raises(CommandFailed, match=errors[0]["message"]):
+        github.problems_by_number([77])
+
+
+def test_a_problem_under_an_issue_of_another_repo_has_no_parent_here(monkeypatch):
+    repository = {
+        "n20": _issue_node(20, parent=7, parent_repo="R_other"),
+        "n21": _issue_node(21, parent=7),
+        "n22": None,
+    }
+    _stub_partial_graphql_failure(
+        monkeypatch, repository, [{"type": "NOT_FOUND", "path": ["repository", "n22"], "message": "x"}]
+    )
+    got = github.problems_by_number([20, 21, 22])
+    assert (got[20]["parent"], got[21]["parent"], got[22]) == (None, 7, None)
+
+
+def test_a_problem_with_more_labels_than_one_page_is_refused(monkeypatch):
+    node = {**_issue_node(20), "labels": {"totalCount": 101, "nodes": _labels(*map(str, range(100)))["nodes"]}}
+    missing = [{"type": "NOT_FOUND", "path": ["repository", "n21"], "message": "x"}]
+    _stub_partial_graphql_failure(monkeypatch, {"n20": node, "n21": None}, missing)
+    with pytest.raises(ValueError, match="Issue #20 has 101 labels, more than the 100"):
+        github.problems_by_number([20, 21])
 
 
 def test_pr_states_asks_nothing_when_given_nothing(monkeypatch):
@@ -228,7 +402,7 @@ def test_feature_issues_flattens_paginated_pages(monkeypatch):
 
     def fake_run(cmd, **kwargs):
         if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
-            return "acme\tnavari"
+            return "R_navari\tacme\tnavari"
         assert "--paginate" in cmd
         return f"{page1}\n{page2}"
 
@@ -236,12 +410,74 @@ def test_feature_issues_flattens_paginated_pages(monkeypatch):
     assert [i["number"] for i in github.feature_issues()] == [1, 2]
 
 
+def _rest_comments_of_issue_7(monkeypatch, comments: list[dict]) -> None:
+    def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
+            return "R_navari\tacme\tnavari"
+        if cmd[:3] == ["gh", "api", "--paginate"]:
+            assert cmd[3] == "repos/acme/navari/issues/7/comments?per_page=100", cmd
+            return "\n".join(json.dumps(c) for c in comments)
+        assert cmd[2] == "repos/acme/navari/issues/7/comments", cmd
+        comments.append({"id": 1000 + len(comments), "body": json.loads(kwargs["input_text"])["body"]})
+        return str(comments[-1]["id"])
+
+    monkeypatch.setattr(github, "run_gh", fake_run)
+
+
+def test_a_comment_added_to_an_issue_reads_back_by_its_id(monkeypatch):
+    _rest_comments_of_issue_7(monkeypatch, comments := [{"id": 999, "body": "earlier"}])
+    assert github.add_comment(7, "record") == 1001
+    assert github.issue_comments(7) == [{"id": 999, "body": "earlier"}, {"id": 1001, "body": "record"}]
+    assert comments[-1] == {"id": 1001, "body": "record"}
+
+
+def _graphql_first_pages_and_rest_comments(
+    monkeypatch, pages: dict[int, dict], rest: dict[int, list[dict]]
+) -> list[list[str]]:
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
+            return "R_navari\tacme\tnavari"
+        if cmd[:3] == ["gh", "api", "graphql"]:
+            query = next(arg for arg in cmd if arg.startswith("query="))
+            asked = [int(n) for n in re.findall(r"n(\d+): issue\(number:\1\)\{comments\(first:100\)", query)]
+            return json.dumps({"data": {"repository": {f"n{n}": {"comments": pages[n]} for n in asked}}})
+        number = int(re.fullmatch(r"repos/acme/navari/issues/(\d+)/comments\?per_page=100", cmd[3])[1])
+        return "\n".join(json.dumps(c) for c in rest[number])
+
+    monkeypatch.setattr(github, "run_gh", fake_run)
+    return calls
+
+
+def test_issues_comments_reads_the_comments_of_many_issues_in_one_query_and_pages_only_an_issue_with_more(
+    monkeypatch,
+):
+    full = [{"id": 2000 + i, "body": f"c{i}"} for i in range(101)]
+    pages = {
+        5: {"pageInfo": {"hasNextPage": False}, "nodes": [{"databaseId": 501, "body": "a"}]},
+        6: {"pageInfo": {"hasNextPage": False}, "nodes": []},
+        7: {
+            "pageInfo": {"hasNextPage": True},
+            "nodes": [{"databaseId": c["id"], "body": c["body"]} for c in full[:100]],
+        },
+    }
+    calls = _graphql_first_pages_and_rest_comments(monkeypatch, pages, {7: full})
+    assert github.issues_comments([7, 5, 6]) == {5: [{"id": 501, "body": "a"}], 6: [], 7: full}
+    asked = [cmd for cmd in calls if cmd[2] != "repos/{owner}/{repo}"]
+    assert [cmd[2] if cmd[2] == "graphql" else cmd[3] for cmd in asked] == [
+        "graphql",
+        "repos/acme/navari/issues/7/comments?per_page=100",
+    ]
+
+
 def test_sub_issues_say_how_each_problem_was_closed(monkeypatch):
-    node = {"number": 5, "title": "A", "state": "CLOSED", "stateReason": "NOT_PLANNED", "labels": {"nodes": []}}
+    node = {"number": 5, "title": "A", "state": "CLOSED", "stateReason": "NOT_PLANNED", "labels": _labels()}
 
     def fake_run(cmd, **kwargs):
         if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
-            return "acme\tnavari"
+            return "R_navari\tacme\tnavari"
         assert "stateReason" in next(arg for arg in cmd if arg.startswith("query="))
         return json.dumps([node])
 
@@ -255,7 +491,7 @@ def test_pr_changed_paths_pages_the_files_listing(monkeypatch):
     # `gh pr diff` 406s on any PR over 300 files; the REST listing must be paginated instead.
     def fake_run(cmd, **kwargs):
         if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
-            return "acme\tnavari"
+            return "R_navari\tacme\tnavari"
         assert cmd[:3] == ["gh", "api", "repos/acme/navari/pulls/7/files?per_page=100"]
         assert "--paginate" in cmd
         return "a.py\nb/c.py\nd.md"
@@ -269,7 +505,7 @@ def test_pr_changed_paths_refuses_a_truncated_listing(monkeypatch):
     # quietly size the budget on the paths it happened to return.
     def fake_run(cmd, **kwargs):
         if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
-            return "acme\tnavari"
+            return "R_navari\tacme\tnavari"
         return "a.py\nb.py"
 
     monkeypatch.setattr(github, "run_gh", fake_run)
@@ -287,7 +523,7 @@ def _fake_timeline(monkeypatch, pages: list[list[dict]]) -> None:
 
     def fake_run(cmd):
         if cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
-            return "o\tr"
+            return "R_r\to\tr"
         assert cmd[:4] == ["gh", "api", "graphql", "--paginate"] and "n=7" in cmd, cmd
         return "\n".join(json.dumps(page) for page in pages)
 
@@ -339,7 +575,7 @@ def test_every_reader_of_an_issue_body_gets_it_with_its_line_ends_normalised(mon
         if cmd[:3] == ["gh", "issue", "view"]:
             out = json.dumps({field: issue[field] for field in cmd[cmd.index("--json") + 1].split(",")})
         elif cmd[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
-            out = "o\tr"
+            out = "R_r\to\tr"
         else:
             assert cmd[:3] == ["gh", "api", "graphql"], cmd
             out = json.dumps([issue])
@@ -377,3 +613,26 @@ def test_gh_reads_and_writes_utf8_in_a_python_whose_locale_is_ascii(tmp_path):
     assert result.returncode == 0, result.stderr
     assert result.stdout == "'caf\\xe9'\n"
     assert sent.read_bytes() == "café →".encode()
+
+
+@pytest.mark.parametrize(
+    ("label", "created"), [({"createdAt": "2026-11-30T10:00:00Z"}, "2026-11-30T10:00:00Z"), (None, None)]
+)
+def test_label_created_reads_when_the_repo_got_a_label_and_none_while_it_has_none(monkeypatch, label, created):
+    asked: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        asked.append(cmd)
+        return json.dumps({"data": {"repository": {"label": label}}})
+
+    monkeypatch.setattr(github, "run_gh", fake_run)
+    assert github.label_created(github.Repository("R_1", "o", "r"), "never-landed") == created
+    assert asked[0][-2:] == ["-f", "l=never-landed"]
+
+
+def test_label_created_refuses_a_label_github_gives_no_creation_time_for(monkeypatch):
+    monkeypatch.setattr(
+        github, "run_gh", lambda cmd, **kwargs: '{"data": {"repository": {"label": {"createdAt": null}}}}'
+    )
+    with pytest.raises(RuntimeError, match="GitHub gives no time o/r's label 'never-landed' was made"):
+        github.label_created(github.Repository("R_1", "o", "r"), "never-landed")
