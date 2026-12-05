@@ -15,7 +15,7 @@ from ship.gate import Verdict
 from ship.issuebody import render_block
 from ship.measure import Base, Measured, RoundSize, Size
 from ship.state import SCHEMA, load, migrate, new_state
-from ship.stats import Credited, Find, Grade, Problem, Redesign, Roster, Unrecorded
+from ship.stats import Credited, Find, Grade, Problem, Redesign, Source, Roster, Unrecorded
 from ship.tests.factories import Comments, inline_block, problem
 
 PR = github.PullRequest(
@@ -57,7 +57,7 @@ def _record(
     }
     state = load(block, [])
     return stats.feature_record(
-        repo=stats.Repo("R_1", "o/r"),
+        repo=stats.Repo("R_1", "o/r", None),
         issue=7,
         title="T",
         state=state,
@@ -86,9 +86,9 @@ def test_a_find_carries_its_severity_and_every_reviewer_credited_with_it_and_its
     (round_,) = record.rounds
     assert round_.finds == (Find(20, "high", None), Find(21, "low", None), Find(22, "low", None))
     assert record.problems == (
-        Problem(20, "high", "fixed", closed_at=None, handed_off=False, unlinked=False),
-        Problem(21, "low", "wontfix", closed_at=None, handed_off=False, unlinked=False),
-        Problem(22, "low", "open", closed_at=None, handed_off=False, unlinked=False),
+        Problem(20, "high", "fixed", closed_at=None, handed_off=False, source=Source.ISSUE),
+        Problem(21, "low", "wontfix", closed_at=None, handed_off=False, source=Source.ISSUE),
+        Problem(22, "low", "open", closed_at=None, handed_off=False, source=Source.ISSUE),
     )
     assert (round_.attribution, round_.grade) == (
         Credited((Credit(SOL, frozenset({20, 21}), None), Credit(OPUS, frozenset({20}), None))),
@@ -129,7 +129,7 @@ def test_a_problem_found_again_at_another_severity_has_the_last_rounds_and_each_
 
 def test_a_problem_no_issue_has_any_more_closed_unknown():
     (found,) = _record([_round(1, found={"med": [40]})]).problems
-    assert found.closed_as == "unknown"
+    assert (found.closed_as, found.source) == ("unknown", Source.GONE)
 
 
 def test_a_find_unlinked_at_the_sub_issue_limit_closes_as_the_feature_recorded_it_till_linked_again():
@@ -138,10 +138,10 @@ def test_a_find_unlinked_at_the_sub_issue_limit_closes_as_the_feature_recorded_i
     reopened = {**problem(41, "sev:med"), "parent": None}
     relinked = problem(42, "sev:med", closed="fixed")
     found = _record(history, subs=[reopened, relinked], unlinked=unlinked).problems
-    assert [(p.number, p.closed_as, p.unlinked) for p in found] == [
-        (40, "fixed", True),
-        (41, "fixed", True),
-        (42, "fixed", False),
+    assert [(p.number, p.closed_as, p.source) for p in found] == [
+        (40, "fixed", Source.RECORD),
+        (41, "fixed", Source.RECORD),
+        (42, "fixed", Source.ISSUE),
     ]
 
 
@@ -283,7 +283,7 @@ def test_a_round_that_dropped_a_finding_for_no_known_reason_or_kept_no_matched_p
 def test_a_problem_a_dropped_finding_repeated_that_no_round_filed_is_judged_at_its_issues_severity():
     reviewers = [{"model": "sol", "code_review": True, "found": [], "dropped": {**_NONE_DROPPED, "matched": [40]}}]
     record = _record([_round(1, found={}, reviewers=reviewers)], subs=[problem(40, "sev:med", closed="wontfix")])
-    assert record.problems == (Problem(40, "med", "wontfix", closed_at=None, handed_off=False, unlinked=False),)
+    assert record.problems == (Problem(40, "med", "wontfix", closed_at=None, handed_off=False, source=Source.ISSUE),)
 
 
 def test_a_round_from_before_ship_counted_drops_and_sized_rounds_has_none_of_them():
@@ -342,6 +342,9 @@ def test_export_writes_a_line_per_feature_ship_tracks_and_names_the_issues_it_le
         {"number": 6, "title": "Inline", "state": "CLOSED", "body": inline_block(inline)},
     ]
     monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_1", "o", "r"))
+    monkeypatch.setattr(
+        github, "label_created", lambda repo, name: "2026-11-30T10:00:00Z" if name == "never-landed" else None
+    )
     monkeypatch.setattr(github, "feature_issues", lambda: issues)
     pr_facts = {12: PR, 14: replace(PR, number=14)}
     monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: pr_facts[n] for n in numbers})
@@ -355,6 +358,7 @@ def test_export_writes_a_line_per_feature_ship_tracks_and_names_the_issues_it_le
     old, kept_inline, record = (stats.loads(line) for line in out.read_text().splitlines())
     assert "review_history" not in issues[0]["body"]
     assert (record.issue, record.pr.number, record.problems[0].closed_as) == (9, 12, "fixed")
+    assert record.repo == stats.Repo("R_1", "o/r", never_landed_since="2026-11-30T10:00:00Z")
     assert [r.run for r in record.rounds] == [1]
     assert (kept_inline.issue, kept_inline.pr.number, [r.run for r in kept_inline.rounds]) == (6, 14, [1, 2])
     assert record.problems[0].closed_at == "2026-11-02T09:00:00Z"
@@ -458,6 +462,7 @@ def test_export_reads_the_comments_of_the_features_whose_records_they_hold_in_on
 
 def _export_issues(monkeypatch, tmp_path, issues: list[dict]):
     monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_1", "o", "r"))
+    monkeypatch.setattr(github, "label_created", lambda repo, name: None)
     monkeypatch.setattr(github, "feature_issues", lambda: issues)
     monkeypatch.setattr(github, "pr_facts", lambda numbers: {})
     monkeypatch.setattr(github, "problems_by_number", lambda numbers: dict.fromkeys(numbers))
@@ -650,23 +655,65 @@ def test_stats_refuse_an_out_in_a_directory_they_cant_write_before_their_work(mo
 
 
 @pytest.mark.parametrize("command", ["export", "report"])
-def test_stats_fail_before_their_work_where_the_directory_takes_no_hard_links(monkeypatch, tmp_path, command):
+def test_stats_refuse_an_out_in_a_directory_that_takes_no_hard_links_before_their_work(monkeypatch, tmp_path, command):
     def link(*args, **kwargs):
         raise OSError(errno.EPERM, "Operation not permitted")
 
     monkeypatch.setattr(os, "link", link)
     monkeypatch.setattr(github, "current_repository", lambda: pytest.fail("swept GitHub for an export it can't write"))
     read = [str(tmp_path / "unread.jsonl")] if command == "report" else []
-    with pytest.raises(OSError, match="Operation not permitted") as exc:
-        cli.main(["stats", command, *read, "--out", str(tmp_path / "out")])
-    assert exc.value.__notes__ == [f"Hard-linking a file in {tmp_path} failed, and the stats make their file that way."]
+    out = tmp_path / "out"
+    with pytest.raises(
+        SystemExit,
+        match=f"Refusing to write to {out}: {tmp_path} won't take a hard link, which the stats make their file with: "
+        "Operation not permitted",
+    ):
+        cli.main(["stats", command, *read, "--out", str(out)])
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("command", ["export", "report"])
+def test_stats_refuse_an_out_in_a_directory_they_cant_open_before_their_work(monkeypatch, tmp_path, command):
+    unreadable = tmp_path / "unreadable"
+    unreadable.mkdir(mode=0o333)
+    out = unreadable / "out"
+    monkeypatch.setattr(github, "current_repository", lambda: pytest.fail("swept GitHub for an export it can't write"))
+    read = [str(tmp_path / "unread.jsonl")] if command == "report" else []
+    try:
+        with pytest.raises(SystemExit, match=f"Refusing to write to {out}: {unreadable} won't open: Permission denied"):
+            cli.main(["stats", command, *read, "--out", str(out)])
+    finally:
+        # Readable again, or pytest can't remove its tmp_path.
+        unreadable.chmod(0o755)
+    assert list(unreadable.iterdir()) == []
 
 
 def test_stats_make_an_out_whose_name_is_as_long_as_its_directory_takes(tmp_path):
     export, out = _export_file(tmp_path), tmp_path / ("n" * 255)
     cli.main(["stats", "report", str(export), "--out", str(out)])
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted([export.name, out.name])
+
+
+def test_stats_make_an_out_in_a_directory_whose_filesystem_sets_no_name_length_limit(monkeypatch, tmp_path):
+    export, out = _export_file(tmp_path), tmp_path / "out.html"
+    # pathconf(3) gives -1 for a limit the filesystem doesn't set, which Python passes on.
+    monkeypatch.setattr(os, "pathconf", lambda path, name: -1)
+    cli.main(["stats", "report", str(export), "--out", str(out)])
+    assert out.exists()
+
+
+def test_stats_refuse_an_out_in_a_directory_that_wont_say_its_name_length_limit(monkeypatch, tmp_path):
+    def pathconf(path, name):
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(os, "pathconf", pathconf)
+    out = tmp_path / "out.html"
+    with pytest.raises(
+        SystemExit,
+        match=f"Refusing to write to {out}: {tmp_path} won't say how long a name it takes: Input/output error",
+    ):
+        cli.main(["stats", "report", str(tmp_path / "unread.jsonl"), "--out", str(out)])
+    assert list(tmp_path.iterdir()) == []
 
 
 def _stats_run(monkeypatch, tmp_path, command: str, *, before_output):

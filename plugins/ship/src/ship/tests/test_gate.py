@@ -58,7 +58,7 @@ def gate(
     unreviewed=(),
     budget_run=None,
     redesigns=None,
-    dismissed=(),
+    closed_unfixed=(),
     merged=False,
 ):
     return evaluate(
@@ -69,7 +69,7 @@ def gate(
         unreviewed=list(unreviewed),
         budget_answers=budget_run,
         redesigns=[{"run": n, "chains": chains, "reason": "r"} for n, chains in (redesigns or {}).items()],
-        dismissed=frozenset(dismissed),
+        closed_unfixed=frozenset(closed_unfixed),
         pr_merged=merged,
     )
 
@@ -270,7 +270,7 @@ def test_the_kind_back_after_a_redesign_through_a_low_find_goes_to_a_human():
 def test_a_low_find_repeating_a_fixed_one_is_no_recurrence():
     """A nit back again is not evidence the design is wrong, though its link stays in the chain."""
     history = [run(1, blocking=1), run(2, low=1, low_repeats={"12": 10})]
-    assert recurrences(history, dismissed=frozenset()) == {}
+    assert recurrences(history, closed_unfixed=frozenset()) == {}
     assert gate(blocking_open=1, last_review=history[-1], history=history, budget=4).verdict is Verdict.REVIEW_AGAIN
 
 
@@ -283,7 +283,7 @@ def test_an_unrelated_kind_back_after_a_redesign_gets_its_own_redesign():
     ]
     d = gate(blocking_open=1, last_review=history[-1], history=history, budget=4, budget_run=2, redesigns={2: [10]})
     assert d.verdict is Verdict.REDESIGN
-    assert redesign_chains(history, dismissed=frozenset()) == [30]
+    assert redesign_chains(history, closed_unfixed=frozenset()) == [30]
     assert _NEXT_REDESIGN_FAILED.index("Skill(ship:fix)") < _NEXT_REDESIGN_FAILED.index("feature escalate")
 
 
@@ -306,9 +306,9 @@ def test_a_human_who_buys_a_round_after_a_failed_redesign_answers_it():
 
 
 def test_a_round_whose_finds_repeat_nothing_is_not_a_recurrence():
-    assert recurrences([run(1, blocking=1), run(2, blocking=2, med_repeats={})], dismissed=frozenset()) == {}
+    assert recurrences([run(1, blocking=1), run(2, blocking=2, med_repeats={})], closed_unfixed=frozenset()) == {}
     # Rounds recorded before `repeats` existed have no links, so nothing recurs in them.
-    assert recurrences([run(1, blocking=1), run(2, blocking=2)], dismissed=frozenset()) == {}
+    assert recurrences([run(1, blocking=1), run(2, blocking=2)], closed_unfixed=frozenset()) == {}
 
 
 def _old_cli_round(n: int, *, found: dict, regressions: int) -> dict:
@@ -332,7 +332,7 @@ def test_a_regression_the_old_cli_counted_without_naming_it_still_asks_for_a_red
         _old_cli_round(1, found={"med": [7]}, regressions=0),
         _old_cli_round(2, found={"med": [7, 9]}, regressions=1),
     ]
-    assert recurrences(history, dismissed=frozenset()) == {7: 7}
+    assert recurrences(history, closed_unfixed=frozenset()) == {7: 7}
     d = gate(blocking_open=0, last_review=history[-1], history=history, unreviewed=["c3"])
     assert d.verdict is Verdict.REDESIGN
     assert any("re-opened 1 fixed high/med problem(s) (#7)" in r for r in d.reasons)
@@ -354,8 +354,8 @@ def test_a_recurrence_chain_starts_at_the_first_problem_of_its_kind():
         run(2, blocking=1, med_repeats={"12": 10}),
         run(3, blocking=1, med_repeats={"20": 12}),
     ]
-    assert redesign_chains(history, dismissed=frozenset()) == [10]
-    assert redesign_chains(history, dismissed=frozenset({20})) == []
+    assert redesign_chains(history, closed_unfixed=frozenset()) == [10]
+    assert redesign_chains(history, closed_unfixed=frozenset({20})) == []
 
 
 def test_only_the_last_round_decides_a_recurrence():
@@ -400,7 +400,7 @@ def test_a_budget_pinned_before_any_round_answers_no_recurrence():
 def test_a_recurrence_closed_as_not_relevant_opens_the_gate():
     """The recurring finds were closed as `wontfix`: they weren't bugs, so nothing is left to redesign."""
     history = [run(1, blocking=1), run(2, blocking=1, med_repeats={"12": 10})]
-    assert gate(blocking_open=0, last_review=history[-1], history=history, dismissed=[12]).verdict is Verdict.OPEN
+    assert gate(blocking_open=0, last_review=history[-1], history=history, closed_unfixed=[12]).verdict is Verdict.OPEN
 
 
 # navari #5176 ("checked or not"), rounds 1 and 2 as recorded, with the links the dedup step would have

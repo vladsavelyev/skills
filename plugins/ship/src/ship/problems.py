@@ -16,7 +16,7 @@ PR lands bought nothing, since the problem is already a GitHub issue. So once th
 the user chooses, per problem: a separate fix PR, or keep it as an issue. Either way `feature
 problem hand-off` labels it `handed-off` and it stays open on its own, outside the feature. Before
 the merge there is no such option: that would be shipping debt. (A PR closed unmerged never landed
-its problems, so those close as `wontfix`.)
+its problems, so its close-out closes those as `wontfix` and `never-landed`: unjudged, not dismissed.)
 """
 
 import re
@@ -27,6 +27,9 @@ from .errors import Refusal
 UNKNOWN_SEV = "sev:?"
 LOW_SEV = "sev:low"
 WONTFIX = "wontfix"
+# Beside `wontfix` on a problem the close-out of a feature whose PR closed unmerged closed (`feature problem wontfix
+# --never-landed`): nobody judged it, its PR just never landed it.
+NEVER_LANDED = "never-landed"
 HANDED_OFF = "handed-off"
 # Labels the old CLI already wrote onto problem issues on GitHub, kept ON PURPOSE: `rejected` was its
 # not-relevant close (now `wontfix`), and `follow-up` its close-out decision to keep a merged PR's
@@ -34,6 +37,9 @@ HANDED_OFF = "handed-off"
 # rejections fixed, and reconcile would hold archived features on decisions already made.
 LEGACY_WONTFIX = "rejected"
 LEGACY_HANDED_OFF = "follow-up"
+# Every label a decision to close a problem puts on it, the old CLI's too: each close sets exactly its own decision's
+# (`decision_labels`), as one whose close failed left its own on the problem, which is still open and still blocks.
+DECISION_LABELS = (WONTFIX, NEVER_LANDED, LEGACY_WONTFIX)
 
 
 def severity(sub: dict) -> str:
@@ -54,15 +60,17 @@ def blocking(subs: list[dict]) -> list[dict]:
 FIXED = "fixed"
 NOT_PLANNED = "not planned"
 UNKNOWN_CLOSE = "unknown"
-CLOSE_ORDER = (FIXED, WONTFIX, NOT_PLANNED)
+CLOSE_ORDER = (FIXED, WONTFIX, NEVER_LANDED, NOT_PLANNED)
 
 
 def closed_as(sub: dict) -> str | None:
-    """How a problem closed, or None while it is open: `wontfix` by `feature problem wontfix` (or, as
-    `rejected`, the old CLI), `fixed` as completed, `not planned` by hand on GitHub, and any other
-    reason GitHub gives (`stateReason`) in lower case."""
+    """How a problem closed, or None while it is open: `never-landed` by `feature problem wontfix --never-landed`,
+    `wontfix` by `feature problem wontfix` (or, as `rejected`, the old CLI), `fixed` as completed, `not planned` by
+    hand on GitHub, and any other reason GitHub gives (`stateReason`) in lower case."""
     if sub["state"] == "OPEN":
         return None
+    if NEVER_LANDED in sub["labels"]:
+        return NEVER_LANDED
     if WONTFIX in sub["labels"] or LEGACY_WONTFIX in sub["labels"]:
         return WONTFIX
     if (reason := sub["state_reason"]) is None:
@@ -73,8 +81,13 @@ def closed_as(sub: dict) -> str | None:
     return FIXED if reason == "COMPLETED" else reason.lower().replace("_", " ")
 
 
-def is_dismissed(sub: dict) -> bool:
-    """Closed but not fixed: as `wontfix`, or by hand on GitHub as not planned or a duplicate."""
+def decision_labels(closes_as: str) -> list[str]:
+    """The labels of a problem closed as `closes_as`: `fixed`, `wontfix` or `never-landed`."""
+    return {FIXED: [], WONTFIX: [WONTFIX], NEVER_LANDED: [WONTFIX, NEVER_LANDED]}[closes_as]
+
+
+def is_closed_unfixed(sub: dict) -> bool:
+    """Closed without a fix, by `feature problem wontfix` or by hand on GitHub as not planned or a duplicate."""
     return closed_as(sub) not in (None, FIXED)
 
 
