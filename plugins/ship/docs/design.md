@@ -1079,17 +1079,17 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
       PR's head and base branch from one `gh pr view`, refuses, changing nothing, unless the PR's
       worktree is at the head with no tracked changes, then the base's tip fetched (a shallow clone
       deepened first), and prints the provider, model id and names of each default, that worktree, the head to
-      record and the range `<base sha>...<head sha>` all review
+      record and the range `<fork sha>..<head sha>` all review
       (the brief reviewers: the ones the user named, else the defaults, `reviewer.BRIEF`; the
       `/code-review` reviewer: Claude)
       orchestrator_capabilities ─▶ each one's model, by its id (a named one: the pin it is a name of, else its family's newest), and that model's options
       ─▶ that model's effort option (whatever the listing names it) set to high
       delegate_task(<reviewer>, <options>,
-                    "<the brief> for PR #<n> on `git diff <base sha>...<head sha>`, read only in <the worktree>")
+                    "<the brief> for PR #<n> on `git diff <fork sha>..<head sha>`, read only in <the worktree>")
       ─▶ raw defects, spec gaps, design smells, flaws comments cover + the reviewer's grade of risk and complexity
          (the reviewer gets the recorded request as intent, never tracked state)
       delegate_task(<the /code-review reviewer>, <options>,
-                    "cd <the PR's worktree>, check pwd held, then /code-review high <base sha>...<head sha>
+                    "cd <the PR's worktree>, check pwd held, then /code-review high <fork sha>..<head sha>
                      --max-findings all, read only, findings as text")
       ─▶ raw defects from /code-review's own finders
       every reviewer's final message read to the end from its child thread
@@ -1225,11 +1225,16 @@ next review, so while origin's branch is at the worktree's tip and GitHub still 
 refuses; a refusal on any other ground comes at once. The wait is the command's: a review round
 runs as a subagent, which has no clock to time a rerun loop by, and each would time it its own way
 (#330). Then it fetches the base's tip and the PR's branch into their remote refs, a shallow clone
-deepened to their whole history, and requires a merge base. The refspecs are explicit: a
+deepened to their whole history, and requires a fork: where the head left the base's tip, found as
+the round's measure finds it (`measure.fork`, in the sealed repository), so a replace ref of the
+clone, which neither the measure nor GitHub sees, can't move it. The refspecs are explicit: a
 single-branch clone's configured one wouldn't cover them, and names a branch origin may have
 deleted since, which fails a plain `git fetch --unshallow origin`. Every reviewer reviews the
-range `<base sha>...<head sha>`: with the base branch's tip, it is the three-dot diff GitHub shows,
-stacked PRs included, and on #272 it lists the same 415 files as GitHub's files listing. GitHub's
+range `<fork sha>..<head sha>`: with the base branch's tip, it is the three-dot diff GitHub shows,
+stacked PRs included, and on #272 it lists the same 415 files as GitHub's files listing. It names
+the fork rather than leave it to the reviewer's `git diff <base sha>...<head sha>`, whose merge base
+the clone's git finds through its replace refs: a graft in the clone alone had the reviewers read
+another diff than the one the round measured. GitHub's
 diff endpoint is never asked, so there is nothing about it to predict. The round records the
 printed head, never `git rev-parse HEAD`: a commit after it shows at the gate as unreviewed.
 
