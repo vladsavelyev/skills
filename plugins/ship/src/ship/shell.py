@@ -40,6 +40,9 @@ def run(
     failed GraphQL call must crash loudly, not produce a misleading empty result. A `timeout`
     (seconds) guards against a hung child (e.g. `claude -p` stalling on a flaky API) — on
     expiry subprocess raises TimeoutExpired, which propagates rather than hanging forever.
+
+    Its input and output are text in UTF-8, with any byte that isn't UTF-8 (a path in an 8-bit locale) read as Python's
+    `os` functions read a path, so it names the same file when it goes back out.
     """
     result = subprocess.run(
         cmd,
@@ -47,6 +50,7 @@ def run(
         input=input_text,
         capture_output=True,
         text=True,
+        errors="surrogateescape",
         timeout=timeout,
         env=env,
     )
@@ -105,7 +109,7 @@ def try_run(cmd: list[str], *, cwd: str | None = None) -> str | None:
 
     Any other non-zero exit still raises — we only tolerate the one documented "absent" case.
     """
-    result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors="surrogateescape")
     if result.returncode == 0:
         return result.stdout.strip()
     if result.returncode == 1:
