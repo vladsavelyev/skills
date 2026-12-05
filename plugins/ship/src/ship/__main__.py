@@ -361,7 +361,11 @@ def cmd_handover(args: argparse.Namespace) -> None:
     projects = handover.projects_from(
         sys.stdin.read() if args.projects_file == "-" else Path(args.projects_file).read_text()
     )
-    print(handover.plan(_the_run(args), args.inside, projects).as_json())
+    run = _the_run(args)
+    launch = handover.plan(run, args.inside, projects)
+    if (session := hold.current_session()) is not None:
+        hold.hand_over(session, run)
+    print(launch.as_json())
 
 
 def cmd_reviewer(args: argparse.Namespace) -> None:
@@ -1358,7 +1362,7 @@ def cmd_round(args: argparse.Namespace) -> None:
     if session is None:
         sys.exit("`feature round` holds the Claude session driving the ship run, and this command isn't in one.")
     run = _the_run(args)
-    held = hold.hold(session, run, checkout=placement.hold_here(run, args.inside).root)
+    held = hold.take(session, run, checkout=placement.hold_here(run, args.inside).root)
     print(f"Holding {run}. Start the {args.kind} round as a background subagent with this description:")
     print(f"  {held.round_description(args.kind)}")
     print("While it runs you may end your turn: its completion wakes you.")

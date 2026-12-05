@@ -13,6 +13,7 @@ def _no_real_holds(monkeypatch, tmp_path_factory):
     calling `problem resolve` held its fake branch for the real session running the suite (#137),
     and the Stop hook then failed on it."""
     monkeypatch.delenv(hold.SESSION_ENV, raising=False)
+    monkeypatch.delenv(hold.PROCESS_ENV, raising=False)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("state")))
 
 
@@ -29,6 +30,22 @@ def _no_real_github(monkeypatch):
         return real(cmd, **kwargs)
 
     monkeypatch.setattr(github, "run", refuse)
+
+
+@pytest.fixture
+def spawn():
+    """Start a live process to stand in for another session's Claude Code: a process runs one session at a time, so
+    two live sessions run in two processes."""
+    started: list[subprocess.Popen] = []
+
+    def spawn() -> subprocess.Popen:
+        started.append(subprocess.Popen(["sleep", "60"]))
+        return started[-1]
+
+    yield spawn
+    for proc in started:
+        proc.kill()
+        proc.wait()
 
 
 # The tables and columns of T3's state database that `t3.py` reads, as T3 makes them.
