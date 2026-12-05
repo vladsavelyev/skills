@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from ship import hold
+from ship import hold, processes
 from ship.errors import Refusal
 from ship.placement import Repo, Run
 
@@ -284,27 +284,32 @@ def _in_process(monkeypatch, session: str, pid: int) -> None:
     monkeypatch.setenv(hold.PROCESS_ENV, str(pid))
 
 
-def _ended_process() -> int:
-    """The pid of a process that ran and has ended."""
-    ended = subprocess.Popen(["true"])
-    ended.wait()
-    return ended.pid
+def _ended(proc: subprocess.Popen) -> None:
+    proc.kill()
+    proc.wait()
 
 
-def test_taking_a_run_another_live_session_holds_refuses_naming_it_and_its_checkout(monkeypatch):
+def _recorded(session: str):
+    return hold.ship_state_dir() / "sessions" / f"{session}.json"
+
+
+def test_taking_a_run_another_live_session_holds_refuses_naming_it_and_its_checkout(monkeypatch, spawn):
     """PR #740: a second session's round held the run while the first was mid-fix-round, writing to its worktree."""
-    _in_process(monkeypatch, "s1", os.getpid())
+    other = spawn()
+    _in_process(monkeypatch, "s1", other.pid)
     hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
     _in_process(monkeypatch, "s2", os.getpid())
     with pytest.raises(hold.HeldElsewhere, match=r"Claude session s1 holds it, by /skills, .* still runs") as refused:
         hold.take("s2", Run(SKILLS, "b"), checkout="/clone")
-    assert refused.value.holder == hold.Holder("s1", hold.Process.current(), hold.Hold(Run(SKILLS, "b"), "/skills"))
+    assert refused.value.holder == hold.Holder(
+        "s1", processes.Started.of(other.pid), hold.Hold(Run(SKILLS, "b"), "/skills")
+    )
     assert hold.held("s2") == []
     assert hold.held("s1") == [hold.Hold(Run(SKILLS, "b"), "/skills")]
 
 
-def test_another_live_sessions_hold_of_another_run_is_no_refusal(monkeypatch):
-    _in_process(monkeypatch, "s1", os.getpid())
+def test_another_live_sessions_hold_of_another_run_is_no_refusal(monkeypatch, spawn):
+    _in_process(monkeypatch, "s1", spawn().pid)
     hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
     hold.take("s1", Run(NAVARI, "a"), checkout="/navari")
     _in_process(monkeypatch, "s2", os.getpid())
@@ -312,49 +317,105 @@ def test_another_live_sessions_hold_of_another_run_is_no_refusal(monkeypatch):
     assert hold.held("s2") == [hold.Hold(Run(NAVARI, "b"), "/navari")]
 
 
-def test_a_hold_whose_sessions_process_ended_stops_nobody_and_stays(monkeypatch):
-    """A crashed or closed session can't release its hold; it must not refuse the run for ever."""
-    gone = subprocess.Popen(["sleep", "60"])
+def test_a_session_whose_process_ended_loses_its_hold_of_the_run_to_the_session_that_takes_it(monkeypatch, spawn):
+    """A crashed or closed session can't release its hold, so it must not refuse the run for ever; nor, resumed and
+    recording its new process at a round of another run, may it take back the run another session drives now."""
+    gone = spawn()
     _in_process(monkeypatch, "s1", gone.pid)
+    hold.take("s1", Run(SKILLS, "a"), checkout="/skills")
     hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
-    gone.kill()
-    gone.wait()
+    _ended(gone)
     _in_process(monkeypatch, "s2", os.getpid())
     hold.take("s2", Run(SKILLS, "b"), checkout="/skills")
     assert hold.held("s2") == [hold.Hold(Run(SKILLS, "b"), "/skills")]
-    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "b"), "/skills")]
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "a"), "/skills")]
+    _in_process(monkeypatch, "s1", spawn().pid)
+    hold.take("s1", Run(SKILLS, "c"), checkout="/skills")
+    _in_process(monkeypatch, "s2", os.getpid())
+    hold.take("s2", Run(SKILLS, "b"), checkout="/skills")
 
 
-def test_a_pid_another_process_took_since_isnt_the_holders(monkeypatch):
+def test_the_records_of_sessions_whose_process_ended_go_at_the_next_take(monkeypatch, spawn):
+    """Each one cost every round a check, and nothing else removes the record of a session that never released."""
+    for session in ("s1", "s3"):
+        gone = spawn()
+        _in_process(monkeypatch, session, gone.pid)
+        hold.take(session, Run(SKILLS, session), checkout="/skills")
+        _ended(gone)
+    _in_process(monkeypatch, "s2", os.getpid())
+    hold.take("s2", Run(SKILLS, "b"), checkout="/skills")
+    assert not _recorded("s1").exists() and not _recorded("s3").exists()
+    assert hold.held("s3") == [hold.Hold(Run(SKILLS, "s3"), "/skills")]
+
+
+def test_the_session_a_clear_ended_in_this_process_doesnt_keep_the_run_from_the_one_it_started(monkeypatch):
+    """`/clear` starts a new session in the same Claude Code process, which runs one session at a time: the old
+    session's hold is no other live session's, and it can't be released from the new one."""
     _in_process(monkeypatch, "s1", os.getpid())
     hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
-    recorded = hold.ship_state_dir() / "sessions" / "s1.json"
-    recorded.write_text(json.dumps({"pid": os.getpid(), "started": "Thu Jan  1 00:00:00 1970"}))
+    _in_process(monkeypatch, "s1-after-clear", os.getpid())
+    hold.take("s1-after-clear", Run(SKILLS, "b"), checkout="/skills")
+    assert hold.held("s1-after-clear") == [hold.Hold(Run(SKILLS, "b"), "/skills")]
+    assert hold.held("s1") == [] and not _recorded("s1").exists()
+
+
+def test_a_holder_whose_process_exited_unreaped_is_no_live_session(monkeypatch):
+    zombie = subprocess.Popen(["sleep", "60"])
+    _in_process(monkeypatch, "s1", zombie.pid)
+    hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
+    zombie.kill()
+    os.waitid(os.P_PID, zombie.pid, os.WEXITED | os.WNOWAIT)
+    try:
+        _in_process(monkeypatch, "s2", os.getpid())
+        hold.take("s2", Run(SKILLS, "b"), checkout="/skills")
+        assert hold.held("s2") == [hold.Hold(Run(SKILLS, "b"), "/skills")]
+    finally:
+        zombie.wait()
+
+
+def test_a_holder_recorded_in_another_time_zone_still_holds_the_run(monkeypatch, spawn):
+    _in_process(monkeypatch, "s1", spawn().pid)
+    monkeypatch.setenv("TZ", "UTC0")
+    hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
+    monkeypatch.setenv("TZ", "PST8")
+    _in_process(monkeypatch, "s2", os.getpid())
+    with pytest.raises(hold.HeldElsewhere):
+        hold.take("s2", Run(SKILLS, "b"), checkout="/skills")
+
+
+def test_a_pid_another_process_took_since_isnt_the_holders(monkeypatch, spawn):
+    other = spawn()
+    _in_process(monkeypatch, "s1", other.pid)
+    hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
+    _recorded("s1").write_text(json.dumps({"pid": other.pid, "started": "when another process started"}))
     _in_process(monkeypatch, "s2", os.getpid())
     hold.take("s2", Run(SKILLS, "b"), checkout="/skills")
     assert hold.held("s2") == [hold.Hold(Run(SKILLS, "b"), "/skills")]
 
 
 def test_a_hold_with_no_recorded_process_stops_nobody_and_isnt_read(monkeypatch):
-    """Holds written before rounds recorded their process; some of those files are in a shape no longer read."""
     hold.holds_dir().mkdir(parents=True)
-    (hold.holds_dir() / "s0.json").write_text(json.dumps([{"branch": "b", "checkout": "/skills"}]))
+    legacy = hold.holds_dir() / "s0.json"
+    legacy.write_text(json.dumps([{"branch": "b", "checkout": "/skills"}]))
+    before = legacy.read_bytes()
     _in_process(monkeypatch, "s2", os.getpid())
     hold.take("s2", Run(SKILLS, "b"), checkout="/skills")
     assert hold.held("s2") == [hold.Hold(Run(SKILLS, "b"), "/skills")]
+    assert legacy.read_bytes() == before
 
 
-def test_a_session_taking_its_own_run_again_from_a_new_process_records_that_one(monkeypatch):
+def test_a_session_taking_its_own_run_again_from_a_new_process_records_that_one(monkeypatch, spawn):
     """A resumed session runs in a new process: its own hold is no refusal, and its next round records the process."""
-    _in_process(monkeypatch, "s1", _ended_process())
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    _in_process(monkeypatch, "s1", ended.pid)
     with pytest.raises(Refusal, match="no process"):
         hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
-    gone = subprocess.Popen(["sleep", "60"])
+    gone = spawn()
     _in_process(monkeypatch, "s1", gone.pid)
     hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
-    gone.kill()
-    gone.wait()
-    _in_process(monkeypatch, "s1", os.getpid())
+    _ended(gone)
+    _in_process(monkeypatch, "s1", spawn().pid)
     hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
     _in_process(monkeypatch, "s2", os.getpid())
     with pytest.raises(hold.HeldElsewhere):
@@ -372,15 +433,15 @@ def test_releasing_a_sessions_last_hold_drops_its_recorded_process(monkeypatch):
     _in_process(monkeypatch, "s1", os.getpid())
     hold.take("s1", Run(SKILLS, "a"), checkout="/skills")
     hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
-    recorded = hold.ship_state_dir() / "sessions" / "s1.json"
     hold.release("s1", Run(SKILLS, "a"))
-    assert recorded.exists()
+    assert _recorded("s1").exists()
     hold.release("s1", Run(SKILLS, "b"))
-    assert not recorded.exists()
+    assert not _recorded("s1").exists()
 
 
-def test_two_sessions_taking_a_run_at_once_cant_both_find_it_free(monkeypatch):
-    """The check and the hold are one step under the run's lock: a session waiting on it finds the run held."""
+def test_taking_a_run_reads_and_writes_the_sessions_processes_under_the_holds_lock(monkeypatch, spawn):
+    """The check, the process record and the hold are one step under the lock every hold read and change takes: a
+    session waiting on it finds the run held, and no release lands between its record and its hold."""
     _in_process(monkeypatch, "s2", os.getpid())
     outcome: list = []
 
@@ -391,12 +452,45 @@ def test_two_sessions_taking_a_run_at_once_cant_both_find_it_free(monkeypatch):
         except hold.HeldElsewhere:
             outcome.append("refused")
 
-    with hold.locked("b"):
+    other = spawn()
+    with hold._locked():
         waiting = threading.Thread(target=take)
         waiting.start()
         waiting.join(0.3)
         assert outcome == []
-        hold._record("s1", hold.Process.current())
-        hold.hold("s1", Run(SKILLS, "b"), checkout="/skills")
+        started = processes.Started.of(other.pid)
+        _recorded("s1").parent.mkdir(parents=True)
+        _recorded("s1").write_text(json.dumps({"pid": started.pid, "started": started.at}))
+        hold.holds_dir().mkdir(parents=True)
+        (hold.holds_dir() / "s1.json").write_text(
+            json.dumps([{"repo": str(SKILLS), "branch": "b", "checkout": "/skills"}])
+        )
     waiting.join()
     assert outcome == ["refused"] and hold.held("s2") == []
+
+
+def test_the_thread_a_handover_starts_can_take_the_run_before_the_handover_releases_it(monkeypatch, spawn):
+    """The new thread's first round can run before the session handing over has released: the run is being handed
+    to it, so that session's hold doesn't refuse it, and stays for the release to record the handover."""
+    _in_process(monkeypatch, "s1", spawn().pid)
+    hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
+    hold.hand_over("s1", Run(SKILLS, "b"))
+    _in_process(monkeypatch, "s2", os.getpid())
+    hold.take("s2", Run(SKILLS, "b"), checkout="/clone")
+    assert hold.held("s2") == [hold.Hold(Run(SKILLS, "b"), "/clone")]
+    assert hold.of_run("s1", Run(SKILLS, "b")) == hold.Hold(Run(SKILLS, "b"), "/skills", handing_over=True)
+    assert hold.release("s1", Run(SKILLS, "b"))
+
+
+def test_handing_over_a_run_the_session_doesnt_hold_marks_nothing():
+    hold.hold("s1", Run(SKILLS, "a"), checkout="/skills")
+    hold.hand_over("s1", Run(SKILLS, "b"))
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "a"), "/skills")]
+
+
+def test_a_round_after_a_handover_holds_the_run_here_again(monkeypatch):
+    _in_process(monkeypatch, "s1", os.getpid())
+    hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
+    hold.hand_over("s1", Run(SKILLS, "b"))
+    hold.take("s1", Run(SKILLS, "b"), checkout="/skills")
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "b"), "/skills")]

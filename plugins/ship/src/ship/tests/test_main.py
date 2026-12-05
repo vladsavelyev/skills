@@ -1067,21 +1067,24 @@ def test_the_next_round_keeps_one_hold(monkeypatch, tmp_path):
     assert hold.held("s1") == [hold.Hold(Run(SKILLS, "add-oauth"), "/repo")]
 
 
-def test_a_round_of_a_run_another_live_session_holds_refuses_naming_it_and_holds_nothing(monkeypatch, tmp_path):
+def test_a_round_of_a_run_another_live_session_holds_refuses_naming_it_and_holds_nothing(monkeypatch, tmp_path, spawn):
     """PR #740: a second session's review round held the run while the first was mid-fix-round, writing to it."""
     _in_session(monkeypatch, tmp_path)
+    other = spawn()
+    monkeypatch.setenv(hold.PROCESS_ENV, str(other.pid))
     cli.main(_round_args("fix"))
     monkeypatch.setenv(hold.SESSION_ENV, "s2")
+    monkeypatch.setenv(hold.PROCESS_ENV, str(os.getpid()))
     with pytest.raises(SystemExit) as stopped:
         cli.main(_round_args("review"))
     assert (
         stopped.value.code
         == f"Refusing to hold {Run(SKILLS, 'add-oauth')}: Claude session s1 holds it, by /repo, "
         + (
-            f"and its Claude Code process ({os.getpid()}) still runs. Two sessions working one run write over each other's "
-            "worktree, so start no round of it here. Let that session finish its run, or stop it there (`feature release "
-            "--repo vladsavelyev/skills --branch add-oauth --reason <…>` in that session, or end the session), then run "
-            "this `feature round` again."
+            f"and its Claude Code process ({other.pid}) still runs. Two sessions working one run write over each other's "
+            "worktree, so start no round of it here. Let that session finish its run, or stop it there: in that session, "
+            "stop its round if one runs (`TaskStop` on the round's background task), then `feature release --repo "
+            "vladsavelyev/skills --branch add-oauth --reason <…>`; or end the session. Then run this `feature round` again."
         )
     )
     assert hold.held("s2") == []
@@ -2101,6 +2104,45 @@ def test_a_handover_after_a_later_round_refuses_leaves_no_hold_for_the_stop_hook
 
     stop_hook.main()
     assert capsys.readouterr().out == ""
+
+
+def test_the_thread_a_handover_launches_holds_the_run_before_the_handover_is_released(
+    project, tmp_path, monkeypatch, spawn
+):
+    """The launched thread's first round can come before the release of the session that launched it: that session's
+    live hold refused it, and nobody drove the run, while the tracking issue said it was handed over."""
+    _in_real_session(monkeypatch, tmp_path)
+    monkeypatch.setenv(hold.PROCESS_ENV, str(spawn().pid))
+    cli.main(_round_args("review", branch="pr", inside=str(project)))
+    monkeypatch.setattr("sys.stdin", io.StringIO(_project_list(project)))
+    cli.main(
+        [
+            "handover",
+            "--repo",
+            "vladsavelyev/skills",
+            "--branch",
+            "pr",
+            "--inside",
+            str(_navari(tmp_path)),
+            "--projects-file",
+            "-",
+        ]
+    )
+    monkeypatch.setenv(hold.SESSION_ENV, "s2")
+    monkeypatch.setenv(hold.PROCESS_ENV, str(os.getpid()))
+    cli.main(_round_args("review", branch="pr", inside=str(project)))
+    assert hold.held("s2") == [hold.Hold(Run(SKILLS, "pr"), str(project))]
+    monkeypatch.setenv(hold.SESSION_ENV, "s1")
+    _git(project, "config", "branch.pr.feature-issue", "39")
+    posted: list[tuple[int, str]] = []
+    decision = cli.gate.GateDecision(
+        verdict=cli.gate.Verdict.REVIEW_AGAIN, reasons=[], next_step="n", rounds_used=1, budget=2
+    )
+    monkeypatch.setattr(feature, "gate_for", lambda branch: (39, {}, [], decision))
+    monkeypatch.setattr(github, "comment", lambda number, body: posted.append((number, body)))
+    cli.main(["release", "--repo", "vladsavelyev/skills", "--branch", "pr", "--handed-over", "t3://thread/next"])
+    assert [n for n, _ in posted] == [39] and "handed over" in posted[0][1]
+    assert hold.held("s1") == [] and hold.held("s2") == [hold.Hold(Run(SKILLS, "pr"), str(project))]
 
 
 def test_a_round_held_before_its_checkouts_origin_moved_is_still_released_by_its_run(project, tmp_path, monkeypatch):

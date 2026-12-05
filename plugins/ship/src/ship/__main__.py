@@ -361,7 +361,11 @@ def cmd_handover(args: argparse.Namespace) -> None:
     projects = handover.projects_from(
         sys.stdin.read() if args.projects_file == "-" else Path(args.projects_file).read_text()
     )
-    print(handover.plan(_the_run(args), args.inside, projects).as_json())
+    run = _the_run(args)
+    launch = handover.plan(run, args.inside, projects)
+    if (session := hold.current_session()) is not None:
+        hold.hand_over(session, run)
+    print(launch.as_json())
 
 
 def cmd_reviewer(args: argparse.Namespace) -> None:

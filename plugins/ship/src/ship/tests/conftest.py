@@ -32,6 +32,22 @@ def _no_real_github(monkeypatch):
     monkeypatch.setattr(github, "run", refuse)
 
 
+@pytest.fixture
+def spawn():
+    """Start a live process to stand in for another session's Claude Code: a process runs one session at a time, so
+    two live sessions run in two processes."""
+    started: list[subprocess.Popen] = []
+
+    def spawn() -> subprocess.Popen:
+        started.append(subprocess.Popen(["sleep", "60"]))
+        return started[-1]
+
+    yield spawn
+    for proc in started:
+        proc.kill()
+        proc.wait()
+
+
 # The tables and columns of T3's state database that `t3.py` reads, as T3 makes them.
 T3_SCHEMA = """
     CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL,
