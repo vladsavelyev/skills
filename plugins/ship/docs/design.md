@@ -810,7 +810,10 @@ closed unmerged that closed once its PR had, or of one no PR is linked to anymor
 unlinked at the sub-issue limit, which keeps no time, is a dismissal. A find a feature closed unmerged
 fixed is still confirmed. Each problem is judged once, for every round that found it and every
 table: how its issue closed, and the severity the last round that found it filed it at, so a problem
-relabelled between rounds is one problem, never a high in one table and a low in the next. It is one problem
+relabelled between rounds is one problem, never a high in one table of problems and a low in the next.
+A round's own finds (high/med and low per round, Clean) are counted at the severity that round filed
+each at, which the round keeps: a high a later round filed again as low is still what the earlier
+round found, so the earlier round isn't clean. It is one problem
 of its repo whichever features found it: one moved by hand to a later feature is judged by the later one, and
 by the strongest source a feature read it from (`stats.Source`): its issue as it is now, then a feature's record
 of it, unlinked at the sub-issue limit, then nothing, its issue gone, which can't outrank a record. A round
