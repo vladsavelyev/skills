@@ -36,8 +36,8 @@ def _no_real_github(monkeypatch):
     monkeypatch.setattr(account, "run_gh", refuse)
 
 
-# Answers each command it is given the exact arguments of in `answers.json` beside it, and fails on any other. Colours
-# its answer the way gh colours `--json` and `--jq` output: unless CLICOLOR_FORCE is unset or 0, even with NO_COLOR set.
+# Colours its answer the way gh colours `--json` and `--jq` output: unless CLICOLOR_FORCE is unset or 0, even with
+# NO_COLOR set.
 _FAKE_GH = """#!{python}
 import json, os, sys
 from pathlib import Path
@@ -58,9 +58,10 @@ print(out)
 
 @pytest.fixture
 def fake_gh(monkeypatch, tmp_path_factory) -> Callable[[dict[str, str]], Callable[[], list[dict]]]:
-    """Make `gh` an executable that answers `answers`, on a PATH that holds only it and git, and let ship's `gh` calls
-    through `_no_real_github` to it. With no real gh left on the PATH, a fake that can't run fails the call rather than
-    reaching GitHub. Returns the calls it has had, each its arguments and the `GH_TOKEN` it ran with."""
+    """Make `gh` an executable that answers the exact arguments of `answers` and fails on any other, on a PATH that
+    holds only it and git, and let ship's `gh` calls through `_no_real_github` to it. With no real gh left on the PATH,
+    a fake that can't run fails the call rather than reaching GitHub. Returns the calls it has had, each its arguments
+    and the `GH_TOKEN` it ran with."""
     bin_dir = tmp_path_factory.mktemp("fake-gh")
 
     def install(answers: dict[str, str]) -> Callable[[], list[dict]]:
