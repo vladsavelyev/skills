@@ -25,18 +25,20 @@ from ship import (
     issuebody,
     placement,
     prbody,
+    records,
     problems,
     reviewer,
     state,
 )
 from ship.errors import Refusal
+from ship.measure import Base, RoundSize, Size, Unmeasured
 from ship.placement import Repo, Run
 from ship.reviewer import Reviewer
 from ship.shell import CommandFailed, run
 from ship.issuebody import ROUNDS_BEGIN, ROUNDS_END, STATE_BEGIN, STATE_END
-from ship.state import SCHEMA, StaleSchema, new_state, record_review
+from ship.state import SCHEMA, StaleSchema, new_state
 
-from .factories import Comments, problem
+from .factories import Comments, inline_block, problem, record_round
 
 # The comments on the feature issues of the test running, which hold their states' records (`records`).
 _comments = Comments()
@@ -103,6 +105,32 @@ def _stub_github(monkeypatch, *, calls: list[str], failing: str | None = None) -
     monkeypatch.setattr(github, "close_issue", record("close_issue"))
     monkeypatch.setattr(github, "set_issue_body", record("set_issue_body"))
     monkeypatch.setattr(github, "get_issue_body", lambda number: render_block(_merged_state()))
+
+
+@pytest.mark.parametrize(
+    "move",
+    [
+        lambda s: s.__setitem__("pr", 124),
+        lambda s: s.update(pr=124),
+        lambda s: s.__ior__({"pr": 124}),
+        lambda s: s.__setitem__("pr", None),
+    ],
+)
+def test_a_write_that_moves_the_features_pr_off_one_without_recording_the_move_is_refused(monkeypatch, move):
+    stored = _stub_issue(monkeypatch, _merged_state())
+    change = _draft("add-oauth")
+    move(change.state)
+    with pytest.raises(ValueError, match="moves its link off PR #123 without recording the move"):
+        cli._save(change)
+    assert parse_block(stored["body"])["pr"] == 123
+
+
+def test_a_write_that_moves_the_features_pr_through_state_link_records_the_move(monkeypatch):
+    stored = _stub_issue(monkeypatch, _merged_state())
+    change = _draft("add-oauth")
+    state.link(change.state, 124)
+    cli._save(change)
+    assert (parse_block(stored["body"])["pr"], parse_block(stored["body"])["links"]) == (124, [{"pr": 123, "until": 0}])
 
 
 def test_record_outcome_closes_then_writes_state(monkeypatch):
@@ -342,9 +370,8 @@ def _stub_adopt_as(monkeypatch, *features: dict) -> dict:
     def row(number):
         return next(row for row in did["other_features"] if row["number"] == number)
 
-    def reopen(number, note):
+    def reopen(number):
         did["reopened"].append(number)
-        did["notes"].append((number, note))
         row(number)["state"] = "OPEN"
 
     monkeypatch.setattr(github, "get_issue", lambda number: dict(row(number)))
@@ -354,6 +381,9 @@ def _stub_adopt_as(monkeypatch, *features: dict) -> dict:
     monkeypatch.setattr(github, "comment", lambda number, note: did["notes"].append((number, note)))
     monkeypatch.setattr(github, "set_pr_block", lambda pr, content, issue: did["blocks"].append((pr, issue)) or True)
     did["state"] = lambda number: parse_block(row(number)["body"])
+    did["said"] = lambda number: [note for note in _comments.notes(number) if note != "seed"]
+    # Every comment the command posted, on any issue.
+    did["posted"] = lambda: [*did["notes"], *((n, note) for n in sorted(_comments.on) for note in did["said"](n))]
     return did
 
 
@@ -370,10 +400,11 @@ def test_adopt_as_wires_the_branch_to_the_chosen_issue_and_unlinks_the_pr_from_t
     assert (did["state"](10)["pr"], did["state"](10)["status"]) == (None, "in-progress")
     assert (did["state"](11)["pr"], did["state"](11)["status"]) == (None, "merged")
     assert did["blocks"] == [(25, 9)]
-    assert did["notes"] == [
-        (10, "🔗 Unlinked PR #25: `feature adopt --as 9` made #9 its feature issue."),
-        (11, "🔗 Unlinked PR #25: `feature adopt --as 9` made #9 its feature issue."),
+    unlinked = "🔗 Unlinked PR #25: `feature adopt --as 9` made #9 its feature issue."
+    assert did["posted"]() == [
         (9, "🔗 Reopened at in-review: `feature adopt --as 9` made this PR #25's feature issue, on branch 'child'."),
+        (10, unlinked),
+        (11, unlinked),
     ]
     assert capsys.readouterr().out == (
         "Branch 'child' is feature #9's, PR #25's one feature issue now: unlinked the PR from #10, #11, and reopened "
@@ -435,7 +466,7 @@ def test_adopt_as_refuses_what_it_cant_settle_and_changes_nothing(monkeypatch, a
     bodies = [row["body"] for row in did["other_features"]]
     with pytest.raises(SystemExit, match=refusal):
         cli.main(["adopt", "--branch", "child", *argv])
-    assert ([row["body"] for row in did["other_features"]], did["wired"], did["notes"]) == (bodies, [], [])
+    assert ([row["body"] for row in did["other_features"]], did["wired"], did["posted"]()) == (bodies, [], [])
 
 
 def test_adopt_as_refuses_a_branch_with_no_open_pr(monkeypatch):
@@ -457,7 +488,7 @@ def test_adopt_as_refuses_once_the_chosen_issue_stopped_linking_the_pr_meanwhile
     monkeypatch.setattr(github, "feature_issues", read_then_relink)
     with pytest.raises(SystemExit, match=r"^#9 no longer links PR #25, changed by another command meanwhile"):
         cli.main(["adopt", "--branch", "child", "--as", "9"])
-    assert (did["state"](10)["pr"], did["wired"], did["notes"]) == (25, [], [])
+    assert (did["state"](10)["pr"], did["wired"], did["posted"]()) == (25, [], [])
 
 
 def test_merge_refuses_while_any_problem_is_open(monkeypatch):
@@ -595,9 +626,11 @@ def _stub_problem_edits(monkeypatch, sub: dict) -> list[str]:
     monkeypatch.setattr(github, "sub_issues", lambda issue: [sub])
     _stub_issue(monkeypatch, _merged_state())
     monkeypatch.setattr(github, "init_labels", lambda: did.append("init_labels"))
-    monkeypatch.setattr(github, "add_label", lambda number, label: did.append(f"add {label}"))
-    monkeypatch.setattr(github, "remove_label", lambda number, label: did.append(f"remove {label}"))
-    monkeypatch.setattr(github, "swap_label", lambda number, add, remove: did.append(f"swap +{add} -{remove}"))
+    monkeypatch.setattr(
+        github,
+        "relabel",
+        lambda number, add=(), remove=(): did.append(" ".join([*(f"+{a}" for a in add), *(f"-{r}" for r in remove)])),
+    )
     monkeypatch.setattr(github, "comment", lambda number, body: did.append("comment"))
     monkeypatch.setattr(github, "reopen_issue", lambda number, body: did.append("reopen"))
     monkeypatch.setattr(
@@ -606,23 +639,187 @@ def _stub_problem_edits(monkeypatch, sub: dict) -> list[str]:
     return did
 
 
+def _wontfix_args(*, never_landed: bool = False) -> cli.argparse.Namespace:
+    return cli.argparse.Namespace(branch="add-oauth", number=8, reason="by design", never_landed=never_landed)
+
+
 def test_wontfix_creates_the_label_applies_it_and_closes_as_not_planned(monkeypatch):
     did = _stub_problem_edits(monkeypatch, problem(8, "sev:low"))
-    cli.cmd_problem_wontfix(cli.argparse.Namespace(branch="add-oauth", number=8, reason="by design"))
+    cli.cmd_problem_wontfix(_wontfix_args())
     # Label before close: if the close fails the problem is still open, and still blocks.
-    assert did == ["init_labels", f"add {problems.WONTFIX}", "close not_planned=True"]
+    assert did == ["init_labels", f"+{problems.WONTFIX}", "close not_planned=True"]
 
 
 def test_wontfix_refuses_a_closed_problem(monkeypatch):
     did = _stub_problem_edits(monkeypatch, problem(8, "sev:low", closed="fixed"))
     with pytest.raises(SystemExit, match="already closed"):
-        cli.cmd_problem_wontfix(cli.argparse.Namespace(branch="add-oauth", number=8, reason="by design"))
+        cli.cmd_problem_wontfix(_wontfix_args())
     assert did == []
 
 
-def _stub_pr(monkeypatch, pr_state: str) -> None:
+def _stub_pr(
+    monkeypatch, pr_state: str, *, open_prs: tuple[int, ...] = (), other_features: tuple[dict, ...] = ()
+) -> None:
+    """The feature's PR #123 in `pr_state`, its branch's `open_prs`, and the feature issues besides it."""
     monkeypatch.setattr(feature, "load_state", lambda branch, raw=False: (7, _merged_state()))
     monkeypatch.setattr(github, "pr_state", lambda number: pr_state)
+    monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_1", "o", "r"))
+    monkeypatch.setattr(github, "open_prs_for_branch", lambda repo, branch: list(open_prs))
+    monkeypatch.setattr(github, "feature_issues", lambda: [dict(row) for row in other_features])
+
+
+def test_wontfix_never_landed_labels_it_so_beside_wontfix_once_the_pr_closed_unmerged(monkeypatch):
+    did = _stub_problem_edits(monkeypatch, problem(8, "sev:med"))
+    _stub_pr(monkeypatch, "CLOSED")
+    cli.cmd_problem_wontfix(_wontfix_args(never_landed=True))
+    # Both labels in one edit, before the close: no moment reads it as a plain dismissal.
+    assert did == ["init_labels", f"+{problems.WONTFIX} +{problems.NEVER_LANDED}", "close not_planned=True"]
+
+
+def test_wontfix_never_landed_refuses_while_the_pr_is_open(monkeypatch):
+    did = _stub_problem_edits(monkeypatch, problem(8, "sev:med"))
+    _stub_pr(monkeypatch, "OPEN")
+    with pytest.raises(
+        SystemExit, match="Refusing --never-landed for #8: the feature's PR hasn't closed unmerged \\(OPEN\\)"
+    ):
+        cli.cmd_problem_wontfix(_wontfix_args(never_landed=True))
+    assert did == []
+
+
+@pytest.mark.parametrize(("pr_state", "status"), [("MERGED", "in-review"), ("CLOSED", "merged")])
+def test_wontfix_never_landed_refuses_once_the_feature_landed_its_pr_merged_or_merge_force_recorded(
+    monkeypatch, pr_state, status
+):
+    did = _stub_problem_edits(monkeypatch, problem(8, "sev:med"))
+    _stub_pr(monkeypatch, pr_state)
+    monkeypatch.setattr(feature, "load_state", lambda branch, raw=False: (7, _merged_state() | {"status": status}))
+    with pytest.raises(
+        SystemExit,
+        match=f"Refusing --never-landed for #8: the feature's work landed \\(PR {pr_state}, status '{status}'\\)",
+    ):
+        cli.cmd_problem_wontfix(_wontfix_args(never_landed=True))
+    assert did == []
+
+
+def _feature_issue_linking(number: int, pr: int) -> dict:
+    state = new_state(branch="add-oauth", base="main", updated="2026-08-21T00:00:00Z") | {"pr": pr}
+    return {"number": number, "title": "A later feature", "state": "OPEN", "body": render_block(state)}
+
+
+def test_wontfix_never_landed_refuses_while_an_open_pr_proposes_the_branch_again(monkeypatch):
+    did = _stub_problem_edits(monkeypatch, problem(8, "sev:med"))
+    _stub_pr(monkeypatch, "CLOSED", open_prs=(130,))
+    with pytest.raises(
+        SystemExit,
+        match="Refusing --never-landed for #8: PR #123 was closed unmerged, but branch 'add-oauth' has open PR #130 "
+        "— run `feature pr 130`. Another PR may still carry this feature on",
+    ):
+        cli.cmd_problem_wontfix(_wontfix_args(never_landed=True))
+    assert did == []
+
+
+def test_wontfix_never_landed_names_the_unreadable_block_that_may_link_the_open_pr_instead_of_asking_to_link_it(
+    monkeypatch,
+):
+    did = _stub_problem_edits(monkeypatch, problem(8, "sev:med"))
+    broken = {"number": 9, "title": "Hand-edited", "state": "OPEN", "body": _MANGLED}
+    _stub_pr(monkeypatch, "CLOSED", open_prs=(130,), other_features=(broken,))
+    with pytest.raises(SystemExit) as refused:
+        cli.cmd_problem_wontfix(_wontfix_args(never_landed=True))
+    assert str(refused.value).startswith(
+        "Refusing --never-landed for #8: PR #123 was closed unmerged, and branch 'add-oauth' has open PR #130. "
+        "Can't tell whether PR #130 is another feature's, as these feature issues' state blocks can't be read: #9: "
+        "FEATURE-STATE block is malformed"
+    )
+    assert "`feature pr " not in str(refused.value)
+    assert did == []
+
+
+def test_wontfix_never_landed_closes_it_while_another_features_pr_is_open_on_the_reused_branch(monkeypatch):
+    did = _stub_problem_edits(monkeypatch, problem(8, "sev:med"))
+    _stub_pr(monkeypatch, "CLOSED", open_prs=(130,), other_features=(_feature_issue_linking(9, 130),))
+    cli.cmd_problem_wontfix(_wontfix_args(never_landed=True))
+    assert did[-1] == "close not_planned=True"
+
+
+@pytest.mark.parametrize(("closed", "never_landed"), [("wontfix", True), ("never-landed", False), ("fixed", False)])
+@pytest.mark.parametrize("pr_state", ["CLOSED", "OPEN"])
+def test_wontfix_refuses_a_problem_closed_another_way_naming_block_to_reopen_it(
+    monkeypatch, closed, never_landed, pr_state
+):
+    did = _stub_problem_edits(monkeypatch, problem(8, "sev:med", closed=closed))
+    _stub_pr(monkeypatch, pr_state)
+    with pytest.raises(
+        SystemExit,
+        match=f"#8 is already closed, as {closed}. To decide it again, reopen it first: `feature problem block 8 ",
+    ):
+        cli.cmd_problem_wontfix(_wontfix_args(never_landed=never_landed))
+    assert did == []
+
+
+@pytest.mark.parametrize(("first", "then"), [(True, False), (False, True)])
+def test_wontfix_after_the_other_decisions_close_failed_closes_it_the_way_it_was_decided(monkeypatch, first, then):
+    subs = [problem(8, "sev:med")]
+    _stub_pr_block(monkeypatch, _merged_state(), subs)
+    _stub_pr(monkeypatch, "CLOSED")
+    closed = github.close_issue
+    failures = [CommandFailed(1, ["gh"], "", "502")]
+
+    def close_once_it_answers(number, note, not_planned=False):
+        if failures:
+            raise failures.pop()
+        closed(number, note, not_planned)
+
+    monkeypatch.setattr(github, "close_issue", close_once_it_answers)
+    with pytest.raises(CommandFailed):
+        cli.cmd_problem_wontfix(_wontfix_args(never_landed=first))
+    assert subs[0]["state"] == "OPEN"
+    cli.cmd_problem_wontfix(_wontfix_args(never_landed=then))
+    assert problems.closed_as(subs[0]) == (problems.NEVER_LANDED if then else problems.WONTFIX)
+
+
+def _fails_once(monkeypatch, name: str) -> None:
+    real, failures = getattr(github, name), [CommandFailed(1, ["gh"], "", "502")]
+
+    def fails_once(*args, **kwargs):
+        if failures:
+            raise failures.pop()
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(github, name, fails_once)
+
+
+@pytest.mark.parametrize(
+    ("closed", "decide", "failing"),
+    [
+        (None, ["wontfix", "8", "--reason", "r", "--never-landed"], "close_issue"),
+        (None, ["wontfix", "8", "--reason", "r"], "close_issue"),
+        ("rejected", ["block", "8", "--reason", "r"], "relabel"),
+    ],
+)
+def test_resolve_after_another_decision_failed_midway_closes_the_problem_as_fixed(monkeypatch, closed, decide, failing):
+    subs = [problem(8, "sev:med", closed=closed)]
+    _stub_pr_block(monkeypatch, _merged_state(), subs)
+    _stub_pr(monkeypatch, "CLOSED")
+    _fails_once(monkeypatch, failing)
+    with pytest.raises(CommandFailed):
+        cli.main(["problem", *decide, "--branch", "add-oauth"])
+    assert subs[0]["state"] == "OPEN"
+    cli.main(["problem", "resolve", "8", "--commit", "c3", "--branch", "add-oauth"])
+    assert problems.closed_as(subs[0]) == problems.FIXED
+
+
+def test_resolve_refuses_a_problem_closed_another_way_naming_block_to_reopen_it(monkeypatch):
+    did = _stub_problem_edits(monkeypatch, problem(8, "sev:med", closed="wontfix"))
+    with pytest.raises(SystemExit, match="#8 is already closed, as wontfix. To decide it again, reopen it first"):
+        cli.cmd_problem_resolve(cli.argparse.Namespace(branch="add-oauth", number=8, commit=[]))
+    assert did == []
+
+
+def test_block_reopens_an_old_rejected_problem_and_drops_its_label(monkeypatch):
+    did = _stub_problem_edits(monkeypatch, problem(8, "sev:low", closed="rejected"))
+    cli.cmd_problem_block(cli.argparse.Namespace(branch="add-oauth", number=8, reason="rediscovered"))
+    assert did == ["reopen", f"-{problems.LEGACY_WONTFIX}", "comment"]
 
 
 def test_hand_off_after_the_merge_records_the_reason_then_labels(monkeypatch):
@@ -631,7 +828,7 @@ def test_hand_off_after_the_merge_records_the_reason_then_labels(monkeypatch):
     cli.cmd_problem_hand_off(cli.argparse.Namespace(branch="add-oauth", number=8, reason="fix in a separate PR"))
     # The label releases the close-out, so the reason goes on record first. Handed off, the problem is
     # an ordinary issue for a human, so it stops reading as ship's bookkeeping in the same edit.
-    assert did == ["init_labels", "comment", f"swap +{problems.HANDED_OFF} -{github.SHIP}"]
+    assert did == ["init_labels", "comment", f"+{problems.HANDED_OFF} -{github.SHIP}"]
 
 
 @pytest.mark.parametrize("pr_state", ["OPEN", "CLOSED"])
@@ -648,13 +845,19 @@ def test_block_reopens_a_wontfix_problem_and_drops_the_label(monkeypatch):
     did = _stub_problem_edits(monkeypatch, problem(8, "sev:low", closed="wontfix"))
     cli.cmd_problem_block(cli.argparse.Namespace(branch="add-oauth", number=8, reason="rediscovered"))
     # Reopened before the label goes, so a failure in between leaves it open and blocking.
-    assert did == ["reopen", f"remove {problems.WONTFIX}", "comment"]
+    assert did == ["reopen", f"-{problems.WONTFIX}", "comment"]
+
+
+def test_block_reopens_a_never_landed_problem_and_drops_both_labels(monkeypatch):
+    did = _stub_problem_edits(monkeypatch, problem(8, "sev:low", closed="never-landed"))
+    cli.cmd_problem_block(cli.argparse.Namespace(branch="add-oauth", number=8, reason="the PR was reopened"))
+    assert did == ["reopen", f"-{problems.WONTFIX} -{problems.NEVER_LANDED}", "comment"]
 
 
 def test_block_finishes_when_the_label_removal_failed_after_the_reopen(monkeypatch):
     did = _stub_problem_edits(monkeypatch, problem(8, "sev:low", labels=(problems.WONTFIX,)))
     cli.cmd_problem_block(cli.argparse.Namespace(branch="add-oauth", number=8, reason="rediscovered"))
-    assert did == [f"remove {problems.WONTFIX}", "comment"]
+    assert did == [f"-{problems.WONTFIX}", "comment"]
 
 
 def test_problem_list_marks_old_rejected_problems_wontfix_and_old_follow_ups_handed_off():
@@ -667,7 +870,7 @@ def test_problem_list_and_the_gate_read_a_problem_closed_by_hand_as_closed_that_
     by_hand, duplicate = problem(38, "sev:low", closed="not planned"), problem(40, "sev:low", closed="duplicate")
     assert "  not planned   " in cli._problem_line(by_hand)
     assert "  duplicate     " in cli._problem_line(duplicate)
-    assert feature.dismissed([by_hand, problem(39, "sev:low", closed="fixed"), duplicate]) == {38, 40}
+    assert feature.closed_unfixed([by_hand, problem(39, "sev:low", closed="fixed"), duplicate]) == {38, 40}
 
 
 def test_block_leaves_an_open_problem_which_already_blocks(monkeypatch, capsys):
@@ -684,8 +887,7 @@ def test_escalate_offers_what_the_gate_says_next(monkeypatch):
     )
     _stub_gate(monkeypatch, _merged_state(), [], decision)
     monkeypatch.setattr(github, "get_issue_body", lambda number: render_block(_merged_state()))
-    monkeypatch.setattr(cli, "_save", lambda change, published=None: None)
-    monkeypatch.setattr(github, "comment", lambda number, body: posted.append(body))
+    monkeypatch.setattr(cli, "_save", lambda change, published=None, note=None: posted.append(note))
     monkeypatch.setattr(cli.placement, "checkout_repo", lambda path: SKILLS)
     cli.cmd_escalate(_run(reason="budget spent", problem=[]))
     assert "not fixes" in posted[0] and "ship the rest as debt" not in posted[0]
@@ -706,7 +908,11 @@ def _stub_escalate(
     _stub_gate(monkeypatch, _merged_state(), blocking, decision)
     monkeypatch.setattr(github, "get_issue_body", lambda number: render_block(_merged_state()))
     monkeypatch.setattr(
-        cli, "_save", lambda change, published=None: posted.append((change.issue, f"saved {change.state['status']}"))
+        cli,
+        "_save",
+        lambda change, published=None, note=None: posted.append(
+            (change.issue, f"saved {change.state['status']} with: {note}")
+        ),
     )
     monkeypatch.setattr(github, "comment", lambda number, body: posted.append((number, body)))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
@@ -741,8 +947,8 @@ def test_escalate_asks_on_each_named_problem_then_releases_the_session(monkeypat
     posted = _stub_escalate(monkeypatch, tmp_path, cli.gate.Verdict.REVIEW_AGAIN, [problem(5400, "sev:med")])
     cli.cmd_escalate(_run(reason="keep v1 or drop it?", problem=[5400]))
     assert posted[0] == (5400, "⏸ Waiting on the user's call: keep v1 or drop it?")
-    assert posted[1] == (7, "saved needs-decision")
-    assert "Needs the user's call: #5400" in posted[2][1]
+    ((issue, saved),) = posted[1:]
+    assert issue == 7 and saved.startswith("saved needs-decision with: 🚧") and "Needs the user's call: #5400" in saved
     assert hold.held("s1") == []
 
 
@@ -895,9 +1101,11 @@ def test_closing_a_problem_holds_nobody(monkeypatch, tmp_path):
     monkeypatch.setattr(github, "sub_issues", lambda issue: [problem(5, "sev:med")])
     _stub_issue(monkeypatch, _merged_state())
     monkeypatch.setattr(github, "init_labels", lambda: None)
-    monkeypatch.setattr(github, "add_label", lambda number, label: None)
+    monkeypatch.setattr(github, "relabel", lambda number, add=(), remove=(): None)
     monkeypatch.setattr(github, "close_issue", lambda number, note, not_planned=False: None)
-    cli.cmd_problem_wontfix(cli.argparse.Namespace(branch="add-oauth", number=5, reason="by design"))
+    cli.cmd_problem_wontfix(
+        cli.argparse.Namespace(branch="add-oauth", number=5, reason="by design", never_landed=False)
+    )
     assert hold.held("s1") == []
 
 
@@ -909,7 +1117,7 @@ def test_resolve_records_its_fix_commits_before_closing(monkeypatch):
     monkeypatch.setattr(cli, "_reconcile_block", lambda branch, number, done: None)
     monkeypatch.setattr(cli, "full_sha", lambda rev: rev * 8)
     monkeypatch.setattr(cli, "_save", lambda change, published=None: did.append(f"save {change.state['fixes']}"))
-    monkeypatch.setattr(github, "close_issue", lambda number, note: did.append(f"close {note}"))
+    monkeypatch.setattr(github, "close_issue", lambda number, note, not_planned: did.append(f"close {note}"))
     cli.cmd_problem_resolve(cli.argparse.Namespace(branch="feat", number=5, commit=["abc12", "def34"]))
     full = ["abc12" * 8, "def34" * 8]
     assert did == [f"save {{'{full[0]}': [5], '{full[1]}': [5]}}", f"close Fixed in {full[0][:9]}, {full[1][:9]}."]
@@ -921,14 +1129,14 @@ def test_resolve_without_a_commit_records_no_fix(monkeypatch):
     monkeypatch.setattr(github, "sub_issues", lambda issue: [problem(5, "sev:low")])
     monkeypatch.setattr(cli, "_reconcile_block", lambda branch, number, done: None)
     monkeypatch.setattr(cli, "_save", lambda change, published=None: pytest.fail("wrote the state"))
-    monkeypatch.setattr(github, "close_issue", lambda number, note: did.append(note))
+    monkeypatch.setattr(github, "close_issue", lambda number, note, not_planned: did.append(note))
     cli.cmd_problem_resolve(cli.argparse.Namespace(branch="feat", number=5, commit=[]))
     assert did == ["Resolved."]
 
 
 def _recording(found: tuple[str, ...], *reviewers: tuple[str, ...]) -> list[str]:
     return [
-        *("review record --sha abc --found".split()),
+        *("review record --pr 123 --sha abc --base f00 --found".split()),
         *found,
         *("--summary s --risk low --door two-way --blast-radius b --complexity low --why w --branch add-oauth").split(),
         *(arg for reviewer in reviewers for arg in reviewer),
@@ -955,6 +1163,9 @@ def _stub_review_record(monkeypatch, state: dict | None = None, subs: list[dict]
     monkeypatch.setattr(feature, "pr_merged", lambda state: False)
     monkeypatch.setattr(cli, "worktree_for_branch", lambda branch: None)
     monkeypatch.setattr(github, "comment", lambda issue, text: did.append("comment"))
+    monkeypatch.setattr(cli, "_full_commit_sha", lambda rev: rev)
+    monkeypatch.setattr(cli, "is_ancestor", lambda commit, of: (commit, of) == ("f00", "refs/remotes/origin/main"))
+    monkeypatch.setattr(cli, "_round_size", lambda issue, base, sha, history: RoundSize("f0rk", Size(3, 30, 10), None))
     return stored, did
 
 
@@ -968,6 +1179,59 @@ def _changed_on_the_laptop() -> None:
     github.set_issue_body(7, render_block(parse_block(github.get_issue_body(7)) | {"last_prompt": "from the laptop"}))
 
 
+def test_review_record_keeps_the_pr_the_round_reviewed_and_when_it_was_recorded(monkeypatch):
+    _stub_review_record(monkeypatch)
+    monkeypatch.setattr(cli, "_now", lambda: "2026-12-04T10:00:00Z")
+    cli.main(_RECORD)
+    (entry,) = parse_block(github.get_issue_body(7))["review_history"]
+    assert (entry["pr"], entry["at"]) == (123, "2026-12-04T10:00:00Z")
+
+
+def test_review_record_refuses_a_round_of_a_pr_the_feature_no_longer_links(monkeypatch):
+    stored, did = _stub_review_record(monkeypatch)
+    before = stored["body"]
+    relinked = [*_RECORD]
+    relinked[relinked.index("--pr") + 1] = "122"
+    with pytest.raises(SystemExit, match=r"the round reviewed PR #122, but the feature links PR #123 now"):
+        cli.main(relinked)
+    assert did == [] and stored["body"] == before
+
+
+def test_review_record_has_the_gate_judge_the_round_it_records_and_writes_it_whole_after(monkeypatch):
+    stored, _ = _stub_review_record(monkeypatch)
+    decision = cli.gate.GateDecision(cli.gate.Verdict.REVIEW_AGAIN, ["open"], "fix", 1, 2)
+    judged = []
+    monkeypatch.setattr(feature, "decide", lambda branch, state, *a, **k: judged.append(state) or decision)
+    cli.main(_RECORD)
+    (seen,) = judged
+    assert seen["last_review"] == seen["review_history"][-1] | {"summary": "s"}
+    assert "measured" not in seen["review_history"][-1]
+    recorded = parse_block(stored["body"])
+    measured = {"measured": recorded["review_history"][-1]["measured"]}
+    assert recorded["review_history"] == seen["review_history"][:-1] + [seen["review_history"][-1] | measured]
+    assert recorded["last_review"] == seen["last_review"] | measured
+
+
+@pytest.mark.parametrize(
+    ("ancestry", "refusal"),
+    [
+        (set(), "--base f00 is not on origin's 'main', PR #123's base, so it isn't where the round's diff is from"),
+        (
+            {("f00", "refs/remotes/origin/main"), ("abc", "f00")},
+            "--base f00 holds --sha abc, so the round's diff from it is empty",
+        ),
+    ],
+    ids=["off the base branch", "holds the head"],
+)
+def test_review_record_refuses_a_base_that_isnt_where_the_prs_base_branch_was_pinned(monkeypatch, ancestry, refusal):
+    stored, did = _stub_review_record(monkeypatch)
+    monkeypatch.setattr(cli, "is_ancestor", lambda commit, of: (commit, of) in ancestry)
+    monkeypatch.setattr(cli, "_round_size", lambda *a: pytest.fail("measured the round"))
+    with pytest.raises(SystemExit, match=re.escape(refusal)):
+        cli.main(_RECORD)
+    assert did == [] and parse_block(stored["body"])["review_runs"] == 0
+
+
 def test_review_record_refuses_before_publishing_anything_when_the_state_changed_since_its_read(monkeypatch):
     _, did = _stub_review_record(monkeypatch)
     monkeypatch.setattr(github, "pr_base_branch", lambda number: _changed_on_the_laptop() or "main")
@@ -979,8 +1243,9 @@ def test_review_record_refuses_before_publishing_anything_when_the_state_changed
 def test_review_record_says_what_went_out_when_the_state_changes_while_it_publishes(monkeypatch):
     """The round's comment is its record, so it goes out only once the state's write has checked the block."""
     _, did = _stub_review_record(monkeypatch)
-    decide = feature.decide
-    monkeypatch.setattr(feature, "decide", lambda *a, **k: _changed_on_the_laptop() or decide(*a, **k))
+    monkeypatch.setattr(
+        github, "set_pr_block", lambda pr, content, issue: did.append("block") or _changed_on_the_laptop() or True
+    )
     with pytest.raises(SystemExit, match="the state wasn't written, though the PR's ship block went out"):
         cli.main(_RECORD)
     assert did == ["block"] and _comments.on == {} and parse_block(github.get_issue_body(7))["review_runs"] == 0
@@ -998,6 +1263,19 @@ def test_review_record_posts_the_round_as_its_comment_and_points_the_block_to_it
     assert "comment" not in did
 
 
+def test_review_record_refuses_before_publishing_anything_a_round_whose_measure_takes_the_body_past_the_limit(
+    monkeypatch,
+):
+    stored, _ = _stub_review_record(monkeypatch)
+    before = stored["body"]
+    cli.main(_RECORD)
+    monkeypatch.setattr(feature, "ISSUE_BODY_LIMIT", len(stored["body"]) - 1)
+    stored, did = _stub_review_record(monkeypatch)
+    with pytest.raises(SystemExit, match="so nothing was written"):
+        cli.main(_RECORD)
+    assert did == [] and stored["body"] == before
+
+
 _A_NOTE_IN_THE_ROUNDS_MARKERS = f"{ROUNDS_BEGIN}\n\nMy note.\n\n{ROUNDS_END}\n\n"
 
 
@@ -1009,8 +1287,7 @@ _WRITERS = (
     "comment",
     "close_issue",
     "reopen_issue",
-    "add_label",
-    "remove_label",
+    "relabel",
     "create_issue",
     "link_sub_issue",
     "unlink_sub_issue",
@@ -1067,6 +1344,7 @@ def test_a_command_refuses_an_issue_body_it_cannot_read_in_one_line_before_it_wr
         monkeypatch.setattr(github, name, lambda *args, name=name, **kwargs: wrote.append(name))
     monkeypatch.setattr(cli, "git_town_sync", lambda stack: wrote.append("git_town_sync"))
     monkeypatch.setattr(cli, "current_branch", lambda: "add-oauth")
+    monkeypatch.setattr(cli, "_full_commit_sha", lambda rev: rev)
     monkeypatch.setattr(cli.sys, "stdin", io.StringIO("Why."))
     monkeypatch.setattr(github, "sub_issues", lambda issue: [problem(8, "sev:med")])
     with pytest.raises(SystemExit) as exited:
@@ -1107,11 +1385,117 @@ _SOL, _GEMINI, _OPUS = ("--reviewer", "Sol 6.1"), ("--reviewer", "Gemini 4 Neon"
 def test_review_record_stores_each_reviewer_with_the_problems_its_findings_went_into(monkeypatch):
     stored, _ = _stub_review_record(monkeypatch, subs=[problem(8, "sev:med"), problem(9, "sev:low")])
     cli.main(_recording(("8", "9"), (*_SOL, "8", "9"), (*_GEMINI, "8"), (*_OPUS, "9")))
+    none = {"matched": [], "unconfirmed": 0, "pre-existing": 0}
     assert parse_block(stored["body"])["review_history"][-1]["reviewers"] == [
-        {"model": "Sol 6.1", "code_review": False, "found": [8, 9]},
-        {"model": "Gemini 4 Neon", "code_review": False, "found": [8]},
-        {"model": "Claude Opus 5.5", "code_review": True, "found": [9]},
+        {"model": "Sol 6.1", "code_review": False, "found": [8, 9], "dropped": none},
+        {"model": "Gemini 4 Neon", "code_review": False, "found": [8], "dropped": none},
+        {"model": "Claude Opus 5.5", "code_review": True, "found": [9], "dropped": none},
     ]
+
+
+def test_review_record_stores_each_reviewers_dropped_findings_the_problems_they_repeated_and_why_the_rest(
+    monkeypatch,
+):
+    subs = [problem(8, "sev:med"), problem(5, "sev:med"), problem(6, "sev:low", closed="wontfix")]
+    stored, _ = _stub_review_record(monkeypatch, subs=subs)
+    gemini = (*_GEMINI, "unconfirmed=2", "8", "pre-existing=1", "matched=6")
+    cli.main(_recording(("8",), gemini, (*_OPUS, "8", "matched=5", "matched=6", "matched=5")))
+    dropped = [r["dropped"] for r in parse_block(stored["body"])["review_history"][-1]["reviewers"]]
+    assert dropped == [
+        {"matched": [6], "unconfirmed": 2, "pre-existing": 1},
+        {"matched": [5, 6], "unconfirmed": 0, "pre-existing": 0},
+    ]
+
+
+@pytest.mark.parametrize("value", ["wrong=1", "unconfirmed=two", "unconfirmed=", "=1", "tracked=1", "matched=#5"])
+def test_review_record_refuses_a_drop_that_is_no_problem_matched_or_reason_and_count(monkeypatch, capsys, value):
+    stored, did = _stub_review_record(monkeypatch)
+    with pytest.raises(SystemExit):
+        cli.main(_recording(("8",), (*_GEMINI, "8", value), _OPUS))
+    assert "argument --reviewer: a drop is matched=<problem>, or <reason>=<count>" in capsys.readouterr().err
+    assert did == [] and parse_block(stored["body"])["review_runs"] == 0
+
+
+@pytest.mark.parametrize(
+    ("matched", "refusal"),
+    [
+        ("8", "has #8 as matched, but this round filed or brought it back (--found): credit it there instead"),
+        ("99", "has #99 as matched, which is no problem of this feature"),
+        (
+            "5",
+            "has #5 as matched, but it closed as fixed, by a fix the round's head holds: a finding the same as a fixed "
+            "problem is a regression",
+        ),
+    ],
+)
+def test_review_record_refuses_a_dropped_finding_matched_to_a_problem_it_cant_have_repeated(
+    monkeypatch, matched, refusal
+):
+    stored, did = _stub_review_record(monkeypatch, subs=[problem(8, "sev:med"), problem(5, "sev:med", closed="fixed")])
+    with pytest.raises(SystemExit, match=re.escape(refusal)):
+        cli.main(_recording(("8",), (*_GEMINI, "8", f"matched={matched}"), _OPUS))
+    assert did == [] and parse_block(stored["body"])["review_runs"] == 0
+
+
+@pytest.mark.parametrize(
+    ("sev", "retry"),
+    [("sev:med", "pass it in --found, and #5 in --regressions too."), ("sev:low", "pass it in --found.")],
+)
+def test_review_record_tells_a_finding_matched_to_a_fixed_problem_to_come_back_as_a_regression_only_if_serious(
+    monkeypatch, sev, retry
+):
+    _stub_review_record(monkeypatch, subs=[problem(8, "sev:med"), problem(5, sev, closed="fixed")])
+    with pytest.raises(SystemExit, match=re.escape(f"is a regression. `feature problem block` it and {retry}")):
+        cli.main(_recording(("8",), (*_GEMINI, "8", "matched=5"), _OPUS))
+
+
+@pytest.mark.parametrize("in_head", [True, False], ids=["fix reviewed", "fix pushed after the round's head"])
+def test_review_record_takes_a_finding_matched_to_a_fixed_problem_as_a_regression_only_once_the_head_holds_the_fix(
+    monkeypatch, in_head
+):
+    state = _merged_state() | {"fixes": {"fix5": [5]}}
+    stored, _ = _stub_review_record(
+        monkeypatch, state, subs=[problem(8, "sev:med"), problem(5, "sev:med", closed="fixed")]
+    )
+    ancestry = {("f00", "refs/remotes/origin/main")} | ({("fix5", "abc")} if in_head else set())
+    monkeypatch.setattr(cli, "is_ancestor", lambda commit, of: (commit, of) in ancestry)
+    recording = _recording(("8",), (*_GEMINI, "8", "matched=5"), _OPUS)
+    if in_head:
+        with pytest.raises(SystemExit, match=re.escape("by a fix the round's head holds")):
+            cli.main(recording)
+    else:
+        cli.main(recording)
+        assert parse_block(stored["body"])["review_history"][-1]["reviewers"][0]["dropped"]["matched"] == [5]
+
+
+@pytest.mark.parametrize(
+    ("since_last", "stored"),
+    [
+        (Size(1, 4, 2), {"files": 1, "additions": 4, "deletions": 2}),
+        (Unmeasured.GONE, {"unmeasured": "gone"}),
+        (Unmeasured.UNRECORDED, {"unmeasured": "unrecorded"}),
+        (None, None),
+    ],
+)
+def test_review_record_stores_what_it_measured_of_the_round_and_the_gates_verdict(monkeypatch, since_last, stored):
+    issue, _ = _stub_review_record(monkeypatch)
+    sized = []
+    monkeypatch.setattr(
+        cli,
+        "_round_size",
+        lambda issue, base, sha, history: sized.append((base, sha)) or RoundSize("f0rk", Size(3, 30, 10), since_last),
+    )
+    cli.main(_RECORD)
+    assert sized == [(Base("main", "f00"), "abc")]
+    state = parse_block(issue["body"])
+    assert state["review_history"][-1]["measured"] == {
+        "base": {"branch": "main", "tip": "f00"},
+        "fork": "f0rk",
+        "pr": {"files": 3, "additions": 30, "deletions": 10},
+        "since_last": stored,
+        "verdict": "REVIEW_AGAIN",
+    }
+    assert state["last_review"] == state["review_history"][-1] | {"summary": "s"}
 
 
 @pytest.mark.parametrize("flag", ["--reviewer", "--code-review"])
@@ -1269,7 +1653,7 @@ def test_a_low_find_bridges_the_recurrence_chain_its_redesign_covered(monkeypatc
         cli.main(_finding(number))
         if number == "12":
             state = parse_block(stored["body"])
-            chains = cli.gate.redesign_chains(state["review_history"], dismissed=frozenset())
+            chains = cli.gate.redesign_chains(state["review_history"], closed_unfixed=frozenset())
             cli.record_redesign(state, rounds=5, chains=chains, reason="r")
             stored["body"] = render_block(state)
     state = parse_block(stored["body"])
@@ -1923,8 +2307,9 @@ def test_reviewer_pins_the_prs_head_and_base_for_every_reviewer_in_its_worktree(
         "/code-review reviewer: provider prov-c, model model-c, named C, "
         f"runs `/code-review high {base}...{head} --max-findings all`\n"
         f"All read code only in PR #9's worktree {pr_repo.clone}\n"
+        "PR: #9, the round's to record\n"
         f"PR #9's head: {head}, the round's to record\n"
-        f"PR #9's base: main at {base}\n"
+        f"PR #9's base: main at {base}, the round's to record\n"
         f"PR #9's diff: `git diff {base}...{head}`\n"
     )
 
@@ -1942,7 +2327,7 @@ def test_a_commit_made_mid_round_is_left_for_the_next_round(pr_repo, capsys, mon
     _git(pr_repo.clone, "commit", "--quiet", "-m", "mid-round")
     monkeypatch.setattr(github, "pr_base_branch", lambda number: "main")
     pr_repo.state["review_budget"] = 3
-    record_review(pr_repo.state, sha=printed.group(1), new_blocking=0, new_low=0, regressions=0, summary="s")
+    record_round(pr_repo.state, sha=printed.group(1), new_blocking=0, new_low=0, regressions=0, summary="s")
     assert feature.decide("add-oauth", pr_repo.state, [], merged=False).verdict == "REVIEW_AGAIN"
 
 
@@ -2305,11 +2690,12 @@ def _stub_pr_block(monkeypatch, state: dict, subs: list[dict]) -> list[str]:
     monkeypatch.setattr(
         github, "reopen_issue", lambda n, note: edit(n, lambda s: s | {"state": "OPEN", "state_reason": "REOPENED"})
     )
-    monkeypatch.setattr(github, "add_label", lambda n, label: edit(n, lambda s: s | {"labels": [*s["labels"], label]}))
     monkeypatch.setattr(
         github,
-        "remove_label",
-        lambda n, label: edit(n, lambda s: s | {"labels": [x for x in s["labels"] if x != label]}),
+        "relabel",
+        lambda n, add=(), remove=(): edit(
+            n, lambda s: s | {"labels": [*(x for x in s["labels"] if x not in remove), *add]}
+        ),
     )
     for name in ("init_labels", "ensure_label", "comment"):
         monkeypatch.setattr(github, name, lambda *a, **k: None)
@@ -2516,15 +2902,15 @@ def test_wontfix_still_refuses_a_problem_closed_as_fixed(monkeypatch):
 def test_two_overlapping_closes_of_a_rounds_last_problems_show_its_row(monkeypatch, tmp_path):
     subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med"), problem(38, "sev:low")]
     blocks = _stub_pr_block(monkeypatch, _graded_state(), subs)
-    add_label = github.add_label
+    relabel = github.relabel
 
-    def resolve_on_the_laptop_meanwhile(number, label):
+    def resolve_on_the_laptop_meanwhile(number, add=(), remove=()):
         with monkeypatch.context() as laptop:
             laptop.setenv("XDG_STATE_HOME", str(tmp_path / "laptop"))
             cli.main(["problem", "resolve", "36", "--commit", "c3", "--branch", "add-oauth"])
-        add_label(number, label)
+        relabel(number, add=add, remove=remove)
 
-    monkeypatch.setattr(github, "add_label", resolve_on_the_laptop_meanwhile)
+    monkeypatch.setattr(github, "relabel", resolve_on_the_laptop_meanwhile)
     cli.main(["problem", "wontfix", "38", "--reason", "by design", "--branch", "add-oauth"])
     assert _ROUND_2 not in blocks[0] and _ROUND_2 in blocks[-1]
 
@@ -2614,7 +3000,8 @@ def test_a_command_refuses_to_publish_the_block_over_a_change_made_while_it_rend
 def test_linking_a_pr_writes_the_issue_s_state_and_rounds_table_in_one_write_the_size_check_measured(monkeypatch):
     subs = [problem(30, "sev:med", closed="fixed"), problem(36, "sev:med", closed="fixed")]
     subs.append(problem(38, "sev:low", closed="fixed"))
-    state = _graded_state() | {"pr": 101, "status": "needs-decision"}
+    # Linking no PR before, it moves no link, so the write records nothing and its block points where it did.
+    state = _graded_state() | {"pr": None, "status": "needs-decision"}
 
     def link(prose: str) -> tuple[list[str], list[str]]:
         blocks = _stub_pr_block(monkeypatch, state, list(subs))
@@ -2631,6 +3018,15 @@ def test_linking_a_pr_writes_the_issue_s_state_and_rounds_table_in_one_write_the
     assert [len(body) for body in writes] == [feature.ISSUE_BODY_LIMIT]
     assert parse_block(writes[0])["pr"] == 102 and "| 2 | 1 med (#36), 1 low (#38) |" in writes[0]
     assert "closes #7" in blocks[-1]
+
+
+def test_moving_the_link_posts_one_comment_saying_so_that_holds_the_record_of_the_move(monkeypatch):
+    _stub_pr_block(monkeypatch, _graded_state(), [problem(30, "sev:med", closed="fixed")])
+    seeded = len(_comments.on.get(7, []))
+    cli.main(["pr", "124", "--branch", "add-oauth"])
+    (posted,) = _comments.on[7][seeded:]
+    assert _comments.notes(7)[seeded:] == ["🔗 Linked PR #124."]
+    assert records.parse(posted["body"])["links"] == [{"pr": 123, "until": 2}]
 
 
 def test_closing_a_problem_no_round_found_leaves_the_block_alone(monkeypatch):
@@ -2791,7 +3187,8 @@ class _Repo:
         monkeypatch.setattr(github, "pr_states", lambda numbers: {n: self.prs[n] for n in numbers})
         monkeypatch.setattr(github, "pr_state", lambda number: self.prs[number])
         monkeypatch.setattr(github, "sub_issues", lambda number: [])
-        monkeypatch.setattr(github, "open_prs_for_branch", lambda branch: self.open_prs)
+        monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_1", "o", "r"))
+        monkeypatch.setattr(github, "open_prs_for_branch", lambda repo, branch: self.open_prs)
         monkeypatch.setattr(github, "comment", lambda number, note: self.notes.append(note))
         monkeypatch.setattr(github, "close_issue", self._close)
         monkeypatch.setattr(github, "set_pr_block", lambda pr, content, issue: self.blocks.append(pr) or True)
@@ -2820,6 +3217,15 @@ class _Repo:
                 yield
 
         monkeypatch.setattr(feature, "locked", after_other)
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_reconcile_with_no_feature_pending_reads_nothing_of_the_repository(monkeypatch, capsys, dry_run):
+    repo = _Repo(monkeypatch, _merged_state() | {"status": "merged"}, {123: "MERGED"})
+    monkeypatch.setattr(github, "current_repository", lambda: pytest.fail("looked the repository up"))
+    cli.main(["reconcile", *(["--dry-run"] if dry_run else [])])
+    assert repo.notes == []
+    assert capsys.readouterr().out.startswith("Scanned 1 feature issue(s): ")
 
 
 def test_reconcile_closes_out_a_feature_whose_pr_merged(monkeypatch):
@@ -3014,8 +3420,22 @@ def test_reconcile_leaves_a_merged_feature_with_an_undecided_problem_for_a_human
     cli.main(["reconcile"])
     assert (repo.state["status"], repo.issue["state"], repo.notes) == ("in-review", "OPEN", [])
     out = capsys.readouterr().out
-    assert "#7 (A feature): PR #123 MERGED, but 1 open problem(s) need a decision first: #8 [sev:med]" in out
+    assert (
+        "#7 (A feature): PR #123 MERGED, but 1 open problem(s) need a decision first: #8 [sev:med] — "
+        "`feature problem hand-off|wontfix <#> --reason …`"
+    ) in out
     assert "1 needing a human decision." in out
+
+
+def test_reconcile_asks_to_close_an_abandoned_features_open_problems_as_never_landed(monkeypatch, capsys):
+    repo = _Repo(monkeypatch, _merged_state(), {123: "CLOSED"})
+    monkeypatch.setattr(github, "sub_issues", lambda number: [problem(8, "sev:med")])
+    cli.main(["reconcile"])
+    assert repo.state["status"] == "in-review"
+    assert (
+        "#7 (A feature): PR #123 CLOSED, but 1 open problem(s) need a decision first: #8 [sev:med] — "
+        "`feature problem wontfix <#> --never-landed --reason …`"
+    ) in capsys.readouterr().out
 
 
 def test_reconcile_upgrades_a_schema_1_block_as_it_closes_the_feature_out(monkeypatch, capsys):
@@ -3106,6 +3526,7 @@ def test_reconcile_reports_each_issue_it_cannot_reconcile_and_goes_on_to_the_res
     monkeypatch.setattr(github, "get_issue_body", lambda number: bodies[number])
     monkeypatch.setattr(github, "set_issue_body", bodies.__setitem__)
     monkeypatch.setattr(github, "pr_states", lambda numbers: {101: "OPEN", 102: "OPEN", 103: "MERGED"})
+    monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_1", "o", "r"))
     monkeypatch.setattr(github, "sub_issues", sub_issues)
     monkeypatch.setattr(github, "set_pr_block", lambda pr, content, issue: pytest.fail(f"published PR #{pr}'s block"))
     monkeypatch.setattr(github, "close_issue", lambda number, note, not_planned=False: closed.append(number))
@@ -3135,6 +3556,7 @@ def test_reconcile_reports_a_block_whose_json_number_python_refuses_and_goes_on_
     monkeypatch.setattr(github, "get_issue_body", lambda number: bodies[number])
     monkeypatch.setattr(github, "set_issue_body", bodies.__setitem__)
     monkeypatch.setattr(github, "pr_states", lambda numbers: {102: "MERGED"})
+    monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_1", "o", "r"))
     monkeypatch.setattr(github, "sub_issues", lambda number: [])
     monkeypatch.setattr(github, "close_issue", lambda number, note, not_planned=False: closed.append(number))
     with pytest.raises(SystemExit, match="Fix each as it says"):
@@ -3162,16 +3584,10 @@ def test_a_recorded_round_shows_in_both_tables_its_low_problems_numbered_only_in
     assert parse_block(stored["body"])["review_runs"] == 1
 
 
-def _inline(state: dict) -> str:
-    """`state` as a schema-2 block holds it, its records in the block."""
-    block = {k: v for k, v in state.items() if k != "records"} | {"schema": 2}
-    return "\n".join([STATE_BEGIN, "```json", json.dumps(block, indent=2), "```", STATE_END])
-
-
 def test_writing_only_the_rounds_table_of_a_schema_2_body_moves_its_records_into_a_comment(monkeypatch):
     """Every write of the body writes the block in this CLI's schema, which holds no records."""
     stored = _stub_issue(monkeypatch, _merged_state())
-    stored["body"] = _inline(_graded_state())
+    stored["body"] = inline_block(_graded_state())
     feature.save_rounds(_draft("add-oauth"), list(_A_TABLE), published="PR #123's ship block")
     assert issuebody.block(stored["body"])["schema"] == SCHEMA and "review_history" not in stored["body"]
     assert parse_block(stored["body"])["review_history"] == _graded_state()["review_history"]
@@ -3180,7 +3596,7 @@ def test_writing_only_the_rounds_table_of_a_schema_2_body_moves_its_records_into
 
 def test_migrate_moves_a_schema_2_blocks_records_into_a_comment(monkeypatch, capsys):
     stored = _stub_issue(monkeypatch, _merged_state())
-    stored["body"] = _inline(_graded_state())
+    stored["body"] = inline_block(_graded_state())
     monkeypatch.setattr(github, "init_labels", lambda: None)
     cli.main(["migrate", "--branch", "add-oauth"])
     assert "migrated #7 state from schema 2 to 3" in capsys.readouterr().out
@@ -3299,7 +3715,7 @@ def test_adopt_holds_the_feature_from_its_tracking_check_to_its_last_write(monke
 
 def test_adopt_as_holds_every_claimants_feature_while_it_unlinks_the_pr(monkeypatch, lock_waited):
     did = _stub_adopt_as(monkeypatch, _linking(9, 25), _linking(10, 25, branch="bar"))
-    written = did["notes"]
+    written = did["blocks"]
     _waits_for_the_lock(lock_waited, "bar", lambda: cli.main(["adopt", "--branch", "child", "--as", "9"]), written)
     assert did["state"](10)["pr"] is None
 

@@ -73,13 +73,23 @@ def full_sha(rev: str, cwd: str | None = None) -> str:
     return run(["git", "rev-parse", "--verify", f"{rev}^{{commit}}"], cwd=cwd)
 
 
+def commit_of(rev: str, cwd: str | None = None) -> str | None:
+    """The full sha of the commit `rev` names, or None when this clone has no commit it names."""
+    return try_run(["git", "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"], cwd=cwd)
+
+
+def is_shallow(cwd: str | None = None) -> bool:
+    return run(["git", "rev-parse", "--is-shallow-repository"], cwd=cwd) == "true"
+
+
 def has_object(full_sha: str, cwd: str | None = None) -> bool:
     """Whether this clone has the object a full sha names (`cat-file -e` exits 1 when it doesn't)."""
     return try_run(["git", "cat-file", "-e", full_sha], cwd=cwd) is not None
 
 
 def fetch_pr_head(number: int, cwd: str | None = None) -> None:
-    """Fetch a PR's head commits. GitHub keeps `refs/pull/<n>/head` after the merge and the branch."""
+    """Fetch a PR's head commits. GitHub keeps `refs/pull/<n>/head`, the PR's last head, after the merge and the
+    branch: a head force-pushed away before it is gone."""
     _remote(["git", "fetch", "--quiet", "origin", f"refs/pull/{number}/head"], cwd=cwd)
 
 
@@ -113,7 +123,7 @@ def fetch_with_history(*branches: str, cwd: str | None = None) -> dict[str, str]
     configured one may not cover a branch (a single-branch clone's), or may name one origin has since
     deleted, which fails the fetch. The shas are read from the refs written, by their full names: git
     resolves the short `origin/<branch>` to a local branch or tag of that name first."""
-    shallow = run(["git", "rev-parse", "--is-shallow-repository"], cwd=cwd) == "true"
+    shallow = is_shallow(cwd)
     refs = {branch: f"refs/remotes/origin/{branch}" for branch in branches}
     refspecs = [f"+refs/heads/{branch}:{ref}" for branch, ref in refs.items()]
     _remote(["git", "fetch", "--quiet", *(["--unshallow"] if shallow else []), "origin", *refspecs], cwd=cwd)
@@ -249,6 +259,12 @@ def local_only_commits(base: str, remote: str, cwd: str | None = None) -> list[s
         return []
     out = run(["git", "rev-list", "--abbrev-commit", f"{remote}..{base}"], cwd=cwd)
     return out.splitlines() if out else []
+
+
+def fetched_tip(branch: str, cwd: str | None = None) -> str | None:
+    """The full sha the clone last fetched origin's `branch` at, asking origin nothing, or None if the clone has no
+    `origin/<branch>`."""
+    return try_run(["git", "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}^{{commit}}"], cwd=cwd)
 
 
 def remote_tip(branch: str, cwd: str | None = None) -> str | None:

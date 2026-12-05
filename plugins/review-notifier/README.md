@@ -36,8 +36,8 @@ requests already announced. The log, with every popup and every failed poll, is
 `~/Library/Logs/review-notifier.log`.
 
 It doesn't read notification threads: a thread's reason stays `review_requested` for every later
-event on the PR, so a push after your review would pop up as a new request. Gitify and other OAuth
-apps also see nothing from an org that hasn't approved them; gh's token can.
+event on the PR, so a push after your review would pop up as a new request. An OAuth
+app's token also sees nothing from an org that hasn't approved the app; gh's token can.
 
 ## The PRs waiting on you
 
@@ -48,5 +48,23 @@ PR's review requests. Requests to a team you're in don't count, nor do ones GitH
 CODEOWNERS names you (the request's `asCodeOwner`). Submitting a review deletes the request to you,
 so a PR you've reviewed shows only once someone asks you again, and its line says so. The popups
 still come for every request, CODEOWNERS ones included.
+
+## When something's off
+
+- **A popup didn't show**: read `~/Library/Logs/review-notifier.log` (each popup is an
+  `announced <url>` line, each failed poll an `Error:` line; a quiet poll writes nothing), then
+  `launchctl print gui/$(id -u)/com.github.vladsavelyev.review-notifier` for the last exit code.
+  `log show --last 1h --predicate 'process == "usernoted"'` shows whether macOS displayed it. A
+  request made while the Mac slept, and answered before it woke, never pops up.
+- **The job stopped finding `uv`, `gh` or `terminal-notifier`**, or should watch another account:
+  run `install` again. The job's PATH and login are fixed at install.
+- **Seeing a popup without another person**: GitHub won't let you request your own review. Pick a
+  PR search still lists and run `review-notifier poll --login <login> --forget <id>`, with the PR's
+  GraphQL id (`gh api repos/<owner>/<repo>/pulls/<n> --jq .node_id`): it waits for any running
+  poll, drops what the state recorded for that PR, and polls, which announces it. Don't edit the
+  state file by hand: a running poll writes over the edit.
+- **`Error: search lists … on two polls in a row`**: search counts that PR as waiting on you, but
+  none of its review requests names you or a team the poll finds you in. Compare
+  `gh api repos/<owner>/<repo>/pulls/<n>/requested_reviewers` with your teams.
 
 Tests: `uv run pytest -q` from this directory.

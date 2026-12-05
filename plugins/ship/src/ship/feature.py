@@ -10,7 +10,7 @@ import fcntl
 import hashlib
 import json
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
@@ -66,6 +66,13 @@ def load_state(branch: str, *, raw: bool = False) -> tuple[int, dict]:
 def problems_of(issue: int, state: dict) -> list[dict]:
     """The problems of feature `issue` (`with_unlinked`)."""
     return with_unlinked(github.sub_issues(issue), state)
+
+
+def problems_among(issue: int, state: dict, issues: Mapping[int, dict | None]) -> dict[int, dict | None]:
+    """`issues` by number (`github.problems_by_number`), each as feature `issue` reads it (`with_unlinked`): one it
+    unlinked at the sub-issue limit is its record of it, unless that issue is its sub-issue again."""
+    linked = [i for i in issues.values() if i is not None and i["parent"] == issue]
+    return {**issues, **{p["number"]: p for p in with_unlinked(linked, state)}}
 
 
 def with_unlinked(linked: list[dict], state: dict) -> list[dict]:
@@ -135,6 +142,8 @@ class Draft:
     # The records as the comments the state points to hold them (`records`), apart from the state the command changes:
     # what its write adds to them goes out as the next comment.
     recorded: dict = field(init=False)
+    # The PR the feature linked as read: a write that moves it off records the move (`_planned`).
+    linked: int | None = field(init=False)
 
     def __post_init__(self) -> None:
         self._read_back()
@@ -145,6 +154,7 @@ class Draft:
         # A schema-1 block, read for `migrate`, has no `records` key, and a schema-2 one points to no comment: their
         # records are in none yet.
         self.recorded = records.empty() if self.state.get("records") is None else records.logged(self.state)
+        self.linked = self.state.get("pr")
 
     def snapshot(self) -> Snapshot:
         return Snapshot(self.issue, self.state, problems_of(self.issue, self.state))
@@ -220,46 +230,68 @@ def _with(current: issuebody.Body, state: dict, rounds: list[str] | None) -> iss
 _LONGEST_ID = 2**63 - 1
 
 
+@dataclass(frozen=True)
+class _Comment:
+    """The comment a write posts on the feature issue: `text`, which holds a record (`records.comment`) or is a note
+    alone."""
+
+    text: str
+    record: bool
+
+
 def _planned(
     change: Draft, current: issuebody.Body, rounds: list[str] | None, *, note: str | None, written: str
-) -> str | None:
-    """The comment that records what `change` adds to its records (`records.delta`), `note` for people above it (else
-    a line saying what it records), or None if it adds nothing. Refused past GitHub's limit, as the body that will
-    point to it is (`_sized`): GitHub would refuse either after the command had done the rest."""
+) -> _Comment | None:
+    """The comment `change`'s write posts: the one that records what it adds to its records (`records.delta`), `note`
+    for people above it (else a line saying what it records), or `note` alone when it adds none, or None when it has
+    neither. Refused past GitHub's limit, as the body that will point to it is (`_sized`): GitHub would refuse either
+    after the command had done the rest."""
     record = records.delta(change.recorded, records.logged(change.state))
-    if note is not None and record is None:
-        raise ValueError("a note to record with a write that records nothing")
+    if change.linked not in (None, change.state["pr"]) and change.linked not in {
+        moved["pr"] for moved in (record or {}).get("links", [])
+    }:
+        raise ValueError(
+            f"the state moves its link off PR #{change.linked} without recording the move (`state.link`), so the "
+            "rounds before it would read as reviewing the PR it links now"
+        )
     head = change.state["records"] if record is None else _LONGEST_ID
     _sized(change, _with(current, change.state | {"schema": SCHEMA, "records": head}, rounds), written=written)
-    if record is None:
+    if record is None and note is None:
         return None
-    text = records.comment(note or records.describe(record), {"prev": change.state["records"]} | record)
-    if len(text) > ISSUE_BODY_LIMIT:
+    if record is None:
+        comment = _Comment(note, record=False)
+    else:
+        comment = _Comment(
+            records.comment(note or records.describe(record), {"prev": change.state["records"]} | record), True
+        )
+    if len(comment.text) > ISSUE_BODY_LIMIT:
         raise Refusal(
-            f"#{change.issue}'s record comment would be {len(text)} characters, past GitHub's limit of "
+            f"#{change.issue}'s comment would be {len(comment.text)} characters, past GitHub's limit of "
             f"{ISSUE_BODY_LIMIT}, so {written}."
         )
-    return text
+    return comment
 
 
 def _write(change: Draft, current: issuebody.Body, rounds: list[str] | None, *, note: str | None, written: str) -> None:
-    """Write `change`'s state over `current`: what it adds to its records as one comment (`_planned`), then the body,
-    its block in this CLI's schema and pointing to that comment. The comment goes first, so a body write that fails
-    leaves it off the chain (`records`), counting for nothing, and the retry posts it again."""
+    """Write `change`'s state over `current`: its comment (`_planned`), then the body, its block in this CLI's schema
+    and pointing to that comment when it holds a record. The comment goes first, so a body write that fails leaves it
+    off the chain (`records`), counting for nothing, and the retry posts it again."""
     comment = _planned(change, current, rounds, note=note, written=written)
     change.state["schema"] = SCHEMA
     if comment is not None:
-        change.state["records"] = github.add_comment(change.issue, comment)
+        posted = github.add_comment(change.issue, comment.text)
+        if comment.record:
+            change.state["records"] = posted
     github.set_issue_body(change.issue, _with(current, change.state, rounds).render())
     change._read_back()
 
 
-def check(change: Draft, *, rounds: list[str] | None = None, done: str | None = None) -> None:
-    """Refuse, as `save` with the same `rounds` would, before a command publishes something: the body changed since
-    the read, or it or the comment recording the state's records would be past GitHub's limit. `done` names what the
+def check(change: Draft, *, rounds: list[str] | None = None, note: str | None = None, done: str | None = None) -> None:
+    """Refuse, as `save` with the same `rounds` and `note` would, before a command publishes something: the body
+    changed since the read, or it or the comment the write posts would be past GitHub's limit. `done` names what the
     command did before, for the refusal to say."""
     written = _unwritten(done)
-    _planned(change, _unchanged_body(change, written=written), rounds, note=None, written=written)
+    _planned(change, _unchanged_body(change, written=written), rounds, note=note, written=written)
 
 
 def save(
@@ -271,7 +303,8 @@ def save(
     note: str | None = None,
 ) -> None:
     """Write `change`'s state into its issue as it is now (`_write`): what it adds to its records as a comment, with
-    `note` for people, then the body, so an edit to the prose around the block is kept, and, when given, the issue's
+    `note` for people (`note` alone if it adds none: every comment a command posts on the feature issue is the one its
+    write posts), then the body, so an edit to the prose around the block is kept, and, when given, the issue's
     `rounds` table (`issuebody`, from `assess.issue_rounds`) with it, in the one write: no body holds the new table
     beside the old state. Refuses if the state changed since the read: a command on another machine, which the lock
     doesn't reach, or a hand edit. Writing it back would undo that change. Refuses too a comment or body past
@@ -374,9 +407,9 @@ def unreviewed(state: dict, head: str, subs: list[dict]) -> list[str]:
     return gate.needs_review(changes, low_fixes=low_fixes, sensitive=sensitive_patterns())
 
 
-def dismissed(subs: list[dict]) -> frozenset[int]:
-    """The problems closed without a fix (`problems.is_dismissed`): no find among them recurs (`gate.recurrences`)."""
-    return frozenset(s["number"] for s in subs if problems.is_dismissed(s))
+def closed_unfixed(subs: list[dict]) -> frozenset[int]:
+    """The problems closed without a fix (`problems.is_closed_unfixed`): no find among them recurs (`gate.recurrences`)."""
+    return frozenset(s["number"] for s in subs if problems.is_closed_unfixed(s))
 
 
 def decide(branch: str, state: dict, subs: list[dict], merged: bool, *, head: str | None = None) -> gate.GateDecision:
@@ -391,7 +424,7 @@ def decide(branch: str, state: dict, subs: list[dict], merged: bool, *, head: st
         unreviewed=unreviewed(state, head or review_head(branch, state, merged), subs),
         budget_answers=budget_run(state) if pinned else None,
         redesigns=redesigns(state),
-        dismissed=dismissed(subs),
+        closed_unfixed=closed_unfixed(subs),
         pr_merged=merged,
     )
 

@@ -36,8 +36,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 | Link the PR | `feature pr <number>` |
 | Rewrite the PR description | `feature describe [--title "<t>"] [--attach <file>]… --body-file - <<'EOF' … EOF` |
 | Find the PR's worktree, refusing one outside this thread's checkout or a checkout of another repo | `feature worktree --repo <OWNER/NAME> --branch <branch> --inside <checkout>` |
-| Pin the round: the default reviewers, the worktree they read, the head to record, the range they review | `feature reviewer --branch <branch>` |
-| Record a review | `feature review record --sha <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer "<model>" [<problem#> ...] [--reviewer "<model>" [<problem#> ...] ...] --code-review "<model>" [<problem#> ...]` |
+| Pin the round: the default reviewers, the worktree they read, the PR, head and base to record, the range they review | `feature reviewer --branch <branch>` |
+| Record a review | `feature review record --pr <PR#> --sha <sha> --base <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer "<model>" [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...] [--reviewer …] --code-review "<model>" [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...]` |
 | Problems | `feature problem list [--open]`, `add [--repeats <fixed #>]`, `block <#> --reason "…"` |
 | Merge check | `feature gate`: exit 0 OPEN, 10 REVIEW_AGAIN, 20 NEEDS_DECISION, 30 MERGED, 40 REDESIGN; 1/2 mean the command failed |
 | Old repo/issue after a CLI upgrade | `feature migrate` |
@@ -267,7 +267,15 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 4. **Now load state**: `feature problem list --open`, plus closed problems for regression checks.
 5. **Verify and dedup each finding** of every reviewer against the real code. Keep which reviewer
    each finding came from, so each problem steps 5–6 file or block is credited to every reviewer
-   whose findings went into it:
+   whose findings went into it, and keep, per reviewer, each finding you drop as step 7 records it:
+   the problem it repeats, as `matched=<#>` (one the bullet on a repeated problem keeps as matched),
+   else its reason: `unconfirmed` (stuck at cited, or it didn't
+   hold up against the code: a citation that doesn't say what it claims, a spec gap whose quoted
+   intent doesn't, a rule breach the cited rule doesn't cover, a comment the brief's keep list
+   covers) or `pre-existing` (real, but this PR didn't cause it: a smell outside the PR's own code
+   and a comment the PR didn't add or rewrite among them). A finding merged into a problem this
+   round files or blocks is credited, not dropped, whoever else found it, and two findings of one
+   reviewer that are the same defect are one finding of it.
    - The same defect from several reviewers is one finding: merge them, keeping the better
      evidence and failure scenario, and credit its problem to each of them.
    - Take its evidence at least to traced, and to ran when a script or test against the real
@@ -278,19 +286,28 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      scratch dir can be deleted.
    - Outside the PR's intent (other paths, rare cases, small perf) → `low`. So is code, a test or
      a guard the intent doesn't need.
-   - Same meaning as an OPEN problem → skip.
-   - Same as a CLOSED fixed problem → regression. `feature problem block <#> --reason
-     "rediscovered: <repro>"`, and pass it in `--found` (and, if high/med, in `--regressions`).
-     Never `gh issue reopen`.
+   - Same meaning as a problem of the feature: a repeated problem, sorted by how it closed, as
+     `feature problem list` shows it:
+     - Open → skip, kept as `matched=<#>`.
+     - Closed without a fix: `wontfix` (closed as not relevant; older ones are labelled
+       `rejected`), or by hand on GitHub as not planned or a duplicate → skip, kept as
+       `matched=<#>`, unless the new repro answers why it was closed. Then `block` it. A problem
+       disputed twice goes to the human: escalate with both sides.
+     - Fixed, by a fix the round's head holds (`git merge-base --is-ancestor <fix> <head>` for one of
+       its fix commits, or any fix when it has none) → regression. `feature problem block <#> --reason
+       "rediscovered: <repro>"`, and pass it in `--found` (and, if high/med, in `--regressions`).
+       Never `gh issue reopen`.
+     - Fixed, by a fix pushed after the round's head → skip, kept as `matched=<#>`: the head the
+       reviewers read doesn't have the fix yet.
    - A new bug, but the same mistake as a CLOSED fixed problem in a new place: a fix at the root of
      that problem's cause would have prevented this one too → file it with `--repeats <#>`. It tells
      the gate the fix patched an instance, not the cause. A shared category isn't enough: two
      unrelated missing null checks don't repeat each other.
-   - Same as a WONTFIX problem (closed as not relevant; older ones are labelled `rejected`) → skip,
-     unless the new repro answers the reason. Then `block` it. A problem disputed twice goes to the
-     human: escalate with both sides.
    - Not caused by this PR → not a problem of this PR, so don't `problem add` it and it doesn't hold
-     the gate. If it survives the same verification, list it under `Pre-existing` in the report.
+     the gate. If it survives the same verification, list it under `Pre-existing` in the report,
+     with the merged PR that brought it in if `git log -L` or `git blame` on its lines finds one
+     (`gh pr list --repo <OWNER/NAME> --state merged --search <commit>`): the ship run records it as escaping that PR's
+     review.
    - Re-judge severity yourself, whatever a reviewer said: `high` = data loss, security hole, crash, or
      silently wrong result on a realistic path; `med` = real bug on a narrower path; `low` =
      everything else. Always pass `--sev`. Severity orders the work and feeds the churn trend; it
@@ -312,9 +329,10 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    intent; for a design finding, the rule or smell and the code; for a comment, the comment, which kind
    it is and why no keep clause covers it), `file:line` and the suggested
    root-cause fix.
-7. **Record**: `feature review record --sha <the head feature reviewer printed> --found <#> … …`,
-   never the worktree's `git rev-parse HEAD`: a commit that lands there mid-round was reviewed by
-   no reviewer, and recording the printed head leaves it to the next round. Pass
+7. **Record**: `feature review record --pr <the PR feature reviewer printed> --sha <the head it
+   printed> --base <the base sha it printed> --found <#> … …`, never the worktree's `git rev-parse HEAD`: a commit that lands
+   there mid-round was reviewed by no reviewer, and recording the printed head leaves it to the next
+   round. The base sizes the round as the diff the reviewers read, though the base moved since. Pass
    `--found` listing every problem steps 5–6 filed or blocked this round (bare `--found` if none);
    the CLI counts them by severity and lists them in the round's row of the rounds table, in the PR body (low ones
    counted, not numbered) and in the tracking issue (all numbered), which shows once they're all closed. Write
@@ -332,9 +350,15 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    counted apart, for the user to compare the reviewers by: `--reviewer "<model>" <#> …` for each that ran the brief, and
    `--code-review "<model>" <#> …` for the `/code-review` one. The model is as
    `orchestrator_capabilities` listed it in step 3: its `label`, else its `id`. The numbers are the
-   problems of `--found` its findings went into, none if it had none. A problem several reviewers
-   found goes after each of them, and every problem of `--found` after at least one: the CLI
-   refuses a problem no reviewer found.
+   problems of `--found` its findings went into, none if it had none, then the findings step 5
+   dropped: each problem one repeated as `matched=<#>`, once however many of its findings did, and
+   the others as `<reason>=<count>` (`matched=41 unconfirmed=2 pre-existing=1`), leaving out a reason
+   with none. A problem several reviewers found goes after each of them, and every problem of
+   `--found` after at least one: the CLI refuses a problem no reviewer found, and a `matched` one
+   that is in `--found`, isn't the feature's or closed as fixed by a fix the round's head holds (a
+   regression, as step 5's bullet on a repeated problem says). The drops
+   are what the review stats measure each reviewer's false positives by, a matched one by how its
+   problem closes, so record every one.
 
 ## Rules
 
@@ -355,6 +379,6 @@ Did: <one line>
 Review: <provider> <model> for each reviewer, the /code-review one marked; graded risk <…> (<door> door, blast radius <…>), complexity <…>   (or not run: <why>, with the failing reviewer's error verbatim if it failed)
 Gate: <the gate line from `feature review record` or `feature gate`, its reasons included, or not run>
 Open: #<n> [sev] <title> — <file:line>, fix: <root-cause fix>   (every open problem, low included, one per line; or none)
-Pre-existing: [sev] <title> — <file:line>, <failure scenario>, fix: <root-cause fix>   (bugs this PR didn't cause, one per line; or none)
+Pre-existing: [sev] <title> — <file:line>, <failure scenario>, fix: <root-cause fix>, brought in by: <PR#, or unknown>   (bugs this PR didn't cause, one per line; or none)
 Blocked: <only when the round couldn't run: no PR, the PR's base isn't the tracked parent, this thread's checkout can't hold the PR, feature ownership (adopt's refusal over whose the PR is), a reviewer unavailable or failed; what it needs>
 ```

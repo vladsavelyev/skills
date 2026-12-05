@@ -190,11 +190,17 @@ def block(text: str) -> dict:
     return _split(text)[-1]
 
 
+def records_head(block: dict) -> int | None:
+    """The comment holding the newest of the records of state `block` (`block`), or None for a block that points to
+    none: one with no records yet, and one of a schema that kept them in the block."""
+    return block.get("records") if block.get("schema") == SCHEMA else None
+
+
 def parse(text: str, comments: Callable[[], list[dict]]) -> Body:
     """`text` read as ship writes it, its state with the records of the issue's `comments` (`records.chain`),
-    which are read only for a block that points to some."""
+    which are read only for a block that points to some (`records_head`)."""
     lines, section, begin, end, written = _split(text)
-    head = written.get("records") if written.get("schema") == SCHEMA else None
+    head = records_head(written)
     try:
         state = load(written, [] if head is None else records.chain(head, comments()))
     except ValueError as exc:

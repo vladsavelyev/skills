@@ -19,9 +19,9 @@ from ship.issuebody import (
     render_block,
 )
 from ship.records import LOGGED
-from ship.state import new_state, record_review, record_unlinked
+from ship.state import new_state, record_unlinked
 
-from .factories import problem
+from .factories import problem, record_round
 
 # The comments on the issue every body here is read from: each state's records, as `_stored` posts them.
 _COMMENTS: list[dict] = []
@@ -94,7 +94,7 @@ def test_the_block_is_one_compact_line_per_key_and_holds_no_records():
     """The block counts toward GitHub's body limit: the records of every round and problem are in the comments it
     points to, and indenting the rest nearly doubled it."""
     state = new_state(branch="feat-x", base="main", updated="t0")
-    record_review(state, sha="aaa", new_blocking=2, new_low=0, regressions=0, summary="Naïve “quotes”")
+    record_round(state, sha="aaa", new_blocking=2, new_low=0, regressions=0, summary="Naïve “quotes”")
     record_unlinked(state, problem(7, "sev:low", closed="fixed"), linked=set())
     state = _stored(state)
     block = render_block(state)
@@ -103,7 +103,7 @@ def test_the_block_is_one_compact_line_per_key_and_holds_no_records():
     assert lines[-3:] == ["}", "```", STATE_END]
     assert [line.split(":", 1)[0] for line in lines[3:-3]] == [f'"{key}"' for key in state if key not in LOGGED]
     assert (
-        '"last_review": {"run":1,"sha":"aaa","new_blocking":2,"new_low":0,"regressions":0,"summary":"Naïve “quotes”"},'
+        '"last_review": {"run":1,"sha":"aaa","new_blocking":2,"new_low":0,"regressions":0,"pr":null,"summary":"Naïve “quotes”"},'
         in lines
     )
     assert "review_history" not in block and "unlinked" not in block
@@ -114,7 +114,7 @@ def test_a_block_whose_records_are_in_no_comment_is_never_written():
     """Its records would be gone: a schema-2 state posts them before its write (`feature.save`)."""
     state = new_state(branch="feat-x", base="main", updated="t0")
     assert parse(render_block(state)).state == state
-    record_review(state, sha="aaa", new_blocking=2, new_low=0, regressions=0, summary="s")
+    record_round(state, sha="aaa", new_blocking=2, new_low=0, regressions=0, summary="s")
     with pytest.raises(ValueError, match="no comment holding its records"):
         render_block(state)
 
