@@ -103,7 +103,7 @@ class _Linux:
         """`read`, None once what it reads of `/proc` is gone."""
         try:
             return read()
-        except (FileNotFoundError, ProcessLookupError):
+        except FileNotFoundError, ProcessLookupError:
             return None
 
     @classmethod
@@ -137,7 +137,7 @@ class _Linux:
         while task := next((task for task in cls._tasks(pid) if task not in tried), None):
             try:
                 return read(task)
-            except (FileNotFoundError, ProcessLookupError):
+            except FileNotFoundError, ProcessLookupError:
                 pass
             except PermissionError:
                 if cls._running(task):

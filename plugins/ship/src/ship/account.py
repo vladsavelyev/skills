@@ -52,7 +52,7 @@ def _ssh_hostname(host: str) -> str:
     resolve, or a machine without ssh, leaves it as it is: git can't reach GitHub through it either."""
     try:
         config = run(["ssh", "-G", "--", host]).splitlines()
-    except (CommandFailed, FileNotFoundError):
+    except CommandFailed, FileNotFoundError:
         return host
     return next(line.split(" ", 1)[1] for line in config if line.startswith("hostname "))
 
