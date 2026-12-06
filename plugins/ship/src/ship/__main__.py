@@ -1118,6 +1118,16 @@ def cmd_escaped(args: argparse.Namespace) -> None:
         sys.exit(f"{refusal}: the PR is {pr.state.lower()}, and a bug only gets past a merged PR's review.")
     if (bug := github.issues_by_number([args.issue])[args.issue]) is None:
         sys.exit(f"{refusal}: this repo has no issue #{args.issue}.")
+    tracked = tracker.features(feature.repository())
+    # The tracking issues of features from before the ship tracker stay on GitHub: one is a feature's record, no bug.
+    if (
+        record := next((f for f in tracked if f.legacy_issue == args.issue), None)
+    ) is not None or "feature" in bug.labels:
+        whose = "a feature's" if record is None else f"feature {record.ref}'s"
+        sys.exit(
+            f"{refusal}: it is {whose} tracking issue from before the ship tracker, not a bug. File the bug an issue of "
+            "its own (`gh issue create`) and record that one."
+        )
     if is_shallow():
         # Its cut-off hides the history between a commit and a round's head, so a reviewed commit would read as missed.
         sys.exit(
@@ -1131,7 +1141,7 @@ def cmd_escaped(args: argparse.Namespace) -> None:
         if (commit := commit_of(args.commit)) is None:
             sys.exit(f"{refusal}: `{args.commit}` names no commit of this clone or of PR #{args.pr}'s head.")
     escape = outcomes.Escape(args.issue, args.pr, commit, args.sev, args.reason, _now())
-    features = _features_of_repo()
+    features = _features_of_repo(tracked)
     match escaped.resolve(features, escape, bug, clone):
         case escaped.Retry(holder):
             print(f"F{holder.number} records #{args.issue} as escaping the review of PR #{args.pr} already.")
@@ -1181,7 +1191,8 @@ def _merged_at(numbers: list[int]) -> dict[int, str | None]:
 
 def _withdraw_escape(args: argparse.Namespace) -> None:
     refusal = f"Refusing to withdraw #{args.issue} as escaping the review of PR #{args.pr}"
-    holders = [f for f in _features_of_repo() if _escape_of_pr(f.escapes, args.issue, args.pr) is not None]
+    features = _features_of_repo(tracker.features(feature.repository()))
+    holders = [f for f in features if _escape_of_pr(f.escapes, args.issue, args.pr) is not None]
     if args.feature is not None:
         holders = [f for f in holders if f.number == args.feature]
     if len(holders) != 1:
@@ -1214,11 +1225,11 @@ def _escape_of_pr(recorded: tuple[outcomes.Escape, ...], issue: int, pr: int) ->
     return next((e for e in recorded if (e.issue, e.pr) == (issue, pr)), None)
 
 
-def _features_of_repo() -> list[escaped.Feature]:
-    """Every feature of the repo, with its state and problems: any of them might have reviewed the PR or record the
-    bug."""
+def _features_of_repo(tracked: list[tracker.Feature]) -> list[escaped.Feature]:
+    """Every feature of the repo, `tracked` as read whole, with its state and problems: any of them might have reviewed
+    the PR or record the bug."""
     features = []
-    for found in sorted(tracker.features(feature.repository()), key=lambda f: f.id):
+    for found in sorted(tracked, key=lambda f: f.id):
         with _of_feature(found):
             features.append(escaped.Feature.of(found.id, found.state, found.problems))
     return features

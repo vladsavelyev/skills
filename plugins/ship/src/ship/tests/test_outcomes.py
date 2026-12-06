@@ -449,6 +449,23 @@ def test_escaped_refuses_a_bug_no_one_merged_review_let_through(
     assert (repo.written, repo.said) == ([], [])
 
 
+def test_escaped_refuses_a_features_tracking_issue_from_before_the_tracker_as_the_bug(monkeypatch, fake_tracker):
+    """P21: the old feature tracking issues stay on GitHub, and one recorded as a bug counted in the review stats."""
+    repo = _EscapeRepo(monkeypatch, fake_tracker, {9: _merged(), 10: _merged(pr=13)})
+    fake_tracker.features[10]["legacy_issue"] = 40
+    with pytest.raises(SystemExit, match="it is feature F10's tracking issue from before the ship tracker, not a bug"):
+        _escaped()
+    assert (repo.written, repo.said) == ([], [])
+
+
+def test_escaped_refuses_an_issue_labelled_feature_as_the_bug(monkeypatch, fake_tracker):
+    labelled = replace(_bug(40), labels=("feature",))
+    repo = _EscapeRepo(monkeypatch, fake_tracker, {9: _merged()}, bug=labelled)
+    with pytest.raises(SystemExit, match="it is a feature's tracking issue from before the ship tracker, not a bug"):
+        _escaped()
+    assert (repo.written, repo.said) == ([], [])
+
+
 def test_escaped_refuses_a_commit_no_round_reviewed_as_one_that_got_past_no_review(monkeypatch, fake_tracker):
     repo = _EscapeRepo(monkeypatch, fake_tracker, {9: _merged()})
     with pytest.raises(SystemExit, match=f"commit {UNREVIEWED} is one no ship round reviewed: .* refs/pull/12/head"):
@@ -649,10 +666,10 @@ def test_escaped_refuses_a_bug_its_feature_recorded_at_another_severity_after_th
     monkeypatch, fake_tracker
 ):
     repo = _EscapeRepo(monkeypatch, fake_tracker, {9: _merged()})
-    swept = cli._features_of_repo()
+    swept = cli._features_of_repo(tracker.features(feature.repository()))
     recorded = {"issue": 40, "pr": 12, "commit": REVIEWED, "sev": "high", "reason": "r", "at": "t"}
     fake_tracker.features[9]["state"]["escapes"] = [recorded]
-    monkeypatch.setattr(cli, "_features_of_repo", lambda: swept)
+    monkeypatch.setattr(cli, "_features_of_repo", lambda tracked: swept)
     with pytest.raises(SystemExit, match=r"feature F9 records it as escaping the review of PR #12, .*, at high\."):
         _escaped("low")
     assert repo.escapes(9) == [(40, 12, REVIEWED, "high", "r")] and repo.said == []
