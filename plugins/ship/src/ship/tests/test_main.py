@@ -2937,6 +2937,26 @@ def test_reconcile_of_one_branch_closes_out_only_its_feature(monkeypatch, fake_t
     )
 
 
+@pytest.mark.parametrize(
+    ("state", "says"),
+    [
+        (None, "Branch 'add-oauth' is no tracked feature of o/r"),
+        ({"status": "merged"}, "The feature of branch 'add-oauth', F7, is closed out already (merged)"),
+        ({"pr": None, "status": "in-progress"}, "The feature of branch 'add-oauth', F7, links no PR"),
+    ],
+)
+def test_reconcile_of_a_branch_with_no_feature_to_reconcile_says_why(monkeypatch, fake_tracker, state, says):
+    repo = _Repo(monkeypatch, fake_tracker, _merged_state(), {123: "MERGED"})
+    if state is None:
+        del fake_tracker.features[7]
+    else:
+        fake_tracker.features[7].update(state)
+        fake_tracker.features[7]["state"].update(state)
+    with pytest.raises(SystemExit, match=re.escape(says)):
+        cli.main(["reconcile", "--branch", "add-oauth"])
+    assert fake_tracker.writes() == [] and repo.blocks == []
+
+
 def test_reconcile_leaves_a_merged_feature_with_an_undecided_problem_for_a_human(monkeypatch, fake_tracker, capsys):
     repo = _Repo(monkeypatch, fake_tracker, _merged_state(), {123: "MERGED"}, [fakes.problem(8, "med")])
     cli.main(["reconcile"])

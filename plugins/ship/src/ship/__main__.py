@@ -1518,6 +1518,8 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
     pending = [f for f in tracker.features(here.full_name, live=True) if f.state["pr"] is not None]
     if args.branch:
         pending = [f for f in pending if f.state["branch"] == args.branch]
+        if not pending:
+            sys.exit(_nothing_to_reconcile(here, args.branch))
     prs = github.pr_facts([f.state["pr"] for f in pending])
     tally: Counter[Outcome] = Counter()
     failed: list[tuple[tracker.Feature, Refusal]] = []
@@ -1541,6 +1543,19 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
         for found, refusal in failed:
             print(f"  {found.ref} ({found.title}): {refusal.worded}")
         sys.exit("Fix each as it says, and re-run.")
+
+
+def _nothing_to_reconcile(here: github.Repository, branch: str) -> str:
+    """Why `feature reconcile --branch` has no feature of `branch` to reconcile."""
+    had = tracker.features(here.full_name, branch=branch)
+    if not had:
+        return f"Branch '{branch}' is no tracked feature of {here.full_name}, so there is nothing to reconcile."
+    if (live := next((f for f in had if f.state["status"] not in TERMINAL_STATUS), None)) is None:
+        return (
+            f"The feature of branch '{branch}', {had[0].ref}, is closed out already ({had[0].state['status']}), so "
+            "there is nothing to reconcile."
+        )
+    return f"The feature of branch '{branch}', {live.ref}, links no PR, so there is nothing to reconcile."
 
 
 def _linked_pr(found: tracker.Feature, prs: dict[int, github.PullRequest | None]) -> github.PullRequest:
