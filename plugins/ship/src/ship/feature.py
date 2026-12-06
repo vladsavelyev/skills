@@ -246,18 +246,21 @@ def how_to_decide(undecided: list[Problem], *, merged: bool) -> str:
     """The open problems that hold a feature's close-out, listed, and how to decide each, its PR `merged` or closed
     unmerged: once the feature ends, nothing visits them again."""
     listed = "\n".join(f"  {p.ref} [{p.severity}] {p.title}" for p in undecided)
+    return f"{listed}\n{deciding(merged=merged)} Then re-run."
+
+
+def deciding(*, merged: bool) -> str:
+    """How to decide each open problem that holds the close-out of a feature, its PR `merged` or closed unmerged."""
     if merged:
-        how = (
+        return (
             "Decide each with the user: a separate fix PR or an issue for later, filed on GitHub (`feature problem "
             'hand-off <#> --issue <issue#> --reason "…"`), or, if it isn\'t relevant, `feature problem wontfix <#> '
             '--reason "…"`.'
         )
-    else:
-        how = (
-            "The PR closed unmerged, so none of them landed: close each with `feature problem wontfix <#> "
-            '--never-landed --reason "…"`.'
-        )
-    return f"{listed}\n{how} Then re-run."
+    return (
+        "The PR closed unmerged, so none of them landed: close each with `feature problem wontfix <#> "
+        '--never-landed --reason "…"`.'
+    )
 
 
 @contextmanager

@@ -3126,9 +3126,16 @@ def test_reconcile_leaves_a_merged_feature_with_an_undecided_problem_for_a_human
     cli.main(["reconcile"])
     assert (repo.state["status"], repo.notes) == ("in-review", [])
     assert capsys.readouterr().out == (
-        "F7 (A feature): PR #123 MERGED, but 1 open problem(s) need a decision first: P8 [med] — "
-        "`feature problem hand-off|wontfix <#> --reason …`\n" + _scanned(1, human=1)
+        "F7 (A feature): PR #123 MERGED, but 1 open problem(s) need a decision first: P8 [med]. "
+        f"{feature.deciding(merged=True)}\n" + _scanned(1, human=1)
     )
+
+
+@pytest.mark.parametrize("merged", [True, False])
+def test_every_command_the_advice_on_undecided_problems_gives_runs(merged):
+    for command in re.findall(r"`feature (problem [^`]+)`", feature.deciding(merged=merged)):
+        args = cli.build_parser().parse_args(command.replace("<#>", "8").replace("<issue#>", "50").split())
+        assert args.number == 8 and args.reason == '"…"'
 
 
 def test_reconcile_closes_out_a_merged_feature_whose_open_problems_were_handed_off(monkeypatch, fake_tracker):
@@ -3145,8 +3152,8 @@ def test_reconcile_asks_to_close_an_abandoned_features_open_problems_as_never_la
     cli.main(["reconcile"])
     assert repo.state["status"] == "in-review"
     assert (
-        "F7 (A feature): PR #123 CLOSED, but 1 open problem(s) need a decision first: P8 [med] — "
-        "`feature problem wontfix <#> --never-landed --reason …`"
+        "F7 (A feature): PR #123 CLOSED, but 1 open problem(s) need a decision first: P8 [med]. "
+        f"{feature.deciding(merged=False)}"
     ) in capsys.readouterr().out
 
 

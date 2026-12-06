@@ -1659,11 +1659,10 @@ def _decide(repo: github.Repository, change: feature.Draft, subject: str, pr_sta
     # ever come back to an undecided one.
     merged = pr_state == "MERGED"
     if undecided := problems.undecided(blocking):
-        decide = "hand-off|wontfix <#>" if merged else "wontfix <#> --never-landed"
         return _Decision(
             Outcome.HUMAN,
             f"{subject}: PR #{pr} {pr_state}, but {len(undecided)} open problem(s) need a decision first: "
-            f"{problems.refs(undecided)} — `feature problem {decide} --reason …`",
+            f"{problems.refs(undecided)}. {feature.deciding(merged=merged)}",
         )
     would = "would close out" if merged else "would close as abandoned"
     return _Decision(
