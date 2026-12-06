@@ -102,7 +102,7 @@ def test_a_second_round_at_an_unchanged_sha_is_a_real_round():
 
     Collapsing these into one entry (an earlier attempt at retry-safety) rewrote a real round's
     counts and never spent budget, which made the review loop unbounded again. Retry-safety is the
-    caller's ordering job instead: `cmd_review_record` writes state last.
+    caller's instead: `feature review record` finds a round it recorded already, in its very words.
     """
     state = new_state(branch="feat-x", base="main", updated="t0")
     _recorded(state, "aaa", 2)

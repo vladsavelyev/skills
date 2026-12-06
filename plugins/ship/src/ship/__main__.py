@@ -14,7 +14,7 @@ import sys
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from enum import Enum, auto
 
@@ -535,29 +535,40 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
             f"a high/med problem in --found, and a regression is one of those."
         )
     base = measure.Base(pr_base, args.base)
+    grade = {
+        "risk": args.risk,
+        "door": args.door,
+        "blast_radius": args.blast_radius,
+        "complexity": args.complexity,
+        "why": args.why,
+    }
+    words = {
+        "sha": args.sha,
+        "pr": args.pr,
+        "reviewers": [c.stored() for c in reviewers],
+        "found": found,
+        "regressed": regressed,
+        "grade": grade,
+        "summary": args.summary,
+    }
+    blocking = problems.blocking(filed)
+    merged = feature.pr_merged(state)
+    if _recorded_already(state["last_review"], words, base):
+        decision = feature.decide(branch, state, filed, merged)
+        print(f"Review run {state['review_runs']} is recorded on {ref} already, in these words")
+        print(f"GATE {decision}")
+        print(f"  → {decision.next_step}")
+        return
     size = _round_size(ref, base, args.sha, state["review_history"])
     earlier = found_in(state["review_history"])
     details = {
-        "reviewers": [c.stored() for c in reviewers],
+        "reviewers": words["reviewers"],
         "found": found,
         "regressed": regressed,
         "at": _now(),
         "repeats": problems.repeat_links(found, earlier=earlier, filed=filed),
-        "grade": {
-            "risk": args.risk,
-            "door": args.door,
-            "blast_radius": args.blast_radius,
-            "complexity": args.complexity,
-            "why": args.why,
-        },
+        "grade": grade,
     }
-
-    # ORDER IS THE RETRY STRATEGY: every fallible call happens BEFORE the single state write, so a
-    # failure anywhere leaves the round unrecorded and re-running the command records it exactly
-    # once. Reporting the verdict here is the point of the command — it's when the agent learns
-    # whether to fix and review again or to stop and escalate.
-    blocking = problems.blocking(filed)
-    merged = feature.pr_merged(state)
 
     def judge(reviewed: dict) -> tuple[gate.GateDecision, dict]:
         decision = feature.decide(branch, reviewed, filed, merged)
@@ -587,6 +598,17 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     print(f"Recorded review run {run_num} for {ref}")
     print(f"GATE {decision}")
     print(f"  → {decision.next_step}")
+
+
+def _recorded_already(last: dict | None, words: dict, base: measure.Base) -> bool:
+    """Whether `last`, the feature's last round, is the round of `words` at `base`, in its very words: a re-run of the
+    command that recorded it, whose answer was lost after the tracker wrote it. A round's summary is its reviewers' own
+    account, so two rounds in the same words, of the same head and base, finding the same problems, are one round."""
+    return (
+        last is not None
+        and all(last.get(key) == value for key, value in words.items())
+        and last.get("measured", {}).get("base") == asdict(base)
+    )
 
 
 def _check_round_base(ref: str, pr: int, branch: str, base: str, sha: str) -> None:

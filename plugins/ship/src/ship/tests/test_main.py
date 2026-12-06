@@ -1081,6 +1081,37 @@ def test_review_record_keeps_the_pr_the_round_reviewed_and_when_it_was_recorded(
     assert (entry["pr"], entry["at"]) == (123, "2026-12-04T10:00:00Z")
 
 
+def test_review_record_run_again_after_its_answer_was_lost_records_the_round_once(monkeypatch, fake_tracker, capsys):
+    """P47: the tracker wrote the round, its answer was lost, and the re-run recorded it again, spending a second round
+    of the budget."""
+    _stub_review_record(monkeypatch, fake_tracker)
+    answer = fake_tracker.call
+
+    def lost(method, path, body=None, **how):
+        answered = answer(method, path, body, **how)
+        if method == "PUT":
+            raise tracker.TrackerError("Can't reach the ship tracker: PUT /features/7 failed: timed out")
+        return answered
+
+    monkeypatch.setattr(tracker, "_call", lost)
+    with pytest.raises(SystemExit, match="timed out"):
+        cli.main(_RECORD)
+    monkeypatch.setattr(tracker, "_call", answer)
+    capsys.readouterr()
+    cli.main(_RECORD)
+    assert [e["run"] for e in _state(fake_tracker)["review_history"]] == [1]
+    assert capsys.readouterr().out.startswith("Review run 1 is recorded on F7 already, in these words\nGATE ")
+
+
+def test_review_record_records_a_second_round_at_the_same_head_in_other_words(monkeypatch, fake_tracker):
+    _stub_review_record(monkeypatch, fake_tracker)
+    cli.main(_RECORD)
+    again = [*_RECORD]
+    again[again.index("--summary") + 1] = "the wontfix answered"
+    cli.main(again)
+    assert [e["run"] for e in _state(fake_tracker)["review_history"]] == [1, 2]
+
+
 def test_review_record_refuses_a_round_of_a_pr_the_feature_no_longer_links(monkeypatch, fake_tracker):
     did = _stub_review_record(monkeypatch, fake_tracker)
     relinked = [*_RECORD]

@@ -250,9 +250,9 @@ def with_review[Judgement](
     The round's summary is kept in `last_review` only: the round's note on the feature's timeline carries it
     (`feature review record`). Rounds recorded before that keep theirs.
 
-    Retry-safety is the *caller's* job, achieved by ordering: the state write must be the last
-    fallible operation, so a failure anywhere leaves nothing recorded and a retry records exactly
-    once. An earlier attempt to get it here — replace any entry with the same sha, on the theory
+    Retry-safety is the *caller's* job: `feature review record` finds a round it recorded already, in its very words,
+    whose answer was lost (`__main__._recorded_already`). An earlier attempt to get it here — replace any entry with the
+    same sha, on the theory
     that a repeated sha means "retry" — was worse than the problem it solved. Rounds at an unchanged
     sha are legitimate (`problem wontfix` makes progress without committing), so it silently rewrote a
     real round's counts and never spent budget, which made the review loop unbounded again.
