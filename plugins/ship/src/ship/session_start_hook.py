@@ -10,9 +10,11 @@ import io
 import subprocess
 from contextlib import redirect_stdout
 
-from . import account, feature, tracker
+from . import account, feature
+from .errors import Refusal
 from .__main__ import cmd_status
 from .gitwiring import current_branch
+from .shell import CommandFailed
 from .state import StaleSchema
 
 
@@ -24,18 +26,21 @@ class _Args:
 def main() -> None:
     # The only "expected absent" case is running outside a git repo: `git rev-parse` exits
     # non-zero. That's not an error for a hook that may fire anywhere, so we return quietly.
-    # ANY OTHER failure (broken wiring, gh unauthenticated) propagates and aborts loudly — per repo policy we never hide problems behind a blanket catch.
+    # Telling whether the branch is tracked asks GitHub (the repo's id) and the tracker; either failing goes into the
+    # context. ANY OTHER failure propagates and aborts loudly — per repo policy we never hide problems behind a blanket
+    # catch.
     try:
         branch = current_branch()
     except subprocess.CalledProcessError:
         return  # not inside a git repo; nothing to inject
 
-    if (repo := account.origin_repo()) is None:
+    if account.origin_repo() is None:
         return  # no origin, or one off GitHub, so no feature of it is tracked; nothing to inject
     try:
-        if feature.of_branch(branch, repo=repo) is None:
+        account.use_origin()
+        if feature.of_branch(branch) is None:
             return  # not a tracked feature; nothing to inject
-    except tracker.TrackerError as exc:
+    except (Refusal, CommandFailed) as exc:
         # Surfaced, not swallowed: an agent on this branch must know ship can't see its feature, which may exist.
         print("<feature-context>")
         print(f"ship can't tell whether branch '{branch}' is a tracked feature: {exc}")
@@ -49,7 +54,6 @@ def main() -> None:
         print(f"This branch is a TRACKED FEATURE, but its state could not be read: {exc}")
         print("</feature-context>")
         return
-    account.use_origin()
 
     buf = io.StringIO()
     with redirect_stdout(buf):

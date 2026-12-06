@@ -17,7 +17,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
-from . import account, budget, gate, github, problems, tracker
+from . import budget, gate, github, problems, tracker
 from .errors import Refusal
 from .gitwiring import (
     auto_merge_tree,
@@ -36,22 +36,18 @@ from .statedir import ship_state_dir
 
 
 def repository() -> tracker.Repo:
-    """The repo this checkout is of, as the tracker names it."""
-    here = github.current_repository()
+    """The repo this checkout is of, as the tracker names it: by GitHub's node id, so a clone whose origin still spells
+    a renamed repo's old name finds its features."""
+    return repo_of(github.current_repository())
+
+
+def repo_of(here: github.Repository) -> tracker.Repo:
     return tracker.Repo(here.id, here.full_name)
 
 
-def repo_name(cwd: str | None = None) -> str:
-    """`OWNER/NAME` of the checkout's origin, read from git alone: what the tracker looks a feature up by."""
-    if (name := account.origin_repo(cwd)) is None:
-        raise Refusal("This checkout has no GitHub origin, so no feature of it is tracked.")
-    return name
-
-
-def of_branch(branch: str, *, repo: str | None = None) -> tracker.Feature | None:
-    """The feature of `branch` in `repo` (default: this checkout's): its live one, else the newest it had, else
-    None."""
-    found = tracker.features(repo or repo_name(), branch=branch, with_problems=True)
+def of_branch(branch: str) -> tracker.Feature | None:
+    """The feature of `branch` in this checkout's repo: its live one, else the newest it had, else None."""
+    found = tracker.features(repository(), branch=branch, with_problems=True)
     return next((f for f in found if f.state["status"] not in TERMINAL_STATUS), next(iter(found), None))
 
 

@@ -394,7 +394,7 @@ _FOUND_8 = {"run": 1, "sha": "a1", "found": {"med": [8]}, "new_blocking": 1, "ne
 def _stub_pr(monkeypatch, pr_state: str, *, open_prs: tuple[int, ...] = ()) -> None:
     """The feature's PR #123 in `pr_state`, and its branch's `open_prs`."""
     monkeypatch.setattr(github, "pr_state", lambda number: pr_state)
-    monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_1", "o", "r"))
+    monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_o/r", "o", "r"))
     monkeypatch.setattr(github, "open_prs_for_branch", lambda repo, branch: list(open_prs))
 
 
@@ -791,7 +791,7 @@ def _stub_escalate(
     """Session s1 holding the run of 'add-oauth' of vladsavelyev/skills by `tmp_path/repo`, F7 tracking it (unless not
     `tracked`) with problems `found`, and its gate's `decision` (default: at `verdict`, the budget spent)."""
     decision = decision or cli.gate.GateDecision(verdict=verdict, reasons=[], next_step="next", rounds_used=2, budget=2)
-    monkeypatch.setattr(feature, "repo_name", lambda cwd=None: "vladsavelyev/skills")
+    monkeypatch.setattr(feature, "repository", lambda: tracker.Repo("R_vladsavelyev/skills", "vladsavelyev/skills"))
     if tracked:
         _seed(fake, found=found, repo="vladsavelyev/skills")
     monkeypatch.setattr(feature, "decide", lambda *a, **k: decision)
@@ -1774,7 +1774,7 @@ def _in_real_session(monkeypatch, tmp_path) -> None:
 
 def _tracked_in_skills(monkeypatch, fake: fakes.FakeTracker, branch: str) -> None:
     """F39 tracking `branch` of vladsavelyev/skills, its gate at REVIEW_AGAIN."""
-    monkeypatch.setattr(feature, "repo_name", lambda cwd=None: "vladsavelyev/skills")
+    monkeypatch.setattr(feature, "repository", lambda: tracker.Repo("R_vladsavelyev/skills", "vladsavelyev/skills"))
     state = {**new_state(branch=branch, base="main", updated="t"), "pr": 12, "status": "in-review"}
     _seed(fake, state, fid=39, repo="vladsavelyev/skills")
     decision = cli.gate.GateDecision(
@@ -2742,7 +2742,7 @@ class _Repo:
         _seed(fake, state, found)
         monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: self.facts(n) for n in numbers})
         monkeypatch.setattr(github, "pr_state", lambda number: self.prs[number])
-        monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_1", "o", "r"))
+        monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_o/r", "o", "r"))
         monkeypatch.setattr(github, "open_prs_for_branch", lambda repo, branch: self.open_prs)
         monkeypatch.setattr(github, "set_pr_block", lambda pr, content: self.blocks.append(pr) or True)
 
@@ -3153,3 +3153,10 @@ def test_status_refuses_a_state_of_another_schema_rather_than_judge_it(monkeypat
     with pytest.raises(StaleSchema, match="Feature state is schema 5, but this CLI speaks schema 4"):
         cli.main(["status", "--branch", "add-oauth"])
     assert capsys.readouterr().out == ""
+
+
+def test_a_renamed_repos_feature_is_found_by_the_repos_id_whatever_name_the_tracker_keeps(fake_tracker):
+    """P3: a clone whose origin spells the old name looked its features up by that name, and found none."""
+    _seed(fake_tracker)
+    fake_tracker.features[7]["repo"]["name"] = "o/old-name"
+    assert feature.of_branch("add-oauth").id == 7

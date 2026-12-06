@@ -718,7 +718,7 @@ def test_an_escape_whose_bug_issue_is_gone_is_refused_naming_how_to_withdraw_it(
 
 
 def _export(monkeypatch, tmp_path, fake, features: dict[int, dict], bugs: dict) -> list[stats.Feature]:
-    monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_1", "o", "r"))
+    monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_o/r", "o", "r"))
     for fid, state in features.items():
         fake.add(state=state, fid=fid)
     monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: replace(PR, number=n) for n in numbers})

@@ -337,7 +337,7 @@ def _export_tracked(monkeypatch, tmp_path, fake_tracker, features: list[tuple[di
     branches have no open PRs unless not `open_prs`, when GitHub is asked."""
     for state, found in features:
         fake_tracker.add(state=state, problems=found)
-    monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_1", "o", "r"))
+    monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_o/r", "o", "r"))
     monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: replace(PR, number=n) for n in numbers})
     monkeypatch.setattr(github, "issues_by_number", lambda numbers: dict.fromkeys(numbers))
     if open_prs:
@@ -358,7 +358,7 @@ def test_export_writes_a_line_per_feature_of_the_repo_from_the_tracker(monkeypat
     export()
     record, kept = (stats.loads(line) for line in out.read_text().splitlines())
     assert (record.id, record.title, record.pr.number, record.outcome) == (1, "A feature", 12, "merge")
-    assert record.repo == stats.Repo("R_1", "o/r")
+    assert record.repo == stats.Repo("R_o/r", "o/r")
     assert record.problems == (Problem(20, "high", "fixed", closed_at="2026-12-01T01:00:00Z", handed_off=False),)
     assert (kept.id, kept.pr.number, [r.run for r in kept.rounds]) == (2, 14, [1, 2])
     assert capsys.readouterr().out == f"Wrote 2 feature(s) of o/r, 3 review round(s), to {out}\n"
@@ -399,7 +399,7 @@ def test_export_reads_the_repository_once_however_many_closed_prs_it_looks_for_a
     monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: facts[n] for n in numbers})
     reads: list[str] = []
     monkeypatch.setattr(
-        github, "current_repository", lambda: reads.append("repo") or github.Repository("R_1", "o", "r")
+        github, "current_repository", lambda: reads.append("repo") or github.Repository("R_o/r", "o", "r")
     )
     asked: list[str] = []
     monkeypatch.setattr(github, "_gh", lambda cmd, **kwargs: asked.append(cmd[4]) or "[[]]")

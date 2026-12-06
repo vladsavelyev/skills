@@ -47,7 +47,9 @@ class NotFound(TrackerError):
 
 @dataclass(frozen=True)
 class Repo:
-    # GitHub's node id, which a rename keeps, and the `OWNER/NAME` it has.
+    """A repo as the tracker names it: GitHub's node id, which a rename keeps and every lookup goes by, and the
+    `OWNER/NAME` it has, for people."""
+
     id: str
     name: str
 
@@ -207,17 +209,17 @@ def feature(feature_id: int) -> Feature:
 
 
 def features(
-    repo: str | None = None,
+    repo: Repo | None = None,
     *,
     branch: str | None = None,
     pr: int | None = None,
     live: bool = False,
     with_problems: bool = False,
 ) -> list[Feature]:
-    """The features of `repo` (`OWNER/NAME`, every repo's when None) that match, newest first: on `branch`, linking
-    `pr`, `live` (not merged or abandoned); each with its problems and timeline when `with_problems`."""
+    """The features of `repo` (every repo's when None) that match, newest first: on `branch`, linking `pr`, `live` (not
+    merged or abandoned); each with its problems and timeline when `with_problems`."""
     query = {
-        "repo": repo,
+        "repo_id": None if repo is None else repo.id,
         "branch": branch,
         "pr": pr,
         "live": "1" if live else None,
@@ -226,10 +228,12 @@ def features(
     return [Feature.of(f) for f in _call("GET", "/features", query=query, write=False)["features"]]
 
 
-def branches(repo: str) -> frozenset[str]:
+def branches(repo: Repo) -> frozenset[str]:
     """The branches of `repo`'s features, whatever their state: a read that needs none of it, so a feature at a schema
     this CLI doesn't speak names its branch here too."""
-    return frozenset(f["branch"] for f in _call("GET", "/features", query={"repo": repo}, write=False)["features"])
+    return frozenset(
+        f["branch"] for f in _call("GET", "/features", query={"repo_id": repo.id}, write=False)["features"]
+    )
 
 
 def create(repo: Repo, *, title: str, state: dict, note: str | None = None) -> Feature:
@@ -301,10 +305,9 @@ def comment(feature_id: int, number: int, *, note: str) -> Problem:
     return Problem.of(_call("POST", f"/features/{feature_id}/problems/{number}/comments", {"note": note}))
 
 
-def export(repo: str) -> list[Feature]:
-    """Every feature of `repo` (`OWNER/NAME`), oldest first, each with its problems and timeline: for the review
-    stats."""
-    return [Feature.of(f) for f in _call("GET", "/export", query={"repo": repo}, write=False)["features"]]
+def export(repo: Repo) -> list[Feature]:
+    """Every feature of `repo`, oldest first, each with its problems and timeline: for the review stats."""
+    return [Feature.of(f) for f in _call("GET", "/export", query={"repo_id": repo.id}, write=False)["features"]]
 
 
 def import_feature(payload: dict, *, replace: bool) -> Feature:

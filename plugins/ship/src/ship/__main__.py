@@ -205,9 +205,7 @@ def _adopt(args: argparse.Namespace, name: str) -> None:
 def _refuse_linked_elsewhere(pr: int, branch: str) -> None:
     """Refuse to link PR `pr` to the feature of `branch` while another live feature links it: one PR is one feature's
     record, and a second would split its rounds between them."""
-    if others := [
-        f for f in tracker.features(feature.repository().name, pr=pr, live=True) if f.state["branch"] != branch
-    ]:
+    if others := [f for f in tracker.features(feature.repository(), pr=pr, live=True) if f.state["branch"] != branch]:
         sys.exit(
             f"PR #{pr} is already linked to feature {', '.join(f'{f.ref} (branch {f.state["branch"]!r})' for f in others)}. "
             f"Link that feature to another PR (`feature pr <number>` on its branch), or close it out, first."
@@ -1202,7 +1200,7 @@ def _features_of_repo() -> list[escaped.Feature]:
     """Every feature of the repo, with its state and problems: any of them might have reviewed the PR or record the
     bug."""
     features = []
-    for found in sorted(tracker.features(feature.repository().name, with_problems=True), key=lambda f: f.id):
+    for found in sorted(tracker.features(feature.repository(), with_problems=True), key=lambda f: f.id):
         with _of_feature(found):
             features.append(escaped.Feature.of(found.id, found.state, found.problems))
     return features
@@ -1468,7 +1466,7 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
 def _export() -> tuple[stats.Repo, list[stats.Feature]]:
     here = github.current_repository()
     repo = stats.Repo(here.id, here.full_name)
-    tracked = tracker.export(here.full_name)
+    tracked = tracker.export(feature.repo_of(here))
     prs = github.pr_facts(sorted({n for f in tracked for n in stats.prs_read(f.state)}))
     bugs = github.issues_by_number(sorted({n for f in tracked for n in stats.bugs_read(f.state)}))
     records: list[stats.Feature] = []
@@ -1517,7 +1515,7 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
     branch and worktree are gone. It also repairs the ship block of still-open PRs.
     """
     here = github.current_repository()
-    pending = [f for f in tracker.features(here.full_name, live=True) if f.state["pr"] is not None]
+    pending = [f for f in tracker.features(feature.repo_of(here), live=True) if f.state["pr"] is not None]
     if args.branch:
         pending = [f for f in pending if f.state["branch"] == args.branch]
         if not pending:
@@ -1549,7 +1547,7 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
 
 def _nothing_to_reconcile(here: github.Repository, branch: str) -> str:
     """Why `feature reconcile --branch` has no feature of `branch` to reconcile."""
-    had = tracker.features(here.full_name, branch=branch)
+    had = tracker.features(feature.repo_of(here), branch=branch)
     if not had:
         return f"Branch '{branch}' is no tracked feature of {here.full_name}, so there is nothing to reconcile."
     if (live := next((f for f in had if f.state["status"] not in TERMINAL_STATUS), None)) is None:
@@ -1670,7 +1668,7 @@ def _carried_on(repo: github.Repository, feature_id: int, state: dict) -> _ToLin
     unclaimed = [
         n
         for n in github.open_prs_for_branch(repo, state["branch"])
-        if not [f for f in tracker.features(repo.full_name, pr=n, live=True) if f.id != feature_id]
+        if not [f for f in tracker.features(feature.repo_of(repo), pr=n, live=True) if f.id != feature_id]
     ]
     return _ToLink(state["branch"], unclaimed) if unclaimed else None
 

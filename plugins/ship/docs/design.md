@@ -53,7 +53,9 @@ git config (per branch, local):
 ```
 
 A feature is the live one (not `merged` or `abandoned`) of its repo with its branch: the tracker holds at most one per
-branch, so a branch names its feature on every machine, with nothing wired in git (`feature.of_branch`). Once it is
+branch, so a branch names its feature on every machine, with nothing wired in git (`feature.of_branch`). Its repo is
+named by GitHub's node id (`feature.repository`), which a rename keeps, so a clone whose origin still spells the old
+name finds its features; the name is for people. Once it is
 finished, the branch names the newest one it had, for the commands that read a finished feature (`status`, `tidy`); a
 later feature on a reused branch name is a new one. A PR is one feature's: `adopt` and `pr` refuse a PR another live
 feature links, and a PR names its feature in its ship block, which the merge guard reads.

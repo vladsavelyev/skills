@@ -274,7 +274,9 @@ def send(
     """Import each of `imported` into the tracker, each with the feature made of it and whether this call made it. One
     an earlier import made already is left as it is, unless `replace`, which imports over it (refused for one ship has
     written since): so an import stopped midway goes on where it stopped when run again."""
-    made = {f.legacy_issue: f for f in tracker.features(repo.full_name) if f.legacy_issue is not None}
+    made = {
+        f.legacy_issue: f for f in tracker.features(tracker.Repo(repo.id, repo.full_name)) if f.legacy_issue is not None
+    }
     for i in imported:
         if i.issue in made and not replace:
             yield i, made[i.issue], False

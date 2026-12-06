@@ -113,9 +113,11 @@ class FakeTracker:
         return self.features[fid]
 
     def _list(self, *, body, query):
+        if "repo" in query:
+            raise AssertionError(f"a lookup by the repo's name, which a rename changes: {query}")
         found = list(self.features.values())
-        if "repo" in query and query["repo"] is not None:
-            found = [f for f in found if f["repo"]["name"].lower() == query["repo"].lower()]
+        if query.get("repo_id") is not None:
+            found = [f for f in found if f["repo"]["id"] == query["repo_id"]]
         if query.get("branch") is not None:
             found = [f for f in found if f["branch"] == query["branch"]]
         if query.get("pr") is not None:
@@ -129,7 +131,7 @@ class FakeTracker:
         return {"features": shown}
 
     def _export(self, *, body, query):
-        found = [f for f in self.features.values() if f["repo"]["name"].lower() == query["repo"].lower()]
+        found = [f for f in self.features.values() if f["repo"]["id"] == query["repo_id"]]
         return {"features": copy.deepcopy(found)}
 
     def _whole(self, body: dict) -> dict:
@@ -138,7 +140,7 @@ class FakeTracker:
     def _create(self, *, body, query):
         repo = body["repo"]["name"]
         for f in self.features.values():
-            if f["repo"]["name"] == repo and f["branch"] == body["branch"] and f["status"] not in TERMINAL:
+            if f["repo"]["id"] == body["repo"]["id"] and f["branch"] == body["branch"] and f["status"] not in TERMINAL:
                 self._refuse(tracker.Conflict, "POST", "/features", f"feature {f['id']} is live on that branch")
         fid = self.add(repo=repo, title=body["title"], state=body["state"])
         self.features[fid]["repo"] = dict(body["repo"])

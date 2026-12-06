@@ -29,7 +29,6 @@ def fake_tracker(monkeypatch) -> FakeTracker:
     fake = FakeTracker()
     monkeypatch.setattr(tracker, "_call", fake.call)
     monkeypatch.setenv(tracker.URL_ENV, "https://tracker.test/ship")
-    monkeypatch.setattr(feature, "repo_name", lambda cwd=None: "o/r")
     monkeypatch.setattr(feature, "repository", lambda: tracker.Repo("R_o/r", "o/r"))
     return fake
 
