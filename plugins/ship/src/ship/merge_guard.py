@@ -87,9 +87,8 @@ class MergeCall:
             if len(owner_name) != 2 or not all(owner_name):
                 raise ValueError(f"the merge names repo {self.repo}, which is no GitHub repo")
             return "/".join(owner_name)
-        if self.target is not None and (
-            m := re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/pull/\d+/?", self.target)
-        ):
+        # gh reads a PR's URL by the start of its path, so `…/pull/5355/files` is PR #5355 too.
+        if self.target is not None and (m := re.match(r"https?://github\.com/([^/]+/[^/]+)/pull/\d+", self.target)):
             return m[1]
         return None
 
@@ -429,14 +428,13 @@ def _past_unjudged(call: MergeCall, pr: dict, unjudged: Unjudged) -> str | None:
     return None
 
 
-def _foreign_checkout(pr: dict, held: tracker.Feature, origin: str | None, merged: str | None) -> str | None:
+def _foreign_checkout(pr: dict, held: tracker.Feature, origin: str | None) -> str | None:
     """The repo the checkout is of when it isn't PR `pr`'s, whose gate `held` holds, else None: only a checkout of the
     PR's repo can fetch the head the gate is judged at. Turns to the checkout's account, and reads its repo only when
     its origin names another."""
-    if (merged or "").lower() != (origin or "").lower():
-        account.use_repo(origin)
     if origin is not None and origin.lower() == pr["repo"].lower():
         return None
+    account.use_repo(origin)
     here = github.current_repository()
     return None if here.id == held.repo.id else here.full_name
 
@@ -483,13 +481,16 @@ def check(call: MergeCall) -> str | None:
     pr = github.pr_view(call.target, repo=call.repo)
     if pr["state"] != "OPEN":
         return None
+    # Every later call goes to the repo of the PR gh read, which may not be the one the merge named: a renamed repo.
+    if pr["repo"].lower() != (merged or "").lower():
+        account.use_repo(pr["repo"])
     match _ownership(pr):
         case Untracked():
             return None
         case Unjudged() as unjudged:
             return _past_unjudged(call, pr, unjudged)
         case Held() as held:
-            if (other := _foreign_checkout(pr, held.feature, origin, merged)) is not None:
+            if (other := _foreign_checkout(pr, held.feature, origin)) is not None:
                 return (
                     f"ship can't check the gate of PR #{pr['number']} from {call.cwd}, a checkout of {other}: run "
                     f"the merge from a checkout of {pr['repo']}."

@@ -189,6 +189,25 @@ def test_merging_a_pr_without_a_block_past_a_tracker_that_cant_say_needs_no_chec
     assert number == 5355 and "tracker down, user ok" in text
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        'SHIP_PAST_GATE="user ok" gh pr merge https://github.com/org/app/pull/5355/files',
+        'SHIP_PAST_GATE="user ok" gh pr merge 5355 --repo org/old-name',
+    ],
+)
+def test_merging_past_an_unjudged_gate_records_it_on_the_pr_gh_read(monkeypatch, command):
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN, tracked=False)
+    monkeypatch.setattr(account, "origin_repo", lambda: "me/other")
+    monkeypatch.setattr(account, "use_repo", lambda repo: monkeypatch.setenv("GH_REPO", repo))
+    monkeypatch.setattr(merge_guard.tracker, "_call", tracker.failing("GET"))
+    gh: list[tuple[str, list[str]]] = []
+    monkeypatch.setattr(github, "run_gh", lambda cmd, **kwargs: gh.append((os.environ["GH_REPO"], cmd[:4])) or "")
+    [call] = merge_calls(command, "/repo")
+    assert merge_guard.check(call) is None
+    assert gh == [("org/app", ["gh", "issue", "comment", "5355"])]
+
+
 def test_the_gate_judged_for_a_pr_without_a_block_is_of_a_feature_linking_it_in_that_very_read(monkeypatch):
     """P2: the guard found the feature linking the PR in one read and judged it from another, so a relink between
     the two judged F1, which linked #5400 by then, not F2, which had taken the PR."""
@@ -401,6 +420,7 @@ def _accounts(monkeypatch, *, origin: str) -> list[tuple[str, str | None]]:
     [
         MergeCall(target="1", repo="work-org/svc", cwd="/repo", override=None),
         MergeCall(target="https://github.com/work-org/svc/pull/1", repo=None, cwd="/repo", override=None),
+        MergeCall(target="https://github.com/work-org/svc/pull/1/files", repo=None, cwd="/repo", override=None),
         MergeCall(target="1", repo="github.com/work-org/svc", cwd="/repo", override=None, origin="t3"),
     ],
 )
