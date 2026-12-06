@@ -115,6 +115,7 @@ class DropReason(StrEnum):
 
     UNCONFIRMED = "unconfirmed"
     PRE_EXISTING = "pre-existing"
+    OUT_OF_SCOPE = "out-of-scope"
 
     @property
     def meaning(self) -> str:
@@ -124,6 +125,7 @@ class DropReason(StrEnum):
 _DROP_MEANINGS = {
     DropReason.UNCONFIRMED: "didn't hold up against the code, or its citation doesn't say what it claims",
     DropReason.PRE_EXISTING: "real, but not caused by the PR",
+    DropReason.OUT_OF_SCOPE: "real, but not the PR's to change: a contrived case, an unasked one, a smell of no cost",
 }
 
 MATCHED = "matched"
@@ -139,8 +141,10 @@ class Drops:
 
     @classmethod
     def parse(cls, stored: dict) -> "Drops":
-        counts = {key: count for key, count in stored.items() if key != MATCHED}
-        return cls(frozenset(stored[MATCHED]), {DropReason(reason): count for reason, count in counts.items()})
+        # A round recorded before a reason existed (out-of-scope came last) stores no count of it, and dropped
+        # none as it. Kept ON PURPOSE, as those rounds are written into the feature issues.
+        counts = {DropReason(reason): count for reason, count in stored.items() if reason != MATCHED}
+        return cls(frozenset(stored[MATCHED]), {reason: counts.get(reason, 0) for reason in DropReason})
 
     def stored(self) -> dict:
         return {MATCHED: sorted(self.matched), **{reason.value: count for reason, count in self.counts.items()}}
