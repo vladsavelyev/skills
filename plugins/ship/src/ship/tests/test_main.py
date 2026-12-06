@@ -1359,6 +1359,25 @@ def test_problem_add_without_repeats_files_the_body_as_given(fake_tracker, capsy
     assert capsys.readouterr().out == "Added problem P1 (high) to feature F7\n"
 
 
+@pytest.mark.parametrize("empty", ["", "  \n"])
+@pytest.mark.parametrize("given", ["--body", "--body-file"])
+def test_problem_add_refuses_an_empty_body(fake_tracker, tmp_path, given, empty):
+    """A repro written to a file that came out empty (a failed heredoc) is no problem body: filed with a placeholder,
+    the fixer would get no repro."""
+    _seed(fake_tracker)
+    (body_file := tmp_path / "repro.md").write_text(empty)
+    value = empty if given == "--body" else str(body_file)
+    with pytest.raises(SystemExit, match="its body .* is empty. Write its repro."):
+        cli.main(["problem", "add", "--title", "T", "--sev", "high", given, value, "--branch", "add-oauth"])
+    assert fake_tracker.writes() == []
+
+
+def test_problem_add_with_no_body_given_files_the_default(fake_tracker):
+    _seed(fake_tracker)
+    cli.main(["problem", "add", "--title", "T", "--sev", "high", "--branch", "add-oauth"])
+    assert _problem(fake_tracker, 1).body == "Found during review of feature F7."
+
+
 @pytest.mark.parametrize(
     ("repeated", "refusal"),
     [

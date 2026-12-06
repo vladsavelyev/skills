@@ -636,13 +636,16 @@ def cmd_problem_add(args: argparse.Namespace) -> None:
     by meaning), so no fingerprint is stamped on it."""
     branch = args.branch or current_branch()
     # Multi-line failure scenarios with code snippets are painful (and quoting-fragile) as a `--body` argument; read
-    # the body from a file, or from stdin when `-`. No fallback: an unreadable file must crash, not silently file an
-    # empty problem.
+    # the body from a file, or from stdin when `-`. No fallback: an unreadable file must crash, and an empty one is
+    # refused, not filed as a problem with no repro.
     detail = None
     if args.body_file is not None:
         detail = sys.stdin.read() if args.body_file == "-" else Path(args.body_file).read_text()
     elif args.body is not None:
         detail = args.body
+    if detail is not None and not detail.strip():
+        source = "stdin" if args.body_file == "-" else args.body_file or "--body"
+        sys.exit(f"Refusing to file the problem: its body ({source}) is empty. Write its repro.")
     with feature.locked(branch):
         feat = feature.snapshot(branch)
         if args.repeats is not None:
@@ -651,7 +654,7 @@ def cmd_problem_add(args: argparse.Namespace) -> None:
             feat.id,
             title=args.title,
             severity=args.sev,
-            body=detail or f"Found during review of feature {feat.ref}.",
+            body=f"Found during review of feature {feat.ref}." if detail is None else detail,
             repeats=args.repeats,
         )
     print(f"Added problem {filed.ref} ({args.sev}) to feature {feat.ref}")
