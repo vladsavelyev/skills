@@ -42,7 +42,7 @@ class Feature:
         round of that PR filed or matched, or that no round of another PR names, which a round recorded before rounds
         kept their finds may have filed. A find of its review of another PR is how an escape of this one comes to
         light, not a find of this one's."""
-        mine = {p.number for p in self.problems if p.is_issue(bug.number, bug.url)}
+        mine = {p.number for p in self.problems if p.is_issue(bug.ref)}
         if mine & named_in(self.rounds_of(pr)):
             return True
         others = [e for e in review_rounds(self.state["review_history"]) if reviewed(e, self.state) != pr]

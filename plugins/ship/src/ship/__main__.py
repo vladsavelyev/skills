@@ -10,7 +10,6 @@ import argparse
 import contextlib
 import json
 import os
-import re
 import sys
 from collections import Counter
 from collections.abc import Iterator
@@ -702,7 +701,7 @@ def cmd_problem_wontfix(args: argparse.Namespace) -> None:
                 _require_never_landed(found, change)
                 note = f"🙅 Won't fix — never landed: PR #{change.state['pr']} closed unmerged. {args.reason}"
             elif args.issue is not None:
-                issue = _issue_url(args.issue, refusal=f"Refusing to close {found.ref}")
+                issue = _issue_ref(args.issue, refusal=f"Refusing to close {found.ref}")
                 note = f"🙅 Won't fix here — out of this PR's scope, filed for later as #{args.issue}: {args.reason}"
             else:
                 note = f"🙅 Won't fix — not relevant: {args.reason}"
@@ -711,15 +710,14 @@ def cmd_problem_wontfix(args: argparse.Namespace) -> None:
     print(f"Problem {found.ref} [{found.severity}] closed as {closes_as}")
 
 
-def _issue_url(number: int, *, refusal: str) -> str:
-    """The URL of this repo's issue `number`, refused unless it is one, and open: the issue a problem goes to carries it
-    on."""
+def _issue_ref(number: int, *, refusal: str) -> problems.IssueRef:
+    """This repo's issue `number`, refused unless it is one, and open: the issue a problem goes to carries it on."""
     issue = github.issues_by_number([number])[number]
     if issue is None:
         sys.exit(f"{refusal}: this repo has no issue #{number}.")
     if not issue.open:
         sys.exit(f"{refusal}: issue #{number} is closed, so nothing carries the problem on there.")
-    return issue.url
+    return issue.ref
 
 
 def _closed_already(found: Problem, closes_as: str, *, commits: list[str] = (), issue: int | None = None) -> bool:
@@ -736,7 +734,8 @@ def _closed_already(found: Problem, closes_as: str, *, commits: list[str] = (), 
             f"{found.ref} is already closed as fixed, and {', '.join(missing)} isn't among its fix commits. To record "
             f"it, {reopen}, then resolve it again with every commit of its fix."
         )
-    recorded = None if found.for_later is None else _issue_number(found.for_later)
+    # The issue a close names for later is this repo's (`_issue_ref`), which `--issue` names by its number.
+    recorded = None if found.for_later is None else found.for_later.number
     if recorded != issue:
         named = "no issue" if recorded is None else f"#{recorded}"
         asked = "none" if issue is None else f"#{issue}"
@@ -745,13 +744,6 @@ def _closed_already(found: Problem, closes_as: str, *, commits: list[str] = (), 
             f"{reopen}, then close it again."
         )
     return True
-
-
-def _issue_number(url: str) -> int:
-    """The number of the GitHub issue at `url`."""
-    if (m := re.fullmatch(r"https://[^/]+/[^/]+/[^/]+/issues/(\d+)", url)) is None:
-        raise ValueError(f"{url} is no GitHub issue's URL")
-    return int(m[1])
 
 
 def _require_never_landed(found: Problem, change: feature.Draft) -> None:
@@ -805,8 +797,8 @@ def cmd_problem_hand_off(args: argparse.Namespace) -> None:
                 f"ships as debt. Fix it (`feature problem resolve`), if it isn't relevant `feature problem wontfix`, or, "
                 f"for a PR closed unmerged, whose problems never landed, `feature problem wontfix --never-landed`."
             )
-        url = _issue_url(args.issue, refusal=f"Refusing to hand off {found.ref}")
-        tracker.hand_off(feat.id, args.number, issue=url, note=f"📤 Handed off after PR #{pr} merged: {args.reason}")
+        issue = _issue_ref(args.issue, refusal=f"Refusing to hand off {found.ref}")
+        tracker.hand_off(feat.id, args.number, issue=issue, note=f"📤 Handed off after PR #{pr} merged: {args.reason}")
     print(f"Problem {found.ref} [{found.severity}] handed off to #{args.issue} (open there, outside the feature)")
 
 

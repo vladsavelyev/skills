@@ -20,6 +20,7 @@ Problems are the tracker's, never GitHub issues: a review files none. The one Gi
 it is handed off to, or, for a finding out of the PR's scope, the one its `wontfix` names for later.
 """
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -41,6 +42,33 @@ CLOSE_ORDER = (FIXED, WONTFIX, NEVER_LANDED, NOT_PLANNED)
 
 
 @dataclass(frozen=True)
+class IssueRef:
+    """A GitHub issue a problem names: the one it was handed off to, or filed in for later. The tracker holds it as its
+    URL, which ship reads it from (`of_url`) and writes it as (`url`) there and nowhere else, and compares it as this
+    value."""
+
+    repo: str
+    number: int
+
+    @classmethod
+    def of_url(cls, url: str) -> "IssueRef":
+        if (m := re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/issues/(\d+)", url)) is None:
+            raise ValueError(f"{url} is no GitHub issue's URL")
+        return cls(m[1], int(m[2]))
+
+    @property
+    def url(self) -> str:
+        return f"https://github.com/{self.repo}/issues/{self.number}"
+
+    def __str__(self) -> str:
+        return self.url
+
+
+def _ref(url: str | None) -> IssueRef | None:
+    return None if url is None else IssueRef.of_url(url)
+
+
+@dataclass(frozen=True)
 class Event:
     """One step of a problem's timeline: `filed`, `closed` (as `closed_as`, a fix with its `commits`), `reopened`,
     `handed-off` (to `issue`) or `comment`."""
@@ -51,7 +79,7 @@ class Event:
     note: str
     closed_as: str | None
     commits: tuple[str, ...]
-    issue: str | None
+    issue: IssueRef | None
 
     @classmethod
     def of(cls, data: dict) -> "Event":
@@ -62,7 +90,7 @@ class Event:
             note=data["note"],
             closed_as=data["closed_as"],
             commits=tuple(data["commits"] or ()),
-            issue=data["issue"],
+            issue=_ref(data["issue"]),
         )
 
 
@@ -81,7 +109,7 @@ class Problem:
     # The fixed problem of the feature it is the same kind of bug as (`feature problem add --repeats`).
     repeats: int | None
     # The GitHub issue it was handed off to after the merge, which carries it on.
-    handed_off: str | None
+    handed_off: IssueRef | None
     # The GitHub issue it was before the tracker, for one imported from one (`legacy`): its number is that issue's.
     legacy_issue: int | None
     events: tuple[Event, ...]
@@ -99,7 +127,7 @@ class Problem:
             closed_as=data["closed_as"],
             closed_at=data["closed_at"],
             repeats=data["repeats"],
-            handed_off=None if data["handed_off"] is None else data["handed_off"]["issue"],
+            handed_off=None if data["handed_off"] is None else IssueRef.of_url(data["handed_off"]["issue"]),
             legacy_issue=data["legacy_issue"],
             events=tuple(Event.of(e) for e in data["events"]),
         )
@@ -108,14 +136,14 @@ class Problem:
     def ref(self) -> str:
         return f"P{self.number}"
 
-    def is_issue(self, number: int, url: str) -> bool:
-        """Whether GitHub issue `number` (at `url`) is this problem: the issue it was before the tracker, or one it
-        went to, handed off or, out of the PR's scope, for later."""
+    def is_issue(self, issue: IssueRef) -> bool:
+        """Whether GitHub issue `issue`, of its feature's repo, is this problem: the issue it was before the tracker,
+        or one it went to, handed off or, out of the PR's scope, for later."""
         went = {self.handed_off, *(e.issue for e in self.events)} - {None}
-        return self.legacy_issue == number or url in went
+        return self.legacy_issue == issue.number or issue in went
 
     @property
-    def for_later(self) -> str | None:
+    def for_later(self) -> IssueRef | None:
         """The GitHub issue its last close named, a finding out of the PR's scope filed there for later; None for
         none."""
         closes = [e for e in self.events if e.kind == "closed"]

@@ -10,6 +10,7 @@ from dataclasses import dataclass, fields
 from urllib.parse import quote
 
 from . import account, prbody
+from .problems import IssueRef
 from .errors import Refusal
 from .shell import CommandFailed, run_gh
 
@@ -332,6 +333,10 @@ class Issue:
     closed_as: str | None
     closed_at: str | None
     labels: tuple[str, ...]
+
+    @property
+    def ref(self) -> IssueRef:
+        return IssueRef.of_url(self.url)
 
 
 def issues_by_number(numbers: list[int]) -> dict[int, Issue | None]:

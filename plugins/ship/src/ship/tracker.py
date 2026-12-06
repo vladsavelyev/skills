@@ -24,7 +24,7 @@ from functools import cache
 from . import account
 from .errors import Refusal
 from . import problems
-from .problems import Problem
+from .problems import IssueRef, Problem
 from .shell import run_gh
 from .state import require_schema
 
@@ -320,7 +320,7 @@ def add_problem(feature_id: int, *, title: str, severity: str, body: str, repeat
 
 
 def close_problem(
-    feature_id: int, number: int, *, closes_as: str, note: str, commits: list[str] = (), issue: str | None = None
+    feature_id: int, number: int, *, closes_as: str, note: str, commits: list[str] = (), issue: IssueRef | None = None
 ) -> Problem:
     """Close problem `number` as `closes_as` (`fixed`, with its `commits`; `wontfix`, with the `issue` it went to for
     later if it's out of the PR's scope; `never-landed`). Refused (`Conflict`) unless it is open and not handed off."""
@@ -330,7 +330,7 @@ def close_problem(
     elif commits:
         raise ValueError(f"commits go with a close as fixed, not as {closes_as}")
     if issue is not None:
-        body["issue"] = issue
+        body["issue"] = issue.url
     return Problem.of(_call("POST", f"/features/{feature_id}/problems/{number}/close", body))
 
 
@@ -338,9 +338,9 @@ def reopen_problem(feature_id: int, number: int, *, note: str) -> Problem:
     return Problem.of(_call("POST", f"/features/{feature_id}/problems/{number}/reopen", {"note": note}))
 
 
-def hand_off(feature_id: int, number: int, *, issue: str, note: str) -> Problem:
+def hand_off(feature_id: int, number: int, *, issue: IssueRef, note: str) -> Problem:
     return Problem.of(
-        _call("POST", f"/features/{feature_id}/problems/{number}/hand-off", {"issue": issue, "note": note})
+        _call("POST", f"/features/{feature_id}/problems/{number}/hand-off", {"issue": issue.url, "note": note})
     )
 
 

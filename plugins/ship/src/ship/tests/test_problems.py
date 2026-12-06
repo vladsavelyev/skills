@@ -1,6 +1,9 @@
 """Tests for problem classification — what does and doesn't hold the merge gate."""
 
+import pytest
+
 from ship.problems import (
+    IssueRef,
     Problem,
     blocking,
     fixes,
@@ -94,12 +97,20 @@ def test_a_problem_is_the_github_issue_it_was_or_went_to():
     """The bug a `feature escaped` names is a problem of the feature when it is the issue the problem was before the
     tracker, or one it was handed off or filed for later in, never by its number alone."""
     url = "https://github.com/o/r/issues/"
-    assert problem(7, legacy_issue=7).is_issue(7, url + "7")
-    assert not problem(7).is_issue(7, url + "7")
-    assert problem(2, handed_off=url + "9").is_issue(9, url + "9")
+    assert problem(7, legacy_issue=7).is_issue(IssueRef("o/r", 7))
+    assert not problem(7).is_issue(IssueRef("o/r", 7))
+    assert problem(2, handed_off=url + "9").is_issue(IssueRef("o/r", 9))
     later = fake_tracker.problem(3, closed="wontfix")
     later["events"][-1]["issue"] = url + "11"
-    assert Problem.of(later).is_issue(11, url + "11")
+    assert Problem.of(later).is_issue(IssueRef("o/r", 11))
+
+
+def test_an_issue_a_problem_names_is_read_from_its_url_once_and_written_back_as_it():
+    """P25: it was a number on the command line, a URL on the tracker, and a regex parse between them, mid-command."""
+    ref = IssueRef.of_url("https://github.com/o/r/issues/50")
+    assert (ref, ref.url) == (IssueRef("o/r", 50), "https://github.com/o/r/issues/50")
+    with pytest.raises(ValueError, match="https://github.com/o/r/pull/50 is no GitHub issue's URL"):
+        IssueRef.of_url("https://github.com/o/r/pull/50")
 
 
 def test_refs_name_each_problem_with_its_severity():
