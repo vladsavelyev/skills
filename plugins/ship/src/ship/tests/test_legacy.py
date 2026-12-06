@@ -236,20 +236,43 @@ def _state(**more) -> dict:
     return old_state.load(block, []) | more
 
 
+class _Held(dict[int, old.Issue]):
+    """The issues of o/r by number, with the sub-issues of each feature issue (`subs`)."""
+
+    subs: dict[int, list[int]]
+
+
 @pytest.fixture
-def github_held(monkeypatch):
-    """The issues of o/r as GitHub holds them: #11 the feature's sub-issue, #14 another issue, #12 and #13 gone."""
-    live = {11: _issue(11), 14: _issue(14, state="OPEN", labels=("sev:low",))}
-    monkeypatch.setattr(old, "sub_issues", lambda repo, parent: [live[11]] if parent == 10 else [])
+def github_held(monkeypatch) -> _Held:
+    """The issues of o/r as GitHub holds them: #11 feature #10's sub-issue, #14 another issue, #12 and #13 gone."""
+    live = _Held({11: _issue(11), 14: _issue(14, state="OPEN", labels=("sev:low",))})
+    live.subs = {10: [11]}
+    monkeypatch.setattr(old, "sub_issues", lambda repo, parent: [live[n] for n in live.subs.get(parent, [])])
     monkeypatch.setattr(old, "issues", lambda repo, numbers: {n: live.get(n) for n in numbers})
-    monkeypatch.setattr(old, "timelines", lambda repo, numbers: {n: [_CLOSED] if n == 11 else [] for n in numbers})
+    monkeypatch.setattr(
+        old, "timelines", lambda repo, numbers: {n: [_CLOSED] if live[n].state != "OPEN" else [] for n in numbers}
+    )
     return live
+
+
+def _read(state: dict, *, issue: old.Issue = FEATURE, steps=()) -> importer._Read:
+    return importer._Read(issue, state, list(steps), {s.number: s for s in old.sub_issues(REPO, issue.number)})
+
+
+def _payloads(*features: importer._Read, closed_unmerged=None, never_landed_since=None) -> list[dict]:
+    """The payload of each of `features`, imported together, as every feature issue of the repo."""
+    owner = importer.owners(list(features))
+    return [importer._payload(REPO, f, owner, closed_unmerged, never_landed_since) for f in features]
+
+
+def _problems(payload: dict) -> dict[int, dict]:
+    return {p["number"]: p for p in payload["problems"]}
 
 
 def test_a_payload_holds_every_problem_its_rounds_and_records_name_each_from_what_is_left_of_it(github_held):
     steps = [old.Step("comment", "2026-01-02T00:00:00Z", "a", _comment(100, {"prev": None})["body"], 100)]
-    payload = importer._payload(REPO, FEATURE, _state(), steps, None, None)
-    by_number = {p["number"]: p for p in payload["problems"]}
+    (payload,) = _payloads(_read(_state(), steps=steps))
+    by_number = _problems(payload)
     assert sorted(by_number) == [11, 12, 13, 14]
     sub = by_number[11]
     assert (sub["severity"], sub["state"], sub["closed_as"], sub["legacy_issue"]) == ("high", "closed", "fixed", 11)
@@ -272,14 +295,101 @@ def test_a_problem_issue_of_another_repo_is_refused(github_held):
     """Every issue a problem names is its feature's repo's (`problems.IssueRef`): a sub-issue may be another's."""
     github_held[11] = replace(_issue(11), url="https://github.com/o/else/issues/11", repo_id="R_o/else")
     with pytest.raises(ValueError, match="issues of another repo, which ship can't import: https://github.com/o/else"):
-        importer._payload(REPO, FEATURE, _state(), [], None, None)
+        _payloads(_read(_state()))
+
+
+OTHER = _issue(7, state="OPEN", labels=("feature",))
+
+
+def _other_state(**more) -> dict:
+    """Feature #7's state: #14 is its sub-issue, which its rounds never named."""
+    return old_state.load(_block(2, branch="b7", review_history=[_round(found={})], last_review=None), []) | more
+
+
+def test_an_issue_another_feature_owns_is_history_here_and_holds_no_gate(github_held):
+    """P31: #14, moved from #10 to #7 and open there, was imported as #10's own open problem too, which held #10's
+    gate and close-out."""
+    github_held.subs[7] = [14]
+    mine, theirs = _payloads(_read(_state()), _read(_other_state(), issue=OTHER))
+    history, owned = _problems(mine)[14], _problems(theirs)[14]
+    assert (history["state"], history["closed_as"], history["legacy_issue"]) == ("closed", "unknown", 14)
+    assert history["body"].startswith("Issue #14 is feature issue #7's problem; this feature names it, as history.")
+    assert (owned["state"], owned["closed_as"]) == ("open", None)
+    found = tracker.Feature.of({"id": 10, "version": 1, **mine}).problems
+    assert [p.ref for p in problems.blocking(found)] == []
+
+
+@pytest.mark.parametrize(
+    ("claim", "mine", "theirs"),
+    [
+        ("recorded it unlinked at the sub-issue limit", {"unlinked": [[14, "sev:low", "fixed", "t"]]}, None),
+        ("filed it in a round", {}, {"review_history": [_round(found={"low": [14]})]}),
+    ],
+)
+def test_two_features_making_the_claim_that_decides_whose_an_issue_is_refuse_the_import(
+    github_held, claim, mine, theirs
+):
+    state = _state(**mine)
+    other = _other_state(**(mine if theirs is None else theirs))
+    with pytest.raises(ValueError, match=f"Issue #14 is a problem of feature issues #10, #7: each {claim}"):
+        _payloads(_read(state), _read(other, issue=OTHER))
+
+
+def test_the_sub_issue_claim_wins_over_a_round_that_filed_it(github_held):
+    github_held.subs[7] = [14]
+    assert importer.owners([_read(_state()), _read(_other_state(), issue=OTHER)])[14] == 7
+
+
+def test_a_fix_a_feature_recorded_lands_on_its_own_copy_of_the_problem_whoever_owns_it(github_held):
+    """Its gate reads its fixes as `main` did: a commit fixing another feature's med #14 and its own low #13 isn't a
+    low-only fix there."""
+    github_held[14] = _issue(14, labels=("sev:med",))
+    github_held.subs[7] = [14]
+    mine, _ = _payloads(_read(_state(fixes={"abc": [11], "def": [13, 14]})), _read(_other_state(), issue=OTHER))
+    found = tracker.Feature.of({"id": 10, "version": 1, **mine}).problems
+    by = {p.number: p for p in found}
+    assert (by[14].closed_as, by[14].fix_commits, by[13].fix_commits) == ("unknown", ("def",), ("def",))
+    assert problems.low_fix_commits(found) == set()
+
+
+def test_a_fix_recorded_for_an_issue_that_never_closed_as_fixed_is_refused(github_held):
+    """P32: the import dropped it, so the gate's low-fix exemption and its need for review read otherwise than on
+    `main`."""
+    with pytest.raises(ValueError, match="recorded #14's fix in abc, but the issue never closed as fixed \\(open\\)"):
+        _payloads(_read(_state(fixes={"abc": [14]})))
+
+
+def test_a_fix_recorded_for_an_issue_that_is_gone_closes_it_as_fixed_with_its_commits(github_held):
+    """P32: `_gone` took no fix commits at all."""
+    (payload,) = _payloads(_read(_state(fixes={"abc": [11], "def": [13]})))
+    gone = _problems(payload)[13]
+    assert (gone["closed_as"], [e["commits"] for e in gone["events"] if e["kind"] == "closed"]) == ("fixed", [["def"]])
+
+
+def test_a_fix_recorded_for_a_gone_issue_its_record_says_closed_another_way_is_refused(github_held):
+    state = _state(fixes={"abc": [12]}, unlinked=[[12, "sev:med", "wontfix", "Recorded P12"]])
+    with pytest.raises(ValueError, match="its record of #12 says it closed as wontfix"):
+        _payloads(_read(state))
+
+
+def test_a_fix_recorded_for_a_problem_no_round_names_imports_that_problem(github_held):
+    github_held[15] = _issue(15, labels=("sev:low",))
+    github_held.subs[10] = [11]
+    (payload,) = _payloads(_read(_state(fixes={"abc": [11, 15]})))
+    assert [e["commits"] for e in _problems(payload)[15]["events"] if e["kind"] == "closed"] == [["abc"]]
 
 
 def test_a_payload_reads_as_a_tracked_feature_and_as_the_stats_read_it(github_held):
-    payload = importer._payload(REPO, FEATURE, _state(), [], None, None)
+    (payload,) = _payloads(_read(_state()))
     feature = tracker.Feature.of({"id": 10, "version": 1, **payload})
     record = stats.feature_record(
-        repo=stats.Repo(REPO.id, REPO.full_name), feature=feature, pr=PR, prs={12: PR}, bugs={}, reproposed=False
+        repo=stats.Repo(REPO.id, REPO.full_name),
+        feature=feature.stats_source(),
+        pr=PR,
+        prs={12: PR},
+        bugs={},
+        reproposed=False,
+        closes={},
     )
     assert [p.number for p in record.problems] == [11, 12, 13, 14]
 
@@ -287,10 +397,12 @@ def test_a_payload_reads_as_a_tracked_feature_and_as_the_stats_read_it(github_he
 def test_a_wontfix_of_the_close_out_of_a_pr_closed_unmerged_imports_as_never_landed(github_held):
     github_held[11] = _issue(11, reason="NOT_PLANNED", labels=("sev:high", "wontfix"))
     closed_unmerged = "2026-01-02T00:00:00Z"
-    payload = importer._payload(REPO, FEATURE, _state(), [], closed_unmerged, None)
-    assert next(p for p in payload["problems"] if p["number"] == 11)["closed_as"] == problems.NEVER_LANDED
-    since_label = importer._payload(REPO, FEATURE, _state(), [], closed_unmerged, "2026-01-01T00:00:00Z")
-    assert next(p for p in since_label["problems"] if p["number"] == 11)["closed_as"] == problems.WONTFIX
+    (payload,) = _payloads(_read(_state(fixes={})), closed_unmerged=closed_unmerged)
+    assert _problems(payload)[11]["closed_as"] == problems.NEVER_LANDED
+    (since_label,) = _payloads(
+        _read(_state(fixes={})), closed_unmerged=closed_unmerged, never_landed_since="2026-01-01T00:00:00Z"
+    )
+    assert _problems(since_label)[11]["closed_as"] == problems.WONTFIX
 
 
 @pytest.mark.parametrize(

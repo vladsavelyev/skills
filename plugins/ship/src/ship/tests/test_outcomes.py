@@ -39,11 +39,12 @@ def _record(state_extra: dict, *, history=None, status="in-review", bugs=None, p
     prs = {12: PR} if prs is None else prs
     return stats.feature_record(
         repo=stats.Repo("R_1", "o/r"),
-        feature=tracked(state),
+        feature=tracked(state).stats_source(),
         pr=prs.get(state["pr"]),
         prs=prs,
         bugs=bugs or {},
         reproposed=False,
+        closes={},
     )
 
 
@@ -765,9 +766,9 @@ def test_export_refuses_a_bug_two_features_record_naming_both(monkeypatch, tmp_p
     assert not (tmp_path / "x.jsonl").exists()
 
 
-def _import(monkeypatch, features: dict[int, dict], *, prs: dict, bugs: dict) -> None:
+def _import(monkeypatch, features: dict[int, dict], *, prs: dict, bugs: dict, replace: bool = False) -> None:
     """`feature import --dry-run` of feature issues `features`, each issue's number with its state, as the importer
-    reads them, the repo having PRs `prs` and issues `bugs`."""
+    reads them, the repo having PRs `prs` and issues `bugs`; `replace`, over those an earlier import made."""
     monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_o/r", "o", "r"))
     imported = [
         importer.Imported(
@@ -792,7 +793,7 @@ def _import(monkeypatch, features: dict[int, dict], *, prs: dict, bugs: dict) ->
     monkeypatch.setattr(importer, "read", lambda repo: (imported, []))
     monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: prs.get(n) for n in numbers})
     monkeypatch.setattr(github, "issues_by_number", lambda numbers: {n: bugs.get(n) for n in numbers})
-    cli.main(["import", "--dry-run"])
+    cli.main(["import", "--dry-run", *(["--replace"] if replace else [])])
 
 
 def test_import_refuses_a_feature_linking_a_pr_the_repo_has_none_of_as_the_export_would(monkeypatch, fake_tracker):
@@ -820,7 +821,7 @@ def test_reading_exports_refuses_a_bug_two_features_record_naming_both():
     )
     second = replace(first, id=8, escapes=(Escape(40, 13, "low", "open"),))
     with pytest.raises(Refusal, match=r"o/r#40 .* PR #12 by feature F7, and of PR #13 by feature F8"):
-        stats.escaped_once([first, second])
+        stats.escaped_once([("feature F7", first), ("feature F8", second)])
 
 
 _TWICE = [
@@ -832,7 +833,7 @@ _TWICE = [
 def test_reading_exports_refuses_a_bug_one_feature_records_twice():
     record = _record({"escapes": _TWICE}, bugs={40: _bug(40)})
     with pytest.raises(Refusal, match=r"o/r#40 .* PR #12 by feature F7, and of PR #12 by feature F7"):
-        stats.escaped_once([record])
+        stats.escaped_once([("feature F7", record)])
 
 
 def test_withdraw_takes_back_one_of_two_records_of_a_bug_on_one_feature(monkeypatch, fake_tracker):
@@ -991,3 +992,21 @@ def test_links_that_arent_the_prs_it_moved_off_are_refused(stored):
     state = {**new_state(branch="b", base="main", updated="t"), "pr": 12, "links": stored}
     with pytest.raises(ValueError, match="Its `links` is not the PRs it moved off"):
         reviewed({"run": 1}, state)
+
+
+@pytest.mark.parametrize("replacing", [False, True])
+def test_import_checks_what_the_tracker_will_hold_once_it_is_done(monkeypatch, fake_tracker, replacing):
+    """A feature on the tracker already, F9, records bug #40 as escaping: an imported one recording it too is
+    refused, as the export would refuse the two. A feature an earlier import made of the same issue, which the import
+    replaces, is checked as the import will leave it."""
+    held = fake_tracker.add(state=_merged(pr=13, escapes=[_RECORDED]))
+    fake_tracker.features[held]["legacy_issue"] = 39 if replacing else None
+    escape = {"issue": 40, "pr": 12, "commit": REVIEWED, "sev": "high", "reason": "r", "at": "t"}
+    features = {39: _merged(escapes=[escape])}
+    prs = {12: PR, 13: replace(PR, number=13)}
+    if replacing:
+        _import(monkeypatch, features, prs=prs, bugs={40: _bug(40)}, replace=True)
+    else:
+        with pytest.raises(SystemExit, match=r"o/r#40 .* by feature F\d+, and of PR #12 by feature issue #39"):
+            _import(monkeypatch, features, prs=prs, bugs={40: _bug(40)})
+    assert fake_tracker.writes() == []

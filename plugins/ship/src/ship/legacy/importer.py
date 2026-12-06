@@ -8,11 +8,21 @@ go onto the closes of the problems they fixed, and its record of problems unlink
 those problems. A problem keeps its issue's number as its number, so the rounds, which name problems by number, need
 no rewriting.
 
-Every problem the feature's rounds and records name is imported with it: its sub-issues, the issues it unlinked, and
-any other its rounds name. One whose issue is gone is imported from what the feature recorded of it, closed as
-`unknown` unless that record says how, so no number a round names is missing from the feature. Every comment on the
-feature issue goes onto its timeline (the record each holds left out), and every comment, close, reopen and hand-off
-of a problem's issue onto the problem's, each with its own time and author.
+**A problem issue is an actionable problem of one feature, its owner** (`owners`), judged over every feature issue of
+the repo at once: the one it is a sub-issue of, else the one that recorded it unlinked at the sub-issue limit, else the
+one whose rounds filed it, else the one feature that names it at all; two at the deciding rank refuse the import. The
+owner imports it as the issue is now, and one whose issue is gone from what the feature recorded of it, closed as
+`unknown` unless that record says how. Every other feature whose rounds or records name it imports it as history
+(`_history`): closed as `unknown`, as it doesn't know how the issue closes, so it holds no gate and no close-out
+there, and the stats judge it by its owner's copy (`stats.legacy_closes`). No number a round names is missing from
+the feature.
+
+**Every fix commit a feature recorded lands on its own copy of the problem it fixed**, on the problem's latest close as
+fixed, so its gate reads its fixes as `main` did: the import refuses a problem whose recorded fix its issue never
+closed as fixed, and one whose issue is gone closes as fixed with them unless its record says it closed another way.
+
+Every comment on the feature issue goes onto its timeline (the record each holds left out), and every comment, close,
+reopen and hand-off of a problem's issue onto the problem's, each with its own time and author.
 
 One judgement is made here, once, that the review stats made at every read before: a problem closed as `wontfix`
 before its repo had a `never-landed` label, by the close-out of a feature whose PR closed unmerged, at or after the
@@ -22,7 +32,7 @@ PR closed, was that close-out's, which judged nothing, so it is imported as `nev
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
-from .. import assess, github, outcomes, problems, tracker
+from .. import assess, github, outcomes, problems, stats, tracker
 from ..github import PullRequest, Repository
 from ..state import SCHEMA, TERMINAL_STATUS, VALID_STATUS, found_in, repeats, review_rounds
 from . import github as old
@@ -39,27 +49,92 @@ class Imported:
     title: str
     payload: dict
 
+    def stats_source(self) -> stats.Source:
+        """It as the review stats will read it once imported, for the import to check first."""
+        repo = tracker.Repo(**self.payload["repo"])
+        found = tuple(problems.Problem.of(p, repo=repo) for p in self.payload["problems"])
+        return stats.Source(None, f"feature issue #{self.issue}", self.title, self.payload["state"], found)
+
+
+@dataclass(frozen=True)
+class _Read:
+    """Feature issue `issue` as read: its state with its records folded in, its timeline, and its sub-issues."""
+
+    issue: old.Issue
+    state: dict
+    steps: list[old.Step]
+    subs: dict[int, old.Issue]
+
+    @property
+    def unlinked(self) -> dict[int, list]:
+        """Its record of each problem it unlinked at the sub-issue limit: `[number, severity, how it closed, title]`."""
+        return {r[0]: r for r in self.state["unlinked"]}
+
+    @property
+    def fixes(self) -> dict[int, list[str]]:
+        """The fix commits it recorded, by the problem each fixed."""
+        by: dict[int, list[str]] = {}
+        for sha, numbers in self.state["fixes"].items():
+            for n in numbers:
+                by.setdefault(n, []).append(sha)
+        return by
+
+    @property
+    def named(self) -> set[int]:
+        """Every problem it names: its sub-issues, its unlinked records, those its rounds name and those it fixed."""
+        return self.subs.keys() | self.unlinked.keys() | _named(self.state) | self.fixes.keys()
+
 
 def read(repo: Repository) -> tuple[list[Imported], list[int]]:
     """Every feature issue of `repo` as it imports, oldest first, and the `feature`-labelled issues that hold no state
     block, which are no feature's record."""
     issues = old.feature_issues(repo)
-    tracked = [i for i in issues if issuebody.has_block(i.body)]
-    states = {i.number: _state(repo, i) for i in tracked}
-    prs = github.pr_facts(sorted({n for s, _ in states.values() for n in _prs(s)}))
-    linked = {s["pr"] for s, _ in states.values() if s["pr"] is not None and s["status"] not in TERMINAL_STATUS}
+    tracked = [_read(repo, i) for i in issues if issuebody.has_block(i.body)]
+    owner = owners(tracked)
+    prs = github.pr_facts(sorted({n for f in tracked for n in _prs(f.state)}))
+    linked = {f.state["pr"] for f in tracked if f.state["pr"] is not None and f.state["status"] not in TERMINAL_STATUS}
     never_landed_since = old.label_created(repo, problems.NEVER_LANDED)
     imported = []
-    for issue in tracked:
-        state, steps = states[issue.number]
+    for feature in tracked:
         try:
-            closed_unmerged = _closed_unmerged(repo, state, prs, linked)
-            payload = _payload(repo, issue, state, steps, closed_unmerged, never_landed_since)
+            closed_unmerged = _closed_unmerged(repo, feature.state, prs, linked)
+            payload = _payload(repo, feature, owner, closed_unmerged, never_landed_since)
         except Exception as exc:
-            exc.add_note(f"in feature issue #{issue.number}")
+            exc.add_note(f"in feature issue #{feature.issue.number}")
             raise
-        imported.append(Imported(issue.number, issue.title, payload))
+        imported.append(Imported(feature.issue.number, feature.issue.title, payload))
     return imported, [i.number for i in issues if not issuebody.has_block(i.body)]
+
+
+def _read(repo: Repository, issue: old.Issue) -> _Read:
+    state, steps = _state(repo, issue)
+    return _Read(issue, state, steps, {s.number: s for s in old.sub_issues(repo, issue.number)})
+
+
+def owners(features: list[_Read]) -> dict[int, int]:
+    """The feature issue that owns each problem issue `features`, every feature issue of a repo, name: whose
+    actionable problem it is. By the first claim that only one makes: it is its sub-issue (GitHub gives an issue one
+    parent), it recorded it unlinked at the sub-issue limit, its rounds filed it, it names it at all. Refused when
+    two make the claim that decides."""
+    claims = (
+        ("is its sub-issue", lambda f: f.subs.keys()),
+        ("recorded it unlinked at the sub-issue limit", lambda f: f.unlinked.keys()),
+        ("filed it in a round", lambda f: found_in(f.state["review_history"])),
+        ("names it", lambda f: f.named),
+    )
+    owner: dict[int, int] = {}
+    for number in sorted({n for f in features for n in f.named}):
+        for claim, held in claims:
+            claimants = [f.issue.number for f in features if number in held(f)]
+            if len(claimants) > 1:
+                raise ValueError(
+                    f"Issue #{number} is a problem of feature issues {', '.join(f'#{c}' for c in claimants)}: each "
+                    f"{claim}, so whose problem it is can't be told."
+                )
+            if claimants:
+                owner[number] = claimants[0]
+                break
+    return owner
 
 
 def _state(repo: Repository, issue: old.Issue) -> tuple[dict, list[old.Step]]:
@@ -118,24 +193,19 @@ def _named(state: dict) -> set[int]:
 
 def _payload(
     repo: Repository,
-    issue: old.Issue,
-    state: dict,
-    steps: list[old.Step],
+    feature: _Read,
+    owner: dict[int, int],
     closed_unmerged: str | None,
     never_landed_since: str | None,
 ) -> dict:
-    subs = {s.number: s for s in old.sub_issues(repo, issue.number)}
-    recorded = {r[0]: r for r in state["unlinked"]}
-    others = sorted((_named(state) | recorded.keys()) - subs.keys())
+    issue, state, subs = feature.issue, feature.state, feature.subs
+    others = sorted(feature.named - subs.keys())
     found = subs | {n: i for n, i in old.issues(repo, others).items() if i is not None}
     if strays := sorted(i.url for i in found.values() if i.repo_id != repo.id):
         # A problem keeps its issue's number, and every issue a problem names is its feature's repo's
         # (`problems.IssueRef`): another repo's issue, which only a sub-issue can be, has no number here.
         raise ValueError(f"Its problems include issues of another repo, which ship can't import: {', '.join(strays)}")
-    fixes: dict[int, list[str]] = {}
-    for sha, numbers in state["fixes"].items():
-        for n in numbers:
-            fixes.setdefault(n, []).append(sha)
+    fixes = feature.fixes
     filed_at = {n: sev for e in state["review_history"] for sev, nums in (e.get("found") or {}).items() for n in nums}
 
     def judged(closed_as: str | None, closed_at: str | None) -> str | None:
@@ -150,11 +220,13 @@ def _payload(
 
     timelines = old.timelines(repo, sorted(found))
     imported = []
-    for number in sorted(subs.keys() | recorded.keys() | set(others)):
+    for number in sorted(feature.named):
+        mine = owner[number] == issue.number
         if (from_issue := found.get(number)) is not None:
-            imported.append(_problem(from_issue, timelines[number], fixes.get(number, []), judged))
+            made = _problem(from_issue, timelines[number], fixes.get(number, []), judged)
         else:
-            imported.append(_gone(number, recorded.get(number), filed_at.get(number), issue))
+            made = _gone(number, feature.unlinked.get(number) if mine else None, filed_at.get(number), issue, fixes)
+        imported.append(made if mine else _history(made, owner[number]))
     return {
         "repo": {"id": repo.id, "name": repo.full_name},
         "branch": state["branch"],
@@ -167,7 +239,7 @@ def _payload(
         "created_by": issue.author,
         "events": [
             {"at": s.at, "actor": s.actor, "note": note}
-            for s in steps
+            for s in feature.steps
             if s.kind == "comment" and (note := records.note(s.body))
         ],
         "problems": imported,
@@ -203,6 +275,12 @@ def _problem(issue: old.Issue, steps: list[old.Step], commits: list[str], judged
     closes_as = {i: closed_as if i == last_close else _reason(steps[i].reason) for i in closes}
     # The feature recorded its fix commits by problem, not by close: they go on its latest close as fixed.
     last_fix = max((i for i in closes if closes_as[i] == problems.FIXED), default=None)
+    if commits and last_fix is None:
+        raise ValueError(
+            f"It recorded #{issue.number}'s fix in {', '.join(c[:9] for c in commits)}, but the issue never closed as "
+            f"fixed ({'open' if closed_as is None else f'closed as {closed_as}'}), so the record contradicts itself. "
+            f"If the fix stands, close #{issue.number} on GitHub as completed, and import again."
+        )
     handed_off = None
     events = [_event(issue.created_at, issue.author, "filed")]
     for i, step in enumerate(steps):
@@ -246,15 +324,25 @@ def _reason(reason: str | None) -> str:
     return problems.WONTFIX if reason == "NOT_PLANNED" else reason.lower().replace("_", " ")
 
 
-def _gone(number: int, record: list | None, filed_at: str | None, feature: old.Issue) -> dict:
+def _gone(number: int, record: list | None, filed_at: str | None, feature: old.Issue, fixes: dict) -> dict:
     """Problem `number`, whose issue is gone: from the feature's record of it (`[number, severity, how it closed,
     title]`, kept when it unlinked it at the sub-issue limit), else from the severity a round filed it at. Its time is
-    the feature issue's, as nothing kept its own."""
+    the feature issue's, as nothing kept its own. A fix the feature recorded closes it as fixed with its commits,
+    unless its record says it closed another way, which contradicts it."""
     if record is not None:
         _, sev, closed_as, title = record
         severity = sev.removeprefix("sev:")
     else:
         severity, closed_as, title = filed_at or problems.UNKNOWN_SEV, problems.UNKNOWN_CLOSE, f"#{number}"
+    events = [_event(feature.created_at, old.GHOST, "filed")]
+    if commits := fixes.get(number, []):
+        if record is not None and closed_as != problems.FIXED:
+            raise ValueError(
+                f"It recorded the fix of #{number}, whose issue is gone, in {', '.join(c[:9] for c in commits)}, but "
+                f"its record of #{number} says it closed as {closed_as}, so the record contradicts itself."
+            )
+        closed_as = problems.FIXED
+        events.append(_event(feature.created_at, old.GHOST, "closed", closed_as=closed_as, commits=commits))
     return {
         "number": number,
         "title": title,
@@ -268,7 +356,22 @@ def _gone(number: int, record: list | None, filed_at: str | None, feature: old.I
         "legacy_issue": number,
         "created_at": feature.created_at,
         "created_by": old.GHOST,
-        "events": [_event(feature.created_at, old.GHOST, "filed")],
+        "events": events,
+    }
+
+
+def _history(problem: dict, owner: int) -> dict:
+    """`problem`, imported for a feature that names it but doesn't own it, as history there: closed as `unknown`, as
+    how it closes is its owner's, with its timeline and the fix commits this feature recorded for it. It repeats no
+    problem here: that link is its owner's."""
+    body = f"Issue #{problem['number']} is feature issue #{owner}'s problem; this feature names it, as history.\n\n"
+    return problem | {
+        "body": body + problem["body"],
+        "state": "closed",
+        "closed_as": problems.UNKNOWN_CLOSE,
+        "closed_at": None,
+        "repeats": None,
+        "handed_off": None,
     }
 
 

@@ -1458,12 +1458,19 @@ def _abandoned_note(pr: int, blocking: list[Problem]) -> str:
 
 def cmd_import(args: argparse.Namespace) -> None:
     """Import every feature this repo tracked in GitHub issues before the ship tracker (`legacy.importer`), checked
-    first with every check the review stats make (`_stats_records`), so nothing that imports is unreadable there."""
+    first with every check the review stats make (`_stats_records`), over what the tracker will hold once it has
+    imported them: so nothing that imports is unreadable there."""
     here = github.current_repository()
     imported, unblocked = importer.read(here)
-    # Each stands as F<its issue's number> until the tracker gives it its id, and a refusal names it by that issue.
-    as_tracked = [tracker.Feature.of({"id": i.issue, "version": 0, **i.payload}) for i in imported]
-    _stats_records(here, as_tracked, reproposed=lambda f, pr: False, named=lambda fid: f"feature issue #{fid}")
+    held = tracker.export(feature.repo_of(here))
+    # As `importer.send` leaves them: a feature an earlier import made stays as it is, unless the import replaces it.
+    made = {f.legacy_issue for f in held} - {None}
+    issues = {i.issue for i in imported}
+    kept = [f for f in held if not (args.replace and f.legacy_issue in issues)]
+    sources = [f.stats_source() for f in kept] + [
+        i.stats_source() for i in imported if args.replace or i.issue not in made
+    ]
+    _stats_records(here, sources, reproposed=lambda f, pr: False)
     problem_count = sum(len(i.payload["problems"]) for i in imported)
     print(
         f"{here.full_name}: {len(imported)} feature issue(s), {problem_count} problem(s)"
@@ -1483,7 +1490,7 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
         here = github.current_repository()
         features = _stats_records(
             here,
-            tracker.export(feature.repo_of(here)),
+            [f.stats_source() for f in tracker.export(feature.repo_of(here))],
             reproposed=lambda f, pr: _proposed_again(here, f.id, f.state, None if pr is None else pr.state) is not None,
         )
         make("".join(f"{stats.dumps(f)}\n" for f in features))
@@ -1493,30 +1500,32 @@ def cmd_stats_export(args: argparse.Namespace) -> None:
 
 def _stats_records(
     here: github.Repository,
-    tracked: list[tracker.Feature],
+    sources: list[stats.Source],
     *,
-    reproposed: Callable[[tracker.Feature, github.PullRequest | None], bool],
-    named: Callable[[int], str] = lambda fid: f"feature F{fid}",
+    reproposed: Callable[[stats.Source, github.PullRequest | None], bool],
 ) -> list[stats.Feature]:
-    """`tracked`, features of `here`, as the review stats read them, with every check the stats make: each feature's
-    own (`stats.feature_record`, and a PR it links that the repo has none of) and the set's (`stats.escaped_once`). The
-    stats export writes them, and the import makes them first, so nothing it imports is unreadable there. Whether an
-    open PR proposes a feature's branch again is `reproposed`'s to say, given it and its PR; a refusal names a feature
-    by its id as `named` does."""
+    """`sources`, every feature of `here` the tracker holds or will once an import is done, as the review stats read
+    them, with every check the stats make: each feature's own (`stats.feature_record`, and a PR it links that the repo
+    has none of) and the set's (`stats.legacy_closes`, `stats.escaped_once`). The stats export writes them, and the
+    import makes them first, so nothing it imports is unreadable there. Whether an open PR proposes a feature's branch
+    again is `reproposed`'s to say, given it and its PR."""
     repo = stats.Repo(here.id, here.full_name)
-    prs = github.pr_facts(sorted({n for f in tracked for n in stats.prs_read(f.state)}))
-    bugs = github.issues_by_number(sorted({n for f in tracked for n in stats.bugs_read(f.state)}))
+    prs = github.pr_facts(sorted({n for f in sources for n in stats.prs_read(f.state)}))
+    bugs = github.issues_by_number(sorted({n for f in sources for n in stats.bugs_read(f.state)}))
+    closes = stats.legacy_closes(sources)
     records: list[stats.Feature] = []
-    for f in tracked:
-        with _of_feature(named(f.id)):
+    for f in sources:
+        with _of_feature(f.name):
             if f.state["pr"] is None:
                 pr = None
             elif (pr := prs[f.state["pr"]]) is None:
                 raise Refusal(f"It links PR #{f.state['pr']}, which this repo has none of.")
             records.append(
-                stats.feature_record(repo=repo, feature=f, pr=pr, prs=prs, bugs=bugs, reproposed=reproposed(f, pr))
+                stats.feature_record(
+                    repo=repo, feature=f, pr=pr, prs=prs, bugs=bugs, reproposed=reproposed(f, pr), closes=closes
+                )
             )
-    stats.escaped_once(records, named=named)
+    stats.escaped_once(zip((f.name for f in sources), records))
     return records
 
 

@@ -1,5 +1,5 @@
 import json
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, fields, is_dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -11,7 +11,6 @@ from .github import Issue, PullRequest
 from .measure import Measured
 from .problems import Problem as ProblemOnTracker
 from .state import found, found_in, landed, redesigns, repeats, review_rounds, reviewed, reviewed_prs
-from .tracker import Feature as Tracked
 
 OPEN = "open"
 
@@ -210,8 +209,9 @@ class Repo:
 @dataclass(frozen=True)
 class Feature:
     repo: Repo
-    # Its id on the ship tracker.
-    id: int
+    # Its id on the ship tracker, None for one an import is checking before it gives the tracker (`Source`), which
+    # is never exported.
+    id: int | None
     title: str
     branch: str
     base: str
@@ -227,19 +227,70 @@ class Feature:
     rounds: tuple[Round | Unrecorded, ...]
 
 
+@dataclass(frozen=True)
+class Source:
+    """A feature as the review stats read it (`feature_record`): what the tracker holds of one
+    (`tracker.Feature.stats_source`), or what an import is about to give it (`legacy.importer.Imported.stats_source`).
+    `id` is its id on the tracker, None for one not imported yet; `name` is how a refusal names it."""
+
+    id: int | None
+    name: str
+    title: str
+    state: dict
+    problems: tuple[ProblemOnTracker, ...]
+
+
+@dataclass(frozen=True)
+class _Close:
+    """How a GitHub issue from before the tracker closed (`closed_as`, None while open), and when, as the copy of it
+    that knows has it, which feature `name` holds."""
+
+    closed_as: str | None
+    closed_at: str | None
+    name: str
+
+
+type LegacyCloses = Mapping[int, _Close]
+
+
+def legacy_closes(sources: Iterable[Source]) -> LegacyCloses:
+    """How each GitHub issue from before the tracker that `sources`, one repo's features, hold as a problem closed.
+
+    An issue is one problem: actionable on the one feature that owns it, and history on any other whose rounds name
+    it, imported there closed as `unknown` (`legacy.importer`), as is one whose issue was gone with no record of how it
+    closed. Those copies don't know how it closed; the owner's does, as the problem is on the tracker now, or a
+    record another kept of a gone issue. Refused when two copies that know disagree: the record contradicts itself."""
+    known: dict[int, _Close] = {}
+    for source in sources:
+        for p in source.problems:
+            if p.legacy is None or p.closed_as == problems.UNKNOWN_CLOSE:
+                continue
+            close = _Close(p.closed_as, p.closed_at, source.name)
+            if (other := known.get(p.legacy.number)) is not None and other.closed_as != close.closed_as:
+                said = {c.name: c.closed_as or "open" for c in (other, close)}
+                raise Refusal(
+                    f"Issue #{p.legacy.number} from before the ship tracker is one problem, but its copies say it "
+                    f"closed two ways: {', '.join(f'{how} in {name}' for name, how in said.items())}."
+                )
+            if other is None or other.closed_at is None:
+                known[p.legacy.number] = close
+    return known
+
+
 def feature_record(
     *,
     repo: Repo,
-    feature: Tracked,
+    feature: Source,
     pr: PullRequest | None,
     prs: Mapping[int, PullRequest | None],
     bugs: Mapping[int, Issue | None],
     reproposed: bool,
+    closes: LegacyCloses,
 ) -> Feature:
-    """The stats record of `feature` of `repo`, as the tracker holds it, with its PR (`github.pr_facts`, None while no
-    PR is linked), the PRs (`prs_read`, by `github.pr_facts`) and bugs (`bugs_read`, by `github.issues_by_number`) it
-    names, and whether an open PR proposes its branch again after its PR closed unmerged
-    (`__main__._proposed_again`)."""
+    """The stats record of `feature` of `repo`, with its PR (`github.pr_facts`, None while no PR is linked), the PRs
+    (`prs_read`, by `github.pr_facts`) and bugs (`bugs_read`, by `github.issues_by_number`) it names, whether an open
+    PR proposes its branch again after its PR closed unmerged (`__main__._proposed_again`), and how each issue from
+    before the tracker its problems are closed (`legacy_closes`, over every feature of the repo)."""
     state = feature.state
     history = state["review_history"]
     by_number = {p.number: p for p in feature.problems}
@@ -260,10 +311,11 @@ def feature_record(
             "rounds reviewed."
         )
     if (gone := next((e for e in escapes if bugs[e.issue] is None), None)) is not None:
+        withdraw = f"--feature {feature.id}" if feature.id is not None else "--feature <its id, once imported>"
         raise Refusal(
             f"It records bug #{gone.issue} as escaping the review of PR #{gone.pr}, but this repo has no issue "
             f"#{gone.issue} (deleted, or moved to another repo). Withdraw it: `feature escaped {gone.issue} --pr "
-            f"{gone.pr} --feature {feature.id} --withdraw --reason '<why>'`."
+            f"{gone.pr} {withdraw} --withdraw --reason '<why>'`."
         )
     outcome = _outcome(state["status"], pr, reproposed=reproposed)
     escalated, split = _runs_answered_by(escalations, entries, state), _runs_answered_by(splits, entries, state)
@@ -281,7 +333,7 @@ def feature_record(
         escalations=tuple(Escalation(e.run, e.reason) for e in escalations),
         splits=tuple(Split(s.run, s.pr, s.into, s.reason) for s in splits),
         escapes=tuple(Escape(e.issue, e.pr, e.sev, _bug_closed_as(bugs[e.issue])) for e in escapes),
-        problems=tuple(_problem(by_number[n], sev) for n, sev in sorted((filed_at | unfiled_at).items())),
+        problems=tuple(_problem(by_number[n], sev, closes) for n, sev in sorted((filed_at | unfiled_at).items())),
         rounds=tuple(
             _round(
                 e,
@@ -321,21 +373,21 @@ def _facts(prs: Mapping[int, PullRequest | None], number: int) -> PullRequest:
     return pr
 
 
-def escaped_once(features: Iterable[Feature], *, named: Callable[[int], str] = lambda fid: f"feature F{fid}") -> None:
+def escaped_once(features: Iterable[tuple[str, Feature]]) -> None:
     """Refuse a bug recorded twice as escaping a review, by two features or by one: counted twice, it would be two
-    misses, where one review let it through. The refusal names each feature by its id, as `named` does."""
-    by: dict[tuple[str, int], tuple[Feature, Escape]] = {}
-    for feature in features:
+    misses, where one review let it through. `features` are each stats record with how a refusal names it."""
+    by: dict[tuple[str, int], tuple[str, Escape]] = {}
+    for name, feature in features:
         for escape in feature.escapes:
             if (recorded := by.get((feature.repo.id, escape.issue))) is not None:
                 other, first = recorded
                 raise Refusal(
                     f"Bug {feature.repo.name}#{escape.issue} is recorded as escaping the review of PR #{first.pr} by "
-                    f"{named(other.id)}, and of PR #{escape.pr} by {named(feature.id)}, where only one "
+                    f"{other}, and of PR #{escape.pr} by {name}, where only one "
                     f"review let it through. Withdraw the wrong one: `feature escaped {escape.issue} --pr <its PR#> "
                     "--feature <its feature id> --withdraw --reason '<why>'`."
                 )
-            by[feature.repo.id, escape.issue] = feature, escape
+            by[feature.repo.id, escape.issue] = name, escape
 
 
 def named_in(history: list[dict]) -> set[int]:
@@ -402,12 +454,17 @@ def _bug_closed_as(bug: Issue) -> str:
     return bug.closed_as or OPEN
 
 
-def _problem(problem: ProblemOnTracker, severity: str) -> Problem:
+def _problem(problem: ProblemOnTracker, severity: str, closes: LegacyCloses) -> Problem:
+    """`problem` as the stats judge it: one from before the tracker as its issue closed (`legacy_closes`)."""
+    closed_as, closed_at = problem.closed_as, problem.closed_at
+    if problem.legacy is not None and closed_as == problems.UNKNOWN_CLOSE and problem.legacy.number in closes:
+        close = closes[problem.legacy.number]
+        closed_as, closed_at = close.closed_as, close.closed_at
     return Problem(
         problem.number,
         severity,
-        problem.closed_as or OPEN,
-        closed_at=problem.closed_at,
+        closed_as or OPEN,
+        closed_at=closed_at,
         handed_off=problem.handed_off is not None,
         legacy_issue=problem.legacy_issue,
     )
@@ -415,6 +472,8 @@ def _problem(problem: ProblemOnTracker, severity: str) -> Problem:
 
 def dumps(feature: Feature) -> str:
     """`feature` as one line of an export, which `loads` reads back."""
+    if feature.id is None:
+        raise ValueError(f"{feature.title!r} is on no tracker yet, so it has no record to export")
     return json.dumps(feature, default=_stored)
 
 
@@ -452,7 +511,7 @@ def read(exports: Iterable[str]) -> list[Feature]:
                 )
             seen[feature.repo.id, feature.id] = path
             features.append(feature)
-    escaped_once(features)
+    escaped_once((f"feature F{f.id}", f) for f in features)
     return features
 
 

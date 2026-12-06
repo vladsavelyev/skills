@@ -23,7 +23,7 @@ import urllib.request
 from dataclasses import dataclass
 from functools import cache
 
-from . import account
+from . import account, stats
 from .errors import Refusal
 from . import problems
 from .problems import IssueRef, Problem
@@ -173,6 +173,9 @@ class Feature:
     @property
     def url(self) -> str:
         return page(self.id)
+
+    def stats_source(self) -> stats.Source:
+        return stats.Source(self.id, f"feature {self.ref}", self.title, self.state, self.problems)
 
 
 def root() -> str:

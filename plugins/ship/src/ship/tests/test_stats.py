@@ -76,11 +76,12 @@ def _record(
     }
     return stats.feature_record(
         repo=stats.Repo("R_1", "o/r"),
-        feature=tracked(state, found),
+        feature=tracked(state, found).stats_source(),
         pr=pr,
         prs={} if pr is None else {pr.number: pr},
         bugs={},
         reproposed=reproposed,
+        closes={},
     )
 
 
@@ -162,7 +163,15 @@ def test_a_round_naming_a_problem_its_feature_doesnt_have_is_refused():
         }
     )
     with pytest.raises(Refusal, match="Its rounds name problems it doesn't have: P40"):
-        stats.feature_record(repo=stats.Repo("R_1", "o/r"), feature=feature, pr=None, prs={}, bugs={}, reproposed=False)
+        stats.feature_record(
+            repo=stats.Repo("R_1", "o/r"),
+            feature=feature.stats_source(),
+            pr=None,
+            prs={},
+            bugs={},
+            reproposed=False,
+            closes={},
+        )
 
 
 def test_a_round_with_its_two_models_only_names_its_reviewers_but_credits_nobody():
@@ -777,9 +786,9 @@ def _imported(issue: int, history: list[dict], found: list[dict]) -> dict:
     }
 
 
-def _imported_overview(monkeypatch, tmp_path, *features: tuple[int, dict]) -> dict:
+def _imported_overview(monkeypatch, tmp_path, *features: tuple[int, dict], found_by: set[int] | None = None) -> dict:
     """The report's Overview of feature issues `features` (each its number and its imported P20, legacy issue #20,
-    which each one's round found), through the import, the export and the report."""
+    which each one's round found, or only those `found_by` names), through the import, the export and the report."""
     entry = _round(
         1,
         found={"high": [20]},
@@ -789,8 +798,10 @@ def _imported_overview(monkeypatch, tmp_path, *features: tuple[int, dict]) -> di
         ],
         grade=GRADE,
     )
+    unfound = _round(1, found={}, grade=GRADE)
     for issue, found in features:
-        tracker.import_feature(_imported(issue, [entry], [found]), replace=False)
+        history = [entry if found_by is None or issue in found_by else unfound]
+        tracker.import_feature(_imported(issue, history, [found]), replace=False)
     monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_o/r", "o", "r"))
     monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: replace(PR, number=n) for n in numbers})
     monkeypatch.setattr(github, "issues_by_number", lambda numbers: dict.fromkeys(numbers))
@@ -819,3 +830,22 @@ def test_a_legacy_issue_that_was_gone_is_judged_by_the_feature_that_recorded_how
         assert overview["Problems found, high/med"] == 1
         assert overview["Problems confirmed (fixed, of those judged)"] == report.Share(1, 1)
         (tmp_path / "x.jsonl").unlink()
+
+
+def test_a_legacy_issue_another_feature_holds_as_history_is_judged_by_its_owners_copy(
+    monkeypatch, tmp_path, fake_tracker
+):
+    """P31: #20, #7's problem, is history on #3, whose round alone found it: closed as unknown there, it is judged by
+    #7's copy, as it is on the tracker now, though no round of #7 names it."""
+    owned = problem(20, closed="fixed", legacy_issue=20)
+    history = problem(20, closed="unknown", legacy_issue=20) | {"closed_at": None}
+    overview = _imported_overview(monkeypatch, tmp_path, (3, history), (7, owned), found_by={3})
+    assert overview["Problems found, high/med"] == 1
+    assert overview["Problems confirmed (fixed, of those judged)"] == report.Share(1, 1)
+
+
+def test_copies_of_a_legacy_issue_that_say_it_closed_two_ways_are_refused(monkeypatch, tmp_path, fake_tracker):
+    fixed = problem(20, closed="fixed", legacy_issue=20)
+    dismissed = problem(20, closed="wontfix", legacy_issue=20)
+    with pytest.raises(SystemExit, match="Issue #20 from before the ship tracker is one problem, but its copies say"):
+        _imported_overview(monkeypatch, tmp_path, (3, fixed), (7, dismissed))

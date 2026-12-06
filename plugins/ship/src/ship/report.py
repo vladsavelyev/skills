@@ -94,9 +94,9 @@ type _Problems = dict[tuple, _Problem]
 
 def _identity(feature: Feature, problem: stats.Problem) -> tuple:
     """Which problem `problem` of `feature` is, of all the features': one ship filed on the tracker is its feature's
-    alone, numbered within it; one imported is the GitHub issue it was (`legacy_issue`), which features from before the
-    tracker shared when it moved from one to another and both their rounds named it, so it is one problem, counted
-    once, whichever of them holds it."""
+    alone, numbered within it; one imported is the GitHub issue it was (`legacy_issue`), which several features from
+    before the tracker may hold, its owner as its problem and the others as history, so it is one problem, counted
+    once."""
     if problem.legacy_issue is None:
         return feature.repo.id, feature.id, problem.number
     return feature.repo.id, "issue", problem.legacy_issue
@@ -104,17 +104,19 @@ def _identity(feature: Feature, problem: stats.Problem) -> tuple:
 
 def _judge(features: list[Feature]) -> _Problems:
     """Each problem the features found (`_identity`), judged by how it closed: a close-out's `never-landed` judged
-    nothing, a fix confirmed it, and any other close dismissed it.
-
-    An imported issue several features hold is judged by the one that knows how it closed: each imported it as the
-    issue is now, unless the issue was gone, where one may have kept a record of how it closed and another nothing
-    (`problems.UNKNOWN_CLOSE`). Among those that know as much, by the feature made last, as a feature's own problems
-    are by the last round that found each; its severity is the one that feature filed it at."""
-    held = sorted(
-        ((f, p) for f in features for p in f.problems),
-        key=lambda found: (found[1].closed_as != problems.UNKNOWN_CLOSE, found[0].id),
-    )
-    return {(key := _identity(f, p)): _Problem(key, p.serious, p.closed_as, _judged_as(p.closed_as)) for f, p in held}
+    nothing, a fix confirmed it, and any other close dismissed it. Every copy of an imported issue closed as the issue
+    did, as the export reads them (`stats.legacy_closes`); it is serious when a round of any feature found it so."""
+    held: dict[tuple, list[stats.Problem]] = defaultdict(list)
+    for f in features:
+        for p in f.problems:
+            held[_identity(f, p)].append(p)
+    judged: _Problems = {}
+    for key, copies in held.items():
+        if len(closes := {p.closed_as for p in copies}) > 1:
+            raise ValueError(f"The exports' copies of problem {key} say it closed {' and '.join(sorted(closes))}")
+        (closed_as,) = closes
+        judged[key] = _Problem(key, any(p.serious for p in copies), closed_as, _judged_as(closed_as))
+    return judged
 
 
 def _judged(feature: Feature, problems_judged: _Problems) -> _Judged:
