@@ -143,7 +143,21 @@ def test_a_pr_whose_feature_cant_hold_it_is_refused_with_how_to_bring_its_gate_b
 def test_a_pr_whose_block_names_a_feature_of_another_repo_is_refused(monkeypatch):
     tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN)
     tracker.features[1]["repo"] = {"id": "R_else", "name": "org/else"}
-    assert "names feature F1, which is of org/else, not org/app" in merge_guard.check(_call())
+    refusal = merge_guard.check(_call())
+    assert "names feature F1, which is of org/else, not org/app" in refusal
+    assert refusal.endswith("the reason goes on PR #5355, as a comment.")
+
+
+def test_merging_past_a_block_naming_a_feature_of_another_repo_records_it_on_the_pr_not_on_that_feature(monkeypatch):
+    """P18: the override note went onto the other repo's feature, which has nothing to do with the PR."""
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN)
+    tracker.features[1]["repo"] = {"id": "R_else", "name": "org/else"}
+    commented: list[tuple[int, str]] = []
+    monkeypatch.setattr(github, "comment", lambda number, text: commented.append((number, text)))
+    assert merge_guard.check(_call(override="hotfix, review after")) is None
+    assert _notes(tracker) == [] and tracker.writes() == []
+    [(number, text)] = commented
+    assert number == 5355 and "hotfix, review after" in text and "which is of org/else, not org/app" in text
 
 
 @pytest.mark.parametrize("body", [_body(), _body(1, 2)])

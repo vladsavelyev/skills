@@ -219,9 +219,10 @@ def t3_merge_call(tool_input: dict, cwd: str) -> MergeCall:
     )
 
 
-def _past_gate(call: MergeCall, pr: dict, head: str) -> str:
+def _past_gate(call: MergeCall, pr: dict, head: str, *, recorded_on: str = "the feature's timeline") -> str:
     """How the user's merge runs past the gate: its `gh pr merge` with the reason in front, or for a
-    T3 call, the `gh pr merge` that makes it, pinned to the head the gate was judged at."""
+    T3 call, the `gh pr merge` that makes it, pinned to the head the gate was judged at. The reason is
+    `recorded_on` the feature that owns the PR, else the PR."""
     if call.origin == "gh":
         how = f're-run the command with `{OVERRIDE}="<their reason>"` in front of `gh`'
     else:
@@ -233,7 +234,7 @@ def _past_gate(call: MergeCall, pr: dict, head: str) -> str:
         )
         if call.method not in _GH_METHODS:
             how += f" with the method the user picks: GitHub has no {call.method} merge"
-    return f"Only if the user, told this, still wants it merged now, {how}; the reason goes on the feature's timeline."
+    return f"Only if the user, told this, still wants it merged now, {how}; the reason goes on {recorded_on}."
 
 
 def _refusal(pr: dict, ref: str, decision, blocking: list[problems.Problem], past_gate: str) -> str:
@@ -301,13 +302,20 @@ def check(call: MergeCall) -> str | None:
     found = tracker.feature(feature_id)
     head = call.head or pr["headRefOid"]
     if (why := _unjudged(found, pr, here)) is not None:
+        # A feature of another repo, which a copied or stale block names, has nothing to do with the PR: no feature
+        # owns it, so the record of a merge past the gate goes on the PR itself.
+        owned = found.repo.id == here.id
+        recorded_on = "the feature's timeline" if owned else f"PR #{pr['number']}, as a comment"
         if call.override is None:
-            return f"ship refuses to merge PR #{pr['number']}: {why}. {_past_gate(call, pr, head)}"
-        tracker.note(
-            found.id,
+            return f"ship refuses to merge PR #{pr['number']}: {why}. {_past_gate(call, pr, head, recorded_on=recorded_on)}"
+        record = (
             f"⚠️ **Merging PR #{pr['number']} past the gate**, at the user's request: {call.override}\n\n"
-            f"Gate: not judged: {why}.",
+            f"Gate: not judged: {why}."
         )
+        if owned:
+            tracker.note(found.id, record)
+        else:
+            github.comment(pr["number"], record)
         return None
     if not has_object(head):
         fetch_pr_head(pr["number"])
