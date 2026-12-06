@@ -412,7 +412,11 @@ it `low`. A documented rule broken in the PR's own code, and a claim its code do
 always the PR's. Replayed on 120 past problems, half of them creep, the triage rule dropped 35 and
 40 of the 60 creep ones in two runs, and filed 51 and 53 of the 60 real ones, 23 of the 25 defects
 among them. A first version that asked only for "a cost", not a concrete one, dropped 23 to 29:
-every finding asserts a cost.
+every finding asserts a cost. An alternative (#1192) removed the smell list and the comments check,
+and narrowed rounds 2+ to high and med defects. On the same replay it dropped 55 of the 60 creep
+problems but filed only 26 and 28 of the 60 real ones: a round after fixes reviews code no round has
+seen, and its `low` findings (a corrupt manifest read as no snapshot, a cache key missing a file, a
+test that stubs what it claims to cover) were real.
 
 ## Deliberately deferred
 

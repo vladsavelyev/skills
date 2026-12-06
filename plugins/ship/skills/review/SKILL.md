@@ -168,10 +168,13 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    the change leans on. Check each against the code before reporting it. Skip style and taste.
    A realistic path is one a user, operator or deploy of this repo reaches in normal use. Skip a
    scenario that needs several unlikely events at once, a timing window nobody will hit, a caller
-   or configuration nothing has, or a one-off deploy window, unless the PR is about exactly that.
+   or configuration nothing has, or a one-off deploy window (a newline in a repo path, two
+   conflicting admin commands at the same instant, an exotic filesystem quirk, local tests run as
+   root), unless the PR is about exactly that.
 
    For each finding give: a title; severity (high = data loss, security hole, crash or silently
-   wrong result on a realistic path; med = a real bug on a narrower path; low = anything else);
+   wrong result on a realistic path; med = a real bug on a narrower realistic path; low = anything
+   else);
    file:line; a concrete failure scenario (inputs or state → wrong outcome); the evidence, as
    far up this ladder as is cheap: cited (you read the line), traced (you walked the failure
    step by step and it gets there), ran (a script or test calling the real code fails as
@@ -294,16 +297,17 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    - The same defect from several reviewers is one finding: merge them, keeping the better
      evidence and failure scenario, and credit its problem to each of them.
    - Take its evidence at least to traced, and to ran when a script or test against the real
-     code is cheap. Stuck at cited → drop it.
+     code is cheap. Stuck at cited → drop it as `unconfirmed`.
    - Never run `sudo`, not even `sudo -n`: it stops for the user's approval. To make a file owned by
      root or by a uid the host doesn't know, chown it from a container (`docker run --rm -v <dir>:/d
      alpine chown -R <uid>:<gid> /d/<path>`), and hand it back the same way once done, so the
      scratch dir can be deleted.
    - Not this PR's to change → drop it as `out-of-scope`, since a filed problem holds the merge
-     until it's fixed: a scenario off the brief's realistic paths, a case or guarantee the intent
-     never asked for, a smell or a flaw a comment covers whose finding names no concrete cost in
-     this PR (the brief's test) or whose fix costs more than it does, a restructuring of code the PR barely touches, evidence the repo's rules don't ask
-     of this change. The cost test is for smells and for the flaws comments cover, nothing else.
+     until it's fixed: a scenario off the brief's realistic paths, a case, guarantee, flag or
+     fallback the intent never asked for, a smell or a flaw a comment covers whose finding names
+     no concrete cost in this PR (the brief's test) or whose fix costs more than it does, a
+     restructuring of code the PR barely touches or of its siblings, evidence the repo's rules
+     don't ask of this change. The cost test is for smells and for the flaws comments cover, nothing else.
      Always the PR's: a breach of a documented rule in its own code, a claim of its own (the
      description, a test, a comment, a name) its code doesn't bear out, and the comments the
      brief's comments check says to delete or to enforce.
@@ -332,7 +336,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      (`gh pr list --repo <OWNER/NAME> --state merged --search <commit>`): the ship run records it as escaping that PR's
      review.
    - Re-judge severity yourself, whatever a reviewer said: `high` = data loss, security hole, crash, or
-     silently wrong result on a realistic path; `med` = real bug on a narrower path; `low` =
+     silently wrong result on a realistic path; `med` = real bug on a narrower realistic path; `low` =
      everything else. Always pass `--sev`. Severity orders the work and feeds the churn trend; it
      doesn't decide what blocks. Every filed problem blocks until it's closed.
    - Spec, design and comment findings (the `/code-review` reviewer's broken-rule and cleanup findings are design findings) go through the same dedup, then `--sev low`, always. They
@@ -376,12 +380,12 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    `orchestrator_capabilities` listed it in step 3: its `label`, else its `id`. The numbers are the
    problems of `--found` its findings went into, none if it had none, then the findings step 5
    dropped: each problem one repeated as `matched=<#>`, once however many of its findings did, and
-   the others as `<reason>=<count>` (`matched=41 unconfirmed=2 pre-existing=1`), leaving out a reason
+   the others as `<reason>=<count>` (`matched=41 unconfirmed=2 out-of-scope=2`), leaving out a reason
    with none. A problem several reviewers found goes after each of them, and every problem of
    `--found` after at least one: the CLI refuses a problem no reviewer found, and a `matched` one
    that is in `--found`, isn't the feature's or closed as fixed by a fix the round's head holds (a
    regression, as step 5's bullet on a repeated problem says). The drops
-   are what the review stats measure each reviewer's false positives by, a matched one by how its
+   are what the review stats measure each reviewer's false positives and scope creep by, a matched one by how its
    problem closes, so record every one.
 
 ## Rules

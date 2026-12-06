@@ -1126,6 +1126,8 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
        ├─ traced or ran?     no ─▶ drop (only cited: a false positive until shown): unconfirmed
        ├─ caused by THIS PR? no ─▶ not a problem: reported as pre-existing (dropped as that); the user picks a
        │                           separate fix PR or a plain issue
+       ├─ the PR's to change? no ─▶ drop (a contrived case, unasked work, a smell or a comment's flaw with
+       │                           no concrete cost): out-of-scope
        └─ duplicate of a tracked problem? (judged by MEANING)
               ├─ matches an OPEN issue      ─▶ skip (already tracked): `matched=<#>`
               ├─ matches a CLOSED fixed one ─▶ REGRESSION: `problem block` + name it
