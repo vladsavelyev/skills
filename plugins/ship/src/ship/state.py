@@ -127,6 +127,18 @@ def record_redesign(state: dict, *, rounds: int, chains: list[int], reason: str)
     state["redesigns"] = [*redesigns(state), entry]
 
 
+def followup_of(state: dict) -> dict | None:
+    """The prior review round the next round follows up, or None when the next round is a full sweep: round 1,
+    after a base sync invalidated `last_review`, right after a redesign (`feature redesign`), or on a PR the last
+    review didn't cover."""
+    last = state["last_review"]
+    if last is None or reviewed(last, state) != state["pr"]:
+        return None
+    if any(r["run"] == last["run"] for r in redesigns(state)):
+        return None
+    return last
+
+
 def fixes(state: dict) -> dict[str, list[int]]:
     """The recorded fix commits, each with the problems it fixed."""
     return state["fixes"]

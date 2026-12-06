@@ -9,12 +9,15 @@ from ship.state import (
     SCHEMA,
     StaleSchema,
     fixes,
+    followup_of,
     found_in,
     last_recorded,
+    link,
     load,
     migrate,
     new_state,
     record_fix,
+    record_redesign,
     record_unlinked,
     require_schema,
     reviewed_prs,
@@ -278,3 +281,24 @@ def test_a_base_sync_marker_is_no_round_of_any_pr_once_the_feature_moved_its_lin
 )
 def test_the_last_recorded_round_is_each_features_last_by_run_ordered_across_features_by_when_alone(rounds, last):
     assert last_recorded(Recorded(f, run, at, f"{f}/{run}") for f, run, at in rounds) == last
+
+
+def test_followup_of_is_the_prior_round_unless_first_invalidated_redesigned_or_on_another_pr():
+    state = new_state(branch="feat-x", base="main", updated="t0")
+    state["pr"] = 12
+    assert followup_of(state) is None
+
+    first = record_round(state, sha="aaa", new_blocking=1, new_low=0, regressions=0, summary="r1", details={"pr": 12})
+    assert followup_of(state) == first
+
+    record_redesign(state, rounds=2, chains=[5], reason="replace design")
+    assert followup_of(state) is None
+
+    second = record_round(state, sha="bbb", new_blocking=1, new_low=0, regressions=0, summary="r2", details={"pr": 12})
+    assert followup_of(state) == second
+
+    link(state, 13)
+    assert followup_of(state) is None
+
+    state["last_review"] = None
+    assert followup_of(state) is None

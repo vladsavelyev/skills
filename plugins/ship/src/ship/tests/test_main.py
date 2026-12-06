@@ -1388,7 +1388,7 @@ _SOL, _GEMINI, _OPUS = ("--reviewer", "Sol 6.1"), ("--reviewer", "Gemini 4 Neon"
 def test_review_record_stores_each_reviewer_with_the_problems_its_findings_went_into(monkeypatch):
     stored, _ = _stub_review_record(monkeypatch, subs=[problem(8, "sev:med"), problem(9, "sev:low")])
     cli.main(_recording(("8", "9"), (*_SOL, "8", "9"), (*_GEMINI, "8"), (*_OPUS, "9")))
-    none = {"matched": [], "unconfirmed": 0, "pre-existing": 0}
+    none = {"matched": [], "unconfirmed": 0, "pre-existing": 0, "out-of-scope": 0}
     assert parse_block(stored["body"])["review_history"][-1]["reviewers"] == [
         {"model": "Sol 6.1", "code_review": False, "found": [8, 9], "dropped": none},
         {"model": "Gemini 4 Neon", "code_review": False, "found": [8], "dropped": none},
@@ -1401,12 +1401,12 @@ def test_review_record_stores_each_reviewers_dropped_findings_the_problems_they_
 ):
     subs = [problem(8, "sev:med"), problem(5, "sev:med"), problem(6, "sev:low", closed="wontfix")]
     stored, _ = _stub_review_record(monkeypatch, subs=subs)
-    gemini = (*_GEMINI, "unconfirmed=2", "8", "pre-existing=1", "matched=6")
+    gemini = (*_GEMINI, "unconfirmed=2", "8", "pre-existing=1", "out-of-scope=3", "matched=6")
     cli.main(_recording(("8",), gemini, (*_OPUS, "8", "matched=5", "matched=6", "matched=5")))
     dropped = [r["dropped"] for r in parse_block(stored["body"])["review_history"][-1]["reviewers"]]
     assert dropped == [
-        {"matched": [6], "unconfirmed": 2, "pre-existing": 1},
-        {"matched": [5, 6], "unconfirmed": 0, "pre-existing": 0},
+        {"matched": [6], "unconfirmed": 2, "pre-existing": 1, "out-of-scope": 3},
+        {"matched": [5, 6], "unconfirmed": 0, "pre-existing": 0, "out-of-scope": 0},
     ]
 
 
@@ -2353,7 +2353,33 @@ def test_reviewer_pins_the_prs_head_and_base_for_every_reviewer_in_its_worktree(
         f"PR #9's head: {head}, the round's to record\n"
         f"PR #9's base: main at {base}, the round's to record\n"
         f"PR #9's diff: `git diff {base}...{head}`\n"
+        "Round: 1 (full sweep: defects, spec, design rules)\n"
     )
+
+
+def test_reviewer_marks_a_follow_up_round_and_its_changes_since_the_prior_review(pr_repo, capsys):
+    first_head = pr_repo.shas["add-oauth"]
+    record_round(
+        pr_repo.state, sha=first_head, new_blocking=1, new_low=0, regressions=0, summary="r1", details={"pr": 9}
+    )
+    (pr_repo.clone / "fix.py").write_text("fixed = True\n")
+    _git(pr_repo.clone, "add", ".")
+    _git(pr_repo.clone, "commit", "--quiet", "-m", "fix")
+    new_head = _git(pr_repo.clone, "rev-parse", "HEAD")
+    _git(pr_repo.clone, "push", "--quiet", "origin", "add-oauth")
+    pr_repo.pr.head = new_head
+
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    out = capsys.readouterr().out
+    assert f"Round: 2 (follow-up of round 1 at {first_head}: high/med defects and regressions only)\n" in out
+    assert f"Changes since round 1: `git diff {first_head}..{new_head}`\n" in out
+
+    # After a redesign at round 1, the next round is a full sweep again.
+    cli.record_redesign(pr_repo.state, rounds=2, chains=[1], reason="redesigned")
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    out = capsys.readouterr().out
+    assert "Round: 2 (full sweep: defects, spec, design rules)\n" in out
+    assert "Changes since" not in out
 
 
 def test_a_name_takes_one_pin_at_most():

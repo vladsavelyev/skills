@@ -78,6 +78,7 @@ from .state import (
     SCHEMA,
     TERMINAL_STATUS,
     VALID_STATUS,
+    followup_of,
     found_in,
     landed,
     link,
@@ -381,10 +382,26 @@ def cmd_reviewer(args: argparse.Namespace) -> None:
     print(f"PR #{pinned.pr}'s head: {pinned.diff_range.head}, the round's to record")
     print(f"PR #{pinned.pr}'s base: {pinned.base_branch} at {pinned.diff_range.base}, the round's to record")
     print(f"PR #{pinned.pr}'s diff: `git diff {pinned.diff_range}`")
+    if pinned.followup is None:
+        print(f"Round: {pinned.round_number} (full sweep: defects, spec, design rules)")
+    else:
+        print(
+            f"Round: {pinned.round_number} (follow-up of round {pinned.followup.run} at {pinned.followup.sha}: "
+            "high/med defects and regressions only)"
+        )
+        if pinned.followup.changes is not None:
+            print(f"Changes since round {pinned.followup.run}: `git diff {pinned.followup.changes}`")
 
 
 def _pin(pin: reviewer.Reviewer) -> str:
     return f"provider {pin.provider}, model {pin.model}, named {' or '.join(pin.names)}"
+
+
+@dataclass(frozen=True)
+class FollowUp:
+    run: int
+    sha: str
+    changes: str | None
 
 
 @dataclass(frozen=True)
@@ -393,6 +410,21 @@ class PinnedRound:
     worktree: str
     base_branch: str
     diff_range: CommitRange
+    round_number: int
+    followup: FollowUp | None
+
+
+def _followup(state: dict, head: str, worktree: str) -> FollowUp | None:
+    prior = followup_of(state)
+    if prior is None:
+        return None
+    prior_sha = commit_of(prior["sha"], cwd=worktree)
+    changes = (
+        f"{prior_sha}..{head}"
+        if prior_sha is not None and prior_sha != head and is_ancestor(prior_sha, head, cwd=worktree)
+        else None
+    )
+    return FollowUp(run=prior["run"], sha=prior_sha or prior["sha"], changes=changes)
 
 
 def _pin_round(branch: str) -> PinnedRound:
@@ -421,6 +453,8 @@ def _pin_round(branch: str) -> PinnedRound:
         worktree=worktree,
         base_branch=base,
         diff_range=CommitRange(base=base_sha, head=head),
+        round_number=state["review_runs"] + 1,
+        followup=_followup(state, head, worktree),
     )
 
 
