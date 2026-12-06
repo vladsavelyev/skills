@@ -229,8 +229,6 @@ def cmd_pr(args: argparse.Namespace) -> None:
         _refuse_linked_elsewhere(args.number, branch)
         link(change.state, args.number)
         set_status(change.state, "in-review")
-        # The block goes first: it is what the PR links the feature by, so the feature never links a PR that doesn't
-        # link it back.
         _publish_block(change)
         _save(change, published=f"PR #{args.number}'s ship block", note=f"🔗 Linked PR #{args.number}.")
     print(f"Linked PR #{args.number} to feature {change.ref}")
@@ -1507,8 +1505,6 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
         try:
             outcome = _reconcile_one(args, here, found, _linked_pr(found, prs))
         except Refusal as refusal:
-            # One feature it can't reconcile (a PR body whose ship tags don't pair up, a change on another machine)
-            # is reported, at the end, and the sweep goes on to the rest.
             failed.append((found, refusal))
             continue
         if outcome is not None:

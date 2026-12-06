@@ -17,8 +17,6 @@ class FakeTracker:
         self.calls: list[tuple[str, str, dict | None]] = []
         self.clock = 0
 
-    # ── helpers for tests ──
-
     def now(self) -> str:
         self.clock += 1
         return f"2026-12-06T10:{self.clock // 60:02d}:{self.clock % 60:02d}Z"
@@ -77,8 +75,6 @@ class FakeTracker:
             return answer(m, path, body, query=query, write=write)
 
         return call
-
-    # ── the API ──
 
     def call(self, method: str, path: str, body: dict | None = None, *, query: dict | None = None, write: bool = True):
         self.calls.append((method, path, copy.deepcopy(body)))

@@ -2623,6 +2623,16 @@ def test_moving_the_link_notes_it_once_and_records_the_move(monkeypatch, fake_tr
     assert len(blocks) == 1
 
 
+def test_a_pr_whose_block_write_fails_is_left_unlinked(monkeypatch, fake_tracker):
+    """The feature never links a PR whose body doesn't name it back: the merge guard finds a PR's feature by its
+    block."""
+    _stub_pr_block(monkeypatch, fake_tracker, _graded_state(), [fakes.problem(30, "med", closed="fixed")])
+    monkeypatch.setattr(github, "set_pr_block", _unavailable)
+    with pytest.raises(CommandFailed):
+        cli.main(["pr", "124", "--branch", "add-oauth"])
+    assert _state(fake_tracker)["pr"] == 123 and _puts(fake_tracker) == []
+
+
 def test_linking_a_pr_another_live_feature_links_is_refused(monkeypatch, fake_tracker):
     blocks = _stub_pr_block(monkeypatch, fake_tracker, _graded_state(), [])
     _seed(fake_tracker, {**new_state(branch="sso", base="main", updated="t"), "pr": 124, "status": "in-review"}, fid=9)
