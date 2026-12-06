@@ -1388,8 +1388,8 @@ def test_problem_add_run_again_after_its_answer_was_lost_files_one_problem(monke
     _seed(fake_tracker)
     answer = fake_tracker.call
 
-    def lost(method, path, body=None, *, query=None, write=True):
-        answered = answer(method, path, body, query=query, write=write)
+    def lost(method, path, body=None, **how):
+        answered = answer(method, path, body, **how)
         if method == "POST" and path == "/features/7/problems":
             raise tracker.TrackerError("Can't reach the ship tracker: POST /features/7/problems failed: timed out")
         return answered
