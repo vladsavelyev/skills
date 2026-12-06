@@ -401,13 +401,18 @@ and this repo) were scope creep the PR didn't need. Over half of it was smells a
 read fine (Primitive Obsession, Duplicated Code, Mysterious Name, Data Clumps); contrived races and
 edge cases filed as defects were most of the rest. Creep grew each round, from 8% of round 1's
 problems to 19% from round 5 on, as the defects ran out and taste was what was left. Sol 6.2's finds
-no other reviewer made were 22% creep, `/code-review`'s 5%. The brief now asks for a smell only with
-its cost in this PR and a fix that costs less, keeps defects to realistic paths, and says that every
-finding blocks; the triage drops what isn't the PR's to change as `out-of-scope`, which the stats
-count against the reviewer, rather than filing it `low`. The cost test is for smells only: a
-documented rule broken in the PR's own code, a claim the code doesn't bear out, and the comments
-check (#17) keep their own bar. A replay of the triage rule on 120 past problems, half of them creep,
-dropped about half the creep and kept 54 of the 60 real ones.
+no other reviewer made were 22% creep, `/code-review`'s 5%. A fifth of the creep came from the
+comments check (#17): a comment explaining a fine name or contract, filed as the rename or redesign
+that would make it unneeded. The brief now asks for a smell, or a flaw a comment covers, only with a
+concrete cost in this PR (a call site, input or change that goes wrong; "a reader may be confused"
+is none) and a fix that costs less; where a comment already answers the surprise, it stays. It
+keeps defects to realistic paths and says that every finding blocks. The triage drops what isn't
+the PR's to change as `out-of-scope`, which the stats count against the reviewer, rather than filing
+it `low`. A documented rule broken in the PR's own code, and a claim its code doesn't bear out, are
+always the PR's. Replayed on 120 past problems, half of them creep, the triage rule dropped 35 and
+40 of the 60 creep ones in two runs, and filed 51 and 53 of the 60 real ones, 23 of the 25 defects
+among them. A first version that asked only for "a cost", not a concrete one, dropped 23 to 29:
+every finding asserts a cost.
 
 ## Deliberately deferred
 

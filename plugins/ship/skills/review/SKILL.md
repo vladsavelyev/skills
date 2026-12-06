@@ -192,10 +192,11 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      it with the defects above.
    - Design: breaches of the repo's documented coding rules (AGENTS.md, CLAUDE.md,
      CONTRIBUTING.md and the like, and your own instructions), citing the file and the rule; and
-     these smells in the PR's own code, each only with its cost here: the bug it invites or the
-     change it makes harder, named in this codebase, and a fix within the PR's own code that costs
-     less than that. A smell's name alone is no finding, and neither is code that reads clearly as
-     it is:
+     these smells in the PR's own code, each only with its cost here, named concretely: a call
+     site, input or change in this codebase that goes wrong or gets harder because of it, and a
+     fix within the PR's own code that costs less than that. "A reader may be confused", "a
+     future caller might" or a smell's name is no cost, and code that reads clearly as it is is no
+     finding:
      - Mysterious Name: a name that hides or misstates what the thing does or holds.
      - Duplicated Code: the same logic shape in more than one place in the change.
      - Feature Envy: a function that works on another object's data more than its own.
@@ -217,7 +218,10 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
        ("fine for now", "too risky to change", "needed because X does Y"). The finding is the
        code, named by its symbol, and the fix is the redesign that makes the comment unnecessary:
        a rename, an extracted function, a type, the workaround removed at its cause. The comment
-       goes with it. A shorter comment is never the fix.
+       goes with it. A shorter comment is never the fix. Report it only with a cost named as a
+       smell's is: a name that misstates what the thing does or holds, or a call site, input or
+       change in this codebase that goes wrong despite the comment. Where the comment already
+       answers the surprise and nothing goes wrong, it is the cheap fix: it stays, with no finding.
      - Claims a constraint: "do not remove", "keep in sync with X", "must run before Y". Check the
        claim against the code. If it holds, the fix enforces it with a type, test, runtime check
        or lint, and deletes the comment; if it doesn't, the fix deletes the comment.
@@ -297,11 +301,12 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      scratch dir can be deleted.
    - Not this PR's to change → drop it as `out-of-scope`, since a filed problem holds the merge
      until it's fixed: a scenario off the brief's realistic paths, a case or guarantee the intent
-     never asked for, a smell whose finding names no cost in this PR or whose fix costs more than
-     it does, a restructuring of code the PR barely touches, evidence the repo's rules don't ask
-     of this change. The cost test is for smells only. Always the PR's: a breach of a documented
-     rule in its own code, a claim of its own (the description, a test, a comment, a name) its
-     code doesn't bear out, and what the brief's comments check sorts, by that check's own bar.
+     never asked for, a smell or a flaw a comment covers whose finding names no concrete cost in
+     this PR (the brief's test) or whose fix costs more than it does, a restructuring of code the PR barely touches, evidence the repo's rules don't ask
+     of this change. The cost test is for smells and for the flaws comments cover, nothing else.
+     Always the PR's: a breach of a documented rule in its own code, a claim of its own (the
+     description, a test, a comment, a name) its code doesn't bear out, and the comments the
+     brief's comments check says to delete or to enforce.
    - A real bug the PR causes outside its intent (another path, a rare but realistic case, small
      perf) → `low`. So is code, a test or a guard the intent doesn't need.
    - Same meaning as a problem of the feature: a repeated problem, sorted by how it closed, as
@@ -339,7 +344,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      finding: file it as `Design: …` on the code it names, with the comment quoted in the body, and
      merge it with any smell or rule finding on the same code. If the reviewer proposed only deleting a
      comment that explains our own code or justifies a workaround, file the flaw it covers
-     instead, with its redesign. A constraint to enforce is a `Comments: …` problem of its own.
+     instead, with its redesign, when the flaw passes the cost test; otherwise drop the finding as
+     `out-of-scope`, and the comment stays. A constraint to enforce is a `Comments: …` problem of its own.
      The comments that only need deleting go in one `Comments: …` problem, listing each
      `file:line`.
 6. **File new ones**: `feature problem add --title "…" --sev … [--repeats <#>] --body-file - <<'EOF' … EOF`, with
