@@ -55,7 +55,10 @@ def test_a_tracked_branch_gets_its_status_and_the_routing(monkeypatch, capsys, f
 
 
 def test_a_repo_with_no_origin_gets_no_context(monkeypatch, capsys, tmp_path):
-    for cmd in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]):
+    for cmd in (
+        ["init", "-q"],
+        ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"],
+    ):
         subprocess.run(["git", *cmd], cwd=tmp_path, check=True)
     monkeypatch.chdir(tmp_path)
     session_start_hook.main()
