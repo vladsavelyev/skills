@@ -212,11 +212,6 @@ def save(
     change.linked = saved.state["pr"]
 
 
-def note(change: Draft, text: str) -> None:
-    """Put `text` on `change`'s timeline, for a command that changes no state."""
-    tracker.note(change.id, text)
-
-
 def resolve_budget(state: dict) -> tuple[int, bool, list[str]]:
     """The feature's review-round budget: an explicit override, else auto-sized from the PR diff.
 
