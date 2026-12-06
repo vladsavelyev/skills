@@ -103,9 +103,9 @@ def test_a_find_carries_its_severity_and_every_reviewer_credited_with_it_and_its
     assert round_.finds == (Find(20, "high", None), Find(21, "low", None), Find(22, "low", None))
     closed = "2026-12-01T01:00:00Z"
     assert record.problems == (
-        Problem(20, "high", "fixed", closed_at=closed, handed_off=False),
-        Problem(21, "low", "wontfix", closed_at=closed, handed_off=False),
-        Problem(22, "low", "open", closed_at=None, handed_off=False),
+        Problem(20, "high", "fixed", closed_at=closed, handed_off=False, legacy_issue=None),
+        Problem(21, "low", "wontfix", closed_at=closed, handed_off=False, legacy_issue=None),
+        Problem(22, "low", "open", closed_at=None, handed_off=False, legacy_issue=None),
     )
     assert (round_.attribution, round_.grade) == (
         Credited((Credit(SOL, frozenset({20, 21}), None), Credit(OPUS, frozenset({20}), None))),
@@ -294,7 +294,9 @@ def test_a_round_that_dropped_a_finding_for_no_known_reason_or_kept_no_matched_p
 def test_a_problem_a_dropped_finding_repeated_that_no_round_filed_is_judged_at_its_own_severity():
     reviewers = [{"model": "sol", "code_review": True, "found": [], "dropped": {**_NONE_DROPPED, "matched": [40]}}]
     record = _record([_round(1, found={}, reviewers=reviewers)], found=[problem(40, "med", closed="wontfix")])
-    assert record.problems == (Problem(40, "med", "wontfix", closed_at="2026-12-01T01:00:00Z", handed_off=False),)
+    assert record.problems == (
+        Problem(40, "med", "wontfix", closed_at="2026-12-01T01:00:00Z", handed_off=False, legacy_issue=None),
+    )
 
 
 def test_a_round_from_before_ship_counted_drops_and_sized_rounds_has_none_of_them():
@@ -359,7 +361,9 @@ def test_export_writes_a_line_per_feature_of_the_repo_from_the_tracker(monkeypat
     record, kept = (stats.loads(line) for line in out.read_text().splitlines())
     assert (record.id, record.title, record.pr.number, record.outcome) == (1, "A feature", 12, "merge")
     assert record.repo == stats.Repo("R_o/r", "o/r")
-    assert record.problems == (Problem(20, "high", "fixed", closed_at="2026-12-01T01:00:00Z", handed_off=False),)
+    assert record.problems == (
+        Problem(20, "high", "fixed", closed_at="2026-12-01T01:00:00Z", handed_off=False, legacy_issue=None),
+    )
     assert (kept.id, kept.pr.number, [r.run for r in kept.rounds]) == (2, 14, [1, 2])
     assert capsys.readouterr().out == f"Wrote 2 feature(s) of o/r, 3 review round(s), to {out}\n"
 
@@ -747,3 +751,71 @@ def test_an_export_whose_grade_this_cli_does_not_know_is_refused_naming_its_line
     with pytest.raises(ValueError, match="'x' is not a valid Door") as exc:
         stats.read([str(export)])
     assert f"in {export}, line 2" in exc.value.__notes__
+
+
+def _imported(issue: int, history: list[dict], found: list[dict]) -> dict:
+    """Feature issue `issue` from before the tracker, as `feature import` sends it, its rounds `history` reviewing PR
+    #12, with problems `found`."""
+    state = new_state(branch=f"b{issue}", base="main", updated="t") | {
+        "pr": 12,
+        "status": "merged",
+        "review_runs": len(history),
+        "review_history": history,
+    }
+    return {
+        "repo": {"id": "R_o/r", "name": "o/r"},
+        "branch": state["branch"],
+        "title": f"#{issue}",
+        "status": "merged",
+        "pr": 12,
+        "state": state,
+        "legacy_issue": issue,
+        "created_at": "2026-01-01T00:00:00Z",
+        "created_by": "a",
+        "events": [],
+        "problems": found,
+    }
+
+
+def _imported_overview(monkeypatch, tmp_path, *features: tuple[int, dict]) -> dict:
+    """The report's Overview of feature issues `features` (each its number and its imported P20, legacy issue #20,
+    which each one's round found), through the import, the export and the report."""
+    entry = _round(
+        1,
+        found={"high": [20]},
+        reviewers=[
+            {"model": "sol", "code_review": False, "found": [20]},
+            {"model": "opus", "code_review": True, "found": []},
+        ],
+        grade=GRADE,
+    )
+    for issue, found in features:
+        tracker.import_feature(_imported(issue, [entry], [found]), replace=False)
+    monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_o/r", "o", "r"))
+    monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: replace(PR, number=n) for n in numbers})
+    monkeypatch.setattr(github, "issues_by_number", lambda numbers: dict.fromkeys(numbers))
+    out = tmp_path / "x.jsonl"
+    cli.main(["stats", "export", "--out", str(out)])
+    (overview,) = [t for t in report.tables(stats.read([str(out)])) if t.title == "Overview"]
+    return dict(overview.rows)
+
+
+def test_a_legacy_issue_two_imported_features_hold_is_one_problem_in_the_report(monkeypatch, tmp_path, fake_tracker):
+    """P19: an issue moved from feature #3 to #7, which both their rounds named, imported into both, counted twice."""
+    fixed = problem(20, closed="fixed", legacy_issue=20)
+    overview = _imported_overview(monkeypatch, tmp_path, (3, fixed), (7, fixed))
+    assert overview["Problems found, high/med"] == 1
+    assert overview["Problems confirmed (fixed, of those judged)"] == report.Share(1, 1)
+
+
+def test_a_legacy_issue_that_was_gone_is_judged_by_the_feature_that_recorded_how_it_closed(
+    monkeypatch, tmp_path, fake_tracker
+):
+    recorded = problem(20, closed="fixed", legacy_issue=20) | {"closed_at": None}
+    gone = problem(20, closed="unknown", legacy_issue=20) | {"closed_at": None}
+    for features in (((3, recorded), (7, gone)), ((3, gone), (7, recorded))):
+        fake_tracker.features.clear()
+        overview = _imported_overview(monkeypatch, tmp_path, *features)
+        assert overview["Problems found, high/med"] == 1
+        assert overview["Problems confirmed (fixed, of those judged)"] == report.Share(1, 1)
+        (tmp_path / "x.jsonl").unlink()

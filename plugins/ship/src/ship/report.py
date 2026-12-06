@@ -53,9 +53,8 @@ def render(features: list[Feature]) -> str:
 
 @dataclass(frozen=True)
 class _Problem:
-    repo_id: str
-    feature: int
-    number: int
+    # Which problem it is, of all the features' (`_identity`).
+    identity: tuple
     serious: bool
     closed_as: str
     verdict: _Verdict | None
@@ -90,33 +89,41 @@ def _judged_as(closed_as: str) -> _Verdict | None:
     return _Verdict.CONFIRMED if closed_as == problems.FIXED else _Verdict.DISMISSED
 
 
-type _Problems = dict[tuple[str, int, int], _Problem]
+type _Problems = dict[tuple, _Problem]
+
+
+def _identity(feature: Feature, problem: stats.Problem) -> tuple:
+    """Which problem `problem` of `feature` is, of all the features': one ship filed on the tracker is its feature's
+    alone, numbered within it; one imported is the GitHub issue it was (`legacy_issue`), which features from before the
+    tracker shared when it moved from one to another and both their rounds named it, so it is one problem, counted
+    once, whichever of them holds it."""
+    if problem.legacy_issue is None:
+        return feature.repo.id, feature.id, problem.number
+    return feature.repo.id, "issue", problem.legacy_issue
 
 
 def _judge(features: list[Feature]) -> _Problems:
-    """Each problem the features found, by its repo, feature and number, judged by how it closed: a close-out's
-    `never-landed` judged nothing, a fix confirmed it, and any other close dismissed it."""
-    return {
-        (f.repo.id, f.id, p.number): _Problem(
-            f.repo.id, f.id, p.number, p.serious, p.closed_as, _judged_as(p.closed_as)
-        )
-        for f in features
-        for p in f.problems
-    }
+    """Each problem the features found (`_identity`), judged by how it closed: a close-out's `never-landed` judged
+    nothing, a fix confirmed it, and any other close dismissed it.
+
+    An imported issue several features hold is judged by the one that knows how it closed: each imported it as the
+    issue is now, unless the issue was gone, where one may have kept a record of how it closed and another nothing
+    (`problems.UNKNOWN_CLOSE`). Among those that know as much, by the feature made last, as a feature's own problems
+    are by the last round that found each; its severity is the one that feature filed it at."""
+    held = sorted(
+        ((f, p) for f in features for p in f.problems),
+        key=lambda found: (found[1].closed_as != problems.UNKNOWN_CLOSE, found[0].id),
+    )
+    return {(key := _identity(f, p)): _Problem(key, p.serious, p.closed_as, _judged_as(p.closed_as)) for f, p in held}
 
 
 def _judged(feature: Feature, problems_judged: _Problems) -> _Judged:
+    held = {p.number: problems_judged[_identity(feature, p)] for p in feature.problems}
     with_finds = tuple(
         _RoundWithFinds(
             r,
-            tuple(
-                _Attributed(problems_judged[feature.repo.id, feature.id, f.number], r.attribution.found_by(f.number))
-                for f in r.finds
-            ),
-            tuple(
-                _Attributed(problems_judged[feature.repo.id, feature.id, n], by)
-                for n, by in r.attribution.matched().items()
-            ),
+            tuple(_Attributed(held[f.number], r.attribution.found_by(f.number)) for f in r.finds),
+            tuple(_Attributed(held[n], by) for n, by in r.attribution.matched().items()),
         )
         for r in feature.rounds
         if isinstance(r, Round) and r.finds is not None

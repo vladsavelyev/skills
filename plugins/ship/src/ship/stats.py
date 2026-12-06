@@ -72,6 +72,9 @@ class Problem:
     # When it closed, None while it is open, and for one imported from an issue that was gone (`legacy`).
     closed_at: str | None
     handed_off: bool
+    # The GitHub issue it was before the tracker, for one imported from one (`legacy`): one issue is one problem,
+    # whichever features it was imported into (`report`).
+    legacy_issue: int | None
 
     @property
     def serious(self) -> bool:
@@ -406,6 +409,7 @@ def _problem(problem: ProblemOnTracker, severity: str) -> Problem:
         problem.closed_as or OPEN,
         closed_at=problem.closed_at,
         handed_off=problem.handed_off is not None,
+        legacy_issue=problem.legacy_issue,
     )
 
 

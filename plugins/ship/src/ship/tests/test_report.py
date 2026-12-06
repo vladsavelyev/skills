@@ -23,7 +23,7 @@ def _find(
     by: tuple[Reviewer, ...] = (SOL,),
     closed_at: str | None = None,
 ) -> tuple[Problem, tuple[Reviewer, ...]]:
-    return Problem(number, sev, closed, closed_at=closed_at, handed_off=False), by
+    return Problem(number, sev, closed, closed_at=closed_at, handed_off=False, legacy_issue=None), by
 
 
 def _round_and_problems(
