@@ -1,3 +1,4 @@
+import json
 import socket
 import threading
 import urllib.request
@@ -140,3 +141,54 @@ def test_a_list_read_gives_summaries_whatever_schema_each_state_is_of(fake_track
     assert not hasattr(summary, "problems")
     with pytest.raises(StaleSchema, match=f"F{fid}'s state is schema {SCHEMA + 1}"):
         tracker.features(tracker.Repo("R_o/r", "o/r"), branch="b")
+
+
+def _answering(code: int, body: bytes, kind: str = "application/json"):
+    def answer(conn):
+        head = f"HTTP/1.1 {code} Refused\r\nContent-Type: {kind}\r\nContent-Length: {len(body)}\r\n\r\n"
+        conn.sendall(head.encode() + body)
+        conn.close()
+
+    return answer
+
+
+_READ_ONLY = "tester may not write to o/r: GitHub gives them READ access to it, and a write needs push access."
+
+
+@pytest.mark.parametrize(
+    ("code", "body", "kind", "says", "not_said"),
+    [
+        (403, json.dumps({"error": _READ_ONLY}).encode(), tracker.Forbidden, "GH_TOKEN=$(gh auth token", None),
+        (403, b"<html>Forbidden</html>", tracker.Forbidden, "<html>Forbidden</html>", "GH_TOKEN"),
+        (
+            502,
+            b'{"error": "GitHub answered 500 when asked who the token belongs to."}',
+            tracker.TrackerError,
+            "500 when asked who the token belongs to. The tracker writes nothing it can't check with GitHub, so nothing "
+            "was written: run the command again.",
+            None,
+        ),
+        (502, b"Bad Gateway", tracker.TrackerError, "(HTTP 502): Bad Gateway", "nothing was written"),
+    ],
+    ids=["403", "403-from-a-proxy", "502", "502-from-a-proxy"],
+)
+def test_the_trackers_refusal_says_what_to_do_where_only_ship_knows_it(
+    served, monkeypatch, code, body, kind, says, not_said
+):
+    """P27: a 403 or a 502 the tracker words reached people as a bare HTTP error. What ship adds is only for the
+    tracker's own refusals: a proxy's answer of the same code says nothing of push access or of GitHub."""
+    served(_answering(code, body))
+    monkeypatch.setattr(tracker, "_token", lambda: "X")
+    with pytest.raises(kind) as refused:
+        _CALL("PUT", "/features/1", {})
+    assert says in str(refused.value)
+    assert not_said is None or not_said not in str(refused.value)
+
+
+def test_a_second_live_feature_on_a_pr_is_refused(fake_tracker):
+    on = {"pr": 5, "status": "in-review"}
+    fake_tracker.add(state=new_state(branch="a", base="main", updated="t") | on)
+    with pytest.raises(tracker.Conflict, match=r"Feature 1 of o/r is live on PR #5 already"):
+        tracker.create(
+            tracker.Repo("R_o/r", "o/r"), title="T", state=new_state(branch="b", base="main", updated="t") | on
+        )

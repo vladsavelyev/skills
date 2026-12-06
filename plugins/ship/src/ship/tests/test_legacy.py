@@ -370,3 +370,43 @@ def test_an_import_replacing_puts_each_feature_over_the_one_an_earlier_import_ma
     (sent,) = list(importer.send(REPO, [again], replace=True))
     assert (sent[1].id, sent[2], fake_tracker.features[done.id]["title"]) == (done.id, True, "retitled")
     assert [body["replace"] for method, path, body in fake_tracker.writes()] == [False, True]
+
+
+def test_an_import_replacing_moves_the_version_past_the_replaced_ones_and_may_replace_an_untouched_one_again(
+    fake_tracker,
+):
+    """P27: the tracker's replace moved the version back to 1, so a writer who read the replaced feature wrote over
+    the import."""
+    first = _imported(10)
+    (done,) = [made for _, made, _ in importer.send(REPO, [first], replace=False)]
+    versions = [made.version for _ in range(2) for _, made, _ in importer.send(REPO, [first], replace=True)]
+    assert (done.version, versions) == (1, [2, 3])
+
+
+@pytest.mark.parametrize("written", ["note", "save"])
+def test_an_import_refuses_to_replace_a_feature_written_since_it_imported_it(fake_tracker, written):
+    first = _imported(10)
+    (done,) = [made for _, made, _ in importer.send(REPO, [first], replace=False)]
+    if written == "note":
+        tracker.note(done.id, "📝 Written since.")
+    else:
+        tracker.save(done.id, version=done.version, title="retitled", state=done.state)
+    said = f"Feature {done.id} of o/r was written since it was imported from issue #10: replacing it would undo that"
+    with pytest.raises(tracker.Conflict, match=said):
+        list(importer.send(REPO, [first], replace=True))
+
+
+def test_an_import_of_a_live_feature_on_a_pr_another_live_feature_has_is_refused(fake_tracker):
+    live = _imported(10)
+    live = replace(
+        live, payload=live.payload | {"status": "in-review", "state": live.payload["state"] | {"status": "in-review"}}
+    )
+    other = replace(
+        live,
+        issue=20,
+        payload=live.payload
+        | {"legacy_issue": 20, "branch": "b20", "state": live.payload["state"] | {"branch": "b20"}},
+    )
+    (done,) = [made for _, made, _ in importer.send(REPO, [live], replace=False)]
+    with pytest.raises(tracker.Conflict, match=f"Feature {done.id} of o/r is live on PR #12 already"):
+        list(importer.send(REPO, [other], replace=False))

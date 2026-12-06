@@ -1,5 +1,6 @@
 """The ship tracker's API (`docs/api.md` in `azu-oncology-rd/ship-tracker`), in memory, for tests: it answers
-`tracker._call` as the service answers HTTP, so `tracker` maps real requests and answers."""
+`tracker._call` as the service answers HTTP, so `tracker` maps real requests and answers, and refuses where the service
+does, in its words, as `tracker.refusal` raises the service's refusals."""
 
 import copy
 import re
@@ -8,6 +9,7 @@ from ship import tracker
 
 TERMINAL = {"merged", "abandoned"}
 CLOSES = {"fixed", "wontfix", "never-landed"}
+PUSH = {"WRITE", "MAINTAIN", "ADMIN"}
 
 
 class FakeTracker:
@@ -16,6 +18,13 @@ class FakeTracker:
         self.features: dict[int, dict] = {}
         self.calls: list[tuple[str, str, dict | None]] = []
         self.clock = 0
+        # The permission GitHub gives `login` on each repo, by its node id; WRITE on one not named, None on one it shows
+        # the token none of.
+        self.permissions: dict[str, str | None] = {}
+        # Set, what the tracker says when GitHub can't be asked who is writing or what they may do: every write is a 502.
+        self.github_failure: str | None = None
+        # The version each import left its feature at, which the service keeps beside it and never answers.
+        self.imported: dict[int, int] = {}
 
     def now(self) -> str:
         self.clock += 1
@@ -64,14 +73,14 @@ class FakeTracker:
         return [e["note"] for e in self.features[fid]["events"]]
 
     def failing(self, method: str, times: int = 1):
-        """Answer the next `times` calls of `method` with a 503, as a tracker that is down would."""
+        """Answer the next `times` calls of `method` with a 503, as a proxy in front of a tracker that is down would."""
         answer = self.call
 
         def call(m, path, body=None, *, query=None, write=True):
             nonlocal times
             if m == method and times > 0:
                 times -= 1
-                raise tracker.TrackerError(f"The ship tracker refused {m} {path} (HTTP 503): down")
+                raise tracker.refusal(m, path, 503, None, raw="down")
             return answer(m, path, body, query=query, write=write)
 
         return call
@@ -84,8 +93,37 @@ class FakeTracker:
             raise AssertionError(f"a write sent no token: {method} {path}")
         for pattern, handler in self._routes():
             if (m := re.fullmatch(pattern, f"{method} {path}")) is not None:
-                return handler(*[int(g) for g in m.groups()], body=body, query=query or {})
+                ids = [int(g) for g in m.groups()]
+                if write:
+                    self._require_push(method, path, ids[0] if ids else None, body)
+                return handler(*ids, body=body, query=query or {})
         raise AssertionError(f"no such route: {method} {path}")
+
+    def _require_push(self, method: str, path: str, fid: int | None, body: dict) -> None:
+        """Refuse a write unless GitHub says `login` may push to the repo it writes, as the service does before it reads
+        the body: the repo of feature `fid`, for a write to one (404 if there's none), else the repo the body names."""
+        if self.github_failure is not None:
+            self._refuse(502, method, path, self.github_failure)
+        if fid is not None:
+            repo = self._feature(fid, method, path)["repo"]
+        else:
+            repo = body["feature"]["repo"] if path == "/import" else body["repo"]
+        permission = self.permissions.get(repo["id"], "WRITE")
+        if permission is None:
+            self._refuse(
+                403,
+                method,
+                path,
+                f"{self.login} may not write to {repo['name']}: GitHub shows their token no repository {repo['id']}.",
+            )
+        if permission not in PUSH:
+            self._refuse(
+                403,
+                method,
+                path,
+                f"{self.login} may not write to {repo['name']}: GitHub gives them {permission} access to it, and a "
+                "write needs push access (WRITE, MAINTAIN or ADMIN).",
+            )
 
     def _routes(self):
         return [
@@ -103,14 +141,44 @@ class FakeTracker:
             (r"POST /import", self._import),
         ]
 
-    def _refuse(self, kind: type[tracker.TrackerError], method: str, path: str, why: str):
-        code = {tracker.Conflict: 409, tracker.NotFound: 404}[kind]
-        raise kind(f"The ship tracker refused {method} {path} (HTTP {code}): {why}")
+    def _refuse(self, code: int, method: str, path: str, why: str):
+        raise tracker.refusal(method, path, code, why)
 
     def _feature(self, fid: int, method: str, path: str) -> dict:
         if fid not in self.features:
-            self._refuse(tracker.NotFound, method, path, f"no feature {fid}")
+            self._refuse(404, method, path, f"There is no feature {fid}.")
         return self.features[fid]
+
+    def _refuse_live(self, method: str, path: str, repo_id: str, branch: str, pr: int | None, *, besides: int | None):
+        """Refuse a feature live on `branch` or PR `pr` that another live feature of the repo has."""
+        for f in self.features.values():
+            if f["id"] == besides or f["repo"]["id"] != repo_id or f["status"] in TERMINAL:
+                continue
+            if f["branch"] == branch:
+                self._refuse(
+                    409,
+                    method,
+                    path,
+                    f"Feature {f['id']} of {f['repo']['name']} is live on branch {branch!r} already: write to it, or "
+                    "end it (merged or abandoned) first.",
+                )
+        for f in self.features.values():
+            if pr is None or f["id"] == besides or f["repo"]["id"] != repo_id or f["status"] in TERMINAL:
+                continue
+            if f["pr"] == pr:
+                self._refuse(
+                    409,
+                    method,
+                    path,
+                    f"Feature {f['id']} of {f['repo']['name']} is live on PR #{pr} already: write to it, or end it "
+                    "(merged or abandoned) first.",
+                )
+
+    def _refuse_ended(self, f: dict, method: str, path: str, what: str) -> None:
+        if f["status"] in TERMINAL:
+            self._refuse(
+                409, method, path, f"Feature {f['id']} is {f['status']}, so it {what}: nothing would ever decide it."
+            )
 
     def _list(self, *, body, query):
         if "repo" in query:
@@ -139,9 +207,8 @@ class FakeTracker:
 
     def _create(self, *, body, query):
         repo = body["repo"]["name"]
-        for f in self.features.values():
-            if f["repo"]["id"] == body["repo"]["id"] and f["branch"] == body["branch"] and f["status"] not in TERMINAL:
-                self._refuse(tracker.Conflict, "POST", "/features", f"feature {f['id']} is live on that branch")
+        pr = None if body["status"] in TERMINAL else body["pr"]
+        self._refuse_live("POST", "/features", body["repo"]["id"], body["branch"], pr, besides=None)
         fid = self.add(repo=repo, title=body["title"], state=body["state"])
         self.features[fid]["repo"] = dict(body["repo"])
         if body.get("note"):
@@ -155,9 +222,28 @@ class FakeTracker:
         path = f"/features/{fid}"
         f = self._feature(fid, "PUT", path)
         if body["version"] != f["version"]:
-            self._refuse(tracker.Conflict, "PUT", path, f"feature {fid} is at version {f['version']}")
+            self._refuse(
+                409,
+                "PUT",
+                path,
+                f"Feature {fid} is at version {f['version']}, not {body['version']}: read it again and redo the write "
+                "on what it holds now.",
+            )
         if "happened_at" in body and not body.get("note"):
             raise AssertionError(f"a happened_at the API refuses with 400, with no note: {body}")
+        if body["status"] not in TERMINAL:
+            self._refuse_live("PUT", path, f["repo"]["id"], body["branch"], body["pr"], besides=fid)
+        elif f["status"] not in TERMINAL:
+            undecided = [p["number"] for p in f["problems"] if p["state"] == "open" and p["handed_off"] is None]
+            if undecided:
+                listed = ", ".join(f"P{n}" for n in sorted(undecided))
+                self._refuse(
+                    409,
+                    "PUT",
+                    path,
+                    f"Feature {fid} can't be {body['status']} while {listed} {'is' if len(undecided) == 1 else 'are'} "
+                    "open and not handed off: close or hand off each first.",
+                )
         f.update(self._whole(body))
         f["version"] += 1
         f["updated_at"], f["updated_by"] = self.now(), self.login
@@ -186,10 +272,15 @@ class FakeTracker:
     def _add_problem(self, fid, *, body, query):
         path = f"/features/{fid}/problems"
         f = self._feature(fid, "POST", path)
+        self._refuse_ended(f, "POST", path, "takes no new problem")
         if (r := body["repeats"]) is not None:
             repeated = next((p for p in f["problems"] if p["number"] == r), None)
-            if repeated is None or repeated["closed_as"] != "fixed":
-                self._refuse(tracker.Conflict, "POST", path, f"P{r} is no fixed problem of feature {fid}")
+            if repeated is None:
+                self._refuse(409, "POST", path, f"Feature {fid} has no problem P{r} for this one to repeat.")
+            if repeated["closed_as"] != "fixed":
+                self._refuse(
+                    409, "POST", path, f"P{r} of feature {fid} is not closed as fixed, so no problem can repeat it."
+                )
         number = max((p["number"] for p in f["problems"]), default=0) + 1
         made = {
             "number": number,
@@ -213,14 +304,21 @@ class FakeTracker:
         f = self._feature(fid, method, path)
         found = next((p for p in f["problems"] if p["number"] == n), None)
         if found is None:
-            self._refuse(tracker.NotFound, method, path, f"feature {fid} has no P{n}")
+            self._refuse(404, method, path, f"Feature {fid} has no problem P{n}.")
         return found
 
     def _close(self, fid, n, *, body, query):
         path = f"/features/{fid}/problems/{n}/close"
         p = self._problem(fid, n, "POST", path)
-        if p["state"] != "open" or p["handed_off"] is not None:
-            self._refuse(tracker.Conflict, "POST", path, f"P{n} is not open")
+        if p["state"] != "open":
+            self._refuse(409, "POST", path, f"P{n} of feature {fid} is closed already: reopen it first.")
+        if p["handed_off"] is not None:
+            self._refuse(
+                409,
+                "POST",
+                path,
+                f"P{n} of feature {fid} was handed off to {p['handed_off']['issue']}: close it there.",
+            )
         if body["as"] not in CLOSES or ("commits" in body and body["as"] != "fixed"):
             raise AssertionError(f"a close the API refuses with 400: {body}")
         if body.get("issue") is not None and body["as"] != "wontfix":
@@ -233,8 +331,9 @@ class FakeTracker:
     def _reopen(self, fid, n, *, body, query):
         path = f"/features/{fid}/problems/{n}/reopen"
         p = self._problem(fid, n, "POST", path)
+        self._refuse_ended(self.features[fid], "POST", path, f"can't have P{n} reopened")
         if p["state"] != "closed":
-            self._refuse(tracker.Conflict, "POST", path, f"P{n} is not closed")
+            self._refuse(409, "POST", path, f"P{n} of feature {fid} is open already.")
         p["state"], p["closed_as"], p["closed_at"] = "open", None, None
         p["events"].append(self._ev("reopened", body["note"]))
         return copy.deepcopy(p)
@@ -242,8 +341,12 @@ class FakeTracker:
     def _hand_off(self, fid, n, *, body, query):
         path = f"/features/{fid}/problems/{n}/hand-off"
         p = self._problem(fid, n, "POST", path)
-        if p["state"] != "open" or p["handed_off"] is not None:
-            self._refuse(tracker.Conflict, "POST", path, f"P{n} is not open, or handed off already")
+        if p["state"] != "open":
+            self._refuse(409, "POST", path, f"P{n} of feature {fid} is closed: only an open problem is handed off.")
+        if p["handed_off"] is not None:
+            self._refuse(
+                409, "POST", path, f"P{n} of feature {fid} was handed off to {p['handed_off']['issue']} already."
+            )
         p["handed_off"] = {"issue": body["issue"], "at": self.now(), "by": self.login}
         p["events"].append(self._ev("handed-off", body["note"], issue=body["issue"]))
         return copy.deepcopy(p)
@@ -255,25 +358,53 @@ class FakeTracker:
 
     def _import(self, *, body, query):
         feature = copy.deepcopy(body["feature"])
-        repo = feature["repo"]["name"]
+        repo = feature["repo"]
         same = next(
             (
                 f
                 for f in self.features.values()
-                if f["repo"]["name"] == repo and f["legacy_issue"] == feature["legacy_issue"]
+                if f["repo"]["id"] == repo["id"] and f["legacy_issue"] == feature["legacy_issue"]
             ),
             None,
         )
         if same is not None and not body["replace"]:
-            self._refuse(tracker.Conflict, "POST", "/import", f"#{feature['legacy_issue']} is imported already")
+            self._refuse(
+                409,
+                "POST",
+                "/import",
+                f"Feature {same['id']} of {repo['name']} was imported from issue #{feature['legacy_issue']} already: "
+                'send "replace": true to replace it.',
+            )
+        if same is not None and self._written_since_import(same):
+            self._refuse(
+                409,
+                "POST",
+                "/import",
+                f"Feature {same['id']} of {repo['name']} was written since it was imported from issue "
+                f"#{feature['legacy_issue']}: replacing it would undo that, so it stays as it is.",
+            )
+        if feature["status"] not in TERMINAL:
+            besides = None if same is None else same["id"]
+            self._refuse_live("POST", "/import", repo["id"], feature["branch"], feature["pr"], besides=besides)
         fid = same["id"] if same is not None else max(self.features, default=0) + 1
+        # A replace moves the version past the replaced one's, so a writer who read that one is refused.
+        version = 1 if same is None else same["version"] + 1
         self.features[fid] = feature | {
             "id": fid,
-            "version": 1,
-            "updated_at": feature["created_at"],
-            "updated_by": feature["created_by"],
+            "version": version,
+            "updated_at": self.now(),
+            "updated_by": self.login,
         }
+        self.imported[fid] = version
         return copy.deepcopy(self.features[fid])
+
+    def _written_since_import(self, f: dict) -> bool:
+        """Whether imported feature `f` was written since its import: its version moved past the one its import left,
+        or an event of it or of its problems is at the import's time or later."""
+        if f["version"] != self.imported.get(f["id"]):
+            return True
+        events = [*f["events"], *(e for p in f["problems"] for e in p["events"])]
+        return any(e["at"] >= f["updated_at"] for e in events)
 
 
 def problem(

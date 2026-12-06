@@ -649,13 +649,14 @@ def cmd_problem_add(args: argparse.Namespace) -> None:
         feat = feature.snapshot(branch)
         if args.repeats is not None:
             _require_fixed(feat, args.repeats)
-        filed = tracker.add_problem(
-            feat.id,
-            title=args.title,
-            severity=args.sev,
-            body=f"Found during review of feature {feat.ref}." if detail is None else detail,
-            repeats=args.repeats,
-        )
+        with feature.opening_problem(feat.id, feat.ref):
+            filed = tracker.add_problem(
+                feat.id,
+                title=args.title,
+                severity=args.sev,
+                body=f"Found during review of feature {feat.ref}." if detail is None else detail,
+                repeats=args.repeats,
+            )
     print(f"Added problem {filed.ref} ({args.sev}) to feature {feat.ref}")
 
 
@@ -802,16 +803,6 @@ def cmd_problem_hand_off(args: argparse.Namespace) -> None:
     print(f"Problem {found.ref} [{found.severity}] handed off to #{args.issue} (open there, outside the feature)")
 
 
-def _undecided_refusal(ref: str, undecided: list[Problem]) -> str:
-    listed = "\n".join(f"  {p.ref} [{p.severity}] {p.title}" for p in undecided)
-    return (
-        f"Refusing to close out {ref}: {len(undecided)} problem(s) are still open:\n{listed}\n"
-        f"Decide each with the user: a separate fix PR or an issue for later, filed on GitHub (`feature problem "
-        f'hand-off <#> --issue <issue#> --reason "…"`), or, if it isn\'t relevant, `feature problem wontfix <#> '
-        f'--reason "…"`. Then re-run.'
-    )
-
-
 def _handed_off_line(found: list[Problem]) -> str:
     """The close-out record's line for problems that stay open outside the feature, or ''."""
     handed = problems.handed_off(found)
@@ -832,7 +823,8 @@ def cmd_problem_block(args: argparse.Namespace) -> None:
             _reconcile_block(change, args.number, done=None)
             print(f"{found.ref} is open, so it already blocks the gate.")
             return
-        tracker.reopen_problem(change.id, args.number, note=f"⛔ Blocking again: {args.reason}")
+        with feature.opening_problem(change.id, change.ref):
+            tracker.reopen_problem(change.id, args.number, note=f"⛔ Blocking again: {args.reason}")
         _reconcile_block(change, args.number, done=f"{found.ref}'s reopen")
     print(f"Problem {found.ref} [{found.severity}] blocks the gate again")
 
@@ -1358,7 +1350,10 @@ def _merge(args: argparse.Namespace, branch: str, change: feature.Draft) -> None
     # Once the feature is closed nothing visits its problems again, so each open one must have been
     # handed off (a separate fix PR, or an issue for later) or closed as not relevant first.
     if undecided := problems.undecided(blocking):
-        sys.exit(_undecided_refusal(ref, undecided))
+        sys.exit(
+            f"Refusing to close out {ref}: {len(undecided)} problem(s) are still open:\n"
+            + feature.how_to_decide(undecided, merged=True)
+        )
 
     # Name what is still outstanding (an unreviewed tail), derived from the gate rather than
     # asserted: a note claiming a clean merge there would put a false statement in the feature's

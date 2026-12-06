@@ -6,9 +6,11 @@ Where it is comes from the environment, the user's Claude Code settings on each 
 signed it or the path of a file holding it. A write goes out with the GitHub token of the account ship uses for the
 repo (`account`), which the tracker asks GitHub about to name who wrote it; a read needs none.
 
-Every call fails loudly: an unreachable tracker, an answer that isn't JSON, a refusal. A 409 is `Conflict` (the feature
-moved on since the command read it, or a problem isn't in the state the change needs) and a 404 `NotFound`, both
-`Refusal`s worded by the tracker for the person who hit them.
+Every call fails loudly: an unreachable tracker, an answer that isn't JSON, a refusal (`refusal`). A 409 is `Conflict`
+(the feature moved on since the command read it, a problem isn't in the state the change needs, another live feature
+has the branch or the PR, the feature ended or would end with a problem undecided), a 404 `NotFound` and a 403
+`Forbidden` (the account ship writes as may not push to the repo), each a `Refusal` worded by the tracker for the person
+who hit it, with what to do where only ship knows it.
 """
 
 import http.client
@@ -44,6 +46,33 @@ class Conflict(TrackerError):
 
 class NotFound(TrackerError):
     pass
+
+
+class Forbidden(TrackerError):
+    """The account ship writes as may not push to the repo the write is to."""
+
+
+# What to do about a refusal of the tracker's own, where its words leave that to ship: it names the login and the repo,
+# but not how ship came to write as that login.
+_ADVICE = {
+    403: (
+        "ship writes as the gh account it uses for the repo: GH_TOKEN when it is set, else the account `gh` gives "
+        "the repo (the active one for a repo it or one of its orgs owns, the other logged-in one otherwise). Get that "
+        "account push access to the repo, or run the command with GH_TOKEN set to an account's that has it "
+        "(`GH_TOKEN=$(gh auth token --user <login>) feature …`)."
+    ),
+    502: "The tracker writes nothing it can't check with GitHub, so nothing was written: run the command again.",
+}
+
+
+def refusal(method: str, path: str, code: int, error: str | None, *, raw: str = "") -> TrackerError:
+    """The tracker's refusal of `method path` with HTTP `code`, as ship raises it. `error` is the tracker's own words
+    (its JSON answer's `error`), None when something before it answered (a proxy), whose `raw` body is all there is."""
+    kind = {403: Forbidden, 404: NotFound, 409: Conflict}.get(code, TrackerError)
+    said = f"The ship tracker refused {method} {path} (HTTP {code}): {raw if error is None else error}"
+    if error is not None and (advice := _ADVICE.get(code)) is not None:
+        said += f" {advice}"
+    return kind(said)
 
 
 @dataclass(frozen=True)
@@ -220,11 +249,10 @@ def _call(method: str, path: str, body: dict | None = None, *, query: dict | Non
     except urllib.error.HTTPError as exc:
         raw = exc.read().decode(errors="replace")
         try:
-            why = json.loads(raw)["error"]
+            error = json.loads(raw)["error"]
         except ValueError, KeyError, TypeError:
-            why = raw.strip() or exc.reason
-        kind = {404: NotFound, 409: Conflict}.get(exc.code, TrackerError)
-        raise kind(f"The ship tracker refused {method} {path} (HTTP {exc.code}): {why}") from None
+            error = None
+        raise refusal(method, path, exc.code, error, raw=raw.strip() or exc.reason) from None
     except urllib.error.URLError as exc:
         raise TrackerError(f"Can't reach the ship tracker at {root()}: {exc.reason}") from None
     except (OSError, http.client.HTTPException) as exc:
@@ -280,7 +308,8 @@ def features(repo: Repo, *, branch: str | None = None, live: bool = False) -> li
 
 
 def create(repo: Repo, *, title: str, state: dict, note: str | None = None) -> Feature:
-    """A new feature of `repo`, at version 1. Refused (`Conflict`) while a live feature of the repo has its branch."""
+    """A new feature of `repo`, at version 1. Refused (`Conflict`) while a live feature of the repo has its branch, or,
+    the new one being live, its PR."""
     body = _whole({"title": title, "state": state}) | {"repo": _repo(repo)} | _noted(note)
     return Feature.of(_call("POST", "/features", body))
 
@@ -295,7 +324,8 @@ def save(
     happened_at: str | None = None,
 ) -> Feature:
     """Write feature `feature_id` whole, as its writer read it at `version`. Refused (`Conflict`), writing nothing,
-    when it has moved past that version. Its `note` is dated `happened_at` when given: when the change it records
+    when it has moved past that version, when it would be live on a branch or a PR another live feature of its repo
+    has, and when it would end a live feature (merged, abandoned) with a problem open and not handed off. Its `note` is dated `happened_at` when given: when the change it records
     happened, before this write (a merge recorded after the fact)."""
     if happened_at is not None and note is None:
         raise ValueError("happened_at dates a write's note, and this write has none")
@@ -310,6 +340,8 @@ def note(feature_id: int, text: str) -> None:
 
 
 def add_problem(feature_id: int, *, title: str, severity: str, body: str, repeats: int | None) -> Problem:
+    """File a problem on feature `feature_id`. Refused (`Conflict`) when the feature has ended, or `repeats` names no
+    problem of it closed as fixed."""
     return Problem.of(
         _call(
             "POST",
@@ -335,6 +367,7 @@ def close_problem(
 
 
 def reopen_problem(feature_id: int, number: int, *, note: str) -> Problem:
+    """Reopen problem `number`. Refused (`Conflict`) unless it is closed, and when the feature has ended."""
     return Problem.of(_call("POST", f"/features/{feature_id}/problems/{number}/reopen", {"note": note}))
 
 
@@ -355,5 +388,7 @@ def export(repo: Repo) -> list[Feature]:
 
 def import_feature(payload: dict, *, replace: bool) -> Feature:
     """Import a feature from before the tracker (`legacy.importer`), with its own times and authors; `replace` puts it
-    over the feature an earlier import made of the same issue, keeping its id."""
+    over the feature an earlier import made of the same issue, keeping its id, at the version after its, refused
+    (`Conflict`) once anything was written to that feature since. Refused too while another live feature of the repo has
+    its branch or PR."""
     return Feature.of(_call("POST", "/import", {"feature": payload, "replace": replace}))

@@ -203,8 +203,11 @@ def save(
     happened_at: str | None = None,
 ) -> None:
     """Write `change`'s state to the tracker as it is now, with `note` for people on its timeline (dated
-    `happened_at` when the change it records happened before the write), over the version it read. Refused if the feature moved on since, by a command on another machine: writing it back would undo that
-    change. `published` names what the command published before, for the refusal to say."""
+    `happened_at` when the change it records happened before the write), over the version it read. Refused if the
+    feature moved on since, by a command on another machine: writing it back would undo that change; if it would end
+    the feature while a problem filed or reopened since is undecided; and as the tracker words it if it would put the
+    feature live on a branch or PR another live feature has. `published` names what the command published before, for
+    the refusal to say."""
     state = change.state
     if change.linked not in (None, state["pr"]) and change.linked not in {moved["pr"] for moved in state["links"]}:
         raise ValueError(
@@ -218,14 +221,60 @@ def save(
             change.id, version=change.version, title=change.title, state=state, note=note, happened_at=happened_at
         )
     except tracker.Conflict as exc:
+        # The tracker's 409 doesn't say which of its checks refused the write; the feature as it is now does.
         written = (
             "nothing was written" if published is None else f"the state wasn't written, though {published} went out"
         )
-        raise StateChanged(
-            f"{exc} {change.ref} moved on since this command read it, so {written}: run it again."
-        ) from exc
+        now = tracker.feature(change.id)
+        if now.version != change.version:
+            raise StateChanged(
+                f"{exc} {change.ref} moved on since this command read it, so {written}: run it again."
+            ) from exc
+        ending = state["status"] in TERMINAL_STATUS and now.state["status"] not in TERMINAL_STATUS
+        if ending and (undecided := problems.undecided(now.problems)):
+            raise Refusal(
+                f"{exc} {change.ref} has {len(undecided)} problem(s) open since this command read it, by a command on "
+                f"another machine, so {written}:\n{how_to_decide(undecided, merged=state['status'] == 'merged')}"
+            ) from exc
+        exc.add_note(f"{change.ref}: {written}.")
+        raise
     change.version, change.state, change.problems = saved.version, saved.state, saved.problems
     change.linked = saved.state["pr"]
+
+
+def how_to_decide(undecided: list[Problem], *, merged: bool) -> str:
+    """The open problems that hold a feature's close-out, listed, and how to decide each, its PR `merged` or closed
+    unmerged: once the feature ends, nothing visits them again."""
+    listed = "\n".join(f"  {p.ref} [{p.severity}] {p.title}" for p in undecided)
+    if merged:
+        how = (
+            "Decide each with the user: a separate fix PR or an issue for later, filed on GitHub (`feature problem "
+            'hand-off <#> --issue <issue#> --reason "…"`), or, if it isn\'t relevant, `feature problem wontfix <#> '
+            '--reason "…"`.'
+        )
+    else:
+        how = (
+            "The PR closed unmerged, so none of them landed: close each with `feature problem wontfix <#> "
+            '--never-landed --reason "…"`.'
+        )
+    return f"{listed}\n{how} Then re-run."
+
+
+@contextmanager
+def opening_problem(feature_id: int, ref: str) -> Iterator[None]:
+    """Around a write that leaves a problem of feature `feature_id` open, filing one or reopening one, which the tracker
+    refuses once the feature has ended: as the command acts on the live feature, a close-out by a command on another
+    machine since it read it."""
+    try:
+        yield
+    except tracker.Conflict as exc:
+        if (status := tracker.feature(feature_id).state["status"]) not in TERMINAL_STATUS:
+            raise
+        raise Refusal(
+            f"{exc} {ref} was closed out ({status}) since this command read it, by a command on another machine, so "
+            "nothing was written. If the finding still needs doing, file it as a GitHub issue (`gh issue create`), "
+            "for a PR of its own."
+        ) from exc
 
 
 def resolve_budget(state: dict) -> tuple[int, bool, list[str]]:

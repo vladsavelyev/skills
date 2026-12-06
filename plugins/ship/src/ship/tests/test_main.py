@@ -2752,6 +2752,131 @@ def test_a_change_made_elsewhere_between_the_read_and_the_write_is_refused_not_u
     assert (_state(fake_tracker)["last_prompt"], _state(fake_tracker)["review_budget"]) == ("from the laptop", None)
 
 
+def test_a_write_as_an_account_without_push_access_names_it_and_the_repo_and_how_to_write_as_another(fake_tracker):
+    _seed(fake_tracker)
+    fake_tracker.permissions["R_o/r"] = "READ"
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["prompt", "ship it", "--branch", "add-oauth"])
+    said = str(refused.value)
+    assert "(HTTP 403): tester may not write to o/r: GitHub gives them READ access to it" in said
+    assert "Get that account push access to the repo, or run the command with GH_TOKEN" in said
+    assert "`GH_TOKEN=$(gh auth token --user <login>) feature …`" in said
+    assert _state(fake_tracker)["last_prompt"] is None
+
+
+def test_a_write_the_tracker_cant_check_with_github_says_nothing_was_written(fake_tracker):
+    _seed(fake_tracker)
+    fake_tracker.github_failure = "Could not ask GitHub who the token belongs to (ConnectError)."
+    said = (
+        "(HTTP 502): Could not ask GitHub who the token belongs to (ConnectError). The tracker writes nothing it can't "
+        "check with GitHub, so nothing was written: run the command again."
+    )
+    with pytest.raises(SystemExit, match=re.escape(said)):
+        cli.main(["prompt", "ship it", "--branch", "add-oauth"])
+    assert _state(fake_tracker)["last_prompt"] is None
+
+
+def test_merge_refuses_over_a_problem_filed_since_it_read_the_feature_naming_it_and_how_to_decide_it(
+    monkeypatch, fake_tracker
+):
+    """P27: the tracker refuses to end a feature with an undecided problem, in the write's transaction; ship called
+    that refusal a feature that moved on, though no rerun gets past it before the problem is decided."""
+    _stub_close_out(monkeypatch, fake_tracker, _decision(cli.gate.Verdict.MERGED))
+    merged_at = cli._merged_at
+
+    def filed_meanwhile(numbers):
+        fake_tracker.features[7]["problems"].append(fakes.problem(9, "high", title="Filed from the laptop"))
+        return merged_at(numbers)
+
+    monkeypatch.setattr(cli, "_merged_at", filed_meanwhile)
+    with pytest.raises(Refusal) as refused:
+        _merge()
+    said = refused.value.worded
+    assert "(HTTP 409): Feature 7 can't be merged while P9 is open and not handed off" in said
+    assert "F7 has 1 problem(s) open since this command read it, by a command on another machine" in said
+    assert "\n  P9 [high] Filed from the laptop\nDecide each with the user" in said
+    assert "`feature problem hand-off <#>" in said and said.endswith("Then re-run.")
+    assert "moved on" not in said
+    assert (fake_tracker.features[7]["status"], fake_tracker.notes(7)) == ("in-review", [])
+
+
+def test_reconcile_reports_a_problem_filed_while_it_closes_out_with_how_to_decide_it(monkeypatch, fake_tracker, capsys):
+    repo = _Repo(monkeypatch, fake_tracker, _merged_state(), {123: "CLOSED"})
+
+    def filed_meanwhile(repository, branch):
+        fake_tracker.features[7]["problems"].append(fakes.problem(9, "med"))
+        return []
+
+    monkeypatch.setattr(github, "open_prs_for_branch", filed_meanwhile)
+    with pytest.raises(SystemExit, match="Fix each as it says, and re-run."):
+        cli.main(["reconcile"])
+    out = capsys.readouterr().out
+    assert "Feature 7 can't be abandoned while P9 is open and not handed off" in out
+    assert (
+        "  P9 [med] Problem 9\nThe PR closed unmerged, so none of them landed: close each with `feature problem " in out
+    )
+    assert "wontfix <#> --never-landed" in out
+    assert (repo.state["status"], repo.notes) == ("in-review", [])
+
+
+def test_linking_a_pr_another_feature_linked_meanwhile_is_refused_as_the_tracker_words_it(monkeypatch, fake_tracker):
+    _stub_pr_block(monkeypatch, fake_tracker, _graded_state(), [])
+    write = github.set_pr_block
+
+    def linked_meanwhile(pr, content):
+        sso = {**new_state(branch="sso", base="main", updated="t"), "pr": 124, "status": "in-review"}
+        _seed(fake_tracker, sso, fid=9)
+        return write(pr, content)
+
+    monkeypatch.setattr(github, "set_pr_block", linked_meanwhile)
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["pr", "124", "--branch", "add-oauth"])
+    said = str(refused.value)
+    assert "(HTTP 409): Feature 9 of o/r is live on PR #124 already: write to it, or end it" in said
+    assert said.endswith("\nF7: the state wasn't written, though PR #124's ship block went out.")
+    assert _state(fake_tracker)["pr"] == 123
+
+
+def test_filing_a_problem_on_a_feature_closed_out_since_the_read_says_to_file_an_issue_instead(
+    monkeypatch, fake_tracker
+):
+    _seed(fake_tracker)
+    snapshot = feature.snapshot
+
+    def closed_out_meanwhile(branch):
+        read = snapshot(branch)
+        _changed_elsewhere(fake_tracker, status="merged")
+        return read
+
+    monkeypatch.setattr(feature, "snapshot", closed_out_meanwhile)
+    with pytest.raises(SystemExit) as refused:
+        _add()
+    said = str(refused.value)
+    assert "(HTTP 409): Feature 7 is merged, so it takes no new problem: nothing would ever decide it." in said
+    assert "F7 was closed out (merged) since this command read it" in said and "`gh issue create`" in said
+    assert fake_tracker.features[7]["problems"] == []
+
+
+def test_reopening_a_problem_of_a_feature_closed_out_since_the_read_says_to_file_an_issue_instead(
+    monkeypatch, fake_tracker
+):
+    _seed(fake_tracker, found=[fakes.problem(8, "low", closed="wontfix")])
+    snapshot = feature.Draft.snapshot
+
+    def closed_out_meanwhile(self):
+        read = snapshot(self)
+        _changed_elsewhere(fake_tracker, status="merged")
+        return read
+
+    monkeypatch.setattr(feature.Draft, "snapshot", closed_out_meanwhile)
+    with pytest.raises(SystemExit) as refused:
+        _block()
+    said = str(refused.value)
+    assert "(HTTP 409): Feature 7 is merged, so it can't have P8 reopened: nothing would ever decide it." in said
+    assert "F7 was closed out (merged) since this command read it" in said
+    assert not _problem(fake_tracker).open
+
+
 CLOSED_AT = "2026-11-05T12:54:51Z"
 
 
