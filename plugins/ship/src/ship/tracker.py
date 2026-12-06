@@ -3,14 +3,16 @@ issues. Its API is `docs/api.md` in `azu-oncology-rd/ship-tracker`.
 
 Where it is comes from the environment, the user's Claude Code settings on each machine: `SHIP_TRACKER_URL`, its root
 (`https://<host>/ship`), and, when the system doesn't trust its certificate, `SHIP_TRACKER_CA`, the PEM of the CA that
-signed it or the path of a file holding it. A write goes out with the GitHub token of the account ship uses for the
-repo (`account`), which the tracker asks GitHub about to name who wrote it; a read needs none.
+signed it or the path of a file holding it. Every call, read or write, goes out with the GitHub token of the account
+ship uses for the repo (`account`), which the tracker asks GitHub about: whether it may read the repo, for a read, and
+who is writing, for a write.
 
 Every call fails loudly: an unreachable tracker, an answer that isn't JSON, a refusal (`refusal`). A 409 is `Conflict`
 (the feature moved on since the command read it, a problem isn't in the state the change needs, another live feature
-has the branch or the PR, the feature ended or would end with a problem undecided), a 404 `NotFound` and a 403
-`Forbidden` (the account ship writes as may not push to the repo), each a `Refusal` worded by the tracker for the person
-who hit it, with what to do where only ship knows it.
+has the branch or the PR, the feature ended or would end with a problem undecided), a 404 `NotFound` (no such feature
+or problem, or one of a repo the account ship calls as may not read) and a 403 `Forbidden` (that account may not push
+to the repo), each a `Refusal` worded by the tracker for the person who hit it, with what to do where only ship knows
+it; so is a 401, a token GitHub refuses.
 """
 
 import http.client
@@ -55,15 +57,29 @@ class Forbidden(TrackerError):
 
 
 # What to do about a refusal of the tracker's own, where its words leave that to ship: it names the login and the repo,
-# but not how ship came to write as that login.
+# but not how ship came to call as that login.
+_ACCOUNT = (
+    "ship calls the tracker as the gh account it uses for the repo: GH_TOKEN when it is set, else the account `gh` "
+    "gives the repo (the active one for a repo it or one of its orgs owns, the other logged-in one otherwise)."
+)
+_AS_ANOTHER = "`GH_TOKEN=$(gh auth token --user <login>) feature …`"
 _ADVICE = {
-    403: (
-        "ship writes as the gh account it uses for the repo: GH_TOKEN when it is set, else the account `gh` gives "
-        "the repo (the active one for a repo it or one of its orgs owns, the other logged-in one otherwise). Get that "
-        "account push access to the repo, or run the command with GH_TOKEN set to an account's that has it "
-        "(`GH_TOKEN=$(gh auth token --user <login>) feature …`)."
+    401: (
+        f"{_ACCOUNT} Sign that account in again (`gh auth login`), or run the command with GH_TOKEN set to a token "
+        f"GitHub takes ({_AS_ANOTHER})."
     ),
-    502: "The tracker writes nothing it can't check with GitHub, so nothing was written: run the command again.",
+    403: (
+        f"{_ACCOUNT} Get that account push access to the repo, or run the command with GH_TOKEN set to an account's "
+        f"that has it ({_AS_ANOTHER})."
+    ),
+    # The tracker answers for a feature of a repo the caller may not read as for one it doesn't have, so as not to say
+    # that it exists, and ship can't tell the two apart: it says how to tell.
+    404: (
+        f"The tracker answers so too for a feature of a repo the account ship called as may not read on GitHub. "
+        f"{_ACCOUNT} If that account can't read the repo, get it read access, or run the command with GH_TOKEN set "
+        f"to an account's that can ({_AS_ANOTHER})."
+    ),
+    502: "The tracker does nothing it can't check with GitHub, so nothing was read or written: run the command again.",
 }
 
 
@@ -181,7 +197,7 @@ class Feature:
 
 
 def root() -> str:
-    """The tracker's root URL, from `SHIP_TRACKER_URL`: `https://` only, since every write carries a GitHub token."""
+    """The tracker's root URL, from `SHIP_TRACKER_URL`: `https://` only, since every call carries a GitHub token."""
     if not (url := os.environ.get(URL_ENV, "").strip()):
         raise TrackerError(
             f"{URL_ENV} is unset, so ship can't reach the ship tracker, where features and their problems live. Set it "
@@ -189,7 +205,7 @@ def root() -> str:
         )
     if not url.startswith("https://"):
         raise TrackerError(
-            f"{URL_ENV} is {url}, but ship sends the tracker a GitHub token with every write, so it talks to it over "
+            f"{URL_ENV} is {url}, but ship sends the tracker a GitHub token with every call, so it talks to it over "
             f"https only. Set it to the tracker's https root (`https://<host>/ship`)."
         )
     return url.rstrip("/")
@@ -227,7 +243,8 @@ def _opener() -> urllib.request.OpenerDirector:
 
 
 def _token() -> str:
-    """The GitHub token of the account ship uses for this repo (`account.use_origin`), which names the writer."""
+    """The GitHub token of the account ship uses for this repo (`account.use_origin`), or for the repo the process was
+    pointed at since (`account.use_repo`): the tracker learns from it what the caller may read, and who wrote."""
     account.before_github()
     return os.environ.get("GH_TOKEN") or run_gh(["gh", "auth", "token"])
 
@@ -289,26 +306,24 @@ def _answered(method: str, path: str, answer: _Answer) -> dict:
 
 
 def _call(
-    method: str,
-    path: str,
-    body: dict | None = None,
-    *,
-    query: dict | None = None,
-    write: bool = True,
-    timeout: float = TIMEOUT_SECONDS,
+    method: str, path: str, body: dict | None = None, *, query: dict | None = None, timeout: float = TIMEOUT_SECONDS
 ) -> dict:
+    """`method path` on the tracker as the account ship uses for the repo (`_token`), a read as much as a write: the
+    tracker answers a read only to a caller who may read the repo on GitHub."""
+    return _send(method, path, body, query=query, token=_token(), timeout=timeout)
+
+
+def _send(method: str, path: str, body: dict | None, *, query: dict | None, token: str, timeout: float) -> dict:
     url = f"{root()}/api{path}"
     if query:
         url += "?" + urllib.parse.urlencode(
             [(k, v) for k, vs in query.items() for v in (vs if isinstance(vs, list) else [vs]) if v is not None]
         )
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json", "Authorization": f"Bearer {token}"}
     data = None
     if body is not None:
         data = json.dumps(body).encode()
         headers["Content-Type"] = "application/json"
-    if write:
-        headers["Authorization"] = f"Bearer {_token()}"
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
     return _answered(method, path, _exchange(method, path, request, timeout=timeout))
 
@@ -329,7 +344,7 @@ def _whole(change: dict) -> dict:
 
 def feature(feature_id: int) -> Feature:
     """Feature `feature_id`, its problems and timeline with it."""
-    return Feature.of(_call("GET", f"/features/{feature_id}", write=False))
+    return Feature.of(_call("GET", f"/features/{feature_id}"))
 
 
 def _listed(
@@ -342,7 +357,7 @@ def _listed(
         "live": "1" if live else None,
         "problems": "1" if whole else None,
     }
-    return _call("GET", "/features", query=query, write=False, timeout=timeout)["features"]
+    return _call("GET", "/features", query=query, timeout=timeout)["features"]
 
 
 def summaries(repo: Repo, *, branch: str | None = None, pr: int | None = None, live: bool = False) -> list[Summary]:
@@ -429,7 +444,7 @@ def comment(feature_id: int, number: int, *, note: str) -> None:
 
 def export(repo: Repo) -> list[Feature]:
     """Every feature of `repo`, oldest first, each with its problems and timeline: for the review stats."""
-    return [Feature.of(f) for f in _call("GET", "/export", query={"repo_id": repo.id}, write=False)["features"]]
+    return [Feature.of(f) for f in _call("GET", "/export", query={"repo_id": repo.id})["features"]]
 
 
 def import_feature(payload: dict, *, replace: bool) -> Feature:

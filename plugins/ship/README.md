@@ -86,8 +86,9 @@ chmod +x ~/.local/bin/feature
 
 - The ship tracker's root in `SHIP_TRACKER_URL` (`https://<host>/ship`), in Claude Code's settings (`env`) on every
   machine, so the agent and the hooks have it; and, when the system doesn't trust the certificate it serves (an
-  enterprise CA), that CA in `SHIP_TRACKER_CA`, as its PEM or the path of a file holding it. Writes go out with the
-  GitHub token of the account below, which the tracker asks GitHub about to name who wrote; reads need none.
+  enterprise CA), that CA in `SHIP_TRACKER_CA`, as its PEM or the path of a file holding it. Every call, read or
+  write, goes out with the GitHub token of the account below, which the tracker asks GitHub about: it shows a login
+  only the features of repos it may read, takes a write only from one who may push, and names who wrote.
 
 - [`gh`](https://cli.github.com/) authenticated (`gh auth status`). With two accounts logged in, a
   work one active and a personal one: a repo owned by the active account or one of its orgs uses

@@ -390,7 +390,7 @@ def test_export_writes_a_line_per_feature_of_the_repo_from_the_tracker(monkeypat
 def test_export_reads_a_closed_pr_whose_branch_is_proposed_again_as_reconcile_does(monkeypatch, tmp_path):
     def exported(status: str, successors: list[int], *, successor_owned_by_another_feature: bool = False) -> str:
         fake = FakeTracker()
-        monkeypatch.setattr(tracker, "_call", fake.call)
+        monkeypatch.setattr(tracker, "_send", fake.call)
         state = {**new_state(branch="b", base="main", updated="t"), "pr": 12, "status": status}
         features = [(state, [])]
         if successor_owned_by_another_feature:

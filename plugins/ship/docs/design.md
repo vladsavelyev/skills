@@ -62,9 +62,10 @@ be cut again for new work, which `adopt` tracks as a new feature; only the comma
 the newest it had (`feature.last_of_branch`). A PR is one feature's: `adopt` and `pr` refuse a PR another live
 feature links, and a PR names its feature in its ship block, which the merge guard reads.
 
-The tracker's API is `docs/api.md` in its repo; `tracker.py` is its client. It answers reads to anyone and takes writes
-with a GitHub token, the one ship uses for the repo (`account`), which it asks GitHub about to name the writer on what
-it records. Where it is comes from the environment, the user's Claude Code settings on each machine: `SHIP_TRACKER_URL`
+The tracker's API is `docs/api.md` in its repo; `tracker.py` is its client. Every call, read or write, carries a GitHub
+token, the one ship uses for the repo (`account`), which the tracker asks GitHub about: it answers a read only of a repo
+the token's login may read (a feature of any other is a 404, as if it had none), takes a write only from one who may
+push to the repo, and names the writer on what it records. Where it is comes from the environment, the user's Claude Code settings on each machine: `SHIP_TRACKER_URL`
 and, when the system doesn't trust its certificate, `SHIP_TRACKER_CA`. Every call fails loudly: an unreachable
 tracker, an answer that isn't JSON, a refusal, which the tracker words for the person who hit it.
 
@@ -607,9 +608,9 @@ Result injected: *"On `feat-add-oauth`, based on `feat-user-model`, feature F45,
 Last prompt: '…'. Last review (run 2): 0 new high/med. Reviews 2/3. Gate REVIEW_AGAIN. Open
 problems, every one blocking: 1 (P1 [high] token refresh race)."*
 
-It asks the tracker on every session start in a GitHub checkout: one read, which needs no token. A tracker it can't
-reach goes into the context as one line, saying ship can't tell whether the branch is tracked, rather than out as a
-traceback or as nothing: an agent on a tracked branch must know.
+It asks the tracker on every session start in a GitHub checkout: one read, as the account of origin's repo. A tracker
+it can't reach goes into the context as one line, saying ship can't tell whether the branch is tracked, rather than out
+as a traceback or as nothing: an agent on a tracked branch must know.
 
 ## Prerequisites
 

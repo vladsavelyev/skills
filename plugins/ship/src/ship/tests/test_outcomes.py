@@ -240,7 +240,7 @@ def test_split_records_the_pr_it_split_and_the_prs_it_was_split_into_after_its_l
 
 def test_split_retried_after_its_write_failed_records_it_once(monkeypatch, fake_tracker):
     tracked = _stub_split(monkeypatch, fake_tracker)
-    monkeypatch.setattr(tracker, "_call", fake_tracker.failing("PUT"))
+    monkeypatch.setattr(tracker, "_send", fake_tracker.failing("PUT"))
     with pytest.raises(SystemExit, match="HTTP 503"):
         _split(20, 21)
     assert _splits(tracked) == [] and tracked.said() == []

@@ -23,7 +23,7 @@ def test_a_tracker_ship_cannot_reach_goes_into_the_context_not_out_as_a_tracebac
     def unreachable(*args, **kwargs):
         raise tracker.TrackerError("Can't reach the ship tracker at https://tracker.test/ship: timed out")
 
-    monkeypatch.setattr(tracker, "_call", unreachable)
+    monkeypatch.setattr(tracker, "_send", unreachable)
     session_start_hook.main()
     assert capsys.readouterr().out == (
         "<feature-context>\nship can't tell whether branch 'add-oauth' is a tracked feature: Can't reach the ship "

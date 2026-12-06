@@ -544,7 +544,7 @@ def test_wontfix_after_the_other_decisions_close_failed_closes_it_the_way_it_was
 ):
     _seed(fake_tracker, found=[fakes.problem(8, "med")])
     _stub_pr(monkeypatch, "CLOSED")
-    monkeypatch.setattr(tracker, "_call", fake_tracker.failing("POST"))
+    monkeypatch.setattr(tracker, "_send", fake_tracker.failing("POST"))
     with pytest.raises(SystemExit, match="HTTP 503"):
         _wontfix(*(["--never-landed"] if first else []))
     assert _problem(fake_tracker).open
@@ -580,7 +580,7 @@ def test_resolve_after_another_decision_failed_midway_closes_the_problem_as_fixe
     monkeypatch.setattr(github, "set_pr_block", lambda pr, content: True)
     monkeypatch.setattr(cli, "full_sha", lambda rev: rev * 8)
     if fails == "the close":
-        monkeypatch.setattr(tracker, "_call", fake_tracker.failing("POST"))
+        monkeypatch.setattr(tracker, "_send", fake_tracker.failing("POST"))
         with pytest.raises(SystemExit, match="HTTP 503"):
             cli.main(["problem", *decide, "--branch", "add-oauth"])
     else:
@@ -1103,10 +1103,10 @@ def test_review_record_run_again_after_its_answer_was_lost_records_the_round_onc
             raise tracker.TrackerError("Can't reach the ship tracker: PUT /features/7 failed: timed out")
         return answered
 
-    monkeypatch.setattr(tracker, "_call", lost)
+    monkeypatch.setattr(tracker, "_send", lost)
     with pytest.raises(SystemExit, match="timed out"):
         cli.main(_RECORD)
-    monkeypatch.setattr(tracker, "_call", answer)
+    monkeypatch.setattr(tracker, "_send", answer)
     capsys.readouterr()
     cli.main(_RECORD)
     assert [e["run"] for e in _state(fake_tracker)["review_history"]] == [1]
@@ -1436,10 +1436,10 @@ def test_problem_add_run_again_after_its_answer_was_lost_files_one_problem(monke
             raise tracker.TrackerError("Can't reach the ship tracker: POST /features/7/problems failed: timed out")
         return answered
 
-    monkeypatch.setattr(tracker, "_call", lost)
+    monkeypatch.setattr(tracker, "_send", lost)
     with pytest.raises(SystemExit, match="timed out"):
         _add()
-    monkeypatch.setattr(tracker, "_call", answer)
+    monkeypatch.setattr(tracker, "_send", answer)
     _add()
     assert [p["number"] for p in fake_tracker.features[7]["problems"]] == [1]
     assert capsys.readouterr().out == "Problem P1 (high) is open on feature F7 already, in these words: filed once\n"
@@ -1616,7 +1616,7 @@ _REDESIGN = ["redesign", "--branch", "add-oauth", "--reason", "Every claim of ch
 def test_a_redesign_whose_write_failed_is_recorded_by_the_retry(monkeypatch, fake_tracker):
     """The retry records the redesign and its reason, once."""
     _stub_redesign(monkeypatch, fake_tracker)
-    monkeypatch.setattr(tracker, "_call", fake_tracker.failing("PUT"))
+    monkeypatch.setattr(tracker, "_send", fake_tracker.failing("PUT"))
     with pytest.raises(SystemExit, match="HTTP 503"):
         cli.main(_REDESIGN)
     assert (_state(fake_tracker)["redesigns"], fake_tracker.notes(7)) == ([], [])
@@ -2849,7 +2849,7 @@ def test_a_change_made_elsewhere_between_the_read_and_the_write_is_refused_not_u
 
 def test_a_write_as_an_account_without_push_access_names_it_and_the_repo_and_how_to_write_as_another(fake_tracker):
     _seed(fake_tracker)
-    fake_tracker.permissions["R_o/r"] = "READ"
+    fake_tracker.permissions[("tester", "R_o/r")] = "READ"
     with pytest.raises(SystemExit) as refused:
         cli.main(["prompt", "ship it", "--branch", "add-oauth"])
     said = str(refused.value)
@@ -2863,12 +2863,39 @@ def test_a_write_the_tracker_cant_check_with_github_says_nothing_was_written(fak
     _seed(fake_tracker)
     fake_tracker.github_failure = "Could not ask GitHub who the token belongs to (ConnectError)."
     said = (
-        "(HTTP 502): Could not ask GitHub who the token belongs to (ConnectError). The tracker writes nothing it can't "
-        "check with GitHub, so nothing was written: run the command again."
+        "(HTTP 502): Could not ask GitHub who the token belongs to (ConnectError). The tracker does nothing it can't "
+        "check with GitHub, so nothing was read or written: run the command again."
     )
     with pytest.raises(SystemExit, match=re.escape(said)):
         cli.main(["prompt", "ship it", "--branch", "add-oauth"])
     assert _state(fake_tracker)["last_prompt"] is None
+
+
+def test_a_read_as_an_account_that_may_not_read_the_repo_names_it_and_the_repo_and_how_to_read_as_another(
+    fake_tracker,
+):
+    """P56: the tracker shows a login only the features of repos it may read on GitHub, and answers any other with a
+    404, which ship can't tell from a feature it doesn't have."""
+    _seed(fake_tracker)
+    fake_tracker.permissions[("tester", "R_o/r")] = None
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["status", "--branch", "add-oauth"])
+    said = str(refused.value)
+    assert "(HTTP 404): tester may not read o/r: GitHub shows their token no repository R_o/r." in said
+    assert "ship calls the tracker as the gh account it uses for the repo: GH_TOKEN when it is set" in said
+    assert "get it read access, or run the command with GH_TOKEN set to an account's that can" in said
+    assert "`GH_TOKEN=$(gh auth token --user <login>) feature …`" in said
+
+
+def test_a_read_with_a_token_github_refuses_says_which_account_to_sign_in_again(fake_tracker):
+    _seed(fake_tracker)
+    fake_tracker.tokens = {}
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["status", "--branch", "add-oauth"])
+    said = str(refused.value)
+    assert "(HTTP 401): GitHub refuses the token: sign in again with `gh auth login`." in said
+    assert "ship calls the tracker as the gh account it uses for the repo" in said
+    assert "Sign that account in again (`gh auth login`), or run the command with GH_TOKEN set to a token" in said
 
 
 def test_merge_refuses_over_a_problem_filed_since_it_read_the_feature_naming_it_and_how_to_decide_it(
