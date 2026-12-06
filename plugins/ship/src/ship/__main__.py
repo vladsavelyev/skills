@@ -1429,8 +1429,8 @@ def cmd_import(args: argparse.Namespace) -> None:
             p = i.payload
             print(f"  #{i.issue} {p['status']:<14} PR {p['pr']}  {len(p['problems'])} problem(s)  {i.title}")
         return
-    for i, made in importer.send(imported, replace=args.replace):
-        print(f"  #{i.issue} → {made.ref} {made.url}")
+    for i, made, now in importer.send(here, imported, replace=args.replace):
+        print(f"  #{i.issue} → {made.ref} {made.url}" + ("" if now else " (imported before, left as it is)"))
 
 
 def cmd_stats_export(args: argparse.Namespace) -> None:

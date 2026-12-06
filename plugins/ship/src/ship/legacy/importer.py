@@ -19,7 +19,7 @@ before its repo had a `never-landed` label, by the close-out of a feature whose 
 PR closed, was that close-out's, which judged nothing, so it is imported as `never-landed`.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
 from .. import assess, github, outcomes, problems, tracker
@@ -266,6 +266,15 @@ def _gone(number: int, record: list | None, filed_at: str | None, feature: old.I
     }
 
 
-def send(imported: Iterable[Imported], *, replace: bool) -> list[tuple[Imported, tracker.Feature]]:
-    """Import each of `imported` into the tracker (`replace`: over the feature an earlier import made of it)."""
-    return [(i, tracker.import_feature(i.payload, replace=replace)) for i in imported]
+def send(
+    repo: Repository, imported: Iterable[Imported], *, replace: bool
+) -> Iterator[tuple[Imported, tracker.Feature, bool]]:
+    """Import each of `imported` into the tracker, each with the feature made of it and whether this call made it. One
+    an earlier import made already is left as it is, unless `replace`, which imports over it (refused for one ship has
+    written since): so an import stopped midway goes on where it stopped when run again."""
+    made = {f.legacy_issue: f for f in tracker.features(repo.full_name) if f.legacy_issue is not None}
+    for i in imported:
+        if i.issue in made and not replace:
+            yield i, made[i.issue], False
+        else:
+            yield i, tracker.import_feature(i.payload, replace=replace), True

@@ -54,6 +54,7 @@ def tracked(state: dict, found=(), *, fid: int = 7, title: str = "T") -> tracker
             "state": state,
             "problems": sorted([*found, *gone], key=lambda p: p["number"]),
             "events": [],
+            "legacy_issue": None,
         }
     )
 
@@ -157,6 +158,7 @@ def test_a_round_naming_a_problem_its_feature_doesnt_have_is_refused():
             "state": state,
             "problems": [],
             "events": [],
+            "legacy_issue": None,
         }
     )
     with pytest.raises(Refusal, match="Its rounds name problems it doesn't have: P40"):

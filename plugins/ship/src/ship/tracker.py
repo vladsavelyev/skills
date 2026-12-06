@@ -72,6 +72,8 @@ class Feature:
     state: dict
     problems: tuple[Problem, ...]
     events: tuple[Note, ...]
+    # The GitHub feature issue it was imported from (`legacy`), None for one ship made on the tracker.
+    legacy_issue: int | None
 
     @classmethod
     def of(cls, data: dict) -> "Feature":
@@ -89,6 +91,7 @@ class Feature:
             state=state,
             problems=tuple(Problem.of(p) for p in data.get("problems", ())),
             events=tuple(Note(e["at"], e["actor"], e["note"]) for e in data.get("events", ())),
+            legacy_issue=data["legacy_issue"],
         )
 
     @property
