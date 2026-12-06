@@ -29,6 +29,7 @@ that error, because letting it through would be the silent skip this exists to s
 import json
 import os
 import re
+import shlex
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -269,13 +270,12 @@ def _refusal(pr: dict, ref: str, decision, blocking: list[problems.Problem], los
     )
 
 
-def _repair(found: tracker.Feature) -> str:
-    """The command that writes back the ship block gone from the body of the PR `found` links."""
-    return f"`feature reconcile --branch {found.state['branch']}`"
+def _reconcile_command(found: tracker.Feature) -> str:
+    return f"`{shlex.join(['feature', 'reconcile', '--branch', found.state['branch']])}`"
 
 
 def _lost(found: tracker.Feature) -> str:
-    return f"Its body has lost ship's block too: {_repair(found)} writes it back. "
+    return f"Its body has lost ship's block too: {_reconcile_command(found)} writes it back. "
 
 
 def _deferral(call: MergeCall, pr: dict) -> str | None:
@@ -299,8 +299,8 @@ def _deferred_refusal(pr: dict, ref: str, deferral: str, call: MergeCall, lost: 
 
 def _blockless_refusal(pr: dict, found: tracker.Feature, decision, past_gate: str) -> str:
     return (
-        f"ship refuses to merge PR #{pr['number']}: its body has lost ship's block, which {_repair(found)} writes "
-        f"back: run it, then merge. Its gate (feature {found.ref}) is {decision}. {past_gate}"
+        f"ship refuses to merge PR #{pr['number']}: its body has lost ship's block, which {_reconcile_command(found)} "
+        f"writes back: run it, then merge. Its gate (feature {found.ref}) is {decision}. {past_gate}"
     )
 
 
@@ -313,13 +313,15 @@ def _unjudged(found: tracker.Feature, pr: dict, here: github.Repository) -> str 
     if found.state["pr"] != pr["number"]:
         links = "no PR" if found.state["pr"] is None else f"PR #{found.state['pr']}"
         return (
-            f"its ship block names feature {found.ref}, which links {links} now. Link it back (`feature pr "
-            f"{pr['number']}` on branch {found.state['branch']!r}) so a review judges its gate"
+            f"its ship block names feature {found.ref}, which links {links} now. Link it back "
+            f"(`{shlex.join(['feature', 'pr', str(pr['number'])])}` on branch {found.state['branch']!r}) so a review "
+            "judges its gate"
         )
     if found.state["status"] in TERMINAL_STATUS:
+        adopt = shlex.join(["feature", "adopt", "--branch", found.state["branch"]])
         return (
             f"its feature {found.ref} is closed out as {found.state['status']}, so no gate holds it. Track the branch "
-            f"again (`feature adopt --branch {found.state['branch']}`), so a review judges its gate"
+            f"again (`{adopt}`), so a review judges its gate"
         )
     return None
 

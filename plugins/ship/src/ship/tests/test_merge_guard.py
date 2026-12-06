@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import shlex
 from pathlib import Path
 
 import pytest
@@ -170,6 +171,18 @@ def test_a_pr_without_a_block_merges_from_a_checkout_of_another_repo_when_no_fea
     _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN, tracked=False)
     monkeypatch.setattr(github, "current_repository", lambda: pytest.fail("read the checkout's repo"))
     assert merge_guard.check(_call()) is None
+
+
+@pytest.mark.parametrize("branch", ["x$(id)", "release/o'reilly"])
+def test_the_commands_a_refusal_prints_quote_the_branch_for_the_shell(monkeypatch, branch):
+    """P3: a branch named `x$(id)` printed `feature reconcile --branch x$(id)`, which runs `id` when pasted."""
+    tracker = _block_removed(monkeypatch, Verdict.OPEN)
+    tracker.features[1]["branch"] = tracker.features[1]["state"]["branch"] = branch
+    assert f"`feature reconcile --branch {shlex.quote(branch)}`" in merge_guard.check(_call())
+    tracker.features[1]["status"] = tracker.features[1]["state"]["status"] = "abandoned"
+    pr = github.pr_view(None, repo=None) | {"body": _body(1)}
+    monkeypatch.setattr(github, "pr_view", lambda target, repo: pr)
+    assert f"`feature adopt --branch {shlex.quote(branch)}`" in merge_guard.check(_call())
 
 
 def test_a_tracked_pr_is_judged_by_the_feature_its_block_names_whatever_the_repo_is_called_now(monkeypatch):
