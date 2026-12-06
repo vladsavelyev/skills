@@ -1311,7 +1311,7 @@ def test_review_record_takes_a_finding_matched_to_a_fixed_problem_as_a_regressio
         (None, None),
     ],
 )
-def test_review_record_stores_what_it_measured_of_the_round_and_the_gates_verdict(
+def test_review_record_stores_what_it_measured_of_the_round_and_the_gates_verdict_with_its_reasons(
     monkeypatch, fake_tracker, since_last, stored
 ):
     _stub_review_record(monkeypatch, fake_tracker)
@@ -1330,6 +1330,7 @@ def test_review_record_stores_what_it_measured_of_the_round_and_the_gates_verdic
         "pr": {"files": 3, "additions": 30, "deletions": 10},
         "since_last": stored,
         "verdict": "REVIEW_AGAIN",
+        "reasons": ["open"],
     }
     assert state["last_review"] == state["review_history"][-1] | {"summary": "s"}
 

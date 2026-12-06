@@ -507,7 +507,7 @@ def test_a_round_after_a_change_of_binary_files_only_wrote_something():
 def _measured(
     pr: Size, *, since_last: Size | Unmeasured | None = None, verdict: Verdict = Verdict.REVIEW_AGAIN
 ) -> Measured:
-    return Measured(Base("main", "t1p"), RoundSize("f0rk", pr, since_last), verdict)
+    return Measured(Base("main", "t1p"), RoundSize("f0rk", pr, since_last), verdict, ())
 
 
 @pytest.mark.parametrize("later", ["2026-11-10T00:00:00Z", None])

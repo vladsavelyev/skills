@@ -144,6 +144,10 @@ as a fixed problem, each with that problem (`{"52": 46}`), at every severity: a 
 chain too, though only a high/med one is a recurrence (`gate.recurrences`); a later re-find is a regression, kept apart
 as `regressed` (its numbers, with their count as `regressions`). The link itself is the problem's own (`repeats`,
 which `feature problem add --repeats` files it with), and `review record` reads it back before its one state write.
+Each round `review record` measured keeps it under `measured` (`measure.Measured`; see "Review stats"), with the gate's
+verdict after it, `verdict` (`REVIEW_AGAIN`), and the reasons the gate gave for it, `reasons`, a list of the strings
+`GateDecision.reasons` printed, which the tracker's dashboard shows behind the round's verdict badge. A round recorded
+before rounds kept them has no `reasons`: those rounds are on the tracker already, and ship reads them as having none.
 
 ### Problems
 
@@ -723,7 +727,7 @@ the replay can't take apart (a merge of more than two, two lines that each carry
 before) is left unmeasured, and says why. Each merge reads the attributes
 committed in the side merged into, such as a merge driver, as git in its checkout reads them, and
 keeps the branch's side of a conflicting hunk, so a conflict's resolution counts what it changed of
-the branch's code, and keeping the branch's side counts nothing; and the gate's verdict after it.
+the branch's code, and keeping the branch's side counts nothing; and the gate's verdict after it, with its reasons.
 Every number is a fact of the commits alone, the fork too, which no replace ref of the clone can
 move: `measure` runs git in a throwaway bare repository over the clone's objects (`_sealed`), in an
 environment built from nothing, so no config or attributes of the clone, the user or the system,

@@ -38,7 +38,9 @@ def diff_size(old: str, new: str) -> Size:
 
 
 def _reviewed(head: str, fork: str, base: Base | None = None) -> dict:
-    measured = Measured(base or Base("main", fork), RoundSize(fork, Size(1, 1, 0), None), Verdict.REVIEW_AGAIN)
+    measured = Measured(
+        base or Base("main", fork), RoundSize(fork, Size(1, 1, 0), None), Verdict.REVIEW_AGAIN, ("open",)
+    )
     return {"run": 1, "sha": head, "measured": measured.stored()}
 
 
