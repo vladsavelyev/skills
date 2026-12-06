@@ -255,8 +255,6 @@ def test_no_round_of_the_hold_runs_without_its_subagent(tasks):
     assert not _FIX_IT.round_running(tasks)
 
 
-
-
 def _in_process(monkeypatch, session: str, pid: int) -> None:
     monkeypatch.setenv(hold.SESSION_ENV, session)
     monkeypatch.setenv(hold.PROCESS_ENV, str(pid))
