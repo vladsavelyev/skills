@@ -1,6 +1,7 @@
 import subprocess
 
 from ship import account, session_start_hook, tracker
+from ship.shell import CommandFailed
 from ship.state import SCHEMA, new_state
 
 
@@ -44,10 +45,37 @@ def test_a_state_of_another_schema_goes_into_the_context_not_out_as_a_traceback(
 def test_a_tracked_branch_gets_its_status_and_the_routing(monkeypatch, capsys, fake_tracker):
     _on_branch(monkeypatch)
     fake_tracker.add(state=new_state(branch="add-oauth", base="main", updated="t0"))
-    monkeypatch.setattr(session_start_hook, "cmd_status", lambda args: print("Branch     : add-oauth"))
+    rendered = []
+
+    def print_status(branch, tracked, *, as_json):
+        rendered.append((branch, tracked.id, as_json))
+        print("Branch     : add-oauth")
+
+    monkeypatch.setattr(session_start_hook, "print_status", print_status)
     session_start_hook.main()
     out = capsys.readouterr().out
     assert out.startswith("<feature-context>\nBranch     : add-oauth\n") and "MUST go through `Skill(ship:ship)`" in out
+    # P17: read once, and its status rendered from that read, so no second read can fail outside the boundary.
+    assert rendered == [("add-oauth", 1, False)]
+    assert [path for method, path, _ in fake_tracker.calls if method == "GET"] == ["/features"]
+
+
+def test_a_status_ship_cannot_render_goes_into_the_context_not_out_as_a_traceback(monkeypatch, capsys, fake_tracker):
+    _on_branch(monkeypatch)
+    fake_tracker.add(state=new_state(branch="add-oauth", base="main", updated="t0"))
+
+    def github_down(branch, tracked, *, as_json):
+        print("Branch     : add-oauth")
+        raise CommandFailed(1, ["gh", "pr", "view"], "", "HTTP 503")
+
+    monkeypatch.setattr(session_start_hook, "print_status", github_down)
+    session_start_hook.main()
+    out = capsys.readouterr().out
+    assert out.startswith(
+        "<feature-context>\nThis branch is a TRACKED FEATURE, F1 https://tracker.test/ship/features/1, but ship can't "
+        "read its status: "
+    )
+    assert out.endswith("</feature-context>\n") and "Branch     :" not in out
 
 
 def test_a_repo_with_no_origin_gets_no_context(monkeypatch, capsys, tmp_path):

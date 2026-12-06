@@ -12,23 +12,18 @@ from contextlib import redirect_stdout
 
 from . import account, feature
 from .errors import Refusal
-from .__main__ import cmd_status
+from .__main__ import print_status
 from .gitwiring import current_branch
 from .shell import CommandFailed
 from .state import StaleSchema
 
 
-class _Args:
-    branch = None
-    json = False
-
-
 def main() -> None:
     # The only "expected absent" case is running outside a git repo: `git rev-parse` exits
     # non-zero. That's not an error for a hook that may fire anywhere, so we return quietly.
-    # Telling whether the branch is tracked asks GitHub (the repo's id) and the tracker; either failing goes into the
-    # context. ANY OTHER failure propagates and aborts loudly — per repo policy we never hide problems behind a blanket
-    # catch.
+    # The feature is read once, and its status rendered from that read: whatever fails in either (GitHub, the tracker)
+    # goes into the context. ANY OTHER failure propagates and aborts loudly — per repo policy we never hide problems
+    # behind a blanket catch.
     try:
         branch = current_branch()
     except subprocess.CalledProcessError:
@@ -38,8 +33,7 @@ def main() -> None:
         return  # no origin, or one off GitHub, so no feature of it is tracked; nothing to inject
     try:
         account.use_origin()
-        if feature.of_branch(branch) is None:
-            return  # not a tracked feature; nothing to inject
+        tracked = feature.of_branch(branch)
     except StaleSchema as exc:
         # A state this CLI doesn't understand fires on EVERY session start until the plugin is updated: its message
         # (which says so) beats a traceback in the session-context hook. Caught before the `Refusal` it is, so the
@@ -54,10 +48,18 @@ def main() -> None:
         print(f"ship can't tell whether branch '{branch}' is a tracked feature: {exc}")
         print("</feature-context>")
         return
+    if tracked is None:
+        return  # not a tracked feature; nothing to inject
 
     buf = io.StringIO()
-    with redirect_stdout(buf):
-        cmd_status(_Args())
+    try:
+        with redirect_stdout(buf):
+            print_status(branch, tracked, as_json=False)
+    except (Refusal, CommandFailed) as exc:
+        print("<feature-context>")
+        print(f"This branch is a TRACKED FEATURE, {tracked.ref} {tracked.url}, but ship can't read its status: {exc}")
+        print("</feature-context>")
+        return
 
     print("<feature-context>")
     print(buf.getvalue().rstrip())

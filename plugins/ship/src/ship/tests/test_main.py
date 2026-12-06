@@ -485,7 +485,8 @@ def test_wontfix_never_landed_refuses_once_the_feature_landed_its_pr_merged(monk
     _seed(fake_tracker, found=[fakes.problem(8, "med")])
     _stub_pr(monkeypatch, "MERGED")
     with pytest.raises(
-        SystemExit, match="Refusing --never-landed for P8: the feature's work landed \\(PR MERGED, status 'in-review'\\)"
+        SystemExit,
+        match="Refusing --never-landed for P8: the feature's work landed \\(PR MERGED, status 'in-review'\\)",
     ):
         _wontfix("--never-landed")
     assert fake_tracker.writes() == []

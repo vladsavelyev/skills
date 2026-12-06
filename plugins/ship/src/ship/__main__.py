@@ -901,6 +901,13 @@ def cmd_status(args: argparse.Namespace) -> None:
             f"({state['status']}, {linked}). New work on the branch is a new feature: `feature adopt` tracks it."
         )
         return
+    print_status(branch, tracked, as_json=args.json)
+
+
+def print_status(branch: str, tracked: tracker.Feature, *, as_json: bool) -> None:
+    """The status of `tracked`, the live feature of `branch`, as one read of it has it: for `feature status`, and for
+    the SessionStart hook, which has read it already."""
+    state, found = tracked.state, tracked.problems
     blocking = problems.blocking(found)
     # The PR's real state, not just its number: a merged PR whose feature never reached `merged` is the failure that
     # once left a repo with a dozen features for PRs merged weeks earlier, and this is the one place an agent reliably
@@ -910,7 +917,7 @@ def cmd_status(args: argparse.Namespace) -> None:
     rounds, _, rounds_why = feature.resolve_budget(state)
     decision = feature.decide(branch, state, found, pr_state == "MERGED")
 
-    if args.json:
+    if as_json:
         print(
             json.dumps(
                 {
