@@ -105,18 +105,32 @@ def _identity(feature: Feature, problem: stats.Problem) -> tuple:
 def _judge(features: list[Feature]) -> _Problems:
     """Each problem the features found (`_identity`), judged by how it closed: a close-out's `never-landed` judged
     nothing, a fix confirmed it, and any other close dismissed it. Every copy of an imported issue closed as the issue
-    did, as the export reads them (`stats.legacy_closes`); it is serious when a round of any feature found it so."""
-    held: dict[tuple, list[stats.Problem]] = defaultdict(list)
+    did, as the export reads them (`stats.legacy_closes`); its severity is the one the last round that filed it filed
+    it at (`_filed_last`)."""
+    held: dict[tuple, list[tuple[Feature, stats.Problem]]] = defaultdict(list)
     for f in features:
         for p in f.problems:
-            held[_identity(f, p)].append(p)
+            held[_identity(f, p)].append((f, p))
     judged: _Problems = {}
     for key, copies in held.items():
-        if len(closes := {p.closed_as for p in copies}) > 1:
+        if len(closes := {p.closed_as for _, p in copies}) > 1:
             raise ValueError(f"The exports' copies of problem {key} say it closed {' and '.join(sorted(closes))}")
         (closed_as,) = closes
-        judged[key] = _Problem(key, any(p.serious for p in copies), closed_as, _judged_as(closed_as))
+        _, last = max(copies, key=lambda copy: _filed_last(*copy))
+        judged[key] = _Problem(key, last.serious, closed_as, _judged_as(closed_as))
     return judged
+
+
+def _filed_last(feature: Feature, problem: stats.Problem) -> tuple:
+    """When a round of `feature` last filed `problem`, to order its copies by, latest last: a copy no round filed
+    (a round matched it, or named it before rounds kept their finds) before every copy one did; a round that kept no
+    time before every round that does, as it was recorded before them; and among those, the feature made later."""
+    filed = [
+        r.at or ""
+        for r in feature.rounds
+        if isinstance(r, Round) and r.finds is not None and any(f.number == problem.number for f in r.finds)
+    ]
+    return bool(filed), max(filed, default=""), feature.id
 
 
 def _judged(feature: Feature, problems_judged: _Problems) -> _Judged:

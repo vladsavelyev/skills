@@ -508,3 +508,15 @@ def _measured(
     pr: Size, *, since_last: Size | Unmeasured | None = None, verdict: Verdict = Verdict.REVIEW_AGAIN
 ) -> Measured:
     return Measured(Base("main", "t1p"), RoundSize("f0rk", pr, since_last), verdict)
+
+
+@pytest.mark.parametrize("later", ["2026-11-10T00:00:00Z", None])
+def test_an_imported_issue_two_features_found_is_as_serious_as_the_last_round_that_filed_it(later):
+    """P46: an issue a round filed `med`, then a later round of another feature `low`, counted serious, as any copy
+    being so made it; design.md judges a problem by the severity the last round that found it filed it at. A round
+    that kept no time is ordered by its feature."""
+    med, low = (Problem(812, sev, "fixed", CLOSED_AT, handed_off=False, legacy_issue=812) for sev in ("med", "low"))
+    earlier = _feature([_round_and_problems(1, [(med, (SOL,))], at=None if later is None else "2026-11-01T00:00:00Z")])
+    then = replace(_feature([_round_and_problems(1, [(low, (SOL,))], at=later)]), id=2)
+    for features in ([earlier, then], [then, earlier]):
+        assert [p.serious for p in report._judge(features).values()] == [False]
