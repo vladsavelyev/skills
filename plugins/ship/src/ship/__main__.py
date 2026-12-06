@@ -876,14 +876,9 @@ def cmd_status(args: argparse.Namespace) -> None:
         # Not a tracked feature — report plainly rather than crash (bootstrap-friendly).
         print(f"Branch '{branch}' is not a tracked feature.")
         return
-    state = tracked.state
-    if state["status"] in TERMINAL_STATUS:
+    if tracked.state["status"] in TERMINAL_STATUS:
         # Said, not judged: the branch's name may have been cut again for new work, whose PR this feature never saw.
-        linked = "no PR" if state["pr"] is None else f"PR #{state['pr']}"
-        print(
-            f"Branch '{branch}' is not a tracked feature: its last, {tracked.ref} {tracked.url}, is closed out "
-            f"({state['status']}, {linked}). New work on the branch is a new feature: `feature adopt` tracks it."
-        )
+        print(feature.ClosedOut(branch, tracked).worded)
         return
     print_status(branch, tracked, as_json=args.json)
 
@@ -1323,8 +1318,13 @@ def cmd_merge(args: argparse.Namespace) -> None:
     review a merged PR). What the gate still had outstanding goes into the record instead.
     """
     branch = args.branch or current_branch()
-    with feature.changing(branch) as change:
-        _merge(args, branch, change)
+    try:
+        with feature.changing(branch) as change:
+            _merge(args, branch, change)
+    except feature.ClosedOut as closed:
+        if closed.last.state["status"] != "merged":
+            raise
+        print(f"Feature {closed.last.ref} is closed out as merged already: nothing left to record.")
 
 
 def _merge(args: argparse.Namespace, branch: str, change: feature.Draft) -> None:

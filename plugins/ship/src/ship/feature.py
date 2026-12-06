@@ -68,7 +68,28 @@ def resolve(branch: str) -> tracker.Feature:
     return found
 
 
+class ClosedOut(Refusal):
+    """The branch has no live feature, and its last, `last`, closed out: nothing is left to act on or judge."""
+
+    def __init__(self, branch: str, last: tracker.Feature) -> None:
+        self.last = last
+        state = last.state
+        linked = "no PR" if state["pr"] is None else f"PR #{state['pr']}"
+        super().__init__(
+            f"Branch '{branch}' is not a tracked feature: its last, {last.ref} {last.url}, is closed out "
+            f"({state['status']}, {linked}), so nothing is left to act on. New work on the branch is a new feature: "
+            "`feature start` or `feature adopt` tracks it."
+        )
+
+
 def untracked(branch: str) -> Refusal:
+    """Why `branch` has no feature to act on or judge: it never had one, or its last closed out (`ClosedOut`)."""
+    if (last := last_of_branch(branch)) is None:
+        return _never_tracked(branch)
+    return ClosedOut(branch, last)
+
+
+def _never_tracked(branch: str) -> Refusal:
     return Refusal(f"Branch '{branch}' is not a tracked feature. Run `feature adopt` first.")
 
 
@@ -81,7 +102,7 @@ def load_state(branch: str) -> tuple[int, dict]:
 def last_state(branch: str) -> tuple[int, dict]:
     """The feature `branch` was last (`last_of_branch`) and its state, or raise `Refusal`."""
     if (found := last_of_branch(branch)) is None:
-        raise untracked(branch)
+        raise _never_tracked(branch)
     return found.id, found.state
 
 

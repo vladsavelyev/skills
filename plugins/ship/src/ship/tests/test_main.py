@@ -3329,14 +3329,45 @@ def test_a_branch_whose_features_all_closed_out_is_no_tracked_feature_to_act_on_
     new PR."""
     _closed_out(fake_tracker)
     assert feature.of_branch("add-oauth") is None
-    with pytest.raises(SystemExit, match="Branch 'add-oauth' is not a tracked feature. Run `feature adopt` first."):
+    with pytest.raises(SystemExit, match=re.escape(_CLOSED_OUT)):
         cli.main(["gate", "--branch", "add-oauth"])
+
+
+_CLOSED_OUT = (
+    "Branch 'add-oauth' is not a tracked feature: its last, F7 https://tracker.test/ship/features/7, is closed out "
+    "(merged, PR #123), so nothing is left to act on. New work on the branch is a new feature: `feature start` or "
+    "`feature adopt` tracks it."
+)
+
+
+def test_a_command_on_a_branch_whose_feature_closed_out_says_so_rather_than_to_adopt_it(fake_tracker):
+    """P37: `feature gate` and the commands acting on the feature said to run `feature adopt`, which makes a new
+    feature on the merged branch."""
+    _closed_out(fake_tracker)
+    for command in (["gate"], ["pr", "90"], ["problem", "list"]):
+        with pytest.raises(SystemExit) as refused:
+            cli.main([*command, "--branch", "add-oauth"])
+        assert refused.value.code == _CLOSED_OUT
+    assert fake_tracker.writes() == []
+
+
+def test_merge_run_again_on_a_feature_it_closed_out_is_done(fake_tracker, capsys):
+    _closed_out(fake_tracker)
+    cli.main(["merge", "--branch", "add-oauth"])
+    assert capsys.readouterr().out == "Feature F7 is closed out as merged already: nothing left to record.\n"
+    assert fake_tracker.writes() == []
+
+
+def test_merge_of_a_branch_whose_feature_was_abandoned_is_refused(fake_tracker):
+    _seed(fake_tracker, _merged_state() | {"status": "abandoned"})
+    with pytest.raises(SystemExit, match=re.escape("is closed out (abandoned, PR #123)")):
+        cli.main(["merge", "--branch", "add-oauth"])
 
 
 def test_linking_a_pr_to_a_branch_whose_feature_closed_out_never_reopens_its_record(fake_tracker):
     """P14: `feature pr 90` relinked the merged feature to the new PR and set it back in review."""
     _closed_out(fake_tracker)
-    with pytest.raises(SystemExit, match="is not a tracked feature. Run `feature adopt` first."):
+    with pytest.raises(SystemExit, match="is closed out"):
         cli.main(["pr", "90", "--branch", "add-oauth"])
     assert fake_tracker.writes() == [] and _state(fake_tracker)["pr"] == 123
 
@@ -3352,10 +3383,7 @@ def test_adopt_tracks_new_work_on_a_branch_whose_feature_closed_out(monkeypatch,
 def test_status_says_a_branch_whose_feature_closed_out_is_no_tracked_feature_and_judges_no_gate(fake_tracker, capsys):
     _closed_out(fake_tracker)
     cli.main(["status", "--branch", "add-oauth"])
-    assert capsys.readouterr().out == (
-        "Branch 'add-oauth' is not a tracked feature: its last, F7 https://tracker.test/ship/features/7, is closed "
-        "out (merged, PR #123). New work on the branch is a new feature: `feature adopt` tracks it.\n"
-    )
+    assert capsys.readouterr().out == _CLOSED_OUT + "\n"
 
 
 def test_status_refuses_a_state_of_another_schema_rather_than_judge_it(monkeypatch, fake_tracker, capsys):
