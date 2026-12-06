@@ -203,27 +203,73 @@ def _tls() -> ssl.SSLContext:
     return ssl.create_default_context(cafile=ca)
 
 
-class _NoRedirects(urllib.request.HTTPRedirectHandler):
-    """Refuses every redirect: urllib follows one with the request's `Authorization` header, which would send the
-    user's GitHub token on to wherever it points (a login page put in front of the tracker, another host)."""
+class _EveryAnswer(urllib.request.HTTPErrorProcessor):
+    """Hands every answer back as it came, whatever its status, in place of urllib's processor, which raises an error
+    answer as `HTTPError` and passes a redirect on to be followed: so the one exchange (`_exchange`) reads every
+    answer whole, and no redirect is followed with the request's `Authorization` header, which would send the user's
+    GitHub token on to wherever it points (a login page put in front of the tracker, another host)."""
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise TrackerError(
-            f"The ship tracker answered {req.get_method()} {req.full_url} with a redirect (HTTP {code}) to {newurl}, "
-            f"which ship doesn't follow, as it would take the request's GitHub token there. Set {URL_ENV} to the URL "
-            "the tracker serves at."
-        )
+    def http_response(self, request, response):
+        return response
+
+    https_response = http_response
 
 
 @cache
 def _opener() -> urllib.request.OpenerDirector:
-    return urllib.request.build_opener(urllib.request.HTTPSHandler(context=_tls()), _NoRedirects())
+    return urllib.request.build_opener(urllib.request.HTTPSHandler(context=_tls()), _EveryAnswer())
 
 
 def _token() -> str:
     """The GitHub token of the account ship uses for this repo (`account.use_origin`), which names the writer."""
     account.before_github()
     return os.environ.get("GH_TOKEN") or run_gh(["gh", "auth", "token"])
+
+
+@dataclass(frozen=True)
+class _Answer:
+    """The tracker's whole answer to one request: its status, the redirect it points to, and its body to the last
+    byte."""
+
+    status: int
+    reason: str
+    location: str | None
+    body: bytes
+
+
+def _exchange(method: str, path: str, request: urllib.request.Request) -> _Answer:
+    """Send `request` and read its answer whole, whatever its status: the one place a failed exchange becomes
+    `TrackerError`, from the send to the last byte of the answer. urllib raises a failed send as `URLError`, and a
+    connection dropped, stalled or cut short after it as another `OSError` (`RemoteDisconnected`, `TimeoutError`) or
+    an `HTTPException` (`IncompleteRead`)."""
+    try:
+        with _opener().open(request, timeout=TIMEOUT_SECONDS) as response:
+            return _Answer(response.status, response.reason, response.headers.get("Location"), response.read())
+    except urllib.error.URLError as exc:
+        raise TrackerError(f"Can't reach the ship tracker at {root()}: {exc.reason}") from None
+    except (OSError, http.client.HTTPException) as exc:
+        raise TrackerError(f"Can't reach the ship tracker at {root()}: {method} {path} failed: {exc}") from None
+
+
+def _answered(method: str, path: str, answer: _Answer) -> dict:
+    """What the tracker answered `method path` with, read whole (`_exchange`): its JSON, or the refusal it is."""
+    text = answer.body.decode(errors="replace")
+    if 300 <= answer.status < 400:
+        raise TrackerError(
+            f"The ship tracker answered {method} {root()}/api{path} with a redirect (HTTP {answer.status}) to "
+            f"{answer.location}, which ship doesn't follow, as it would take the request's GitHub token there. Set "
+            f"{URL_ENV} to the URL the tracker serves at."
+        )
+    if not 200 <= answer.status < 300:
+        try:
+            error = json.loads(text)["error"]
+        except ValueError, KeyError, TypeError:
+            error = None
+        raise refusal(method, path, answer.status, error, raw=text.strip() or answer.reason)
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise TrackerError(f"The ship tracker at {root()} answered {method} {path} with no JSON: {text}") from None
 
 
 def _call(method: str, path: str, body: dict | None = None, *, query: dict | None = None, write: bool = True) -> dict:
@@ -240,29 +286,7 @@ def _call(method: str, path: str, body: dict | None = None, *, query: dict | Non
     if write:
         headers["Authorization"] = f"Bearer {_token()}"
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
-    # The one place a failed exchange becomes `TrackerError`, from the send to the last byte of the answer: urllib
-    # wraps only the send in `URLError`, and a connection dropped or stalled after it raises `RemoteDisconnected`
-    # (an `OSError`), `TimeoutError` or another `HTTPException` straight through.
-    try:
-        with _opener().open(request, timeout=TIMEOUT_SECONDS) as response:
-            raw = response.read()
-    except urllib.error.HTTPError as exc:
-        raw = exc.read().decode(errors="replace")
-        try:
-            error = json.loads(raw)["error"]
-        except ValueError, KeyError, TypeError:
-            error = None
-        raise refusal(method, path, exc.code, error, raw=raw.strip() or exc.reason) from None
-    except urllib.error.URLError as exc:
-        raise TrackerError(f"Can't reach the ship tracker at {root()}: {exc.reason}") from None
-    except (OSError, http.client.HTTPException) as exc:
-        raise TrackerError(f"Can't reach the ship tracker at {root()}: {method} {path} failed: {exc}") from None
-    try:
-        return json.loads(raw)
-    except ValueError:
-        raise TrackerError(
-            f"The ship tracker at {root()} answered {method} {path} with no JSON: {raw.decode(errors='replace')}"
-        ) from None
+    return _answered(method, path, _exchange(method, path, request))
 
 
 def _repo(repo: Repo) -> dict:

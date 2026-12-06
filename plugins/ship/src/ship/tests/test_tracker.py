@@ -16,7 +16,7 @@ def test_the_tracker_is_reached_over_https_only(monkeypatch):
         tracker.root()
 
 
-def test_a_redirect_is_refused_rather_than_followed_with_the_token():
+def test_a_redirect_is_refused_rather_than_followed_with_the_token(monkeypatch):
     asked: list[tuple[str, str | None]] = []
 
     class Redirecting(BaseHTTPRequestHandler):
@@ -33,15 +33,12 @@ def test_a_redirect_is_refused_rather_than_followed_with_the_token():
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Redirecting)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(tracker, "root", lambda: f"http://127.0.0.1:{server.server_port}/ship")
+    monkeypatch.setattr(tracker, "_opener", lambda: urllib.request.build_opener(tracker._EveryAnswer()))
+    monkeypatch.setattr(tracker, "_token", lambda: "X")
     try:
-        request = urllib.request.Request(
-            f"http://127.0.0.1:{server.server_port}/ship/api/features",
-            data=b"{}",
-            headers={"Authorization": "Bearer X"},
-            method="POST",
-        )
         with pytest.raises(tracker.TrackerError, match=r"redirect \(HTTP 302\) to http://127\.0\.0\.1:\d+/login"):
-            tracker._opener().open(request, timeout=5)
+            _CALL("POST", "/features", {})
     finally:
         server.shutdown()
         server.server_close()
@@ -72,7 +69,7 @@ def served(monkeypatch):
 
         threading.Thread(target=run, daemon=True).start()
         monkeypatch.setattr(tracker, "root", lambda: f"http://127.0.0.1:{listener.getsockname()[1]}/ship")
-        monkeypatch.setattr(tracker, "_opener", lambda: urllib.request.build_opener(tracker._NoRedirects()))
+        monkeypatch.setattr(tracker, "_opener", lambda: urllib.request.build_opener(tracker._EveryAnswer()))
         monkeypatch.setattr(tracker, "TIMEOUT_SECONDS", 0.5)
 
     yield serve
@@ -89,19 +86,53 @@ def _not_json(conn):
     conn.close()
 
 
+def _cut_short(code: int):
+    """An answer of status `code` whose connection drops 9 bytes into the 50 its head promises."""
+
+    def answer(conn):
+        conn.sendall(f"HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: 50\r\n\r\n".encode())
+        conn.sendall(b'{"error":')
+        conn.close()
+
+    return answer
+
+
+def _head_then_stall(code: int):
+    def answer(conn):
+        conn.sendall(f"HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: 50\r\n\r\n".encode())
+        _stall(conn)
+
+    return answer
+
+
 @pytest.mark.parametrize(
     ("answer", "failed"),
     [
         (lambda conn: conn.close(), "Remote end closed connection without response"),
         (_stall, "timed out"),
         (_not_json, "answered GET /features/1 with no JSON"),
+        (_cut_short(200), "IncompleteRead"),
+        (_cut_short(502), "IncompleteRead"),
+        (_cut_short(404), "IncompleteRead"),
+        (_head_then_stall(200), "timed out"),
+        (_head_then_stall(500), "timed out"),
     ],
-    ids=["dropped", "stalled", "not-json"],
+    ids=[
+        "dropped",
+        "stalled",
+        "not-json",
+        "200-cut-short",
+        "502-cut-short",
+        "404-cut-short",
+        "200-stalled",
+        "500-stalled",
+    ],
 )
 def test_a_failed_exchange_is_a_tracker_error_not_a_traceback(served, answer, failed):
-    """A tracker that drops the connection, answers too slowly or answers with no JSON (a login page in front of it)
-    fails the call as `TrackerError`, which every command and hook words, not as the raw exception urllib raises past
-    `URLError` once the request is sent."""
+    """A tracker that drops the connection, answers too slowly, cuts its answer short, success or error alike, or
+    answers with no JSON (a login page in front of it) fails the call as `TrackerError`, which every command and hook
+    words, not as the raw exception urllib raises past `URLError` once the request is sent. P30: an error answer cut
+    short escaped as `IncompleteRead`, read in a handler outside the boundary P16 drew around the success answer."""
     served(answer)
     with pytest.raises(tracker.TrackerError, match=f"ship tracker at http://127.0.0.1:\\d+/ship.*{failed}"):
         _CALL("GET", "/features/1", write=False)
