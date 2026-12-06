@@ -1365,6 +1365,34 @@ def test_problem_add_without_repeats_files_the_body_as_given(fake_tracker, capsy
     assert capsys.readouterr().out == "Added problem P1 (high) to feature F7\n"
 
 
+def test_problem_add_run_again_after_its_answer_was_lost_files_one_problem(monkeypatch, fake_tracker, capsys):
+    """P33: the tracker wrote the problem, its answer was lost, and the re-run filed a second, both blocking."""
+    _seed(fake_tracker)
+    answer = fake_tracker.call
+
+    def lost(method, path, body=None, *, query=None, write=True):
+        answered = answer(method, path, body, query=query, write=write)
+        if method == "POST" and path == "/features/7/problems":
+            raise tracker.TrackerError("Can't reach the ship tracker: POST /features/7/problems failed: timed out")
+        return answered
+
+    monkeypatch.setattr(tracker, "_call", lost)
+    with pytest.raises(SystemExit, match="timed out"):
+        _add()
+    monkeypatch.setattr(tracker, "_call", answer)
+    _add()
+    assert [p["number"] for p in fake_tracker.features[7]["problems"]] == [1]
+    assert capsys.readouterr().out == "Problem P1 (high) is open on feature F7 already, in these words: filed once\n"
+
+
+def test_problem_add_files_a_finding_in_other_words_beside_an_open_one(fake_tracker):
+    _seed(fake_tracker)
+    _add()
+    cli.main(["problem", "add", "--title", "Another", "--sev", "high", "--body", "repro", "--branch", "add-oauth"])
+    _add("--sev", "low")
+    assert [p["number"] for p in fake_tracker.features[7]["problems"]] == [1, 2, 3]
+
+
 @pytest.mark.parametrize("empty", ["", "  \n"])
 @pytest.mark.parametrize("given", ["--body", "--body-file"])
 def test_problem_add_refuses_an_empty_body(fake_tracker, tmp_path, given, empty):

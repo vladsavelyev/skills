@@ -632,11 +632,9 @@ def _require_fixed(feat: feature.Snapshot, number: int) -> None:
 
 def cmd_problem_add(args: argparse.Namespace) -> None:
     """File a problem a review round found, on the tracker. Dedup across rounds is semantic (the reviewing agent judges
-    by meaning), so no fingerprint is stamped on it."""
+    by meaning), so no fingerprint is stamped on it. The same command run again, after an answer lost on the way back,
+    finds the problem it filed open with its very words (`_filed_already`), and files no second."""
     branch = args.branch or current_branch()
-    # Multi-line failure scenarios with code snippets are painful (and quoting-fragile) as a `--body` argument; read
-    # the body from a file, or from stdin when `-`. No fallback: an unreadable file must crash, and an empty one is
-    # refused, not filed as a problem with no repro.
     detail = None
     if args.body_file is not None:
         detail = sys.stdin.read() if args.body_file == "-" else Path(args.body_file).read_text()
@@ -649,15 +647,27 @@ def cmd_problem_add(args: argparse.Namespace) -> None:
         feat = feature.snapshot(branch)
         if args.repeats is not None:
             _require_fixed(feat, args.repeats)
+        body = f"Found during review of feature {feat.ref}." if detail is None else detail
+        if (filed := _filed_already(feat, args.title, args.sev, body, args.repeats)) is not None:
+            print(f"Problem {filed.ref} ({args.sev}) is open on feature {feat.ref} already, in these words: filed once")
+            return
         with feature.opening_problem(feat.id, feat.ref):
-            filed = tracker.add_problem(
-                feat.id,
-                title=args.title,
-                severity=args.sev,
-                body=f"Found during review of feature {feat.ref}." if detail is None else detail,
-                repeats=args.repeats,
-            )
+            filed = tracker.add_problem(feat.id, title=args.title, severity=args.sev, body=body, repeats=args.repeats)
     print(f"Added problem {filed.ref} ({args.sev}) to feature {feat.ref}")
+
+
+def _filed_already(feat: feature.Snapshot, title: str, sev: str, body: str, repeats: int | None) -> Problem | None:
+    """The open problem of `feat` filed in exactly these words, None for none: a re-run of the command that filed it,
+    whose answer was lost after the tracker wrote it. Two findings in the same words are one finding, so this is no
+    guess."""
+    return next(
+        (
+            p
+            for p in problems.blocking(feat.problems)
+            if (p.title, p.severity, p.body, p.repeats) == (title, sev, body, repeats)
+        ),
+        None,
+    )
 
 
 def cmd_problem_resolve(args: argparse.Namespace) -> None:
