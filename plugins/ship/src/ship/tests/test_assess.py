@@ -62,8 +62,9 @@ def _tracked(feature: int) -> assess.Tracked:
 
 
 def _linked(row: str, feature: int = 39) -> str:
-    """`row` with each `P<n>` in it linked to that problem on F`feature`'s page, as the block writes it."""
-    return re.sub(r"\bP(\d+)\b", rf"[P\1](https://tracker.test/ship/features/{feature}#P\1)", row)
+    """`row` with each `P<n>` in it linked to that problem on F`feature`'s page, as the block writes it: the link's
+    text inline code, so T3 shows no site icon before it."""
+    return re.sub(r"\bP(\d+)\b", rf"[`P\1`](https://tracker.test/ship/features/{feature}#P\1)", row)
 
 
 def _fixed(*numbers: int) -> dict[int, str]:
@@ -121,8 +122,8 @@ def test_render_quotes_the_grade_the_reference_and_a_table_of_the_rounds():
         "> | # | Problems (fixed/reported) | Found by ≥2 |\n"
         "> | --- | --- | --- |\n"
         "> | 1 | 1 low | not recorded |\n"
-        "> | 2 | 1 high ([P41](https://tracker.test/ship/features/39#P41)), 2 med "
-        "([P42](https://tracker.test/ship/features/39#P42), [P44](https://tracker.test/ship/features/39#P44)), "
+        "> | 2 | 1 high ([`P41`](https://tracker.test/ship/features/39#P41)), 2 med "
+        "([`P42`](https://tracker.test/ship/features/39#P42), [`P44`](https://tracker.test/ship/features/39#P44)), "
         "1 of them back after a fix | not recorded |\n"
         "> | 3 | none | not recorded |"
     )

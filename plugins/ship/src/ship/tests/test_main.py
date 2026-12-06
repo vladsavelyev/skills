@@ -2554,8 +2554,8 @@ def test_reviewer_refuses_a_base_with_no_commit_in_common(pr_repo):
 
 # navari-stack #23 in small: round 1's P30 is fixed; round 2 filed P36 (med) and P38 (low). The block links each
 # problem it numbers to its anchor on F7's page.
-_P30 = "[P30](https://tracker.test/ship/features/7#P30)"
-_P36 = "[P36](https://tracker.test/ship/features/7#P36)"
+_P30 = "[`P30`](https://tracker.test/ship/features/7#P30)"
+_P36 = "[`P36`](https://tracker.test/ship/features/7#P36)"
 _ROUND_2 = f"| 2 | 1 med ({_P36}), "
 
 

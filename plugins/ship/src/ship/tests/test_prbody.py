@@ -104,7 +104,8 @@ def test_a_block_linking_its_problems_reads_back_its_feature_alone_and_round_tri
         closes={41: "fixed", 42: "wontfix"},
     )
     content = assess.render(tracked=_F39, review=review)
-    assert "[P41](https://tracker.test/ship/features/39#P41)" in content
+    assert "[`P41`](https://tracker.test/ship/features/39#P41)" in content
+    assert "> **Tracked:** [F39](https://tracker.test/ship/features/39)\n" in content
     body = prbody.with_block("Why.\n\n🤖 Claude", content)
     assert prbody.tracked_features(body) == {39}
     assert prbody.with_block(body, content) == body
