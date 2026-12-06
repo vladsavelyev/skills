@@ -190,8 +190,10 @@ class Tracked:
         return f"[{self.ref}]({self.page})"
 
     def problem(self, number: int) -> str:
-        """Problem `number` of the feature, linked to it on the feature's page."""
-        return f"[{problems.ref(number)}]({problems.page(self.page, number)})"
+        """Problem `number` of the feature, linked to it on the feature's page. The link's text is inline code: T3
+        shows a site's icon before a link whose text is plain, a globe for the tracker's host, and the user asked
+        for none before each problem. The feature's `link` stays plain."""
+        return f"[`{problems.ref(number)}`]({problems.page(self.page, number)})"
 
     def problems_linked(self, numbers: list[int]) -> str:
         return ", ".join(self.problem(n) for n in numbers)
