@@ -12,10 +12,9 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
 1. **Find the feature.** The branch is the PR's head branch
    (`gh pr view <PR#> --repo <the PR's OWNER/NAME> --json headRefName,state,headRefOid`: without
    `--repo`, gh picks among the checkout's remotes itself, preferring `upstream`). `feature status --branch <branch>`
-   works from any checkout of the repo. Not tracked: there's nothing to close, say so and stop
-   (don't `feature adopt` a merged PR).
-2. **Check the gate says `MERGED`.** Anything else means the PR hasn't merged: stop. If the status
-   says it's already closed out, go to step 5.
+   works from any checkout of the repo. If it says the branch's last feature is closed out, go to step 5. Not
+   tracked at all: there's nothing to close, say so and stop (don't `feature adopt` a merged PR).
+2. **Check the gate says `MERGED`.** Anything else means the PR hasn't merged: stop.
 3. **Decide the open problems.** A PR merged past the gate can leave problems open
    (`feature problem list --open --branch <branch>`), and `feature merge` refuses until each has a
    decision. One the list marks `handed-off` is decided already: leave it. Ask the user, for each

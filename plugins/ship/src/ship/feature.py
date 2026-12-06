@@ -1,8 +1,11 @@
 """A tracked feature as the ship tracker and git hold it: its state, its problems, and its merge gate.
 
 A feature is the live one of its repo with its branch: the tracker holds at most one per branch that isn't merged or
-abandoned, so a branch names it on every machine, with nothing wired in git. Once it is merged or abandoned, the
-branch names the newest one it had, for the commands that read a finished feature (`status`, `tidy`).
+abandoned, so a branch names it on every machine, with nothing wired in git. A branch whose features are all closed
+out is no tracked feature to every command that acts on one or judges it (`of_branch`): its short name is free to be
+cut again for new work, which a closed-out feature must neither judge (a gate of `MERGED` for a PR never reviewed) nor
+take over. Only the commands that read a finished feature, to say it closed out (`status`) or to remove what it left
+(`tidy`), read the newest it had (`last_of_branch`).
 
 The query every caller of the gate shares: the CLI's commands, the Stop hook and the merge guard. It raises `Refusal`
 for an expected condition it can't go past (a branch with no tracked feature, a base origin lacks) rather than ending
@@ -46,7 +49,14 @@ def repo_of(here: github.Repository) -> tracker.Repo:
 
 
 def of_branch(branch: str) -> tracker.Feature | None:
-    """The feature of `branch` in this checkout's repo: its live one, else the newest it had, else None."""
+    """The feature of `branch` in this checkout's repo, its live one, else None: the one every command acting on the
+    branch's feature or judging its gate reads."""
+    return next(iter(tracker.features(repository(), branch=branch, live=True)), None)
+
+
+def last_of_branch(branch: str) -> tracker.Feature | None:
+    """The feature `branch` was last, for a command reading a finished one: its live one, else the newest it had, which
+    closed out, else None. Never for acting on it or judging it (`of_branch`)."""
     found = tracker.features(repository(), branch=branch)
     return next((f for f in found if f.state["status"] not in TERMINAL_STATUS), next(iter(found), None))
 
@@ -65,6 +75,13 @@ def untracked(branch: str) -> Refusal:
 def load_state(branch: str) -> tuple[int, dict]:
     """The feature of `branch` and its state."""
     found = resolve(branch)
+    return found.id, found.state
+
+
+def last_state(branch: str) -> tuple[int, dict]:
+    """The feature `branch` was last (`last_of_branch`) and its state, or raise `Refusal`."""
+    if (found := last_of_branch(branch)) is None:
+        raise untracked(branch)
     return found.id, found.state
 
 

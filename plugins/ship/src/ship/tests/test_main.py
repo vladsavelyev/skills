@@ -481,16 +481,21 @@ def test_wontfix_never_landed_refuses_while_the_pr_is_open(monkeypatch, fake_tra
     assert fake_tracker.writes() == []
 
 
-@pytest.mark.parametrize(("pr_state", "status"), [("MERGED", "in-review"), ("CLOSED", "merged")])
-def test_wontfix_never_landed_refuses_once_the_feature_landed_its_pr_merged_or_merge_force_recorded(
-    monkeypatch, fake_tracker, pr_state, status
-):
-    _seed(fake_tracker, _merged_state() | {"status": status}, [fakes.problem(8, "med")])
-    _stub_pr(monkeypatch, pr_state)
+def test_wontfix_never_landed_refuses_once_the_feature_landed_its_pr_merged(monkeypatch, fake_tracker):
+    _seed(fake_tracker, found=[fakes.problem(8, "med")])
+    _stub_pr(monkeypatch, "MERGED")
     with pytest.raises(
-        SystemExit,
-        match=f"Refusing --never-landed for P8: the feature's work landed \\(PR {pr_state}, status '{status}'\\)",
+        SystemExit, match="Refusing --never-landed for P8: the feature's work landed \\(PR MERGED, status 'in-review'\\)"
     ):
+        _wontfix("--never-landed")
+    assert fake_tracker.writes() == []
+
+
+def test_wontfix_never_landed_refuses_a_problem_of_a_feature_merge_force_recorded_merged(monkeypatch, fake_tracker):
+    """Closed out, its branch is no tracked feature to act on (P14): its problems are decided before the close-out."""
+    _seed(fake_tracker, _merged_state() | {"status": "merged"}, [fakes.problem(8, "med")])
+    _stub_pr(monkeypatch, "CLOSED")
+    with pytest.raises(SystemExit, match="Branch 'add-oauth' is not a tracked feature"):
         _wontfix("--never-landed")
     assert fake_tracker.writes() == []
 
@@ -3179,6 +3184,45 @@ def test_a_command_that_never_reaches_github_runs_while_picking_the_account_woul
     monkeypatch.setattr(account, "use_origin", outage)
     cli.main(_round_args("review"))
     assert hold.held("s1") == [hold.Hold(Run(SKILLS, "add-oauth"), "/repo")]
+
+
+def _closed_out(fake_tracker) -> None:
+    """F7, branch add-oauth's feature, closed out: PR #123 merged and recorded."""
+    _seed(fake_tracker, _merged_state() | {"status": "merged"})
+
+
+def test_a_branch_whose_features_all_closed_out_is_no_tracked_feature_to_act_on_or_judge(fake_tracker):
+    """P14: a reused branch name resolved to its old merged feature, so its gate read MERGED and a review skipped the
+    new PR."""
+    _closed_out(fake_tracker)
+    assert feature.of_branch("add-oauth") is None
+    with pytest.raises(SystemExit, match="Branch 'add-oauth' is not a tracked feature. Run `feature adopt` first."):
+        cli.main(["gate", "--branch", "add-oauth"])
+
+
+def test_linking_a_pr_to_a_branch_whose_feature_closed_out_never_reopens_its_record(fake_tracker):
+    """P14: `feature pr 90` relinked the merged feature to the new PR and set it back in review."""
+    _closed_out(fake_tracker)
+    with pytest.raises(SystemExit, match="is not a tracked feature. Run `feature adopt` first."):
+        cli.main(["pr", "90", "--branch", "add-oauth"])
+    assert fake_tracker.writes() == [] and _state(fake_tracker)["pr"] == 123
+
+
+def test_adopt_tracks_new_work_on_a_branch_whose_feature_closed_out(monkeypatch, fake_tracker):
+    _closed_out(fake_tracker)
+    _stub_adopt(monkeypatch, parent=None, pr=None, pr_base=None)
+    cli.cmd_adopt(cli.argparse.Namespace(branch="add-oauth", base=None, title=None))
+    (new,) = [f for f in fake_tracker.features.values() if f["id"] != 7]
+    assert (new["branch"], new["status"]) == ("add-oauth", "planning") and _state(fake_tracker)["status"] == "merged"
+
+
+def test_status_says_a_branch_whose_feature_closed_out_is_no_tracked_feature_and_judges_no_gate(fake_tracker, capsys):
+    _closed_out(fake_tracker)
+    cli.main(["status", "--branch", "add-oauth"])
+    assert capsys.readouterr().out == (
+        "Branch 'add-oauth' is not a tracked feature: its last, F7 https://tracker.test/ship/features/7, is closed "
+        "out (merged, PR #123). New work on the branch is a new feature: `feature adopt` tracks it.\n"
+    )
 
 
 def test_status_refuses_a_state_of_another_schema_rather_than_judge_it(monkeypatch, fake_tracker, capsys):

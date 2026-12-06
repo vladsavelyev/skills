@@ -164,7 +164,7 @@ def cmd_adopt(args: argparse.Namespace) -> None:
 
 
 def _adopt(args: argparse.Namespace, name: str) -> None:
-    if (tracked := feature.of_branch(name)) is not None and tracked.state["status"] not in TERMINAL_STATUS:
+    if (tracked := feature.of_branch(name)) is not None:
         sys.exit(f"Branch '{name}' is already tracked, as feature {tracked.ref}.")
 
     # A branch adopted after its PR was opened should link that PR automatically — otherwise the feature sits at
@@ -887,12 +887,20 @@ def cmd_problem_show(args: argparse.Namespace) -> None:
 
 def cmd_status(args: argparse.Namespace) -> None:
     branch = args.branch or current_branch()
-    tracked = feature.of_branch(branch)
+    tracked = feature.last_of_branch(branch)
     if tracked is None:
         # Not a tracked feature — report plainly rather than crash (bootstrap-friendly).
         print(f"Branch '{branch}' is not a tracked feature.")
         return
     state, found = tracked.state, tracked.problems
+    if state["status"] in TERMINAL_STATUS:
+        # Said, not judged: the branch's name may have been cut again for new work, whose PR this feature never saw.
+        linked = "no PR" if state["pr"] is None else f"PR #{state['pr']}"
+        print(
+            f"Branch '{branch}' is not a tracked feature: its last, {tracked.ref} {tracked.url}, is closed out "
+            f"({state['status']}, {linked}). New work on the branch is a new feature: `feature adopt` tracks it."
+        )
+        return
     blocking = problems.blocking(found)
     # The PR's real state, not just its number: a merged PR whose feature never reached `merged` is the failure that
     # once left a repo with a dozen features for PRs merged weeks earlier, and this is the one place an agent reliably
@@ -947,7 +955,7 @@ def cmd_status(args: argparse.Namespace) -> None:
         print("Last review: (none valid)")
     print(f"Reviews    : {decision.rounds_used}/{rounds} rounds used ({'; '.join(rounds_why)})")
     print(f"Gate       : {decision}")
-    print(f"  → {'Closed out; nothing left to do.' if state['status'] == 'merged' else decision.next_step}")
+    print(f"  → {decision.next_step}")
     if needs_close_out:
         print(
             f"⚠️  PR #{state['pr']} is MERGED but this feature is still '{state['status']}' — "

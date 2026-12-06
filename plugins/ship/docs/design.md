@@ -55,9 +55,11 @@ git config (per branch, local):
 A feature is the live one (not `merged` or `abandoned`) of its repo with its branch: the tracker holds at most one per
 branch, so a branch names its feature on every machine, with nothing wired in git (`feature.of_branch`). Its repo is
 named by GitHub's node id (`feature.repository`), which a rename keeps, so a clone whose origin still spells the old
-name finds its features; the name is for people. Once it is
-finished, the branch names the newest one it had, for the commands that read a finished feature (`status`, `tidy`); a
-later feature on a reused branch name is a new one. A PR is one feature's: `adopt` and `pr` refuse a PR another live
+name finds its features; the name is for people. Once its features are all
+finished, the branch is no tracked feature to any command that acts on one or judges its gate, so its short name can
+be cut again for new work, which `adopt` tracks as a new feature; only the commands that read a finished feature
+(`status`, to say it closed out, and `tidy`, which also keeps a checkout whose branch an open PR proposes again) read
+the newest it had (`feature.last_of_branch`). A PR is one feature's: `adopt` and `pr` refuse a PR another live
 feature links, and a PR names its feature in its ship block, which the merge guard reads.
 
 The tracker's API is `docs/api.md` in its repo; `tracker.py` is its client. It answers reads to anyone and takes writes
@@ -595,7 +597,7 @@ context. Resolution is exact, not fuzzy:
 1. `branch` ← `git rev-parse --abbrev-ref HEAD`
 2. `repo` ← the GitHub `OWNER/NAME` of the checkout's `origin`, read from git alone (no `origin` on GitHub: no context)
 3. `base` ← `git config git-town-branch.<branch>.parent`
-4. The feature ← the tracker's live feature of `repo` with `branch`, else the newest it had, with its problems.
+4. The feature ← the tracker's live feature of `repo` with `branch`, with its problems; none, no context.
 
 Result injected: *"On `feat-add-oauth`, based on `feat-user-model`, feature F45, PR #123, status in-review.
 Last prompt: '…'. Last review (run 2): 0 new high/med. Reviews 2/3. Gate REVIEW_AGAIN. Open

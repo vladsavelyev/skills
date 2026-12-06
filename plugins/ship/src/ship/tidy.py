@@ -631,10 +631,11 @@ def judge(
     `did` each removal as it is made, so one made before a failure is still told.
 
     Only a closed-out feature is tidied: its PR merged and its state says `merged`. One merged but not closed out still
-    has its open problems to decide and its record to write, which the close-out does from its checkout.
+    has its open problems to decide and its record to write, which the close-out does from its checkout. Nor is one
+    whose branch an open PR proposes again: its name was cut again for new work, not yet tracked.
     """
     branch, tree = target.branch, target.tree
-    _, state = feature.load_state(branch)
+    feature_id, state = feature.last_state(branch)
     if not feature.pr_merged(state):
         return Open()
     where = f"{tree.path} and the branch {branch}" if tree is not None else f"the branch {branch}"
@@ -642,6 +643,11 @@ def judge(
         return Kept(
             f"Keeping {where}: its PR merged, but the feature isn't closed out yet. `Skill(ship:close)` for {branch} "
             "decides its open problems, records it and tidies it."
+        )
+    if (again := github.open_pr_for_branch(branch)) is not None:
+        return Kept(
+            f"Keeping {where}: F{feature_id}, which had the branch, closed out, but open PR #{again} proposes it "
+            "again: new work under its name."
         )
     head = github.pr_head_sha(state["pr"])
     if tree is None:
