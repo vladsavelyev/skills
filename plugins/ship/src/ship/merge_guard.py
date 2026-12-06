@@ -425,15 +425,12 @@ def _past_unjudged(call: MergeCall, pr: dict, unjudged: Unjudged) -> str | None:
     return None
 
 
-def _foreign_checkout(pr: dict, held: tracker.Feature, origin: str | None) -> str | None:
-    """The repo the checkout is of when it isn't PR `pr`'s, whose gate `held` holds, else None: only a checkout of the
-    PR's repo can fetch the head the gate is judged at. Turns to the checkout's account, and reads its repo only when
-    its origin names another."""
-    if origin is not None and origin.lower() == pr["repo"].lower():
-        return None
-    account.use_repo(origin)
-    here = github.current_repository()
-    return None if here.id == held.repo.id else here.full_name
+def _foreign_refusal(call: MergeCall, pr: dict, held: Held, here: github.Repository) -> str:
+    lost = _lost(held.feature) if held.blockless else ""
+    return (
+        f"ship can't check the gate of PR #{pr['number']} from {call.cwd}, a checkout of {here.full_name}: run the "
+        f"merge from a checkout of {pr['repo']}. {lost}"
+    ).rstrip()
 
 
 def _judged(call: MergeCall, pr: dict, held: Held) -> str | None:
@@ -487,11 +484,12 @@ def check(call: MergeCall) -> str | None:
         case Unjudged() as unjudged:
             return _past_unjudged(call, pr, unjudged)
         case Held() as held:
-            if (other := _foreign_checkout(pr, held.feature, origin)) is not None:
-                return (
-                    f"ship can't check the gate of PR #{pr['number']} from {call.cwd}, a checkout of {other}: run "
-                    f"the merge from a checkout of {pr['repo']}."
-                )
+            # Only a checkout of the PR's repo can fetch the head the gate is judged at. One whose origin names another
+            # repo is read as its own account, which may not be the PR's.
+            if (origin or "").lower() != pr["repo"].lower():
+                account.use_repo(origin)
+                if (here := github.current_repository()).id != held.feature.repo.id:
+                    return _foreign_refusal(call, pr, held, here)
             return _judged(call, pr, held)
 
 

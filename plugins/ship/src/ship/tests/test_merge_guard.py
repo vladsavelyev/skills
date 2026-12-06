@@ -168,8 +168,23 @@ def test_a_pr_without_a_block_is_refused_while_the_tracker_cant_say_whether_a_fe
 
 def test_a_pr_without_a_block_merges_from_a_checkout_of_another_repo_when_no_feature_links_it(monkeypatch):
     _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN, tracked=False)
+    monkeypatch.setattr(account, "origin_repo", lambda: "me/skills")
     monkeypatch.setattr(github, "current_repository", lambda: pytest.fail("read the checkout's repo"))
-    assert merge_guard.check(_call()) is None
+    assert merge_guard.check(MergeCall(target="5355", repo="org/app", cwd="/repo", override=None)) is None
+
+
+def test_a_pr_whose_block_was_removed_is_refused_from_a_checkout_of_another_repo_with_how_to_write_it_back(
+    monkeypatch,
+):
+    tracker = _block_removed(monkeypatch, Verdict.OPEN)
+    monkeypatch.setattr(account, "origin_repo", lambda: "me/skills")
+    monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_me/skills", "me", "skills"))
+    refusal = merge_guard.check(MergeCall(target="5355", repo="org/app", cwd="/repo", override=None))
+    assert refusal == (
+        "ship can't check the gate of PR #5355 from /repo, a checkout of me/skills: run the merge from a checkout of "
+        "org/app. Its body has lost ship's block too: `feature reconcile --branch fix-it` writes it back."
+    )
+    assert tracker.writes() == []
 
 
 def test_merging_a_pr_without_a_block_past_a_tracker_that_cant_say_needs_no_checkout_of_its_repo(monkeypatch):
