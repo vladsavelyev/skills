@@ -154,12 +154,15 @@ def test_a_pr_whose_block_was_removed_is_refused_at_an_open_gate_until_the_block
     assert "block lost, user ok" in note and "Ship block: missing from the PR's body" in note
 
 
-def _history(monkeypatch, *versions: str | None) -> None:
-    """GitHub's edit history of PR #5355's body of org/app: `versions`, newest first, None for one deleted from it."""
+_DELETED = github.DeletedVersion()
+
+
+def _history(monkeypatch, *versions: str | github.DeletedVersion) -> None:
+    """GitHub's edit history of PR #5355's body of org/app: `versions`, newest first, all GitHub counts."""
 
     def history(number, repo):
         assert (number, repo) == (5355, "org/app")
-        return list(versions)
+        return github.BodyHistory(versions, len(versions))
 
     monkeypatch.setattr(github, "pr_body_history", history)
 
@@ -169,7 +172,11 @@ def _had_block(monkeypatch) -> None:
     _history(monkeypatch, "Why, rewritten.\n", _body(1), "Why.\n")
 
 
-@pytest.mark.parametrize("versions", [(), ("Why.\n", "Draft.\n")], ids=["never-edited", "edited-never-blocked"])
+@pytest.mark.parametrize(
+    "versions",
+    [(), ("Why.\n", "Draft.\n"), ("Why.\n", "")],
+    ids=["never-edited", "edited-never-blocked", "opened-empty"],
+)
 def test_a_pr_whose_body_never_had_a_block_merges_while_the_tracker_cant_answer(monkeypatch, versions):
     tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN, tracked=False)
     monkeypatch.setattr(merge_guard.tracker, "_send", tracker.failing("GET"))
@@ -188,15 +195,22 @@ def test_a_pr_whose_body_never_had_a_block_merges_while_the_tracker_cant_answer(
             "its body has lost the ship block it once had",
         ),
         (
-            ("Why, rewritten.\n", None, "Why.\n"),
+            ("Why, rewritten.\n", _DELETED, "Why.\n"),
             "its body has no ship block, but a version deleted from GitHub's edit history",
         ),
+        (
+            ("Why, rewritten.\n",) * 99 + ("Why.\n",),
+            "its body has no ship block, but GitHub's edit history of it, which keeps only the original and the newest "
+            "99 of its versions, may have dropped one that had",
+        ),
     ],
-    ids=["had-a-block", "had-half-a-block", "a-version-deleted"],
+    ids=["had-a-block", "had-half-a-block", "a-version-deleted", "edits-past-githubs-cap"],
 )
 def test_a_pr_without_a_block_is_refused_while_the_tracker_cant_answer_when_its_body_may_have_had_one(
     monkeypatch, versions, says
 ):
+    """P16: a body opened empty read as one with a version deleted. P17: a block in a version GitHub dropped past its
+    cap of 100 read as a body that never had one."""
     tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN, tracked=False)
     monkeypatch.setattr(merge_guard.tracker, "_send", tracker.failing("GET"))
     _history(monkeypatch, *versions)
@@ -322,12 +336,13 @@ def test_merging_past_an_unjudged_gate_records_it_on_the_pr_gh_read(monkeypatch,
 
     def run_gh(cmd, **kwargs):
         gh.append((os.environ["GH_REPO"], cmd[:4]))
-        return json.dumps([_body(1)]) if cmd[:3] == ["gh", "api", "graphql"] else ""
+        edits = {"totalCount": 1, "nodes": [{"diff": _body(1), "deletedAt": None}]}
+        return json.dumps(edits) if cmd[:3] == ["gh", "api", "graphql"] else ""
 
     monkeypatch.setattr(github, "run_gh", run_gh)
     [call] = merge_calls(command, "/repo")
     assert merge_guard.check(call) is None
-    assert gh == [("org/app", ["gh", "api", "graphql", "--paginate"]), ("org/app", ["gh", "issue", "comment", "5355"])]
+    assert gh == [("org/app", ["gh", "api", "graphql", "-f"]), ("org/app", ["gh", "issue", "comment", "5355"])]
 
 
 def test_the_gate_judged_for_a_pr_without_a_block_is_of_a_feature_linking_it_in_that_very_read(monkeypatch):

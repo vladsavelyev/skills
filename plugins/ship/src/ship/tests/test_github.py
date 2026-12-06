@@ -450,18 +450,41 @@ def test_pr_deployments_passes_over_a_removed_preview(monkeypatch):
     assert github.pr_deployments(7) == []
 
 
-def test_pr_body_history_reads_every_page_of_the_bodys_edits(monkeypatch):
-    # gh prints one JSON document per page; the version with the block is on the second.
-    pages = [["Why, rewritten.\n"], ["Why.\n\n<!-- ship -->\n> **Grade: A**\n<!-- /ship -->\n", None]]
+def _edits(*nodes: dict, total: int | None = None) -> str:
+    """`gh api graphql --jq` output for a PR body's `userContentEdits` of `nodes`, written as gh writes it: a character
+    such as U+0085 (NEL) raw, not escaped."""
+    edits = {"totalCount": len(nodes) if total is None else total, "nodes": list(nodes)}
+    return json.dumps(edits, ensure_ascii=False)
+
+
+def test_pr_body_history_reads_each_version_as_github_gives_it(monkeypatch):
+    """P16: GitHub gives the original of a body opened empty as `diff: null`, as it does a deleted version, which only
+    `deletedAt` tells apart (llvm/llvm-project#249474). P18: a version holding U+0085, which gh writes raw, was split
+    mid-string by `splitlines` and failed to parse."""
+    nodes = (
+        {"diff": "Why.\u0085\n\n<!-- ship -->\n<!-- /ship -->\n", "deletedAt": None},
+        {"diff": None, "deletedAt": "2026-12-01T10:00:00Z"},
+        {"diff": None, "deletedAt": None},
+    )
 
     def fake_run(cmd):
-        assert cmd[:4] == ["gh", "api", "graphql", "--paginate"] and {"o=org", "r=app", "n=7"} <= set(cmd), cmd
+        assert cmd[:3] == ["gh", "api", "graphql"] and {"o=org", "r=app", "n=7"} <= set(cmd), cmd
         [query] = [arg for arg in cmd if arg.startswith("query=")]
-        assert "userContentEdits(first:100,after:$endCursor)" in query and "pageInfo{hasNextPage,endCursor}" in query
-        return "\n".join(json.dumps(page) for page in pages)
+        assert "userContentEdits(first:100){totalCount nodes{diff deletedAt}}" in query
+        return _edits(*nodes)
 
     monkeypatch.setattr(github, "run_gh", fake_run)
-    assert github.pr_body_history(7, "org/app") == [*pages[0], *pages[1]]
+    history = github.pr_body_history(7, "org/app")
+    assert history.versions == ("Why.\u0085\n\n<!-- ship -->\n<!-- /ship -->\n", github.DeletedVersion(), "")
+    assert history.whole
+
+
+def test_a_pr_body_history_at_githubs_cap_is_not_whole(monkeypatch):
+    """P17: GitHub keeps a body's original and newest 99 versions, so one at its cap may have dropped some."""
+    monkeypatch.setattr(github, "run_gh", lambda cmd: _edits({"diff": "Why.", "deletedAt": None}, total=100))
+    assert not github.pr_body_history(7, "org/app").whole
+    monkeypatch.setattr(github, "run_gh", lambda cmd: _edits({"diff": "Why.", "deletedAt": None}, total=99))
+    assert github.pr_body_history(7, "org/app").whole
 
 
 def test_set_pr_description_uploads_each_attachment(monkeypatch):

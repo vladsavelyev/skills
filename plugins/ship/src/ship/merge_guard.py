@@ -11,8 +11,9 @@ view of the link the tracker keeps, so for a PR whose body has none the hook ask
 live feature links it, judges that feature's gate, and denies the merge until `feature reconcile`
 writes the block back. A PR no live feature links isn't ship's and merges; on a machine with no
 tracker set up, a PR with no block merges unasked. While the tracker can't answer, a PR with no block
-merges unless GitHub's edit history of its body shows it once had one: that PR may be ship's, so it
-is denied, and a repo that never used ship merges through the outage. A merge GitHub defers until CI passes
+merges only when GitHub's edit history of its body shows it never had one, so a repo that never used
+ship merges through the outage; one whose history shows a block, or can't tell (a version deleted
+from it, or more versions than GitHub keeps), may be ship's, so it is denied. A merge GitHub defers until CI passes
 (auto-merge, a merge queue) lands whichever head passes, even one pushed after the gate was judged,
 so it is refused on a tracked PR.
 A T3 `stack` merge is refused on any PR: T3 reads the lower layers' heads after this hook has run.
@@ -381,21 +382,47 @@ def _linked(pr: dict, repo: github.Repository) -> Ownership:
     try:
         found = feature.of_pr(feature.repo_of(repo), pr["number"])
     except tracker.Unreachable as exc:
-        if (had := _had_block(pr)) is None:
-            return Untracked()
-        return Unjudged(f"{had}, and ship can't tell from the ship tracker whether a feature links it: {exc}")
+        unknown = f"ship can't tell from the ship tracker whether a feature links it: {exc}"
+        match _block_history(pr):
+            case NeverHadBlock():
+                return Untracked()
+            case HadBlock():
+                return Unjudged(f"its body has lost the ship block it once had, and {unknown}")
+            case MayHaveHadBlock(why=why):
+                return Unjudged(f"its body has no ship block, but {why}, and {unknown}")
     return Untracked() if found is None else Held(found, blockless=True)
 
 
-def _had_block(pr: dict) -> str | None:
-    """How PR `pr`'s body, which has no ship block now, may have had one, by GitHub's edit history of it, or None if it
-    never had: a version deleted from the history may have."""
+@dataclass(frozen=True)
+class NeverHadBlock:
+    """No version of the PR's body in GitHub's whole edit history of it has a ship block: the PR was never ship's."""
+
+
+@dataclass(frozen=True)
+class HadBlock:
+    """A version of the PR's body in GitHub's edit history of it has a ship block."""
+
+
+@dataclass(frozen=True)
+class MayHaveHadBlock:
+    """GitHub's edit history of the PR's body can't tell whether it had a ship block: `why`."""
+
+    why: str
+
+
+def _block_history(pr: dict) -> NeverHadBlock | HadBlock | MayHaveHadBlock:
+    """Whether PR `pr`'s body, which has no ship block now, had one, by GitHub's edit history of it."""
     history = github.pr_body_history(pr["number"], pr["repo"])
-    if any(body is not None and prbody.carries_block(body) for body in history):
-        return "its body has lost the ship block it once had"
-    if None in history:
-        return "its body has no ship block, but a version deleted from GitHub's edit history of it may have had one"
-    return None
+    if any(isinstance(body, str) and prbody.carries_block(body) for body in history.versions):
+        return HadBlock()
+    if any(isinstance(body, github.DeletedVersion) for body in history.versions):
+        return MayHaveHadBlock("a version deleted from GitHub's edit history of it may have had one")
+    if not history.whole:
+        return MayHaveHadBlock(
+            f"GitHub's edit history of it, which keeps only the original and the newest {github.EDIT_HISTORY_CAP - 1} "
+            f"of its versions, may have dropped one that had"
+        )
+    return NeverHadBlock()
 
 
 def _named(named: set[int], pr: dict, repo: github.Repository) -> Ownership:
