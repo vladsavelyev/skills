@@ -20,10 +20,10 @@ from .factories import record_round
 
 
 def test_a_state_of_another_schema_is_refused_with_the_fix():
-    assert require_schema(new_state(branch="feat-x", base="main", updated="t0"))["schema"] == SCHEMA
+    assert require_schema(new_state(branch="feat-x", base="main", updated="t0"), of="F1")["schema"] == SCHEMA
     for other in (1, 3, SCHEMA + 1):
-        with pytest.raises(StaleSchema, match="update the ship plugin"):
-            require_schema({"schema": other, "branch": "feat-x"})
+        with pytest.raises(StaleSchema, match=f"F1's state is schema {other}, .*: update the ship plugin"):
+            require_schema({"schema": other, "branch": "feat-x"}, of="F1")
 
 
 def test_a_new_feature_starts_with_every_part_that_grows_empty():

@@ -35,7 +35,7 @@ def test_a_state_of_another_schema_goes_into_the_context_not_out_as_a_traceback(
     fake_tracker.add(state=new_state(branch="add-oauth", base="main", updated="t0") | {"schema": SCHEMA + 1})
     session_start_hook.main()
     assert capsys.readouterr().out == (
-        "<feature-context>\nThis branch is a TRACKED FEATURE, but its state could not be read: Feature state is schema "
+        "<feature-context>\nThis branch is a TRACKED FEATURE, but its state could not be read: F1's state is schema "
         f"{SCHEMA + 1}, but this CLI speaks schema {SCHEMA}: update the ship plugin to the one that wrote it.\n"
         "</feature-context>\n"
     )

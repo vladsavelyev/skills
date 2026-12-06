@@ -65,9 +65,45 @@ class Note:
 
 
 @dataclass(frozen=True)
+class Summary:
+    """Feature F`id` as a list read gives it (`summaries`): the columns the tracker keeps beside ship's state, which
+    read the same whatever schema the state is of, so one feature written by a newer ship refuses no list of them. A
+    command that acts on a feature, or judges it, reads it whole (`feature`), which refuses one it can't read."""
+
+    id: int
+    repo: Repo
+    title: str
+    branch: str
+    status: str
+    pr: int | None
+    # The GitHub feature issue it was imported from (`legacy`), None for one ship made on the tracker.
+    legacy_issue: int | None
+
+    @classmethod
+    def of(cls, data: dict) -> "Summary":
+        return cls(
+            id=data["id"],
+            repo=Repo(**data["repo"]),
+            title=data["title"],
+            branch=data["branch"],
+            status=data["status"],
+            pr=data["pr"],
+            legacy_issue=data["legacy_issue"],
+        )
+
+    @property
+    def ref(self) -> str:
+        return f"F{self.id}"
+
+    @property
+    def url(self) -> str:
+        return page(self.id)
+
+
+@dataclass(frozen=True)
 class Feature:
-    """Feature F`id` as the tracker holds it: ship's `state` of it, whole, at `version`, and its problems and
-    timeline."""
+    """Feature F`id` as the tracker holds it, whole: ship's `state` of it at `version`, and its problems and
+    timeline. Only an answer that has them all makes one, so its `problems` are all it has."""
 
     id: int
     repo: Repo
@@ -83,7 +119,7 @@ class Feature:
     def of(cls, data: dict) -> "Feature":
         """The feature as `data`, the tracker's answer, has it: refused (`StaleSchema`) when its state is of a schema
         this CLI doesn't speak, so nothing acts on a state it can't read."""
-        state = require_schema(data["state"])
+        state = require_schema(data["state"], of=f"F{data['id']}")
         for key in ("branch", "status", "pr"):
             if state.get(key) != data[key]:
                 raise ValueError(
@@ -95,8 +131,8 @@ class Feature:
             title=data["title"],
             version=data["version"],
             state=state,
-            problems=tuple(Problem.of(p) for p in data.get("problems", ())),
-            events=tuple(Note(e["at"], e["actor"], e["note"]) for e in data.get("events", ())),
+            problems=tuple(Problem.of(p) for p in data["problems"]),
+            events=tuple(Note(e["at"], e["actor"], e["note"]) for e in data["events"]),
             legacy_issue=data["legacy_issue"],
         )
 
@@ -220,32 +256,27 @@ def feature(feature_id: int) -> Feature:
     return Feature.of(_call("GET", f"/features/{feature_id}", write=False))
 
 
-def features(
-    repo: Repo | None = None,
-    *,
-    branch: str | None = None,
-    pr: int | None = None,
-    live: bool = False,
-    with_problems: bool = False,
-) -> list[Feature]:
-    """The features of `repo` (every repo's when None) that match, newest first: on `branch`, linking `pr`, `live` (not
-    merged or abandoned); each with its problems and timeline when `with_problems`."""
+def _listed(repo: Repo, *, branch: str | None, pr: int | None, live: bool, whole: bool) -> list[dict]:
     query = {
-        "repo_id": None if repo is None else repo.id,
+        "repo_id": repo.id,
         "branch": branch,
         "pr": pr,
         "live": "1" if live else None,
-        "problems": "1" if with_problems else None,
+        "problems": "1" if whole else None,
     }
-    return [Feature.of(f) for f in _call("GET", "/features", query=query, write=False)["features"]]
+    return _call("GET", "/features", query=query, write=False)["features"]
 
 
-def branches(repo: Repo) -> frozenset[str]:
-    """The branches of `repo`'s features, whatever their state: a read that needs none of it, so a feature at a schema
-    this CLI doesn't speak names its branch here too."""
-    return frozenset(
-        f["branch"] for f in _call("GET", "/features", query={"repo_id": repo.id}, write=False)["features"]
-    )
+def summaries(repo: Repo, *, branch: str | None = None, pr: int | None = None, live: bool = False) -> list[Summary]:
+    """The features of `repo` that match, newest first, as `Summary`s: on `branch`, linking `pr`, `live` (not merged
+    or abandoned)."""
+    return [Summary.of(f) for f in _listed(repo, branch=branch, pr=pr, live=live, whole=False)]
+
+
+def features(repo: Repo, *, branch: str | None = None, live: bool = False) -> list[Feature]:
+    """The features of `repo` that match, newest first, whole, with their problems and timelines: on `branch`, `live`
+    (not merged or abandoned). Refused (`StaleSchema`) when one is of a schema this CLI doesn't speak."""
+    return [Feature.of(f) for f in _listed(repo, branch=branch, pr=None, live=live, whole=True)]
 
 
 def create(repo: Repo, *, title: str, state: dict, note: str | None = None) -> Feature:

@@ -47,7 +47,7 @@ def repo_of(here: github.Repository) -> tracker.Repo:
 
 def of_branch(branch: str) -> tracker.Feature | None:
     """The feature of `branch` in this checkout's repo: its live one, else the newest it had, else None."""
-    found = tracker.features(repository(), branch=branch, with_problems=True)
+    found = tracker.features(repository(), branch=branch)
     return next((f for f in found if f.state["status"] not in TERMINAL_STATUS), next(iter(found), None))
 
 

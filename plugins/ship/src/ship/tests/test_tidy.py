@@ -2564,7 +2564,7 @@ def test_the_merged_sweep_reports_each_worktree_it_cant_judge_or_remove_goes_on_
     with pytest.raises(SystemExit) as failed:
         cli.main(["tidy", "--merged"])
     out = capsys.readouterr().out
-    assert f"Couldn't tidy {stale}, the checkout of stale: StaleSchema: Feature state is schema 3" in out
+    assert f"Couldn't tidy {stale}, the checkout of stale: F10's state is schema 3, but this CLI speaks" in out
     assert f"Couldn't tidy {gh_down}, the checkout of gh-down:" in out and "no-such-branch" in out
     assert str(failed.value.code).startswith("Couldn't tidy 2 checkout(s)")
     assert not late.exists() and "late" not in _branches(main)

@@ -6,6 +6,8 @@ Its problems are the tracker's too, beside it (`problems`): the state names them
 from collections.abc import Callable, Hashable, Iterable
 from dataclasses import dataclass
 
+from .errors import Refusal
+
 
 # Schemas 1 to 3 lived in GitHub feature issues, which `feature import` reads into this one (`legacy`).
 SCHEMA = 4
@@ -26,17 +28,17 @@ def landed(status: str, pr_state: str | None) -> bool:
     return pr_state == "MERGED" or status == "merged"
 
 
-class StaleSchema(ValueError):
-    """The feature's state was written by another CLI version. Distinct type so the SessionStart hook can recognise
-    THIS failure without also swallowing every other ValueError behind advice that wouldn't fix it."""
+class StaleSchema(Refusal):
+    """The feature's state was written by another CLI version: refused as any command's refusal is, worded with what
+    fixes it, and a type of its own so the SessionStart hook can say it its own way."""
 
 
-def require_schema(state: dict) -> dict:
-    """`state`, refused unless it is of the schema this CLI speaks: a mismatch aborts rather than limping along on
-    missing keys."""
+def require_schema(state: dict, *, of: str) -> dict:
+    """`state`, the state of feature `of`, refused unless it is of the schema this CLI speaks: a mismatch aborts
+    rather than limping along on missing keys."""
     if (version := state.get("schema")) != SCHEMA:
         raise StaleSchema(
-            f"Feature state is schema {version}, but this CLI speaks schema {SCHEMA}: update the ship plugin to the one "
+            f"{of}'s state is schema {version}, but this CLI speaks schema {SCHEMA}: update the ship plugin to the one "
             "that wrote it."
         )
     return state

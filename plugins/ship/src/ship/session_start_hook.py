@@ -40,18 +40,18 @@ def main() -> None:
         account.use_origin()
         if feature.of_branch(branch) is None:
             return  # not a tracked feature; nothing to inject
+    except StaleSchema as exc:
+        # A state this CLI doesn't understand fires on EVERY session start until the plugin is updated: its message
+        # (which says so) beats a traceback in the session-context hook. Caught before the `Refusal` it is, so the
+        # context says the branch IS tracked.
+        print("<feature-context>")
+        print(f"This branch is a TRACKED FEATURE, but its state could not be read: {exc}")
+        print("</feature-context>")
+        return
     except (Refusal, CommandFailed) as exc:
         # Surfaced, not swallowed: an agent on this branch must know ship can't see its feature, which may exist.
         print("<feature-context>")
         print(f"ship can't tell whether branch '{branch}' is a tracked feature: {exc}")
-        print("</feature-context>")
-        return
-    except StaleSchema as exc:
-        # A state this CLI doesn't understand fires on EVERY session start until the plugin is updated: its message
-        # (which says so) beats a traceback in the session-context hook. Caught by its own exception type, not by
-        # `ValueError`, which would also take a parsing failure the advice can't fix.
-        print("<feature-context>")
-        print(f"This branch is a TRACKED FEATURE, but its state could not be read: {exc}")
         print("</feature-context>")
         return
 

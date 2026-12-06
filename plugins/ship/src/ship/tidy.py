@@ -697,7 +697,7 @@ def sweep(main: str, did: Callable[[str], None]) -> Iterator[tuple[ListedWorktre
     """
     everyone = roots.live()
     account.before_github()
-    tracked = tracker.branches(feature.repository())
+    tracked = frozenset(f.branch for f in tracker.summaries(feature.repository()))
     for tree in gitwiring.worktrees(cwd=main):
         try:
             outcome = _swept(tree, main, did, everyone, tracked)

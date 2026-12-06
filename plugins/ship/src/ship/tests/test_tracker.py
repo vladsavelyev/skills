@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from ship import tracker
+from ship.state import SCHEMA, StaleSchema, new_state
 
 
 def test_the_tracker_is_reached_over_https_only(monkeypatch):
@@ -103,3 +104,39 @@ def test_a_failed_exchange_is_a_tracker_error_not_a_traceback(served, answer, fa
     served(answer)
     with pytest.raises(tracker.TrackerError, match=f"ship tracker at http://127.0.0.1:\\d+/ship.*{failed}"):
         _CALL("GET", "/features/1", write=False)
+
+
+def _answer(**changes) -> dict:
+    state = new_state(branch="b", base="main", updated="t")
+    return {
+        "id": 3,
+        "repo": {"id": "R_1", "name": "o/r"},
+        "title": "T",
+        "branch": "b",
+        "status": "planning",
+        "pr": None,
+        "version": 1,
+        "state": state,
+        "legacy_issue": None,
+        "problems": [],
+        "events": [],
+    } | changes
+
+
+@pytest.mark.parametrize("left_out", ["problems", "events"])
+def test_a_feature_is_only_made_of_an_answer_that_has_its_problems_and_timeline(left_out):
+    """P24: a summary read, which leaves them out, read as a feature with no problems, so no blockers."""
+    answer = _answer()
+    del answer[left_out]
+    with pytest.raises(KeyError, match=left_out):
+        tracker.Feature.of(answer)
+
+
+def test_a_list_read_gives_summaries_whatever_schema_each_state_is_of(fake_tracker):
+    """P15: one feature a newer ship wrote refused every list read of its repo."""
+    fid = fake_tracker.add(state=new_state(branch="b", base="main", updated="t") | {"schema": SCHEMA + 1})
+    (summary,) = tracker.summaries(tracker.Repo("R_o/r", "o/r"), branch="b")
+    assert (summary.id, summary.branch, summary.status, summary.pr) == (fid, "b", "planning", None)
+    assert not hasattr(summary, "problems")
+    with pytest.raises(StaleSchema, match=f"F{fid}'s state is schema {SCHEMA + 1}"):
+        tracker.features(tracker.Repo("R_o/r", "o/r"), branch="b")

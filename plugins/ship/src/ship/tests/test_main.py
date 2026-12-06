@@ -21,7 +21,7 @@ from ship.errors import Refusal
 from ship.placement import Repo, Run
 from ship.reviewer import Reviewer
 from ship.shell import CommandFailed, run
-from ship.state import StaleSchema, link, new_state
+from ship.state import SCHEMA, link, new_state
 from ship.tests import fake_tracker as fakes
 
 from .factories import problem, record_round
@@ -2848,6 +2848,20 @@ def test_reconcile_reports_a_feature_linking_a_pr_the_repo_has_none_of_and_goes_
     assert repo.state["status"] == "in-review" and fake_tracker.writes() == []
 
 
+def test_reconcile_reports_a_feature_of_a_schema_it_doesnt_speak_and_closes_out_the_rest(
+    monkeypatch, fake_tracker, capsys
+):
+    """P15: a feature a newer ship wrote aborted the whole sweep, with a traceback, before any feature was reconciled."""
+    repo = _Repo(monkeypatch, fake_tracker, _merged_state(), {123: "MERGED", 124: "MERGED"})
+    repo.another(9, 124)
+    fake_tracker.features[9]["state"]["schema"] = SCHEMA + 1
+    with pytest.raises(SystemExit, match="Fix each as it says"):
+        cli.main(["reconcile"])
+    out = capsys.readouterr().out
+    assert f"F9 (A feature): F9's state is schema {SCHEMA + 1}, but this CLI speaks schema {SCHEMA}" in out
+    assert repo.state["status"] == "merged" and fake_tracker.features[9]["status"] == "in-review"
+
+
 def test_reconcile_repairs_the_block_of_a_feature_whose_pr_is_open(monkeypatch, fake_tracker):
     repo = _Repo(monkeypatch, fake_tracker, _merged_state(), {123: "OPEN"})
     cli.main(["reconcile"])
@@ -3100,7 +3114,7 @@ def test_sync_refuses_a_state_of_another_schema_before_it_syncs(monkeypatch, fak
     synced: list[bool] = []
     _seed(fake_tracker, _merged_state() | {"schema": 3})
     monkeypatch.setattr(cli, "git_town_sync", lambda stack: synced.append(stack))
-    with pytest.raises(StaleSchema, match="Feature state is schema 3, but this CLI speaks schema 4"):
+    with pytest.raises(SystemExit, match="F7's state is schema 3, but this CLI speaks schema 4"):
         cli.main(["sync", "--branch", "add-oauth"])
     assert synced == [] and fake_tracker.writes() == []
 
@@ -3169,7 +3183,7 @@ def test_a_command_that_never_reaches_github_runs_while_picking_the_account_woul
 
 def test_status_refuses_a_state_of_another_schema_rather_than_judge_it(monkeypatch, fake_tracker, capsys):
     _seed(fake_tracker, _merged_state() | {"schema": 5})
-    with pytest.raises(StaleSchema, match="Feature state is schema 5, but this CLI speaks schema 4"):
+    with pytest.raises(SystemExit, match="F7's state is schema 5, but this CLI speaks schema 4"):
         cli.main(["status", "--branch", "add-oauth"])
     assert capsys.readouterr().out == ""
 

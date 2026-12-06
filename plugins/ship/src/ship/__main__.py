@@ -205,9 +205,9 @@ def _adopt(args: argparse.Namespace, name: str) -> None:
 def _refuse_linked_elsewhere(pr: int, branch: str) -> None:
     """Refuse to link PR `pr` to the feature of `branch` while another live feature links it: one PR is one feature's
     record, and a second would split its rounds between them."""
-    if others := [f for f in tracker.features(feature.repository(), pr=pr, live=True) if f.state["branch"] != branch]:
+    if others := [f for f in tracker.summaries(feature.repository(), pr=pr, live=True) if f.branch != branch]:
         sys.exit(
-            f"PR #{pr} is already linked to feature {', '.join(f'{f.ref} (branch {f.state["branch"]!r})' for f in others)}. "
+            f"PR #{pr} is already linked to feature {', '.join(f'{f.ref} (branch {f.branch!r})' for f in others)}. "
             f"Link that feature to another PR (`feature pr <number>` on its branch), or close it out, first."
         )
 
@@ -1203,7 +1203,7 @@ def _features_of_repo() -> list[escaped.Feature]:
     """Every feature of the repo, with its state and problems: any of them might have reviewed the PR or record the
     bug."""
     features = []
-    for found in sorted(tracker.features(feature.repository(), with_problems=True), key=lambda f: f.id):
+    for found in sorted(tracker.features(feature.repository()), key=lambda f: f.id):
         with _of_feature(found):
             features.append(escaped.Feature.of(found.id, found.state, found.problems))
     return features
@@ -1518,14 +1518,16 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
     branch and worktree are gone. It also repairs the ship block of still-open PRs.
     """
     here = github.current_repository()
-    pending = [f for f in tracker.features(feature.repo_of(here), live=True) if f.state["pr"] is not None]
+    # Summaries, which read whatever schema a feature is of: each is read whole in its own boundary
+    # (`_reconcile_one`), so one this CLI can't read fails alone, among the rest.
+    pending = [f for f in tracker.summaries(feature.repo_of(here), live=True) if f.pr is not None]
     if args.branch:
-        pending = [f for f in pending if f.state["branch"] == args.branch]
+        pending = [f for f in pending if f.branch == args.branch]
         if not pending:
             sys.exit(_nothing_to_reconcile(here, args.branch))
-    prs = github.pr_facts([f.state["pr"] for f in pending])
+    prs = github.pr_facts([f.pr for f in pending])
     tally: Counter[Outcome] = Counter()
-    failed: list[tuple[tracker.Feature, Refusal]] = []
+    failed: list[tuple[tracker.Summary, Refusal]] = []
     for found in pending:
         try:
             outcome = _reconcile_one(args, here, found, _linked_pr(found, prs))
@@ -1550,20 +1552,20 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
 
 def _nothing_to_reconcile(here: github.Repository, branch: str) -> str:
     """Why `feature reconcile --branch` has no feature of `branch` to reconcile."""
-    had = tracker.features(feature.repo_of(here), branch=branch)
+    had = tracker.summaries(feature.repo_of(here), branch=branch)
     if not had:
         return f"Branch '{branch}' is no tracked feature of {here.full_name}, so there is nothing to reconcile."
-    if (live := next((f for f in had if f.state["status"] not in TERMINAL_STATUS), None)) is None:
+    if (live := next((f for f in had if f.status not in TERMINAL_STATUS), None)) is None:
         return (
-            f"The feature of branch '{branch}', {had[0].ref}, is closed out already ({had[0].state['status']}), so "
+            f"The feature of branch '{branch}', {had[0].ref}, is closed out already ({had[0].status}), so "
             "there is nothing to reconcile."
         )
     return f"The feature of branch '{branch}', {live.ref}, links no PR, so there is nothing to reconcile."
 
 
-def _linked_pr(found: tracker.Feature, prs: dict[int, github.PullRequest | None]) -> github.PullRequest:
-    if (pr := prs[found.state["pr"]]) is None:
-        raise Refusal(f"It links PR #{found.state['pr']}, which this repo has none of: link the right one.")
+def _linked_pr(found: tracker.Summary, prs: dict[int, github.PullRequest | None]) -> github.PullRequest:
+    if (pr := prs[found.pr]) is None:
+        raise Refusal(f"It links PR #{found.pr}, which this repo has none of: link the right one.")
     return pr
 
 
@@ -1582,12 +1584,12 @@ class _Decision:
 
 
 def _reconcile_one(
-    args: argparse.Namespace, repo: github.Repository, swept: tracker.Feature, linked: github.PullRequest
+    args: argparse.Namespace, repo: github.Repository, swept: tracker.Summary, linked: github.PullRequest
 ) -> Outcome | None:
-    with feature.locked(swept.state["branch"]):
+    with feature.locked(swept.branch):
         change = feature.Draft.of(tracker.feature(swept.id))
         subject = f"{change.ref} ({change.title})"
-        if (change.state["pr"], change.state["status"]) != (swept.state["pr"], swept.state["status"]):
+        if (change.state["pr"], change.state["status"]) != (swept.pr, swept.status):
             print(
                 f"{subject}: changed by another command meanwhile, now PR #{change.state['pr']} and "
                 f"'{change.state['status']}', so left as it is"
@@ -1671,7 +1673,7 @@ def _carried_on(repo: github.Repository, feature_id: int, state: dict) -> _ToLin
     unclaimed = [
         n
         for n in github.open_prs_for_branch(repo, state["branch"])
-        if not [f for f in tracker.features(feature.repo_of(repo), pr=n, live=True) if f.id != feature_id]
+        if not [f for f in tracker.summaries(feature.repo_of(repo), pr=n, live=True) if f.id != feature_id]
     ]
     return _ToLink(state["branch"], unclaimed) if unclaimed else None
 
