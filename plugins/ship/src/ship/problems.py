@@ -115,6 +115,13 @@ class Problem:
         return self.legacy_issue == number or url in went
 
     @property
+    def for_later(self) -> str | None:
+        """The GitHub issue its last close named, a finding out of the PR's scope filed there for later; None for
+        none."""
+        closes = [e for e in self.events if e.kind == "closed"]
+        return closes[-1].issue if closes else None
+
+    @property
     def fix_commits(self) -> tuple[str, ...]:
         """Every commit a close of it as fixed named, oldest first: a problem reopened and fixed again keeps both
         fixes."""

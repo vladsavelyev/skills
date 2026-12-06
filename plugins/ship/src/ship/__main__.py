@@ -10,6 +10,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import sys
 from collections import Counter
 from collections.abc import Iterator
@@ -663,9 +664,9 @@ def cmd_problem_resolve(args: argparse.Namespace) -> None:
     branch = args.branch or current_branch()
     with feature.changing(branch) as change:
         found = change.snapshot().problem(args.number)
-        closing = not _closed_already(found, problems.FIXED)
+        commits = [full_sha(c) for c in args.commit]
+        closing = not _closed_already(found, problems.FIXED, commits=commits)
         if closing:
-            commits = [full_sha(c) for c in args.commit]
             note = f"Fixed in {', '.join(c[:9] for c in commits)}." if commits else "Resolved."
             tracker.close_problem(change.id, args.number, closes_as=problems.FIXED, note=note, commits=commits)
         _reconcile_block(change, args.number, done=f"{found.ref}'s close" if closing else None)
@@ -693,7 +694,7 @@ def cmd_problem_wontfix(args: argparse.Namespace) -> None:
         sys.exit("A problem that never landed is no finding to do later: drop --issue, or --never-landed.")
     with feature.changing(branch) as change:
         found = change.snapshot().problem(args.number)
-        closing = not _closed_already(found, closes_as)
+        closing = not _closed_already(found, closes_as, issue=args.issue)
         if closing:
             issue = None
             if args.never_landed:
@@ -720,17 +721,36 @@ def _issue_url(number: int, *, refusal: str) -> str:
     return issue.url
 
 
-def _closed_already(found: Problem, closes_as: str) -> bool:
-    """Whether problem `found` is closed as `closes_as` already, so a re-run has only the rest to finish. Refuses one
-    closed another way: deciding it again takes a reopen first."""
+def _closed_already(found: Problem, closes_as: str, *, commits: list[str] = (), issue: int | None = None) -> bool:
+    """Whether problem `found` is closed already as the command would close it, as `closes_as` with its fix `commits`
+    and the `issue` it is filed in for later, so a re-run has only the rest to finish. Refuses one closed another way:
+    changing a close takes a reopen first."""
     if found.open:
         return False
+    reopen = f"reopen it first: `feature problem block {found.number} --reason …`"
     if found.closed_as != closes_as:
+        sys.exit(f"{found.ref} is already closed, as {found.closed_as}. To decide it again, {reopen}.")
+    if missing := [c[:9] for c in commits if c not in found.fix_commits]:
         sys.exit(
-            f"{found.ref} is already closed, as {found.closed_as}. To decide it again, reopen it first: `feature "
-            f"problem block {found.number} --reason …`."
+            f"{found.ref} is already closed as fixed, and {', '.join(missing)} isn't among its fix commits. To record "
+            f"it, {reopen}, then resolve it again with every commit of its fix."
+        )
+    recorded = None if found.for_later is None else _issue_number(found.for_later)
+    if recorded != issue:
+        named = "no issue" if recorded is None else f"#{recorded}"
+        asked = "none" if issue is None else f"#{issue}"
+        sys.exit(
+            f"{found.ref} is already closed as {closes_as}, naming {named} for later, not {asked}. To change that, "
+            f"{reopen}, then close it again."
         )
     return True
+
+
+def _issue_number(url: str) -> int:
+    """The number of the GitHub issue at `url`."""
+    if (m := re.fullmatch(r"https://[^/]+/[^/]+/[^/]+/issues/(\d+)", url)) is None:
+        raise ValueError(f"{url} is no GitHub issue's URL")
+    return int(m[1])
 
 
 def _require_never_landed(found: Problem, change: feature.Draft) -> None:

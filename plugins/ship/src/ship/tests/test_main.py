@@ -593,6 +593,52 @@ def test_resolve_refuses_a_problem_closed_another_way_naming_block_to_reopen_it(
     assert fake_tracker.writes() == []
 
 
+def test_resolve_rerun_with_a_commit_its_close_lacks_is_refused(monkeypatch, fake_tracker):
+    _seed(fake_tracker, found=[fakes.problem(8, "low", closed="fixed", commits=("abcabcabc",))])
+    monkeypatch.setattr(cli, "full_sha", lambda rev: rev * 3)
+    cli.main(["problem", "resolve", "8", "--commit", "abc", "--branch", "add-oauth"])
+    with pytest.raises(SystemExit, match=r"P8 is already closed as fixed, and defdefdef isn't among its fix commits"):
+        cli.main(["problem", "resolve", "8", "--commit", "def", "--branch", "add-oauth"])
+    assert fake_tracker.writes() == []
+
+
+def test_resolve_rerun_with_a_bad_commit_is_refused(monkeypatch, fake_tracker):
+    _seed(fake_tracker, found=[fakes.problem(8, "low", closed="fixed", commits=("abcabcabc",))])
+
+    def unknown(rev):
+        raise SystemExit(f"{rev} is no commit")
+
+    monkeypatch.setattr(cli, "full_sha", unknown)
+    with pytest.raises(SystemExit, match="nope is no commit"):
+        cli.main(["problem", "resolve", "8", "--commit", "nope", "--branch", "add-oauth"])
+
+
+@pytest.mark.parametrize(
+    ("recorded", "asked", "says"),
+    [
+        (None, ["--issue", "71"], "naming no issue for later, not #71"),
+        ("https://github.com/o/r/issues/50", [], "naming #50 for later, not none"),
+        ("https://github.com/o/r/issues/50", ["--issue", "71"], "naming #50 for later, not #71"),
+    ],
+)
+def test_wontfix_rerun_naming_another_issue_is_refused(monkeypatch, fake_tracker, recorded, asked, says):
+    found = fakes.problem(8, "med", closed="wontfix")
+    found["events"][-1]["issue"] = recorded
+    _seed(fake_tracker, found=[found])
+    _stub_issues(monkeypatch, _issue(50), _issue(71))
+    with pytest.raises(SystemExit, match=re.escape(f"P8 is already closed as wontfix, {says}. To change that")):
+        _wontfix(*asked)
+    assert fake_tracker.writes() == []
+
+
+def test_wontfix_rerun_naming_the_same_issue_finishes_the_rest(monkeypatch, fake_tracker):
+    found = fakes.problem(8, "med", closed="wontfix")
+    found["events"][-1]["issue"] = "https://github.com/o/r/issues/71"
+    _seed(fake_tracker, found=[found])
+    _wontfix("--issue", "71")
+    assert fake_tracker.writes() == []
+
+
 def _hand_off(*more: str) -> None:
     cli.main(["problem", "hand-off", "8", "--reason", "fix in a separate PR", "--branch", "add-oauth", *more])
 
