@@ -112,7 +112,6 @@ def test_a_pr_ship_doesnt_track_merges(monkeypatch):
 
 
 def test_a_pr_ship_doesnt_track_merges_without_asking_the_tracker(monkeypatch):
-    """P8: on a machine that never set up ship, a merge needs no tracker."""
     _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN, tracked=False)
     monkeypatch.delenv(merge_guard.tracker.URL_ENV)
     monkeypatch.setattr(merge_guard.tracker, "_call", lambda *a, **k: pytest.fail("asked the tracker"))
@@ -129,7 +128,6 @@ def _block_removed(monkeypatch, verdict: Verdict) -> fakes.FakeTracker:
 
 
 def test_a_pr_whose_block_was_removed_is_judged_by_the_live_feature_linking_it(monkeypatch):
-    """#1201: a PR whose ship block was removed merged with its gate shut."""
     tracker = _block_removed(monkeypatch, Verdict.REVIEW_AGAIN)
     refusal = merge_guard.check(_call())
     assert refusal.startswith("ship refuses to merge PR #5355: its gate (feature F1) is REVIEW_AGAIN")
