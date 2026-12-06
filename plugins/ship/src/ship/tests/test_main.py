@@ -3432,6 +3432,16 @@ def test_status_says_a_branch_whose_feature_closed_out_is_no_tracked_feature_and
     assert capsys.readouterr().out == _CLOSED_OUT + "\n"
 
 
+def test_status_json_is_json_for_a_branch_whose_feature_closed_out_and_one_never_tracked(fake_tracker, capsys):
+    """P45: `status --json` printed prose for both, so a caller's `json.loads` failed."""
+    cli.main(["status", "--json", "--branch", "add-oauth"])
+    assert json.loads(capsys.readouterr().out) == {"tracked": False}
+    _closed_out(fake_tracker)
+    cli.main(["status", "--json", "--branch", "add-oauth"])
+    last = {"feature": 7, "tracker": "https://tracker.test/ship/features/7", "status": "merged", "pr": 123}
+    assert json.loads(capsys.readouterr().out) == {"tracked": False, "last": last}
+
+
 def test_status_refuses_a_state_of_another_schema_rather_than_judge_it(monkeypatch, fake_tracker, capsys):
     _seed(fake_tracker, _merged_state() | {"schema": 5})
     with pytest.raises(SystemExit, match="F7's state is schema 5, but this CLI speaks schema 4"):

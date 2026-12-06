@@ -895,13 +895,24 @@ def cmd_status(args: argparse.Namespace) -> None:
     tracked = feature.last_of_branch(branch)
     if tracked is None:
         # Not a tracked feature — report plainly rather than crash (bootstrap-friendly).
-        print(f"Branch '{branch}' is not a tracked feature.")
+        _print_untracked(f"Branch '{branch}' is not a tracked feature.", {"tracked": False}, as_json=args.json)
         return
     if tracked.state["status"] in TERMINAL_STATUS:
         # Said, not judged: the branch's name may have been cut again for new work, whose PR this feature never saw.
-        print(feature.ClosedOut(branch, tracked).worded)
+        last = {
+            "feature": tracked.id,
+            "tracker": tracked.url,
+            "status": tracked.state["status"],
+            "pr": tracked.state["pr"],
+        }
+        _print_untracked(feature.ClosedOut(branch, tracked).worded, {"tracked": False, "last": last}, as_json=args.json)
         return
     print_status(branch, tracked, as_json=args.json)
+
+
+def _print_untracked(text: str, data: dict, *, as_json: bool) -> None:
+    """The status of a branch with no live feature: `text` for people, `data` as JSON."""
+    print(json.dumps(data, indent=2) if as_json else text)
 
 
 def print_status(branch: str, tracked: tracker.Feature, *, as_json: bool) -> None:
@@ -921,6 +932,7 @@ def print_status(branch: str, tracked: tracker.Feature, *, as_json: bool) -> Non
         print(
             json.dumps(
                 {
+                    "tracked": True,
                     "feature": tracked.id,
                     "tracker": tracked.url,
                     "state": state,
