@@ -70,7 +70,7 @@ def _stub_pr(monkeypatch, *, verdict: Verdict, tracked: bool = True, queue: bool
     monkeypatch.setattr(github, "merge_queue_enabled", lambda number, repo: queue)
     monkeypatch.setattr(merge_guard, "has_object", lambda sha: True)
     tracker = fakes.FakeTracker()
-    monkeypatch.setattr(merge_guard.tracker, "_call", tracker.call)
+    monkeypatch.setattr(merge_guard.tracker, "_send", tracker.call)
     if tracked:
         state = new_state(branch="fix-it", base="main", updated="t0") | {"pr": 5355, "status": "in-review"}
         tracker.add(repo="org/app", state=state, problems=[fakes.problem(5400, "med", title="stale cache")])
@@ -114,7 +114,7 @@ def test_a_pr_ship_doesnt_track_merges(monkeypatch):
 def test_a_pr_ship_doesnt_track_merges_without_asking_the_tracker(monkeypatch):
     _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN, tracked=False)
     monkeypatch.delenv(merge_guard.tracker.URL_ENV)
-    monkeypatch.setattr(merge_guard.tracker, "_call", lambda *a, **k: pytest.fail("asked the tracker"))
+    monkeypatch.setattr(merge_guard.tracker, "_send", lambda *a, **k: pytest.fail("asked the tracker"))
     assert merge_guard.check(_call()) is None
 
 
@@ -330,7 +330,7 @@ def test_merging_past_a_gate_the_tracker_cant_judge_records_it_on_the_pr(monkeyp
     """P48: with the tracker down, or the feature the block names gone from it, SHIP_PAST_GATE was never read."""
     tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN)
     if unreadable == "down":
-        monkeypatch.setattr(merge_guard.tracker, "_call", tracker.failing("GET"))
+        monkeypatch.setattr(merge_guard.tracker, "_send", tracker.failing("GET"))
     else:
         del tracker.features[1]
     said = "503" if unreadable == "down" else "404"
@@ -340,7 +340,7 @@ def test_merging_past_a_gate_the_tracker_cant_judge_records_it_on_the_pr(monkeyp
     commented: list[tuple[int, str]] = []
     monkeypatch.setattr(github, "comment", lambda number, text: commented.append((number, text)))
     if unreadable == "down":
-        monkeypatch.setattr(merge_guard.tracker, "_call", tracker.failing("GET"))
+        monkeypatch.setattr(merge_guard.tracker, "_send", tracker.failing("GET"))
     assert merge_guard.check(_call(override="tracker down, user accepts")) is None
     [(number, text)] = commented
     assert number == 5355 and "tracker down, user accepts" in text

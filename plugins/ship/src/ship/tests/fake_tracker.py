@@ -1,6 +1,7 @@
 """The ship tracker's API (`docs/api.md` in `azu-oncology-rd/ship-tracker`), in memory, for tests: it answers
-`tracker._call` as the service answers HTTP, so `tracker` maps real requests and answers, and refuses where the service
-does, in its words, as `tracker.refusal` raises the service's refusals."""
+`tracker._send` as the service answers HTTP, so `tracker` maps real requests and answers, and refuses where the service
+does, in its words, as `tracker.refusal` raises the service's refusals: a call without a token GitHub takes, a read of a
+repo the token's login may not read, a write to one it may not push to."""
 
 import copy
 import re
@@ -12,17 +13,29 @@ CLOSES = {"fixed", "wontfix", "never-landed"}
 PUSH = {"WRITE", "MAINTAIN", "ADMIN"}
 
 
+def token_of(login: str) -> str:
+    """The GitHub token the fake takes for `login`."""
+    return f"token-of-{login}"
+
+
 class FakeTracker:
     def __init__(self, login: str = "tester") -> None:
+        # Who made the features `add` makes, and the account every test's calls go out as (`token`) unless it says
+        # otherwise.
         self.login = login
+        self.token = token_of(login)
+        # The login GitHub gives each token it takes; any other it refuses.
+        self.tokens: dict[str, str] = {self.token: login}
         self.features: dict[int, dict] = {}
         self.calls: list[tuple[str, str, dict | None]] = []
         # How long each call gave the tracker to answer, beside `calls`.
         self.timeouts: list[tuple[str, str, float]] = []
         self.clock = 0
-        # The permission GitHub gives `login` on each repo, by its node id; WRITE on one not named, None on one it shows
-        # the token none of.
-        self.permissions: dict[str, str | None] = {}
+        # The permission GitHub gives a login on a repo, by the login and the repo's node id: WRITE on one not named,
+        # None on one it shows the login's token none of, which it may neither read nor write.
+        self.permissions: dict[tuple[str, str], str | None] = {}
+        # The login of the call being answered, which a write records as its actor.
+        self.caller = login
         # Set, what the tracker says when GitHub can't be asked who is writing or what they may do: every write is a 502.
         self.github_failure: str | None = None
         # The version each import left its feature at, which the service keeps beside it and never answers.
@@ -78,12 +91,12 @@ class FakeTracker:
         """Answer the next `times` calls of `method` with a 503, as a proxy in front of a tracker that is down would."""
         answer = self.call
 
-        def call(m, path, body=None, *, query=None, write=True, timeout=tracker.TIMEOUT_SECONDS):
+        def call(m, path, body=None, **how):
             nonlocal times
             if m == method and times > 0:
                 times -= 1
                 raise tracker.refusal(m, path, 503, None, raw="down")
-            return answer(m, path, body, query=query, write=write, timeout=timeout)
+            return answer(m, path, body, **how)
 
         return call
 
@@ -94,46 +107,83 @@ class FakeTracker:
         body: dict | None = None,
         *,
         query: dict | None = None,
-        write: bool = True,
+        token: str,
         timeout: float = tracker.TIMEOUT_SECONDS,
     ):
         self.calls.append((method, path, copy.deepcopy(body)))
         self.timeouts.append((method, path, timeout))
-        if write and method == "GET":
-            raise AssertionError(f"a read sent a token: {path}")
-        if not write and method != "GET":
-            raise AssertionError(f"a write sent no token: {method} {path}")
+        self.caller = self._login(method, path, token)
         for pattern, handler in self._routes():
             if (m := re.fullmatch(pattern, f"{method} {path}")) is not None:
                 ids = [int(g) for g in m.groups()]
-                if write:
+                if method == "GET":
+                    self._require_read(method, path, ids[0] if ids else None, query or {})
+                else:
                     self._require_push(method, path, ids[0] if ids else None, body)
                 return handler(*ids, body=body, query=query or {})
         raise AssertionError(f"no such route: {method} {path}")
 
+    def _login(self, method: str, path: str, token: str) -> str:
+        """The login GitHub gives `token`, refusing a call with none or one it refuses, read or write, as the service
+        does before anything else."""
+        if not token:
+            self._refuse(401, method, path, "This call needs a GitHub token: send `Authorization: Bearer <token>`.")
+        if token not in self.tokens:
+            self._refuse(401, method, path, "GitHub refuses the token: sign in again with `gh auth login`.")
+        return self.tokens[token]
+
+    def _permission(self, repo_id: str) -> str | None:
+        return self.permissions.get((self.caller, repo_id), "WRITE")
+
+    def _repo_name(self, repo_id: str) -> str:
+        """The name the service keeps for `repo_id`, which GitHub gave it: the id itself for a repo it holds nothing of."""
+        return next((f["repo"]["name"] for f in self.features.values() if f["repo"]["id"] == repo_id), repo_id)
+
+    def _require_read(self, method: str, path: str, fid: int | None, query: dict) -> None:
+        """Refuse a read of a repo GitHub shows the caller's token none of, as the service does: of feature `fid`, as if
+        it had none, so as not to say it exists, else of the repo the query names. A list naming no repo is only of the
+        repos the caller may read (`_readable`)."""
+        if self.github_failure is not None:
+            self._refuse(502, method, path, self.github_failure)
+        if fid is not None:
+            if fid in self.features and self._permission(self.features[fid]["repo"]["id"]) is None:
+                self._refuse(404, method, path, f"There is no feature {fid} that {self.caller} may read.")
+        elif (repo_id := query.get("repo_id")) is not None and self._permission(repo_id) is None:
+            self._refuse(
+                404,
+                method,
+                path,
+                f"{self.caller} may not read {self._repo_name(repo_id)}: GitHub shows their token no repository "
+                f"{repo_id}.",
+            )
+
+    def _readable(self, found: list[dict]) -> list[dict]:
+        return [f for f in found if self._permission(f["repo"]["id"]) is not None]
+
     def _require_push(self, method: str, path: str, fid: int | None, body: dict) -> None:
-        """Refuse a write unless GitHub says `login` may push to the repo it writes, as the service does before it reads
-        the body: the repo of feature `fid`, for a write to one (404 if there's none), else the repo the body names."""
+        """Refuse a write unless GitHub says the caller may push to the repo it writes, as the service does before it
+        reads the body: the repo of feature `fid`, for a write to one (404 if there's none), else the repo the body
+        names."""
         if self.github_failure is not None:
             self._refuse(502, method, path, self.github_failure)
         if fid is not None:
             repo = self._feature(fid, method, path)["repo"]
         else:
             repo = body["feature"]["repo"] if path == "/import" else body["repo"]
-        permission = self.permissions.get(repo["id"], "WRITE")
+        permission = self._permission(repo["id"])
         if permission is None:
             self._refuse(
                 403,
                 method,
                 path,
-                f"{self.login} may not write to {repo['name']}: GitHub shows their token no repository {repo['id']}.",
+                f"{self.caller} may not write to {repo['name']}: GitHub shows their token no repository {repo['id']}.",
             )
         if permission not in PUSH:
             self._refuse(
                 403,
                 method,
                 path,
-                f"{self.login} may not write to {repo['name']}: GitHub gives them {permission} access to it, and a "
+                f"{self.caller} may not write to {repo['name']}: GitHub gives them {permission} access to it, and a "
                 "write needs push access (WRITE, MAINTAIN or ADMIN).",
             )
 
@@ -195,7 +245,7 @@ class FakeTracker:
     def _list(self, *, body, query):
         if "repo" in query:
             raise AssertionError(f"a lookup by the repo's name, which a rename changes: {query}")
-        found = list(self.features.values())
+        found = self._readable(list(self.features.values()))
         if query.get("repo_id") is not None:
             found = [f for f in found if f["repo"]["id"] == query["repo_id"]]
         if query.get("branch") is not None:
@@ -222,9 +272,9 @@ class FakeTracker:
         pr = None if body["status"] in TERMINAL else body["pr"]
         self._refuse_live("POST", "/features", body["repo"]["id"], body["branch"], pr, besides=None)
         fid = self.add(repo=repo, title=body["title"], state=body["state"])
-        self.features[fid]["repo"] = dict(body["repo"])
+        self.features[fid] |= {"repo": dict(body["repo"]), "created_by": self.caller, "updated_by": self.caller}
         if body.get("note"):
-            self.features[fid]["events"].append({"at": self.now(), "actor": self.login, "note": body["note"]})
+            self.features[fid]["events"].append({"at": self.now(), "actor": self.caller, "note": body["note"]})
         return copy.deepcopy(self.features[fid])
 
     def _get(self, fid, *, body, query):
@@ -258,22 +308,22 @@ class FakeTracker:
                 )
         f.update(self._whole(body))
         f["version"] += 1
-        f["updated_at"], f["updated_by"] = self.now(), self.login
+        f["updated_at"], f["updated_by"] = self.now(), self.caller
         if body.get("note"):
             at = body.get("happened_at") or self.now()
-            f["events"].append({"at": at, "actor": self.login, "note": body["note"]})
+            f["events"].append({"at": at, "actor": self.caller, "note": body["note"]})
             f["events"].sort(key=lambda e: e["at"])  # oldest first by when each happened, as the API keeps them
         return copy.deepcopy(f)
 
     def _event(self, fid, *, body, query):
         f = self._feature(fid, "POST", f"/features/{fid}/events")
-        f["events"].append({"at": self.now(), "actor": self.login, "note": body["note"]})
+        f["events"].append({"at": self.now(), "actor": self.caller, "note": body["note"]})
         return copy.deepcopy(f)
 
     def _ev(self, kind: str, note: str = "", closed_as=None, commits=None, issue=None) -> dict:
         return {
             "at": self.now(),
-            "actor": self.login,
+            "actor": self.caller,
             "kind": kind,
             "note": note,
             "closed_as": closed_as,
@@ -306,7 +356,7 @@ class FakeTracker:
             "handed_off": None,
             "legacy_issue": None,
             "created_at": self.now(),
-            "created_by": self.login,
+            "created_by": self.caller,
             "events": [self._ev("filed")],
         }
         f["problems"].append(made)
@@ -359,7 +409,7 @@ class FakeTracker:
             self._refuse(
                 409, "POST", path, f"P{n} of feature {fid} was handed off to {p['handed_off']['issue']} already."
             )
-        p["handed_off"] = {"issue": body["issue"], "at": self.now(), "by": self.login}
+        p["handed_off"] = {"issue": body["issue"], "at": self.now(), "by": self.caller}
         p["events"].append(self._ev("handed-off", body["note"], issue=body["issue"]))
         return copy.deepcopy(p)
 
@@ -405,7 +455,7 @@ class FakeTracker:
             "id": fid,
             "version": version,
             "updated_at": self.now(),
-            "updated_by": self.login,
+            "updated_by": self.caller,
         }
         self.imported[fid] = version
         return copy.deepcopy(self.features[fid])

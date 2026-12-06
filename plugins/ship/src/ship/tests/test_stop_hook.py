@@ -173,7 +173,7 @@ def test_a_tracker_it_cant_reach_for_one_hold_holds_the_stop_once_and_the_others
     fake_tracker.add(state=new_state(branch="fix-it", base="main", updated="t0"))
     decision = GateDecision(verdict=Verdict.REVIEW_AGAIN, reasons=[], next_step="", rounds_used=1, budget=2)
     monkeypatch.setattr(feature, "judge", lambda branch, feat: ([], decision))
-    monkeypatch.setattr(tracker, "_call", fake_tracker.failing("GET"))
+    monkeypatch.setattr(tracker, "_send", fake_tracker.failing("GET"))
     stop_hook.main()
     out = json.loads(capsys.readouterr().out)
     assert "ship couldn't judge the gate of `feat`" in out["reason"] and "HTTP 503" in out["reason"]

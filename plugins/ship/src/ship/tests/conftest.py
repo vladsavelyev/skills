@@ -25,9 +25,11 @@ def _no_real_holds(monkeypatch, tmp_path_factory):
 @pytest.fixture(autouse=True)
 def fake_tracker(monkeypatch) -> FakeTracker:
     """The ship tracker every test talks to: in memory (`FakeTracker`), so no test reaches the real one. Features are
-    of the repo `o/r`, which every checkout in a test is taken for unless the test says otherwise."""
+    of the repo `o/r`, which every checkout in a test is taken for unless the test says otherwise. Every call goes out
+    with the fake's token for its login, not one `account` picks, unless a test says otherwise."""
     fake = FakeTracker()
-    monkeypatch.setattr(tracker, "_call", fake.call)
+    monkeypatch.setattr(tracker, "_send", fake.call)
+    monkeypatch.setattr(tracker, "_token", lambda: fake.token)
     monkeypatch.setenv(tracker.URL_ENV, "https://tracker.test/ship")
     monkeypatch.setattr(feature, "repository", lambda: tracker.Repo("R_o/r", "o/r"))
     return fake
@@ -47,6 +49,7 @@ def _no_real_github(monkeypatch):
 
     monkeypatch.setattr(github, "run_gh", refuse)
     monkeypatch.setattr(account, "run_gh", refuse)
+    monkeypatch.setattr(tracker, "run_gh", refuse)
     monkeypatch.setattr(account, "_picked_token", None)
 
 
