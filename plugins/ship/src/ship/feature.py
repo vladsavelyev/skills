@@ -178,9 +178,16 @@ def check(change: Draft, *, done: str | None = None) -> None:
         )
 
 
-def save(change: Draft, *, updated: str, published: str | None = None, note: str | None = None) -> None:
-    """Write `change`'s state to the tracker as it is now, with `note` for people on its timeline, over the version
-    it read. Refused if the feature moved on since, by a command on another machine: writing it back would undo that
+def save(
+    change: Draft,
+    *,
+    updated: str,
+    published: str | None = None,
+    note: str | None = None,
+    happened_at: str | None = None,
+) -> None:
+    """Write `change`'s state to the tracker as it is now, with `note` for people on its timeline (dated
+    `happened_at` when the change it records happened before the write), over the version it read. Refused if the feature moved on since, by a command on another machine: writing it back would undo that
     change. `published` names what the command published before, for the refusal to say."""
     state = change.state
     if change.linked not in (None, state["pr"]) and change.linked not in {moved["pr"] for moved in state["links"]}:
@@ -191,7 +198,9 @@ def save(change: Draft, *, updated: str, published: str | None = None, note: str
     state["schema"] = SCHEMA
     state["updated"] = updated
     try:
-        saved = tracker.save(change.id, version=change.version, title=change.title, state=state, note=note)
+        saved = tracker.save(
+            change.id, version=change.version, title=change.title, state=state, note=note, happened_at=happened_at
+        )
     except tracker.Conflict as exc:
         written = (
             "nothing was written" if published is None else f"the state wasn't written, though {published} went out"

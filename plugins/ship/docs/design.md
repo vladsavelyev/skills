@@ -420,11 +420,13 @@ that depends on remembering, at the one moment attention has moved on, is not a 
 gate says `MERGED` and `feature status` (which the SessionStart hook prints) flags a merged PR whose feature never
 closed out, and `feature reconcile` sweeps the repo for the rest.
 
-`reconcile` reads the repo's live features from the tracker that link a PR, and their PRs' states in one aliased
+`reconcile` reads the repo's live features from the tracker that link a PR, and their PRs (state, and when each merged or closed) in one aliased
 GraphQL query, then closes out the merged ones (refusing, like `feature merge`, while one has an undecided open problem)
 and repairs ship's block on still-open PRs. It touches **no git at all**, on purpose: the features that need it most
 are the oldest, whose branches and worktrees are long gone. Each feature it goes on with it reads again under the
-feature's lock, and leaves as it is one another command changed meanwhile (its PR or status), saying so.
+feature's lock, and leaves as it is one another command changed meanwhile (its PR or status), saying so. Its close-out
+note is dated when the PR merged or closed (the tracker's `happened_at`), as `feature merge`'s is when the PR merged:
+the record says when the work landed, so a feature swept up weeks late doesn't read as the tracker's latest news.
 
 A PR **closed without merging** is the same orphan from the other side: a live feature for work that will never land.
 Those close too, at `status: abandoned` — a second terminal status, added because `merged` would put a claim in the

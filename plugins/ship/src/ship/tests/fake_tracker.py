@@ -158,11 +158,15 @@ class FakeTracker:
         f = self._feature(fid, "PUT", path)
         if body["version"] != f["version"]:
             self._refuse(tracker.Conflict, "PUT", path, f"feature {fid} is at version {f['version']}")
+        if "happened_at" in body and not body.get("note"):
+            raise AssertionError(f"a happened_at the API refuses with 400, with no note: {body}")
         f.update(self._whole(body))
         f["version"] += 1
         f["updated_at"], f["updated_by"] = self.now(), self.login
         if body.get("note"):
-            f["events"].append({"at": self.now(), "actor": self.login, "note": body["note"]})
+            at = body.get("happened_at") or self.now()
+            f["events"].append({"at": at, "actor": self.login, "note": body["note"]})
+            f["events"].sort(key=lambda e: e["at"])  # oldest first by when each happened, as the API keeps them
         return copy.deepcopy(f)
 
     def _event(self, fid, *, body, query):

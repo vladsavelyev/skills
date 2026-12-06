@@ -216,7 +216,7 @@ new PR that no other live feature links; that feature is alive, so the sweep han
 <number>` with the PR that carries it on.
 
 `reconcile` reads the tracker and GitHub only — no git, no branch, no worktree — so it works on features whose branch
-was deleted months ago. `feature status` also flags a merged PR whose feature never closed out, which puts the reminder
+was deleted months ago. Its record of each close-out is dated when the PR merged or closed, not when the sweep ran. `feature status` also flags a merged PR whose feature never closed out, which puts the reminder
 in front of the next session on that branch.
 
 ## Hooks

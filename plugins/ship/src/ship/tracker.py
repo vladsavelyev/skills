@@ -207,10 +207,22 @@ def create(repo: Repo, *, title: str, state: dict, note: str | None = None) -> F
     return Feature.of(_call("POST", "/features", body))
 
 
-def save(feature_id: int, *, version: int, title: str, state: dict, note: str | None = None) -> Feature:
+def save(
+    feature_id: int,
+    *,
+    version: int,
+    title: str,
+    state: dict,
+    note: str | None = None,
+    happened_at: str | None = None,
+) -> Feature:
     """Write feature `feature_id` whole, as its writer read it at `version`. Refused (`Conflict`), writing nothing,
-    when it has moved past that version."""
-    body = _whole({"title": title, "state": state}) | {"version": version} | _noted(note)
+    when it has moved past that version. Its `note` is dated `happened_at` when given: when the change it records
+    happened, before this write (a merge recorded after the fact)."""
+    if happened_at is not None and note is None:
+        raise ValueError("happened_at dates a write's note, and this write has none")
+    dated = {} if happened_at is None else {"happened_at": happened_at}
+    body = _whole({"title": title, "state": state}) | {"version": version} | _noted(note) | dated
     return Feature.of(_call("PUT", f"/features/{feature_id}", body))
 
 

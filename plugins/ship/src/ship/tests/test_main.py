@@ -233,6 +233,9 @@ def test_adopt_refuses_a_branch_already_tracked_live_and_tracks_one_whose_featur
         assert _adopted(fake_tracker)["id"] == 10
 
 
+MERGED_AT = "2026-11-05T12:54:51Z"
+
+
 def _decision(verdict, reasons: list[str] | None = None) -> "cli.gate.GateDecision":
     return cli.gate.GateDecision(verdict=verdict, reasons=reasons or [], next_step="", rounds_used=1, budget=2)
 
@@ -242,6 +245,8 @@ def _stub_close_out(monkeypatch, fake: fakes.FakeTracker, decision, found=()) ->
     _seed(fake, found=found)
     merged = decision.verdict is cli.gate.Verdict.MERGED
     monkeypatch.setattr(github, "pr_state", lambda number: "MERGED" if merged else "OPEN")
+    facts = github.PullRequest(123, "MERGED", 1, 1, 1, "2026-11-01T09:00:00Z", MERGED_AT, MERGED_AT)
+    monkeypatch.setattr(github, "pr_facts", lambda numbers: {123: facts})
     monkeypatch.setattr(feature, "decide", lambda *a, **k: decision)
 
 
@@ -292,6 +297,20 @@ def test_merge_records_a_clean_merge(monkeypatch, fake_tracker):
     _merge()
     assert fake_tracker.notes(7) == ["✅ Merged. No open problems, and the last review covered it."]
     assert fake_tracker.features[7]["status"] == "merged"
+
+
+def test_merge_run_late_dates_its_record_when_the_pr_merged(monkeypatch, fake_tracker):
+    _stub_close_out(monkeypatch, fake_tracker, _decision(cli.gate.Verdict.MERGED))
+    _merge()
+    assert [e["at"] for e in fake_tracker.features[7]["events"]] == [MERGED_AT]
+    assert fake_tracker.features[7]["updated_at"] > MERGED_AT  # the write itself is now
+
+
+def test_a_forced_merge_record_is_dated_now(monkeypatch, fake_tracker):
+    _stub_close_out(monkeypatch, fake_tracker, _decision(cli.gate.Verdict.OPEN))
+    cli.cmd_merge(cli.argparse.Namespace(branch="add-oauth", force=True))
+    (event,) = fake_tracker.features[7]["events"]
+    assert event["at"] != MERGED_AT and fake_tracker.features[7]["status"] == "merged"
 
 
 def test_merge_still_refuses_a_pr_that_has_not_merged(monkeypatch, fake_tracker):
@@ -2652,6 +2671,9 @@ def test_a_change_made_elsewhere_between_the_read_and_the_write_is_refused_not_u
     assert (_state(fake_tracker)["last_prompt"], _state(fake_tracker)["review_budget"]) == ("from the laptop", None)
 
 
+CLOSED_AT = "2026-11-05T12:54:51Z"
+
+
 class _Repo:
     """Repo o/r with F7 (`A feature`) at `state` on the tracker, its PRs in `prs`' states, and its branch's open
     PRs."""
@@ -2662,11 +2684,18 @@ class _Repo:
         self.open_prs: list[int] = []
         self.blocks: list[int] = []
         _seed(fake, state, found)
-        monkeypatch.setattr(github, "pr_states", lambda numbers: {n: self.prs[n] for n in numbers})
+        monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: self.facts(n) for n in numbers})
         monkeypatch.setattr(github, "pr_state", lambda number: self.prs[number])
         monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_1", "o", "r"))
         monkeypatch.setattr(github, "open_prs_for_branch", lambda repo, branch: self.open_prs)
         monkeypatch.setattr(github, "set_pr_block", lambda pr, content: self.blocks.append(pr) or True)
+
+    def facts(self, number: int) -> github.PullRequest:
+        """PR `number` in its state in `prs`, closed (merged or not) at `CLOSED_AT` unless open."""
+        state = self.prs[number]
+        closed = None if state == "OPEN" else CLOSED_AT
+        merged = closed if state == "MERGED" else None
+        return github.PullRequest(number, state, 1, 1, 1, "2026-11-01T09:00:00Z", merged, closed)
 
     @property
     def state(self) -> dict:
@@ -2723,6 +2752,25 @@ def test_reconcile_closes_a_feature_whose_pr_closed_unmerged_as_abandoned(monkey
     cli.main(["reconcile"])
     assert repo.state["status"] == "abandoned"
     assert "Abandoned" in repo.notes[-1]
+
+
+@pytest.mark.parametrize("pr_state", ["MERGED", "CLOSED"])
+def test_reconcile_dates_a_close_out_when_the_pr_merged_or_closed_not_when_it_swept_it_up(
+    monkeypatch, fake_tracker, pr_state
+):
+    _Repo(monkeypatch, fake_tracker, _merged_state(), {123: pr_state})
+    cli.main(["reconcile"])
+    assert [e["at"] for e in fake_tracker.features[7]["events"]] == [CLOSED_AT]
+    assert fake_tracker.features[7]["updated_at"] > CLOSED_AT
+
+
+def test_reconcile_reports_a_feature_linking_a_pr_the_repo_has_none_of_and_goes_on(monkeypatch, fake_tracker, capsys):
+    repo = _Repo(monkeypatch, fake_tracker, _merged_state(), {123: "MERGED"})
+    monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: None for n in numbers})
+    with pytest.raises(SystemExit, match="Fix each as it says"):
+        cli.main(["reconcile"])
+    assert "It links PR #123, which this repo has none of" in capsys.readouterr().out
+    assert repo.state["status"] == "in-review" and fake_tracker.writes() == []
 
 
 def test_reconcile_repairs_the_block_of_a_feature_whose_pr_is_open(monkeypatch, fake_tracker):

@@ -90,8 +90,10 @@ def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _save(change: feature.Draft, *, published: str | None = None, note: str | None = None) -> None:
-    feature.save(change, updated=_now(), published=published, note=note)
+def _save(
+    change: feature.Draft, *, published: str | None = None, note: str | None = None, happened_at: str | None = None
+) -> None:
+    feature.save(change, updated=_now(), published=published, note=note, happened_at=happened_at)
 
 
 def _reconcile_block(change: feature.Draft, number: int, *, done: str | None) -> None:
@@ -1332,7 +1334,9 @@ def _merge(args: argparse.Namespace, branch: str, change: feature.Draft) -> None
     else:
         note = "✅ Merged. No open problems, and the last review covered it."
     set_status(state, "merged")
-    _save(change, note=note + _handed_off_line(blocking))
+    # Dated when the PR merged, however long after it this runs; a forced record of no verified merge, now.
+    merged_at = None if decision.verdict is not gate.Verdict.MERGED else _merged_at([state["pr"]])[state["pr"]]
+    _save(change, note=note + _handed_off_line(blocking), happened_at=merged_at)
     print(f"Marked feature {ref} merged.")
     if decision.reasons:
         print(f"  shipped with: {'; '.join(decision.reasons)}")
@@ -1496,12 +1500,12 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
     pending = [f for f in tracker.features(here.full_name, live=True) if f.state["pr"] is not None]
     if args.branch:
         pending = [f for f in pending if f.state["branch"] == args.branch]
-    states = github.pr_states([f.state["pr"] for f in pending])
+    prs = github.pr_facts([f.state["pr"] for f in pending])
     tally: Counter[Outcome] = Counter()
     failed: list[tuple[tracker.Feature, Refusal]] = []
     for found in pending:
         try:
-            outcome = _reconcile_one(args, here, found, states[found.state["pr"]])
+            outcome = _reconcile_one(args, here, found, _linked_pr(found, prs))
         except Refusal as refusal:
             # One feature it can't reconcile (a PR body whose ship tags don't pair up, a change on another machine)
             # is reported, at the end, and the sweep goes on to the rest.
@@ -1523,6 +1527,12 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
         sys.exit("Fix each as it says, and re-run.")
 
 
+def _linked_pr(found: tracker.Feature, prs: dict[int, github.PullRequest | None]) -> github.PullRequest:
+    if (pr := prs[found.state["pr"]]) is None:
+        raise Refusal(f"It links PR #{found.state['pr']}, which this repo has none of: link the right one.")
+    return pr
+
+
 class Outcome(Enum):
     REPAIRED = auto()
     HUMAN = auto()
@@ -1538,7 +1548,7 @@ class _Decision:
 
 
 def _reconcile_one(
-    args: argparse.Namespace, repo: github.Repository, swept: tracker.Feature, pr_state: str
+    args: argparse.Namespace, repo: github.Repository, swept: tracker.Feature, linked: github.PullRequest
 ) -> Outcome | None:
     with feature.locked(swept.state["branch"]):
         change = feature.Draft.of(tracker.feature(swept.id))
@@ -1549,7 +1559,7 @@ def _reconcile_one(
                 f"'{change.state['status']}', so left as it is"
             )
             return None
-        decision = _decide(repo, change, subject, pr_state)
+        decision = _decide(repo, change, subject, linked.state)
         if args.dry_run or decision.outcome is Outcome.HUMAN:
             print(decision.line)
             return decision.outcome
@@ -1561,7 +1571,13 @@ def _reconcile_one(
             return decision.outcome
         merged = decision.outcome is Outcome.MERGED
         set_status(change.state, "merged" if merged else "abandoned")
-        _save(change, note=_reconcile_note(pr, decision.blocking) if merged else _abandoned_note(pr, decision.blocking))
+        # Dated when the PR merged or closed, which is what it records, not now: a close-out swept up weeks late
+        # mustn't read as the feature's latest news.
+        _save(
+            change,
+            note=_reconcile_note(pr, decision.blocking) if merged else _abandoned_note(pr, decision.blocking),
+            happened_at=linked.closed_at,
+        )
         print(
             f"{subject}: closed out — merged in PR #{pr}"
             if merged
