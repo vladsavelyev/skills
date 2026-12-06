@@ -64,6 +64,7 @@ def _stub_pr(monkeypatch, *, verdict: Verdict, tracked: bool = True, queue: bool
     monkeypatch.setattr(account, "use_repo", lambda repo: None)
     monkeypatch.setattr(github, "pr_view", lambda target, repo: pr)
     monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_org/app", "org", "app"))
+    monkeypatch.setattr(github, "repository", lambda name: github.Repository(f"R_{name}", *name.split("/")))
     monkeypatch.setattr(github, "merge_queue_enabled", lambda number, repo: queue)
     monkeypatch.setattr(merge_guard, "has_object", lambda sha: True)
     tracker = fakes.FakeTracker()
@@ -109,10 +110,65 @@ def test_a_pr_ship_doesnt_track_merges(monkeypatch):
 
 
 def test_a_pr_ship_doesnt_track_merges_without_asking_the_tracker(monkeypatch):
-    """A repo that never used ship merges with the tracker down or its URL unset."""
+    """P8: on a machine that never set up ship, a merge needs no tracker."""
     _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN, tracked=False)
     monkeypatch.delenv(merge_guard.tracker.URL_ENV)
     monkeypatch.setattr(merge_guard.tracker, "_call", lambda *a, **k: pytest.fail("asked the tracker"))
+    assert merge_guard.check(_call()) is None
+
+
+def _block_removed(monkeypatch, verdict: Verdict) -> fakes.FakeTracker:
+    """PR #5355 as `_stub_pr` has it, F1 linking it with P5400 open, but its body's ship block gone: deleted by hand,
+    or overwritten by a `gh pr edit --body-file` that didn't go through `feature describe`."""
+    tracker = _stub_pr(monkeypatch, verdict=verdict)
+    pr = github.pr_view(None, repo=None) | {"body": "Why, rewritten.\n"}
+    monkeypatch.setattr(github, "pr_view", lambda target, repo: pr)
+    return tracker
+
+
+def test_a_pr_whose_block_was_removed_is_judged_by_the_live_feature_linking_it(monkeypatch):
+    """#1201: a PR whose ship block was removed merged with its gate shut."""
+    tracker = _block_removed(monkeypatch, Verdict.REVIEW_AGAIN)
+    refusal = merge_guard.check(_call())
+    assert refusal.startswith("ship refuses to merge PR #5355: its gate (feature F1) is REVIEW_AGAIN")
+    assert "P5400 [med] stale cache" in refusal
+    assert "Its body has lost ship's block too: `feature reconcile --branch fix-it` writes it back." in refusal
+    assert tracker.writes() == []
+
+
+def test_a_pr_whose_block_was_removed_is_refused_at_an_open_gate_until_the_block_is_back(monkeypatch):
+    tracker = _block_removed(monkeypatch, Verdict.OPEN)
+    refusal = merge_guard.check(_call())
+    assert refusal.startswith(
+        "ship refuses to merge PR #5355: its body has lost ship's block, which `feature reconcile --branch fix-it` "
+        "writes back: run it, then merge. Its gate (feature F1) is OPEN"
+    )
+    assert "SHIP_PAST_GATE" in refusal
+    assert merge_guard.check(_call(override="block lost, user ok")) is None
+    [note] = _notes(tracker)
+    assert "block lost, user ok" in note and "Ship block: missing from the PR's body" in note
+
+
+def test_a_pr_without_a_block_is_refused_while_the_tracker_cant_say_whether_a_feature_links_it(monkeypatch):
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN, tracked=False)
+    monkeypatch.setattr(merge_guard.tracker, "_call", tracker.failing("GET"))
+    refusal = merge_guard.check(_call())
+    assert refusal.startswith(
+        "ship refuses to merge PR #5355: its body has no ship block, and ship can't ask the ship tracker whether a "
+        "feature links it"
+    )
+    assert "(HTTP 503)" in refusal and refusal.endswith("the reason goes on PR #5355, as a comment.")
+    commented: list[tuple[int, str]] = []
+    monkeypatch.setattr(github, "comment", lambda number, text: commented.append((number, text)))
+    monkeypatch.setattr(merge_guard.tracker, "_call", tracker.failing("GET"))
+    assert merge_guard.check(_call(override="tracker down, user ok")) is None
+    [(number, text)] = commented
+    assert number == 5355 and "tracker down, user ok" in text
+
+
+def test_a_pr_without_a_block_merges_from_a_checkout_of_another_repo_when_no_feature_links_it(monkeypatch):
+    _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN, tracked=False)
+    monkeypatch.setattr(github, "current_repository", lambda: pytest.fail("read the checkout's repo"))
     assert merge_guard.check(_call()) is None
 
 
@@ -225,7 +281,7 @@ def test_merging_past_a_block_naming_no_one_feature_records_it_on_the_pr(monkeyp
 
 def _accounts(monkeypatch, *, origin: str) -> list[tuple[str, str | None]]:
     """A checkout of `origin`, on a machine whose active gh account `work` is in org `work-org` beside the personal
-    `me`. Returns the PRs read, each as the repo gh was pointed at and the token it went out with."""
+    `me`. Returns each read of the PR and of its repo, as the repo gh was pointed at and the token it went out with."""
     accounts = [
         {"login": "work", "active": True, "state": "success"},
         {"login": "me", "active": False, "state": "success"},
@@ -245,7 +301,12 @@ def _accounts(monkeypatch, *, origin: str) -> list[tuple[str, str | None]]:
         read.append((os.environ["GH_REPO"], os.environ.get("GH_TOKEN")))
         return {"number": 1, "repo": "work-org/svc", "state": "OPEN", "body": "Why.\n", "headRefOid": "f" * 40}
 
+    def repository(name):
+        read.append((os.environ["GH_REPO"], os.environ.get("GH_TOKEN")))
+        return github.Repository(f"R_{name}", *name.split("/"))
+
     monkeypatch.setattr(github, "pr_view", pr_view)
+    monkeypatch.setattr(github, "repository", repository)
     return read
 
 
@@ -264,7 +325,7 @@ def test_a_merge_naming_another_repo_reads_its_pr_as_that_repos_account(monkeypa
     monkeypatch.setattr(merge_guard.os, "chdir", lambda path: None)
     read = _accounts(monkeypatch, origin="me/skills")
     assert merge_guard.check(call) is None
-    assert read == [("work-org/svc", None)]
+    assert read == [("work-org/svc", None)] * 2
 
 
 def test_a_tracked_pr_of_a_repo_the_merge_names_is_refused_from_a_checkout_of_another(monkeypatch):

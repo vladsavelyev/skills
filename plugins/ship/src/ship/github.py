@@ -36,7 +36,12 @@ class Repository:
 def current_repository() -> Repository:
     """The repo the current directory is a checkout of, all of one read."""
     # Not `gh repo view`, which ignores `GH_REPO` and picks a remote itself.
-    out = _gh(["gh", "api", "repos/{owner}/{repo}", "--jq", "[.node_id, .owner.login, .name] | @tsv"])
+    return repository("{owner}/{repo}")
+
+
+def repository(full_name: str) -> Repository:
+    """The repo named `full_name` (`OWNER/NAME`, or gh's `{owner}/{repo}` for the checkout's), all of one read."""
+    out = _gh(["gh", "api", f"repos/{full_name}", "--jq", "[.node_id, .owner.login, .name] | @tsv"])
     return Repository(*out.split("\t"))
 
 

@@ -180,6 +180,11 @@ class Feature:
         return stats.Source(self.id, f"feature {self.ref}", self.title, self.state, self.problems)
 
 
+def configured() -> bool:
+    """Whether `SHIP_TRACKER_URL` is set, so ship has a tracker to ask: unset on a machine that never used ship."""
+    return bool(os.environ.get(URL_ENV, "").strip())
+
+
 def root() -> str:
     """The tracker's root URL, from `SHIP_TRACKER_URL`: `https://` only, since every write carries a GitHub token."""
     if not (url := os.environ.get(URL_ENV, "").strip()):

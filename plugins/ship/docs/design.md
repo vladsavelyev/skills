@@ -934,9 +934,14 @@ expands a substitution. The guard walks the tree, into `sh -c` scripts and `eval
 takes the `cd`s of its own scope, and reads the words after `gh` the way gh's flag parser does
 (a value flag's value is never a PR or a flag, `--auto=false` is no auto-merge): the PR it names
 (number, URL, branch, or the current branch's), `--repo` before or after `merge`, `--auto`,
-`--admin` and `--match-head-commit`. `--disable-auto` and `--help` aren't merges. A PR whose body has no ship
-block isn't ship's and merges without the tracker being asked, so a repo that never used ship merges with the
-tracker down or `SHIP_TRACKER_URL` unset. A PR with one is judged by the feature the block names (`**Tracked:**
+`--admin` and `--match-head-commit`. `--disable-auto` and `--help` aren't merges. The block is only the PR's
+view of the feature–PR link the tracker keeps, so a PR whose body has none (deleted by hand, or overwritten by a `gh
+pr edit --body-file` that bypassed `feature describe`, #1201) is looked up on the tracker by its repo and number: if a
+live feature links it, that feature's gate is judged as below, and the merge is refused even at `OPEN` until `feature
+reconcile --branch <branch>` writes the block back. A PR no live feature links isn't ship's and merges, from a checkout
+of any repo. While the tracker can't answer, the merge is refused, and `SHIP_PAST_GATE` takes it past with the reason
+in a comment on the PR. On a machine with `SHIP_TRACKER_URL` unset, which never used ship, a PR with no block merges
+unasked (P8). A PR with a block is judged by the feature the block names (`**Tracked:**
 [F<n>](…)`, read by its id, so a renamed repo keeps its gate), at the commit the merge would land: the head it pins
 (`--match-head-commit`, T3's `expectedHeadSha`), else the PR's head. It is refused unless the gate is `OPEN`, with
 the open problems listed; and refused too, as no gate holds it, when the block names no one feature, or one of
