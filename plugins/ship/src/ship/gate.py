@@ -211,9 +211,9 @@ def _recurrence_reason(entry: dict, back: dict[int, int]) -> str:
     repeats = {problem: repeated for problem, repeated in back.items() if problem != repeated}
     said = []
     if regressed:
-        said.append(f"re-opened {len(regressed)} fixed high/med problem(s) ({', '.join(f'#{n}' for n in regressed)})")
+        said.append(f"re-opened {len(regressed)} fixed high/med problem(s) ({', '.join(f'P{n}' for n in regressed)})")
     if repeats:
-        pairs = ", ".join(f"#{problem} like #{repeated}" for problem, repeated in repeats.items())
+        pairs = ", ".join(f"P{problem} like P{repeated}" for problem, repeated in repeats.items())
         said.append(f"found {len(repeats)} new high/med problem(s) of a kind already fixed ({pairs})")
     cause = "the fixes patch instances, not the cause, so redesign rather than review again"
     return f"run {entry['run']} {' and '.join(said)}: {cause}"
@@ -284,10 +284,10 @@ def escalation_refusal(decision: GateDecision, *, open_problems: list[int], name
     if decision.verdict is Verdict.MERGED:
         return "the PR has merged: close the feature out with `Skill(ship:close)` instead."
     if stray := sorted(set(named) - set(open_problems)):
-        return f"{', '.join(f'#{n}' for n in stray)} is not an open problem of this feature."
+        return f"{', '.join(f'P{n}' for n in stray)} is not an open problem of this feature."
     if unnamed := sorted(set(open_problems) - set(named)):
         return (
-            f"{', '.join(f'#{n}' for n in unnamed)} still open. Fix each (`feature problem resolve <#> --commit "
+            f"{', '.join(f'P{n}' for n in unnamed)} still open. Fix each (`feature problem resolve <#> --commit "
             f"<sha>`) or close it as not relevant (`feature problem wontfix <#> --reason '<why>'`) first: the "
             f"budget limits reviews, not fixes. Name with `--problem` only a problem that needs the user's call."
         )
@@ -309,7 +309,7 @@ def redesign_refusal(decision: GateDecision, *, open_problems: list[int], commit
         return f"the gate is {decision.verdict}, not REDESIGN: no recurrence is waiting for a redesign."
     if open_problems:
         return (
-            f"{', '.join(f'#{n}' for n in sorted(open_problems))} still open. Close each the redesign fixes "
+            f"{', '.join(f'P{n}' for n in sorted(open_problems))} still open. Close each the redesign fixes "
             f"with its commits (`feature problem resolve <#> --commit <sha>…`), and fix or `wontfix` the rest."
         )
     if not commits:

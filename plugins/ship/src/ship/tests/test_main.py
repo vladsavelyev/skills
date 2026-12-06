@@ -745,7 +745,7 @@ def _held_add_oauth(tmp_path) -> list[hold.Hold]:
 def test_escalate_refuses_while_a_problem_nobody_asked_about_is_open(monkeypatch, fake_tracker, tmp_path):
     """Escalating ends a held ship run, so it must not be the way around fixing a problem."""
     _stub_escalate(monkeypatch, fake_tracker, tmp_path, cli.gate.Verdict.NEEDS_DECISION, [fakes.problem(5, "med")])
-    with pytest.raises(SystemExit, match="#5 still open"):
+    with pytest.raises(SystemExit, match="P5 still open"):
         cli.cmd_escalate(_run(reason="budget spent", problem=[]))
     assert fake_tracker.writes() == []
     assert hold.held("s1") == _held_add_oauth(tmp_path)
@@ -1392,7 +1392,7 @@ def test_a_recurring_bug_is_redesigned_without_asking_and_its_review_round_bough
     reason = "Every claim of checked covers unread data."
     redesign = ["redesign", "--branch", "add-oauth", "--reason", reason]
 
-    with pytest.raises(SystemExit, match="#12 still open"):
+    with pytest.raises(SystemExit, match="P12 still open"):
         cli.main(redesign)
     fake_tracker.features[7]["problems"] = [fakes.problem(12, "high", closed="fixed")]
     found = tracker.feature(7).problems
@@ -1405,7 +1405,7 @@ def test_a_recurring_bug_is_redesigned_without_asking_and_its_review_round_bough
     state = _state(fake_tracker)
     assert state["redesigns"] == [{"run": 2, "chains": [10], "reason": reason}] and state["review_budget"] == 3
     note = fake_tracker.notes(7)[-1]
-    assert "Redesigned" in note and "#12 like #10" in note and "c3c3c3c3c" in note
+    assert "Redesigned" in note and "P12 like P10" in note and "c3c3c3c3c" in note
     decision = feature.decide("add-oauth", state, found, False)
     assert decision.verdict is cli.gate.Verdict.REVIEW_AGAIN
     with pytest.raises(SystemExit, match="not REDESIGN"):
@@ -2731,13 +2731,19 @@ def test_reconcile_repairs_the_block_of_a_feature_whose_pr_is_open(monkeypatch, 
     assert repo.blocks == [123] and repo.state["status"] == "in-review" and repo.notes == []
 
 
-def test_reconcile_refuses_a_pr_body_whose_ship_tags_dont_pair_up(monkeypatch, fake_tracker):
-    repo = _Repo(monkeypatch, fake_tracker, _merged_state(), {123: "OPEN"})
+def test_reconcile_reports_a_pr_body_whose_ship_tags_dont_pair_up_and_goes_on(monkeypatch, fake_tracker, capsys):
+    repo = _Repo(monkeypatch, fake_tracker, _merged_state(), {123: "OPEN", 124: "MERGED"})
+    repo.another(9, 124)
     unpaired = "Why.\n\n<!-- ship -->\nhalf an example"
     monkeypatch.setattr(github, "set_pr_block", lambda pr, content: prbody.with_block(unpaired, content))
-    with pytest.raises(SystemExit, match="Refusing to rewrite a PR body whose ship tags don't pair up"):
+    with pytest.raises(SystemExit, match="Fix each as it says, and re-run."):
         cli.main(["reconcile"])
-    assert repo.state["status"] == "in-review" and fake_tracker.writes() == []
+    out = capsys.readouterr().out
+    assert out.startswith("F9 (A feature): closed out — merged in PR #124\n" + _scanned(2, merged=1))
+    assert (
+        "1 feature(s) could not be reconciled:\n  F7 (A feature): Refusing to rewrite a PR body whose ship tags" in out
+    )
+    assert repo.state["status"] == "in-review" and fake_tracker.features[9]["status"] == "merged"
 
 
 def test_reconcile_leaves_an_open_prs_block_that_needs_no_repair_uncounted(monkeypatch, fake_tracker, capsys):
@@ -2872,7 +2878,7 @@ def test_reconcile_leaves_a_feature_relinked_to_a_new_pr_meanwhile(monkeypatch, 
     assert "changed by another command meanwhile" in capsys.readouterr().out
 
 
-def test_reconcile_refuses_to_write_over_a_change_made_while_it_closes_out(monkeypatch, fake_tracker):
+def test_reconcile_refuses_to_write_over_a_change_made_while_it_closes_out(monkeypatch, fake_tracker, capsys):
     repo = _Repo(monkeypatch, fake_tracker, _merged_state(), {123: "CLOSED"})
 
     def no_open_pr_while_the_laptop_writes(repository, branch):
@@ -2880,16 +2886,20 @@ def test_reconcile_refuses_to_write_over_a_change_made_while_it_closes_out(monke
         return []
 
     monkeypatch.setattr(github, "open_prs_for_branch", no_open_pr_while_the_laptop_writes)
-    with pytest.raises(SystemExit, match="F7 moved on since this command read it, so nothing was written"):
+    with pytest.raises(SystemExit, match="Fix each as it says, and re-run."):
         cli.main(["reconcile"])
+    assert "F7 moved on since this command read it, so nothing was written" in capsys.readouterr().out
     assert (repo.state["last_prompt"], repo.state["status"], repo.notes) == ("from the laptop", "in-review", [])
 
 
-def test_reconcile_refuses_to_repair_the_block_over_a_change_made_while_it_renders_it(monkeypatch, fake_tracker):
+def test_reconcile_refuses_to_repair_the_block_over_a_change_made_while_it_renders_it(
+    monkeypatch, fake_tracker, capsys
+):
     repo = _Repo(monkeypatch, fake_tracker, _merged_state(), {123: "OPEN"})
     monkeypatch.setattr(github, "pr_deployments", lambda pr: _changed_on_the_laptop(fake_tracker) or [])
-    with pytest.raises(SystemExit, match="F7 changed on the tracker since this command read it"):
+    with pytest.raises(SystemExit, match="Fix each as it says, and re-run."):
         cli.main(["reconcile"])
+    assert "F7 changed on the tracker since this command read it" in capsys.readouterr().out
     assert repo.blocks == []
 
 

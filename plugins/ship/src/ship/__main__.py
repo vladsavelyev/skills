@@ -202,9 +202,11 @@ def _adopt(args: argparse.Namespace, name: str) -> None:
 def _refuse_linked_elsewhere(pr: int, branch: str) -> None:
     """Refuse to link PR `pr` to the feature of `branch` while another live feature links it: one PR is one feature's
     record, and a second would split its rounds between them."""
-    if others := [f for f in tracker.features(feature.repository().name, pr=pr, live=True) if f.state["branch"] != branch]:
+    if others := [
+        f for f in tracker.features(feature.repository().name, pr=pr, live=True) if f.state["branch"] != branch
+    ]:
         sys.exit(
-            f"PR #{pr} is already linked to feature {', '.join(f'{f.ref} (branch {f.state['branch']!r})' for f in others)}. "
+            f"PR #{pr} is already linked to feature {', '.join(f'{f.ref} (branch {f.state["branch"]!r})' for f in others)}. "
             f"Link that feature to another PR (`feature pr <number>` on its branch), or close it out, first."
         )
 
@@ -1496,8 +1498,16 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
         pending = [f for f in pending if f.state["branch"] == args.branch]
     states = github.pr_states([f.state["pr"] for f in pending])
     tally: Counter[Outcome] = Counter()
+    failed: list[tuple[tracker.Feature, Refusal]] = []
     for found in pending:
-        if (outcome := _reconcile_one(args, here, found, states[found.state["pr"]])) is not None:
+        try:
+            outcome = _reconcile_one(args, here, found, states[found.state["pr"]])
+        except Refusal as refusal:
+            # One feature it can't reconcile (a PR body whose ship tags don't pair up, a change on another machine)
+            # is reported, at the end, and the sweep goes on to the rest.
+            failed.append((found, refusal))
+            continue
+        if outcome is not None:
             tally[outcome] += 1
     scope = f"feature for branch '{args.branch}'" if args.branch else f"{len(pending)} live feature(s) with a PR"
     did = "would close" if args.dry_run else "closed"
@@ -1506,6 +1516,11 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
         f"Scanned {scope}: {did} out {tally[Outcome.MERGED]} merged, {did} {tally[Outcome.ABANDONED]} abandoned"
         f"{tail}, {tally[Outcome.HUMAN]} needing a human decision."
     )
+    if failed:
+        print(f"\n{len(failed)} feature(s) could not be reconciled:")
+        for found, refusal in failed:
+            print(f"  {found.ref} ({found.title}): {refusal.worded}")
+        sys.exit("Fix each as it says, and re-run.")
 
 
 class Outcome(Enum):
@@ -1547,7 +1562,11 @@ def _reconcile_one(
         merged = decision.outcome is Outcome.MERGED
         set_status(change.state, "merged" if merged else "abandoned")
         _save(change, note=_reconcile_note(pr, decision.blocking) if merged else _abandoned_note(pr, decision.blocking))
-        print(f"{subject}: closed out — merged in PR #{pr}" if merged else f"{subject}: closed as abandoned — PR #{pr} never merged")
+        print(
+            f"{subject}: closed out — merged in PR #{pr}"
+            if merged
+            else f"{subject}: closed as abandoned — PR #{pr} never merged"
+        )
         return decision.outcome
 
 
@@ -1911,9 +1930,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pr.add_argument("--branch")
     pr.set_defaults(func=cmd_problem_resolve)
-    pw = psub.add_parser(
-        "wontfix", help="Not relevant (false positive, by design, out of scope): close it as wontfix"
-    )
+    pw = psub.add_parser("wontfix", help="Not relevant (false positive, by design, out of scope): close it as wontfix")
     pw.add_argument("number", type=int)
     pw.add_argument("--reason", required=True, help="Why it isn't relevant")
     pw.add_argument(
@@ -1934,7 +1951,9 @@ def build_parser() -> argparse.ArgumentParser:
         "hand-off", help="After the merge only: hand an open problem to a GitHub issue, for a separate fix PR or later"
     )
     ph.add_argument("number", type=int)
-    ph.add_argument("--issue", type=int, required=True, help="The open GitHub issue it is filed in, which carries it on")
+    ph.add_argument(
+        "--issue", type=int, required=True, help="The open GitHub issue it is filed in, which carries it on"
+    )
     ph.add_argument("--reason", required=True, help="Which: the fix PR to come, or why it waits")
     ph.add_argument("--branch")
     ph.set_defaults(func=cmd_problem_hand_off)
