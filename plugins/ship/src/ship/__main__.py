@@ -61,7 +61,6 @@ from .gitwiring import (
     is_ancestor,
     local_only_commits,
     main_checkout_root,
-    merge_base,
     parent_branch,
     remote_ref,
     remote_tip,
@@ -379,7 +378,7 @@ def cmd_reviewer(args: argparse.Namespace) -> None:
     print(f"All read code only in PR #{pinned.pr}'s worktree {pinned.worktree}")
     print(f"PR: #{pinned.pr}, the round's to record")
     print(f"PR #{pinned.pr}'s head: {pinned.diff_range.head}, the round's to record")
-    print(f"PR #{pinned.pr}'s base: {pinned.base_branch} at {pinned.diff_range.base}, the round's to record")
+    print(f"PR #{pinned.pr}'s base: {pinned.base_branch} at {pinned.base}, the round's to record")
     print(f"PR #{pinned.pr}'s diff: `git diff {pinned.diff_range}`")
 
 
@@ -392,6 +391,7 @@ class PinnedRound:
     pr: int
     worktree: str
     base_branch: str
+    base: str
     diff_range: CommitRange
 
 
@@ -414,13 +414,15 @@ def _pin_round(branch: str) -> PinnedRound:
         raise Refusal(f"origin has no branch '{base}', PR #{pr}'s base.")
     # A shallow clone's merge base is whatever commit its cut-off happens to share, not the PR's.
     base_sha = fetch_with_history(base, branch)[base]
-    if merge_base(base_sha, head) is None:
+    fork = measure.fork(base_sha, head)
+    if fork is None:
         raise Refusal(f"PR #{pr}'s head has no commit in common with '{base}', its base, so its diff has no start.")
     return PinnedRound(
         pr=pr,
         worktree=worktree,
         base_branch=base,
-        diff_range=CommitRange(base=base_sha, head=head),
+        base=base_sha,
+        diff_range=CommitRange(fork=fork, head=head),
     )
 
 
@@ -2372,7 +2374,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Pin a round of the branch's PR (which it needs): take its head and base as one `gh pr view` "
         "saw them, refuse unless the PR's worktree is at that head with no tracked changes, fetch the base, and "
         "print the T3 provider, model and names of each default reviewer and of Claude's /code-review, the worktree "
-        "all read, the head to record, the base, and the range `<base sha>...<head sha>` all review. Exits 75 when GitHub "
+        "all read, the head to record, the base, and the range `<fork sha>..<head sha>` all review. Exits 75 when GitHub "
         "hasn't caught up with a push yet: run it again",
     )
     c.add_argument("--branch", help="The branch whose PR is reviewed (default: current)")

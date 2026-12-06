@@ -23,6 +23,7 @@ from ship import (
     handover,
     hold,
     issuebody,
+    measure,
     placement,
     prbody,
     records,
@@ -2347,12 +2348,12 @@ def test_reviewer_pins_the_prs_head_and_base_for_every_reviewer_in_its_worktree(
         "Default reviewer: provider prov-a, model model-a, named A\n"
         "Default reviewer: provider prov-b, model model-b, named B Neon or B\n"
         "/code-review reviewer: provider prov-c, model model-c, named C, "
-        f"runs `/code-review high {base}...{head} --max-findings all`\n"
+        f"runs `/code-review high {base}..{head} --max-findings all`\n"
         f"All read code only in PR #9's worktree {pr_repo.clone}\n"
         "PR: #9, the round's to record\n"
         f"PR #9's head: {head}, the round's to record\n"
         f"PR #9's base: main at {base}, the round's to record\n"
-        f"PR #9's diff: `git diff {base}...{head}`\n"
+        f"PR #9's diff: `git diff {base}..{head}`\n"
     )
 
 
@@ -2384,7 +2385,7 @@ def test_the_range_from_the_bases_tip_is_the_prs_own_diff_stacked_or_not(pr_repo
     pr_repo.pr.base = base
     cli.main(["reviewer", "--branch", "add-oauth"])
     out = capsys.readouterr().out
-    diff_range = f"{pr_repo.shas[base]}...{pr_repo.shas['add-oauth']}"
+    diff_range = f"{pr_repo.shas[base]}..{pr_repo.shas['add-oauth']}"
     assert f"runs `/code-review high {diff_range} --max-findings all`\n" in out
     assert _printed_range(out) == diff_range
     expected = {"main": ["add-oauth.txt", "stack-parent.txt"], "stack-parent": ["add-oauth.txt"]}[base]
@@ -2451,7 +2452,26 @@ def test_the_range_starts_at_the_bases_tip_on_origin_not_a_stale_remote_ref(pr_r
 def test_the_range_starts_at_the_fetched_base_not_a_local_ref_named_like_it(pr_repo, capsys, kind):
     _git(pr_repo.clone, kind, "origin/main", pr_repo.shas["stack-parent"])
     cli.main(["reviewer", "--branch", "add-oauth"])
-    assert _printed_range(capsys.readouterr().out) == f"{pr_repo.shas['main']}...{pr_repo.shas['add-oauth']}"
+    assert _printed_range(capsys.readouterr().out) == f"{pr_repo.shas['main']}..{pr_repo.shas['add-oauth']}"
+
+
+def test_the_range_starts_where_the_measure_and_github_see_the_pr_fork_whatever_the_clones_replace_refs_say(
+    pr_repo, capsys
+):
+    clone, seed = pr_repo.clone, pr_repo.seed
+    _git(seed, "checkout", "--quiet", "main")
+    moved_on = _commit(seed, "main-moved-on")
+    _git(seed, "push", "--quiet", "origin", "main")
+    _git(clone, "fetch", "--quiet", "origin")
+    # A graft in this clone alone: the PR's history as if it had left main after main moved on.
+    _git(clone, "replace", "--graft", pr_repo.shas["stack-parent"], moved_on)
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    out = capsys.readouterr().out
+    head, fork = pr_repo.shas["add-oauth"], pr_repo.shas["main"]
+    assert measure.round_size(moved_on, head, None).fork == fork
+    assert f"PR #9's base: main at {moved_on}, the round's to record\n" in out
+    assert _printed_range(out) == f"{fork}..{head}"
+    assert _git(clone, "diff", "--name-only", _printed_range(out)).split() == ["add-oauth.txt", "stack-parent.txt"]
 
 
 def test_reviewer_refuses_a_branch_with_no_pr(pr_repo):
@@ -2527,7 +2547,7 @@ def test_a_shallow_clone_of_a_branch_origin_has_since_deleted_gets_the_prs_own_r
     monkeypatch.chdir(shallow)
     cli.main(["reviewer", "--branch", "add-oauth"])
     diff_range = _printed_range(capsys.readouterr().out)
-    assert diff_range == f"{pr_repo.shas['main']}...{pr_repo.shas['add-oauth']}"
+    assert diff_range == f"{pr_repo.shas['main']}..{pr_repo.shas['add-oauth']}"
     assert _git(shallow, "diff", "--name-only", diff_range).split() == ["add-oauth.txt", "stack-parent.txt"]
 
 

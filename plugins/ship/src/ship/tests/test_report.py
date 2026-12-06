@@ -437,7 +437,7 @@ def test_a_round_that_kept_only_its_counts_counts_in_new_per_round_and_in_no_sev
     assert size[4] == Mean(1, 2)
 
 
-def test_a_problem_filed_at_another_severity_in_a_later_round_has_the_later_one_in_every_table():
+def test_a_problem_filed_at_another_severity_in_a_later_round_has_the_later_one_in_every_problems_table():
     rounds = [
         _round_and_problems(1, [_find(20), _find(21)], after="review again"),
         _round_and_problems(2, [_find(20, sev="low", by=(OPUS,))]),
@@ -452,10 +452,20 @@ def test_a_problem_filed_at_another_severity_in_a_later_round_has_the_later_one_
     assert reviewers == {"sol": (1, 1), "opus /code-review": (0, 1)}
     overview = dict(_table(features, "Overview").rows)
     assert (overview["Problems found, high/med"], overview["Problems found, low"]) == (1, 1)
-    assert [row[3:5] for row in _table(features, "By round").rows] == [
-        (Mean(1, 1), Mean(1, 1)),
-        (Mean(0, 1), Mean(1, 1)),
+
+
+def test_each_round_counts_its_finds_at_the_severity_it_filed_them_at_whatever_a_later_round_filed():
+    rounds = [
+        _round_and_problems(1, [_find(20)], after="review again"),
+        _round_and_problems(2, [_find(20, sev="low")]),
     ]
+    features = [_feature(rounds)]
+    assert [row[3:6] for row in _table(features, "By round").rows] == [
+        (Mean(1, 1), Mean(0, 1), Share(0, 1)),
+        (Mean(0, 1), Mean(1, 1), Share(1, 1)),
+    ]
+    (size,) = _table(features, "By PR size").rows
+    assert size[4] == Mean(1, 2)
 
 
 def test_a_problem_two_features_found_is_one_problem_judged_by_the_later_feature():
