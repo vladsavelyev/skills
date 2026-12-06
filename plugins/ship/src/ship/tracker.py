@@ -11,6 +11,7 @@ moved on since the command read it, or a problem isn't in the state the change n
 `Refusal`s worded by the tracker for the person who hit them.
 """
 
+import http.client
 import json
 import os
 import ssl
@@ -174,9 +175,12 @@ def _call(method: str, path: str, body: dict | None = None, *, query: dict | Non
     if write:
         headers["Authorization"] = f"Bearer {_token()}"
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    # The one place a failed exchange becomes `TrackerError`, from the send to the last byte of the answer: urllib
+    # wraps only the send in `URLError`, and a connection dropped or stalled after it raises `RemoteDisconnected`
+    # (an `OSError`), `TimeoutError` or another `HTTPException` straight through.
     try:
         with _opener().open(request, timeout=TIMEOUT_SECONDS) as response:
-            return json.loads(response.read())
+            raw = response.read()
     except urllib.error.HTTPError as exc:
         raw = exc.read().decode(errors="replace")
         try:
@@ -187,6 +191,14 @@ def _call(method: str, path: str, body: dict | None = None, *, query: dict | Non
         raise kind(f"The ship tracker refused {method} {path} (HTTP {exc.code}): {why}") from None
     except urllib.error.URLError as exc:
         raise TrackerError(f"Can't reach the ship tracker at {root()}: {exc.reason}") from None
+    except (OSError, http.client.HTTPException) as exc:
+        raise TrackerError(f"Can't reach the ship tracker at {root()}: {method} {path} failed: {exc}") from None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise TrackerError(
+            f"The ship tracker at {root()} answered {method} {path} with no JSON: {raw.decode(errors='replace')}"
+        ) from None
 
 
 def _repo(repo: Repo) -> dict:
