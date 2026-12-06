@@ -22,6 +22,7 @@ from functools import cache
 
 from . import account
 from .errors import Refusal
+from . import problems
 from .problems import Problem
 from .shell import run_gh
 
@@ -230,7 +231,13 @@ def close_problem(
 ) -> Problem:
     """Close problem `number` as `closes_as` (`fixed`, with its `commits`; `wontfix`, with the `issue` it went to for
     later if it's out of the PR's scope; `never-landed`). Refused (`Conflict`) unless it is open and not handed off."""
-    body = {"as": closes_as, "note": note, "commits": list(commits)} | ({"issue": issue} if issue else {})
+    body = {"as": closes_as, "note": note}
+    if closes_as == problems.FIXED:
+        body["commits"] = list(commits)
+    elif commits:
+        raise ValueError(f"commits go with a close as fixed, not as {closes_as}")
+    if issue is not None:
+        body["issue"] = issue
     return Problem.of(_call("POST", f"/features/{feature_id}/problems/{number}/close", body))
 
 

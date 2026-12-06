@@ -144,10 +144,11 @@ def _payload(
             return problems.NEVER_LANDED
         return closed_as
 
+    steps = old.timelines(repo, sorted(found))
     imported = []
     for number in sorted(subs.keys() | recorded.keys() | set(others)):
         if (from_issue := found.get(number)) is not None:
-            imported.append(_problem(repo, from_issue, fixes.get(number, []), judged))
+            imported.append(_problem(from_issue, steps[number], fixes.get(number, []), judged))
         else:
             imported.append(_gone(number, recorded.get(number), filed_at.get(number), issue))
     return {
@@ -190,12 +191,9 @@ def _event(at: str, actor: str, kind: str, note: str = "", closed_as: str | None
     }
 
 
-def _problem(repo: Repository, issue: old.Issue, commits: list[str], judged) -> dict:
+def _problem(issue: old.Issue, steps: list[old.Step], commits: list[str], judged) -> dict:
     labels = list(issue.labels)
-    closed_as = judged(
-        old_problems.closed_as(issue.state, issue.state_reason, labels, issue.number), issue.closed_at
-    )
-    steps = old.timeline(repo, issue.number)
+    closed_as = judged(old_problems.closed_as(issue.state, issue.state_reason, labels, issue.number), issue.closed_at)
     closes = [i for i, s in enumerate(steps) if s.kind == "closed"]
     last_close = closes[-1] if closed_as is not None and closes else None
     handed_off = None
@@ -206,7 +204,9 @@ def _problem(repo: Repository, issue: old.Issue, commits: list[str], judged) -> 
                 events.append(_event(step.at, step.actor, "comment", step.body))
             case "closed":
                 closes_as = closed_as if i == last_close else _reason(step.reason)
-                fix = commits if i == last_close and closes_as == problems.FIXED else []
+                fix = None
+                if closes_as == problems.FIXED:
+                    fix = commits if i == last_close else []
                 events.append(_event(step.at, step.actor, "closed", closed_as=closes_as, commits=fix))
             case "reopened":
                 events.append(_event(step.at, step.actor, "reopened"))

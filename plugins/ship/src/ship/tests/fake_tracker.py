@@ -212,7 +212,7 @@ class FakeTracker:
         p = self._problem(fid, n, "POST", path)
         if p["state"] != "open" or p["handed_off"] is not None:
             self._refuse(tracker.Conflict, "POST", path, f"P{n} is not open")
-        if body["as"] not in CLOSES or (body.get("commits") and body["as"] != "fixed"):
+        if body["as"] not in CLOSES or ("commits" in body and body["as"] != "fixed"):
             raise AssertionError(f"a close the API refuses with 400: {body}")
         if body.get("issue") is not None and body["as"] != "wontfix":
             raise AssertionError(f"an issue on a close that isn't a wontfix: {body}")
