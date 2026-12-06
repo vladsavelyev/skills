@@ -323,20 +323,36 @@ def pr_changed_paths(number: int, *, expected: int) -> list[str]:
 
 @dataclass(frozen=True)
 class Issue:
-    """An issue as ship reads it: open, or how it closed (`fixed`, as completed; `wontfix`, labelled so; else the
-    reason GitHub gives, in lower case), and when."""
+    """An issue as ship reads it: open or closed, with the reason GitHub gives for a close (`state_reason`), when it
+    closed, and its labels."""
 
     number: int
     title: str
     url: str
     open: bool
-    closed_as: str | None
+    state_reason: str | None
     closed_at: str | None
     labels: tuple[str, ...]
 
     @property
     def ref(self) -> IssueRef:
         return IssueRef.of_url(self.url)
+
+    @property
+    def closed_as(self) -> str | None:
+        """How it closed, None while open: `wontfix` when labelled so, whatever the reason; else `fixed` as completed,
+        or the reason GitHub gives, in lower case. Refused for an issue closed with no reason (closed before GitHub
+        kept them), which can't tell fixed from dismissed: only a reader that asks how it closed is refused."""
+        if self.open:
+            return None
+        if "wontfix" in self.labels:
+            return "wontfix"
+        if self.state_reason is None:
+            raise Refusal(
+                f"#{self.number} is closed, but GitHub gives no reason it closed, so ship can't tell fixed from "
+                "dismissed. Reopen it on GitHub and close it again as completed or not planned."
+            )
+        return "fixed" if self.state_reason == "COMPLETED" else self.state_reason.lower().replace("_", " ")
 
 
 def issues_by_number(numbers: list[int]) -> dict[int, Issue | None]:
@@ -354,19 +370,9 @@ def _issue(repo: Repository, node: dict) -> Issue:
             "GitHub returns at once."
         )
     names = tuple(label["name"] for label in labels["nodes"])
-    closed_as = None
-    if node["state"] != "OPEN":
-        if (reason := node["stateReason"]) is None:
-            raise Refusal(
-                f"#{node['number']} is closed, but GitHub gives no reason it closed, so ship can't tell fixed from "
-                "dismissed. Reopen it on GitHub and close it again as completed or not planned."
-            )
-        closed_as = (
-            "wontfix" if "wontfix" in names else "fixed" if reason == "COMPLETED" else reason.lower().replace("_", " ")
-        )
-    return Issue(
-        node["number"], node["title"], node["url"], node["state"] == "OPEN", closed_as, node["closedAt"], names
-    )
+    is_open = node["state"] == "OPEN"
+    reason = None if is_open else node["stateReason"]
+    return Issue(node["number"], node["title"], node["url"], is_open, reason, node["closedAt"], names)
 
 
 def _repository_where_some_are_missing(cmd: list[str], aliases: Iterable[str]) -> dict:

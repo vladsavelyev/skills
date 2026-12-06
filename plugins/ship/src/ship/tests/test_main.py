@@ -81,7 +81,7 @@ def _puts(fake: fakes.FakeTracker) -> list[dict]:
 def _issue(number: int, *, open: bool = True) -> github.Issue:
     """Issue #`number` of o/r, open or closed as completed."""
     url = f"https://github.com/o/r/issues/{number}"
-    return github.Issue(number, "Later", url, open, None if open else "completed", None, ())
+    return github.Issue(number, "Later", url, open, None if open else "COMPLETED", None, ())
 
 
 def _stub_issues(monkeypatch, *issues: github.Issue) -> None:

@@ -334,11 +334,14 @@ def test_issues_by_number_reads_how_each_closed_and_none_for_one_gone(monkeypatc
     assert len(calls) == 2
 
 
-def test_an_issue_closed_with_no_reason_is_refused(monkeypatch):
+def test_an_issue_closed_with_no_reason_is_read_and_refused_only_when_asked_how_it_closed(monkeypatch):
     missing = [{"type": "NOT_FOUND", "path": ["repository", "n21"], "message": "x"}]
-    _stub_partial_graphql_failure(monkeypatch, {"n20": _issue_node(20, reason=None), "n21": None}, missing)
+    nodes = {"n20": _issue_node(20, reason=None), "n22": _issue_node(22, labels=("wontfix",), reason=None), "n21": None}
+    _stub_partial_graphql_failure(monkeypatch, nodes, missing)
+    got = github.issues_by_number([20, 21, 22])
+    assert (got[20].open, got[21], got[22].closed_as) == (False, None, "wontfix")
     with pytest.raises(Refusal, match="#20 is closed, but GitHub gives no reason it closed"):
-        github.issues_by_number([20, 21])
+        got[20].closed_as
 
 
 def test_issues_by_number_fails_on_any_other_graphql_error(monkeypatch):

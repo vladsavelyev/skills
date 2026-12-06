@@ -22,7 +22,7 @@ BEFORE = "b0" * 20
 
 
 def _bug(number: int, closed: str | None = None) -> github.Issue:
-    """Issue #`number` of o/r, open or `closed` as given."""
+    """Issue #`number` of o/r, open or closed for the reason given, GitHub's (`COMPLETED`)."""
     url = f"https://github.com/o/r/issues/{number}"
     at = None if closed is None else "2026-12-01T00:00:00Z"
     return github.Issue(number, "a bug", url, closed is None, closed, at, ())
@@ -134,7 +134,7 @@ def test_a_bug_that_got_past_the_prs_review_is_counted_against_that_pr_at_the_se
         {"issue": 30, "pr": 12, "commit": REVIEWED, "sev": "low", "reason": "r", "at": "t"},
         {"issue": 32, "pr": 12, "commit": REVIEWED, "sev": "med", "reason": "r", "at": "t"},
     ]
-    bugs = {31: _bug(31, "fixed"), 30: _bug(30), 32: _bug(32, "not planned")}
+    bugs = {31: _bug(31, "COMPLETED"), 30: _bug(30), 32: _bug(32, "NOT_PLANNED")}
     record = _record({"escapes": recorded}, bugs=bugs)
     assert record.escapes == (
         Escape(31, 12, "low", "fixed"),
@@ -748,7 +748,7 @@ def _export(monkeypatch, tmp_path, fake, features: dict[int, dict], bugs: dict) 
 
 def test_export_reads_each_escaped_bug_of_a_feature_by_its_number(monkeypatch, tmp_path, fake_tracker):
     merged = _merged(escapes=[{"issue": 40, "pr": 12, "commit": REVIEWED, "sev": "high", "reason": "r", "at": "t"}])
-    (record,) = _export(monkeypatch, tmp_path, fake_tracker, {9: merged}, {40: _bug(40, "fixed")})
+    (record,) = _export(monkeypatch, tmp_path, fake_tracker, {9: merged}, {40: _bug(40, "COMPLETED")})
     assert record.escapes == (Escape(40, 12, "high", "fixed"),)
 
 
