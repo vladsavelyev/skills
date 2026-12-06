@@ -83,10 +83,10 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    - The motivation, in one to three informal sentences, from the original motivation in the PR
      body and the commit messages (`git log --format='%s%n%b' origin/<base>..HEAD`), not from the
      diff: the reviewers' spec check reads the PR's intent from these sentences.
-   - The evidence that it works, carried over from the existing description or the commits, laid
-     out as "Prove the PR works" in your instructions says. Keep its attachments' links as they
-     are: they already point at GitHub. Drop one that shows what the branch no longer does, and
-     make no new one: ship's babysit step does, at the gate's `OPEN`.
+   - The evidence that it works, carried over from the existing description, as "Prove the PR
+     works" in your instructions says. Keep its attachments' links as they are: they already point
+     at GitHub. Drop what shows what the branch no longer does, and a test's output, which stays in
+     the commits; make no new evidence: ship's babysit step does, at the gate's `OPEN`.
 
    The title says what the PR does, in plain words. End the description with your signature
    line if your harness asks for one. `feature describe` takes the text with or without ship's
