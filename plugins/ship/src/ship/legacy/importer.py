@@ -206,7 +206,9 @@ def _payload(
         # (`problems.IssueRef`): another repo's issue, which only a sub-issue can be, has no number here.
         raise ValueError(f"Its problems include issues of another repo, which ship can't import: {', '.join(strays)}")
     fixes = feature.fixes
-    filed_at = {n: sev for e in state["review_history"] for sev, nums in (e.get("found") or {}).items() for n in nums}
+    filed_severity = {
+        n: sev for e in state["review_history"] for sev, nums in (e.get("found") or {}).items() for n in nums
+    }
 
     def judged(closed_as: str | None, closed_at: str | None) -> str | None:
         if (
@@ -225,7 +227,9 @@ def _payload(
         if (from_issue := found.get(number)) is not None:
             made = _problem(from_issue, timelines[number], fixes.get(number, []), judged)
         else:
-            made = _gone(number, feature.unlinked.get(number) if mine else None, filed_at.get(number), issue, fixes)
+            made = _gone(
+                number, feature.unlinked.get(number) if mine else None, filed_severity.get(number), issue, fixes
+            )
         imported.append(made if mine else _history(made, owner[number]))
     return {
         "repo": {"id": repo.id, "name": repo.full_name},
@@ -329,7 +333,7 @@ def _reason(reason: str | None) -> str:
     return problems.WONTFIX if reason == "NOT_PLANNED" else reason.lower().replace("_", " ")
 
 
-def _gone(number: int, record: list | None, filed_at: str | None, feature: old.Issue, fixes: dict) -> dict:
+def _gone(number: int, record: list | None, filed_severity: str | None, feature: old.Issue, fixes: dict) -> dict:
     """Problem `number`, whose issue is gone: from the feature's record of it (`[number, severity, how it closed,
     title]`, kept when it unlinked it at the sub-issue limit), else from the severity a round filed it at. Its time is
     the feature issue's, as nothing kept its own. A fix the feature recorded closes it as fixed with its commits,
@@ -338,7 +342,7 @@ def _gone(number: int, record: list | None, filed_at: str | None, feature: old.I
         _, sev, closed_as, title = record
         severity = sev.removeprefix("sev:")
     else:
-        severity, closed_as, title = filed_at or problems.UNKNOWN_SEV, problems.UNKNOWN_CLOSE, f"#{number}"
+        severity, closed_as, title = filed_severity or problems.UNKNOWN_SEV, problems.UNKNOWN_CLOSE, f"#{number}"
     events = [_event(feature.created_at, old.GHOST, "filed")]
     if commits := fixes.get(number, []):
         if record is not None and closed_as != problems.FIXED:
