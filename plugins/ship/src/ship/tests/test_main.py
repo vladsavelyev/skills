@@ -81,7 +81,7 @@ def _puts(fake: fakes.FakeTracker) -> list[dict]:
 def _issue(number: int, *, open: bool = True) -> github.Issue:
     """Issue #`number` of o/r, open or closed as completed."""
     url = f"https://github.com/o/r/issues/{number}"
-    return github.Issue(number, "Later", url, open, None if open else "COMPLETED", None, ())
+    return github.Issue(number, "Later", url, open, None if open else "COMPLETED", None, (), "R_o/r")
 
 
 def _stub_issues(monkeypatch, *issues: github.Issue) -> None:
@@ -400,7 +400,7 @@ def _stub_pr(monkeypatch, pr_state: str, *, open_prs: tuple[int, ...] = ()) -> N
 
 def _problem(fake: fakes.FakeTracker, number: int = 8, fid: int = 7) -> problems.Problem:
     """Problem `number` of F`fid` as the tracker holds it now."""
-    return problems.Problem.of(fake.problem(fid, number))
+    return problems.Problem.of(fake.problem(fid, number), repo=tracker.Repo("R_o/r", "o/r"))
 
 
 def _wontfix(*more: str, number: int = 8) -> None:
@@ -432,8 +432,8 @@ def test_wontfix_with_an_issue_closes_an_out_of_scope_problem_naming_the_issue_i
     closed = _problem(fake_tracker)
     assert closed.closed_as == problems.WONTFIX
     assert closed.events[-1].note == "🙅 Won't fix here — out of this PR's scope, filed for later as #50: by design"
-    assert closed.events[-1].issue == problems.IssueRef("o/r", 50)
-    assert closed.is_issue(problems.IssueRef("o/r", 50))
+    assert closed.events[-1].issue == problems.IssueRef("R_o/r", 50, "")
+    assert closed.is_issue(problems.IssueRef("R_o/r", 50, ""))
 
 
 @pytest.mark.parametrize(
@@ -656,7 +656,7 @@ def test_hand_off_after_the_merge_records_the_reason_and_the_issue_that_carries_
     _hand_off("--issue", "50")
     handed = _problem(fake_tracker)
     # Still open, outside the feature: it releases the close-out, and the issue carries it on.
-    assert (handed.open, handed.handed_off) == (True, problems.IssueRef("o/r", 50))
+    assert (handed.open, handed.handed_off) == (True, problems.IssueRef("R_o/r", 50, ""))
     assert handed.events[-1].note == "📤 Handed off after PR #123 merged: fix in a separate PR"
     assert problems.undecided([handed]) == [] and _puts(fake_tracker) == []
 
@@ -3327,7 +3327,7 @@ def test_hand_off_holds_the_feature_while_it_hands_the_problem_off(monkeypatch, 
     _stub_pr(monkeypatch, "MERGED")
     _stub_issues(monkeypatch, _issue(50))
     _waits_for_the_lock(lock_waited, "add-oauth", lambda: _hand_off("--issue", "50"), fake_tracker.calls)
-    assert _problem(fake_tracker).handed_off == problems.IssueRef("o/r", 50)
+    assert _problem(fake_tracker).handed_off == problems.IssueRef("R_o/r", 50, "")
 
 
 def test_a_long_non_ascii_branch_takes_its_lock():

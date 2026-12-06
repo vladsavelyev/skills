@@ -25,7 +25,7 @@ def _bug(number: int, closed: str | None = None) -> github.Issue:
     """Issue #`number` of o/r, open or closed for the reason given, GitHub's (`COMPLETED`)."""
     url = f"https://github.com/o/r/issues/{number}"
     at = None if closed is None else "2026-12-01T00:00:00Z"
-    return github.Issue(number, "a bug", url, closed is None, closed, at, ())
+    return github.Issue(number, "a bug", url, closed is None, closed, at, (), "R_o/r")
 
 
 def _record(state_extra: dict, *, history=None, status="in-review", bugs=None, prs=None) -> stats.Feature:
@@ -574,15 +574,18 @@ def test_escaped_refuses_a_bug_another_feature_that_reviewed_the_pr_found(monkey
     assert (repo.written, repo.said) == ([], [])
 
 
+@pytest.mark.parametrize("named", ["o/r", "o/old"], ids=["as-now", "before-a-rename"])
 def test_escaped_records_a_bug_the_feature_found_reviewing_another_pr_on_its_review_of_this_one(
-    monkeypatch, fake_tracker
+    monkeypatch, fake_tracker, named
 ):
+    """P34: a problem handed off while the repo was `o/old` named its issue by that name, and `escaped` took it for
+    another issue than o/r's #40."""
     history = [_round(1, pr=12, **_measured()), _round(2, pr=21, found={"high": [40]}, **_measured())]
     repo = _EscapeRepo(
         monkeypatch,
         fake_tracker,
         {9: _merged(pr=21, review_history=history)},
-        problems={9: [fakes.problem(40, handed_off="https://github.com/o/r/issues/40")]},
+        problems={9: [fakes.problem(40, handed_off=f"https://github.com/{named}/issues/40")]},
     )
     _escaped()
     assert repo.escapes(9) == [(40, 12, REVIEWED, "low", _REASON)]

@@ -1,10 +1,14 @@
 from ship.problems import Problem
 from ship.tests import fake_tracker
+from ship.tracker import Repo
+
+# The repo of every feature the fake tracker holds, unless a test says otherwise.
+REPO = Repo("R_o/r", "o/r")
 
 
 def problem(number: int, severity: str = "high", **kwargs) -> Problem:
     """Problem P`number` as ship reads it from the tracker (`fake_tracker.problem` takes the rest)."""
-    return Problem.of(fake_tracker.problem(number, severity, **kwargs))
+    return Problem.of(fake_tracker.problem(number, severity, **kwargs), repo=REPO)
 
 
 def record_round(state: dict, **review) -> dict:

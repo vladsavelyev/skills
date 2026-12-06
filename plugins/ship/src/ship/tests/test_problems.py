@@ -17,7 +17,7 @@ from ship.problems import (
 )
 from ship.tests import fake_tracker
 
-from .factories import problem
+from .factories import REPO, problem
 
 
 def test_a_problem_reads_as_the_tracker_answers_it():
@@ -60,7 +60,7 @@ def test_fixes_are_every_fix_commit_with_the_problems_it_fixed_a_refix_included(
         {**refixed["events"][-1], "kind": "reopened", "closed_as": None, "commits": None},
         {**refixed["events"][-1], "commits": ["c"]},
     ]
-    found = [problem(1, closed="fixed", commits=("a", "b")), Problem.of(refixed), problem(3, closed="fixed")]
+    found = [problem(1, closed="fixed", commits=("a", "b")), Problem.of(refixed, repo=REPO), problem(3, closed="fixed")]
     assert fixes(found) == {"a": [1], "b": [1, 2], "c": [2]}
 
 
@@ -97,20 +97,27 @@ def test_a_problem_is_the_github_issue_it_was_or_went_to():
     """The bug a `feature escaped` names is a problem of the feature when it is the issue the problem was before the
     tracker, or one it was handed off or filed for later in, never by its number alone."""
     url = "https://github.com/o/r/issues/"
-    assert problem(7, legacy_issue=7).is_issue(IssueRef("o/r", 7))
-    assert not problem(7).is_issue(IssueRef("o/r", 7))
-    assert problem(2, handed_off=url + "9").is_issue(IssueRef("o/r", 9))
+    assert problem(7, legacy_issue=7).is_issue(IssueRef("R_o/r", 7, ""))
+    assert not problem(7).is_issue(IssueRef("R_o/r", 7, ""))
+    assert problem(2, handed_off=url + "9").is_issue(IssueRef("R_o/r", 9, ""))
     later = fake_tracker.problem(3, closed="wontfix")
     later["events"][-1]["issue"] = url + "11"
-    assert Problem.of(later).is_issue(IssueRef("o/r", 11))
+    assert Problem.of(later, repo=REPO).is_issue(IssueRef("R_o/r", 11, ""))
+    assert not problem(2, handed_off=url + "9").is_issue(IssueRef("R_other", 9, ""))
 
 
-def test_an_issue_a_problem_names_is_read_from_its_url_once_and_written_back_as_it():
-    """P25: it was a number on the command line, a URL on the tracker, and a regex parse between them, mid-command."""
-    ref = IssueRef.of_url("https://github.com/o/r/issues/50")
-    assert (ref, ref.url) == (IssueRef("o/r", 50), "https://github.com/o/r/issues/50")
+def test_an_issue_is_its_repos_node_id_and_its_number_whatever_name_its_url_gives_the_repo():
+    """P34: a problem handed off to o/old's #50 wasn't the same issue as o/new's #50 once the repo was renamed, so
+    `feature escaped` took a known finding for an escape."""
+    handed = problem(50, handed_off="https://github.com/o/old/issues/50")
+    renamed = IssueRef("R_o/r", 50, "https://github.com/o/new/issues/50")
+    assert handed.handed_off == renamed and handed.is_issue(renamed)
+    assert str(handed.handed_off) == "https://github.com/o/old/issues/50"
+
+
+def test_a_stored_issue_must_be_a_github_issues_url():
     with pytest.raises(ValueError, match="https://github.com/o/r/pull/50 is no GitHub issue's URL"):
-        IssueRef.of_url("https://github.com/o/r/pull/50")
+        IssueRef.stored("https://github.com/o/r/pull/50", repo_id="R_o/r")
 
 
 def test_refs_name_each_problem_with_its_severity():

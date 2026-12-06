@@ -22,7 +22,11 @@ it is handed off to, or, for a finding out of the PR's scope, the one its `wontf
 
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .tracker import Repo
 
 SEVERITIES = ("high", "med", "low")
 LOW = "low"
@@ -43,29 +47,32 @@ CLOSE_ORDER = (FIXED, WONTFIX, NEVER_LANDED, NOT_PLANNED)
 
 @dataclass(frozen=True)
 class IssueRef:
-    """A GitHub issue a problem names: the one it was handed off to, or filed in for later. The tracker holds it as its
-    URL, which ship reads it from (`of_url`) and writes it as (`url`) there and nowhere else, and compares it as this
-    value."""
+    """A GitHub issue a problem names: the one it was before the tracker, was handed off to, or was filed in for later.
+    It is its repo's node id,
+    which a rename keeps, and its number, and compares as them; its `url` is for people, and spells the repo as it was
+    named when the issue was read.
 
-    repo: str
+    The tracker holds it as its URL, which names the repo as it was called then, so the URL is read for the issue's
+    number only (`stored`), and the repo is the problem's feature's: every issue a problem names is of its feature's
+    repo, as ship writes and imports only those (`__main__._issue_ref`, `legacy.importer`)."""
+
+    repo_id: str
     number: int
+    url: str = field(compare=False)
 
     @classmethod
-    def of_url(cls, url: str) -> "IssueRef":
-        if (m := re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/issues/(\d+)", url)) is None:
+    def stored(cls, url: str, *, repo_id: str) -> "IssueRef":
+        """The issue the tracker holds as `url`, of the repo `repo_id`, whatever name the URL gives it."""
+        if (m := re.fullmatch(r"https://github\.com/[^/]+/[^/]+/issues/(\d+)", url)) is None:
             raise ValueError(f"{url} is no GitHub issue's URL")
-        return cls(m[1], int(m[2]))
-
-    @property
-    def url(self) -> str:
-        return f"https://github.com/{self.repo}/issues/{self.number}"
+        return cls(repo_id, int(m[1]), url)
 
     def __str__(self) -> str:
         return self.url
 
 
-def _ref(url: str | None) -> IssueRef | None:
-    return None if url is None else IssueRef.of_url(url)
+def issue_url(repo_name: str, number: int) -> str:
+    return f"https://github.com/{repo_name}/issues/{number}"
 
 
 @dataclass(frozen=True)
@@ -82,7 +89,7 @@ class Event:
     issue: IssueRef | None
 
     @classmethod
-    def of(cls, data: dict) -> "Event":
+    def of(cls, data: dict, *, repo_id: str) -> "Event":
         return cls(
             at=data["at"],
             actor=data["actor"],
@@ -90,7 +97,7 @@ class Event:
             note=data["note"],
             closed_as=data["closed_as"],
             commits=tuple(data["commits"] or ()),
-            issue=_ref(data["issue"]),
+            issue=None if data["issue"] is None else IssueRef.stored(data["issue"], repo_id=repo_id),
         )
 
 
@@ -111,13 +118,15 @@ class Problem:
     # The GitHub issue it was handed off to after the merge, which carries it on.
     handed_off: IssueRef | None
     # The GitHub issue it was before the tracker, for one imported from one (`legacy`): its number is that issue's.
-    legacy_issue: int | None
+    legacy: IssueRef | None
     events: tuple[Event, ...]
 
     @classmethod
-    def of(cls, data: dict) -> "Problem":
+    def of(cls, data: dict, *, repo: "Repo") -> "Problem":
+        """The problem as `data`, the tracker's answer, has it, of a feature of `repo`."""
         if data["state"] not in ("open", "closed"):
             raise ValueError(f"P{data['number']} is {data['state']!r}, neither open nor closed")
+        handed_off = data["handed_off"]
         return cls(
             number=data["number"],
             title=data["title"],
@@ -127,20 +136,23 @@ class Problem:
             closed_as=data["closed_as"],
             closed_at=data["closed_at"],
             repeats=data["repeats"],
-            handed_off=None if data["handed_off"] is None else IssueRef.of_url(data["handed_off"]["issue"]),
-            legacy_issue=data["legacy_issue"],
-            events=tuple(Event.of(e) for e in data["events"]),
+            handed_off=None if handed_off is None else IssueRef.stored(handed_off["issue"], repo_id=repo.id),
+            legacy=None if (n := data["legacy_issue"]) is None else IssueRef(repo.id, n, issue_url(repo.name, n)),
+            events=tuple(Event.of(e, repo_id=repo.id) for e in data["events"]),
         )
 
     @property
     def ref(self) -> str:
         return f"P{self.number}"
 
+    @property
+    def legacy_issue(self) -> int | None:
+        return None if self.legacy is None else self.legacy.number
+
     def is_issue(self, issue: IssueRef) -> bool:
-        """Whether GitHub issue `issue`, of its feature's repo, is this problem: the issue it was before the tracker,
-        or one it went to, handed off or, out of the PR's scope, for later."""
-        went = {self.handed_off, *(e.issue for e in self.events)} - {None}
-        return self.legacy_issue == issue.number or issue in went
+        """Whether GitHub issue `issue` is this problem: the issue it was before the tracker, or one it went to, handed
+        off or, out of the PR's scope, for later."""
+        return issue in {self.legacy, self.handed_off, *(e.issue for e in self.events)} - {None}
 
     @property
     def for_later(self) -> IssueRef | None:

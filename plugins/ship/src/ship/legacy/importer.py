@@ -128,6 +128,10 @@ def _payload(
     recorded = {r[0]: r for r in state["unlinked"]}
     others = sorted((_named(state) | recorded.keys()) - subs.keys())
     found = subs | {n: i for n, i in old.issues(repo, others).items() if i is not None}
+    if strays := sorted(i.url for i in found.values() if i.repo_id != repo.id):
+        # A problem keeps its issue's number, and every issue a problem names is its feature's repo's
+        # (`problems.IssueRef`): another repo's issue, which only a sub-issue can be, has no number here.
+        raise ValueError(f"Its problems include issues of another repo, which ship can't import: {', '.join(strays)}")
     fixes: dict[int, list[str]] = {}
     for sha, numbers in state["fixes"].items():
         for n in numbers:

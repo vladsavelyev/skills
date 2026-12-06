@@ -209,6 +209,7 @@ def _issue(number: int, *, state: str = "CLOSED", reason: str | None = "COMPLETE
         closed_at="2026-01-03T00:00:00Z" if closed else None,
         author="a",
         labels=labels,
+        repo_id="R_o/r",
     )
 
 
@@ -265,6 +266,13 @@ def test_a_payload_holds_every_problem_its_rounds_and_records_name_each_from_wha
     assert payload["events"] == [{"at": "2026-01-02T00:00:00Z", "actor": "a", "note": steps[0].body.split("\n")[0]}]
     assert payload["state"]["schema"] == SCHEMA and not {"records", "fixes", "unlinked"} & payload["state"].keys()
     assert payload["legacy_issue"] == 10
+
+
+def test_a_problem_issue_of_another_repo_is_refused(github_held):
+    """Every issue a problem names is its feature's repo's (`problems.IssueRef`): a sub-issue may be another's."""
+    github_held[11] = replace(_issue(11), url="https://github.com/o/else/issues/11", repo_id="R_o/else")
+    with pytest.raises(ValueError, match="issues of another repo, which ship can't import: https://github.com/o/else"):
+        importer._payload(REPO, FEATURE, _state(), [], None, None)
 
 
 def test_a_payload_reads_as_a_tracked_feature_and_as_the_stats_read_it(github_held):

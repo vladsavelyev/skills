@@ -333,10 +333,12 @@ class Issue:
     state_reason: str | None
     closed_at: str | None
     labels: tuple[str, ...]
+    # The node id of the repo it is an issue of.
+    repo_id: str
 
     @property
     def ref(self) -> IssueRef:
-        return IssueRef.of_url(self.url)
+        return IssueRef(self.repo_id, self.number, self.url)
 
     @property
     def closed_as(self) -> str | None:
@@ -372,7 +374,7 @@ def _issue(repo: Repository, node: dict) -> Issue:
     names = tuple(label["name"] for label in labels["nodes"])
     is_open = node["state"] == "OPEN"
     reason = None if is_open else node["stateReason"]
-    return Issue(node["number"], node["title"], node["url"], is_open, reason, node["closedAt"], names)
+    return Issue(node["number"], node["title"], node["url"], is_open, reason, node["closedAt"], names, repo.id)
 
 
 def _repository_where_some_are_missing(cmd: list[str], aliases: Iterable[str]) -> dict:

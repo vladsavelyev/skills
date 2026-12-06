@@ -154,13 +154,14 @@ class Feature:
                 raise ValueError(
                     f"F{data['id']}'s {key} is {data[key]!r} on the tracker but {state.get(key)!r} in its state"
                 )
+        repo = Repo(**data["repo"])
         return cls(
             id=data["id"],
-            repo=Repo(**data["repo"]),
+            repo=repo,
             title=data["title"],
             version=data["version"],
             state=state,
-            problems=tuple(Problem.of(p) for p in data["problems"]),
+            problems=tuple(Problem.of(p, repo=repo) for p in data["problems"]),
             events=tuple(Note(e["at"], e["actor"], e["note"]) for e in data["events"]),
             legacy_issue=data["legacy_issue"],
         )
@@ -363,21 +364,16 @@ def note(feature_id: int, text: str) -> None:
     _call("POST", f"/features/{feature_id}/events", {"note": text})
 
 
-def add_problem(feature_id: int, *, title: str, severity: str, body: str, repeats: int | None) -> Problem:
-    """File a problem on feature `feature_id`. Refused (`Conflict`) when the feature has ended, or `repeats` names no
-    problem of it closed as fixed."""
-    return Problem.of(
-        _call(
-            "POST",
-            f"/features/{feature_id}/problems",
-            {"title": title, "severity": severity, "body": body, "repeats": repeats},
-        )
-    )
+def add_problem(feature_id: int, *, title: str, severity: str, body: str, repeats: int | None) -> int:
+    """File a problem on feature `feature_id`, and give its number. Refused (`Conflict`) when the feature has ended, or
+    `repeats` names no problem of it closed as fixed."""
+    body = {"title": title, "severity": severity, "body": body, "repeats": repeats}
+    return _call("POST", f"/features/{feature_id}/problems", body)["number"]
 
 
 def close_problem(
     feature_id: int, number: int, *, closes_as: str, note: str, commits: list[str] = (), issue: IssueRef | None = None
-) -> Problem:
+) -> None:
     """Close problem `number` as `closes_as` (`fixed`, with its `commits`; `wontfix`, with the `issue` it went to for
     later if it's out of the PR's scope; `never-landed`). Refused (`Conflict`) unless it is open and not handed off."""
     body = {"as": closes_as, "note": note}
@@ -387,22 +383,20 @@ def close_problem(
         raise ValueError(f"commits go with a close as fixed, not as {closes_as}")
     if issue is not None:
         body["issue"] = issue.url
-    return Problem.of(_call("POST", f"/features/{feature_id}/problems/{number}/close", body))
+    _call("POST", f"/features/{feature_id}/problems/{number}/close", body)
 
 
-def reopen_problem(feature_id: int, number: int, *, note: str) -> Problem:
+def reopen_problem(feature_id: int, number: int, *, note: str) -> None:
     """Reopen problem `number`. Refused (`Conflict`) unless it is closed, and when the feature has ended."""
-    return Problem.of(_call("POST", f"/features/{feature_id}/problems/{number}/reopen", {"note": note}))
+    _call("POST", f"/features/{feature_id}/problems/{number}/reopen", {"note": note})
 
 
-def hand_off(feature_id: int, number: int, *, issue: IssueRef, note: str) -> Problem:
-    return Problem.of(
-        _call("POST", f"/features/{feature_id}/problems/{number}/hand-off", {"issue": issue.url, "note": note})
-    )
+def hand_off(feature_id: int, number: int, *, issue: IssueRef, note: str) -> None:
+    _call("POST", f"/features/{feature_id}/problems/{number}/hand-off", {"issue": issue.url, "note": note})
 
 
-def comment(feature_id: int, number: int, *, note: str) -> Problem:
-    return Problem.of(_call("POST", f"/features/{feature_id}/problems/{number}/comments", {"note": note}))
+def comment(feature_id: int, number: int, *, note: str) -> None:
+    _call("POST", f"/features/{feature_id}/problems/{number}/comments", {"note": note})
 
 
 def export(repo: Repo) -> list[Feature]:

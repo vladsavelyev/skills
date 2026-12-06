@@ -3,6 +3,7 @@ import pytest
 from ship import problems
 from ship.legacy import github as old
 from ship.legacy import importer
+from ship.tests.factories import REPO
 
 
 def _issue(state: str, labels: tuple[str, ...] = ("sev:low",)) -> old.Issue:
@@ -18,6 +19,7 @@ def _issue(state: str, labels: tuple[str, ...] = ("sev:low",)) -> old.Issue:
         closed_at="2026-01-04T00:00:00Z" if closed else None,
         author="a",
         labels=labels,
+        repo_id="R_o/r",
     )
 
 
@@ -34,5 +36,5 @@ _WONTFIX = old.Step("closed", "2026-01-04T00:00:00Z", "a", reason="NOT_PLANNED")
     ],
 )
 def test_a_problem_whose_last_close_isnt_a_fix_keeps_its_fix_commits(issue, steps):
-    imported = problems.Problem.of(importer._problem(issue, steps, ["abc"], lambda closed_as, at: closed_as))
+    imported = problems.Problem.of(importer._problem(issue, steps, ["abc"], lambda closed_as, at: closed_as), repo=REPO)
     assert imported.fix_commits == ("abc",)

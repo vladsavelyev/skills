@@ -653,7 +653,7 @@ def cmd_problem_add(args: argparse.Namespace) -> None:
             return
         with feature.opening_problem(feat.id, feat.ref):
             filed = tracker.add_problem(feat.id, title=args.title, severity=args.sev, body=body, repeats=args.repeats)
-    print(f"Added problem {filed.ref} ({args.sev}) to feature {feat.ref}")
+    print(f"Added problem P{filed} ({args.sev}) to feature {feat.ref}")
 
 
 def _filed_already(feat: feature.Snapshot, title: str, sev: str, body: str, repeats: int | None) -> Problem | None:

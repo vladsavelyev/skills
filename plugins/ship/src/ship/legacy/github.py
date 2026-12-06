@@ -15,7 +15,8 @@ from ..shell import CommandFailed, run_gh
 GHOST = "ghost"
 
 _ISSUE = (
-    "number title url state stateReason body createdAt closedAt author{login} labels(first:100){totalCount nodes{name}}"
+    "number title url state stateReason body createdAt closedAt author{login} labels(first:100){totalCount nodes{name}} "
+    "repository{id}"
 )
 _TIMELINE = (
     "timelineItems(first:100,after:$endCursor,itemTypes:[ISSUE_COMMENT,CLOSED_EVENT,REOPENED_EVENT,LABELED_EVENT])"
@@ -53,6 +54,8 @@ class Issue:
     closed_at: str | None
     author: str
     labels: tuple[str, ...]
+    # The node id of the repo it is an issue of: a sub-issue may be another repo's.
+    repo_id: str
 
 
 # GitHub's own failures, which a later call doesn't hit: the import reads thousands of issues in a row, and one of them
@@ -97,6 +100,7 @@ def _issue(node: dict) -> Issue:
         closed_at=node["closedAt"],
         author=_login(node["author"]),
         labels=tuple(label["name"] for label in labels["nodes"]),
+        repo_id=node["repository"]["id"],
     )
 
 
