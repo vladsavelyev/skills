@@ -304,6 +304,16 @@ def _unjudged(found: tracker.Feature, pr: dict, here: github.Repository) -> str 
     return None
 
 
+def _holder(named: tracker.Feature, pr: dict, here: github.Repository) -> tracker.Feature:
+    """The feature whose gate holds PR `pr`, whose ship block names `named`: the live feature of the repo the tracker
+    has linking it, as the tracker lets one live feature link a PR, else `named`. A block names the feature that
+    published it, which a race lost to another linking the PR at once, or a close-out left behind."""
+    if named.repo.id != here.id or (named.state["pr"] == pr["number"] and named.state["status"] not in TERMINAL_STATUS):
+        return named
+    linking = tracker.summaries(feature.repo_of(here), pr=pr["number"], live=True)
+    return tracker.feature(linking[0].id) if linking else named
+
+
 def _unowned(named: set[int]) -> str:
     """Why the gate of a PR whose ship block names `named`, not one feature, can't be judged."""
     return (
@@ -334,7 +344,7 @@ def check(call: MergeCall) -> str | None:
         )
     head = call.head or pr["headRefOid"]
     if len(named) == 1:
-        found = tracker.feature(next(iter(named)))
+        found = _holder(tracker.feature(next(iter(named))), pr, here)
         why = _unjudged(found, pr, here)
     else:
         found, why = None, _unowned(named)

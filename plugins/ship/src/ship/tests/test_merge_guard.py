@@ -142,6 +142,18 @@ def test_a_pr_whose_feature_cant_hold_it_is_refused_with_how_to_bring_its_gate_b
     assert "hotfix, review after" in note and f"Gate: not judged: {says}" in note
 
 
+@pytest.mark.parametrize("named", [{"pr": None}, {"status": "abandoned"}])
+def test_a_pr_is_judged_by_the_live_feature_linking_it_when_its_block_names_one_that_doesnt(monkeypatch, named):
+    """P44: `feature pr` on another branch published its block over F1's, then lost the claim to F1, so the block
+    named a feature that links no PR and every merge was refused."""
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN)
+    other = new_state(branch="other", base="main", updated="t0") | {"status": "in-review"} | named
+    tracker.add(repo="org/app", state=other)
+    pr = github.pr_view(None, repo=None) | {"body": _body(2)}
+    monkeypatch.setattr(github, "pr_view", lambda target, repo: pr)
+    assert "refuses to merge PR #5355: its gate (feature F1) is REVIEW_AGAIN" in merge_guard.check(_call())
+
+
 def test_a_pr_whose_block_names_a_feature_of_another_repo_is_refused(monkeypatch):
     tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN)
     tracker.features[1]["repo"] = {"id": "R_else", "name": "org/else"}
