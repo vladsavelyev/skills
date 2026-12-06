@@ -16,7 +16,8 @@ gate, another reviewer).
 
 **Never ship debt.** Every problem a review files, at every severity including `low`, is closed
 before the PR ships: fixed, or closed as `wontfix` because it isn't relevant. The gate stays shut
-while any problem is open, so file every real finding: the caller fixes them all.
+while any problem is open, so file every real finding that is the PR's to change: the caller
+fixes them all.
 
 The `feature` CLI keeps all state in GitHub and git config: a tracked feature is a branch, its
 worktree, its PR and a tracking issue, and review findings are its sub-issues. A merged PR is
@@ -279,12 +280,12 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      root or by a uid the host doesn't know, chown it from a container (`docker run --rm -v <dir>:/d
      alpine chown -R <uid>:<gid> /d/<path>`), and hand it back the same way once done, so the
      scratch dir can be deleted.
-   - Not this PR's to change → `out-of-scope`: a scenario or case the brief says to skip, a smell or
-     a flaw a comment covers with no concrete cost, a restructuring of code the PR barely touches.
-     A breach of a documented rule in its own code, and a claim of its own (description, test,
-     comment, name) its code doesn't bear out, are always its own.
-   - Outside the PR's intent (other paths, rare cases, small perf) → `low`. So is code, a test or
-     a guard the intent doesn't need.
+   - Not this PR's to change → `out-of-scope`, decided before severity: a scenario or case the brief
+     says to skip, a smell or a flaw a comment covers with no concrete cost, a restructuring of code
+     the PR barely touches. A breach of a documented rule in its own code, and a claim of its own
+     (description, test, comment, name) its code doesn't bear out, are always its own.
+   - A defect of its own off the PR's intent that normal use still reaches (another path, a rare
+     case, a small perf cost) → `low`.
    - Same meaning as a problem of the feature: a repeated problem, sorted by how it closed, as
      `feature problem list` shows it:
      - Open → skip, kept as `matched=<#>`.
