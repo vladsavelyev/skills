@@ -357,12 +357,17 @@ def summaries(repo: Repo, *, branch: str | None = None, pr: int | None = None, l
 
 
 def features(
-    repo: Repo, *, branch: str | None = None, live: bool = False, timeout: float = TIMEOUT_SECONDS
+    repo: Repo,
+    *,
+    branch: str | None = None,
+    pr: int | None = None,
+    live: bool = False,
+    timeout: float = TIMEOUT_SECONDS,
 ) -> list[Feature]:
-    """The features of `repo` that match, newest first, whole, with their problems and timelines: on `branch`, `live`
-    (not merged or abandoned), the tracker given `timeout` seconds to answer. Refused (`StaleSchema`) when one is of a
-    schema this CLI doesn't speak."""
-    return [Feature.of(f) for f in _listed(repo, branch=branch, pr=None, live=live, whole=True, timeout=timeout)]
+    """The features of `repo` that match, newest first, whole, with their problems and timelines: on `branch`, linking
+    `pr`, `live` (not merged or abandoned), the tracker given `timeout` seconds to answer. Refused (`StaleSchema`) when
+    one is of a schema this CLI doesn't speak."""
+    return [Feature.of(f) for f in _listed(repo, branch=branch, pr=pr, live=live, whole=True, timeout=timeout)]
 
 
 def create(repo: Repo, *, title: str, state: dict, note: str | None = None) -> Feature:

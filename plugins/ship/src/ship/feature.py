@@ -54,6 +54,12 @@ def of_branch(branch: str, *, timeout: float = tracker.TIMEOUT_SECONDS) -> track
     return next(iter(tracker.features(repository(), branch=branch, live=True, timeout=timeout)), None)
 
 
+def of_pr(repo: tracker.Repo, pr: int) -> tracker.Feature | None:
+    """The live feature of `repo` linking PR `pr`, whole and of one read, else None: the tracker lets one live feature
+    of a repo link a PR."""
+    return next(iter(tracker.features(repo, pr=pr, live=True)), None)
+
+
 def last_of_branch(branch: str) -> tracker.Feature | None:
     """The feature `branch` was last, for a command reading a finished one: its live one, else the newest it had, which
     closed out, else None. Never for acting on it or judging it (`of_branch`)."""

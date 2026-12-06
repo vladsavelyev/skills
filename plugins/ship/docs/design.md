@@ -939,9 +939,10 @@ view of the feature–PR link the tracker keeps, so a PR whose body has none (de
 pr edit --body-file` that bypassed `feature describe`, #1201) is looked up on the tracker by its repo and number: if a
 live feature links it, that feature's gate is judged as below, and the merge is refused even at `OPEN` until `feature
 reconcile --branch <branch>` writes the block back. A PR no live feature links isn't ship's and merges, from a checkout
-of any repo. While the tracker can't answer, the merge is refused, and `SHIP_PAST_GATE` takes it past with the reason
-in a comment on the PR. On a machine with `SHIP_TRACKER_URL` unset, which never used ship, a PR with no block merges
-unasked (P8). A PR with a block is judged by the feature the block names (`**Tracked:**
+of any repo. While the tracker can't answer, or answers with a feature at a schema this ship doesn't speak, the merge
+is refused, and `SHIP_PAST_GATE` takes it past with the reason in a comment on the PR, from a checkout of any repo too:
+only a gate that is judged needs a checkout of the PR's repo, to fetch the head it is judged at. On a machine with
+`SHIP_TRACKER_URL` unset, which never used ship, a PR with no block merges unasked (P8). A PR with a block is judged by the feature the block names (`**Tracked:**
 [F<n>](…)`, read by its id, so a renamed repo keeps its gate), at the commit the merge would land: the head it pins
 (`--match-head-commit`, T3's `expectedHeadSha`), else the PR's head. It is refused unless the gate is `OPEN`, with
 the open problems listed; and refused too, as no gate holds it, when the block names no one feature, or one of
