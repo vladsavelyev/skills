@@ -267,6 +267,17 @@ def test_a_round_keeps_each_reviewers_drops_its_size_and_the_gates_verdict():
     )
 
 
+def test_a_round_keeps_out_of_scope_drops_alongside_older_rounds_without_that_key():
+    older = [{"model": "sol", "code_review": False, "found": [], "dropped": _NONE_DROPPED}]
+    newer = [
+        {"model": "sol", "code_review": False, "found": [], "dropped": {**_NONE_DROPPED, "out-of-scope": 3}},
+    ]
+    r1, r2 = _record([_round(1, found={}, reviewers=older), _round(2, found={}, reviewers=newer)]).rounds
+    none = dict.fromkeys(DropReason, 0)
+    assert r1.attribution.credits[0].dropped == Drops(frozenset(), none)
+    assert r2.attribution.credits[0].dropped == Drops(frozenset(), {**none, DropReason.OUT_OF_SCOPE: 3})
+
+
 @pytest.mark.parametrize(
     ("dropped", "error"),
     [
