@@ -300,7 +300,7 @@ def _deferred_refusal(pr: dict, ref: str, deferral: str, call: MergeCall, lost: 
 def _blockless_refusal(pr: dict, found: tracker.Feature, decision, past_gate: str) -> str:
     return (
         f"ship refuses to merge PR #{pr['number']}: its body has lost ship's block, which {_reconcile_command(found)} "
-        f"writes back: run it, then merge. Its gate (feature {found.ref}) is {decision}. {past_gate}"
+        f"writes back: run it, then merge. Its gate (feature {found.ref}) is {decision.verdict}. {past_gate}"
     )
 
 

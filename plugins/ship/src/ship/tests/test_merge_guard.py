@@ -141,7 +141,7 @@ def test_a_pr_whose_block_was_removed_is_refused_at_an_open_gate_until_the_block
     refusal = merge_guard.check(_call())
     assert refusal.startswith(
         "ship refuses to merge PR #5355: its body has lost ship's block, which `feature reconcile --branch fix-it` "
-        "writes back: run it, then merge. Its gate (feature F1) is OPEN"
+        "writes back: run it, then merge. Its gate (feature F1) is OPEN. Only if the user"
     )
     assert "SHIP_PAST_GATE" in refusal
     assert merge_guard.check(_call(override="block lost, user ok")) is None
