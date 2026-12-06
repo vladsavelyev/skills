@@ -144,11 +144,11 @@ def _payload(
             return problems.NEVER_LANDED
         return closed_as
 
-    steps = old.timelines(repo, sorted(found))
+    timelines = old.timelines(repo, sorted(found))
     imported = []
     for number in sorted(subs.keys() | recorded.keys() | set(others)):
         if (from_issue := found.get(number)) is not None:
-            imported.append(_problem(from_issue, steps[number], fixes.get(number, []), judged))
+            imported.append(_problem(from_issue, timelines[number], fixes.get(number, []), judged))
         else:
             imported.append(_gone(number, recorded.get(number), filed_at.get(number), issue))
     return {
