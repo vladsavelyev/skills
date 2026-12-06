@@ -183,9 +183,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    finding a title, file:line where there is one, and the root-cause fix; no severity.
    Each blocks the merge, so report only what this PR should change: not what main already does,
    a case or change your finding asks for that its intent never did, or a restructuring of code it
-   barely touches. Behaviour the diff adds that nothing asked for is the PR's own: a Spec finding.
+   barely touches.
    - Spec: what the PR's intent asks for that the diff leaves missing or partial, and behaviour
-     the diff adds that nothing asked for. The intent is the PR description's prose (its evidence
+     the diff adds that nothing asked for, always the PR's own. The intent is the PR description's prose (its evidence
      shows what was built, not what was asked), the issues it or its
      commits reference, and the user's request: <recorded request, or "none recorded">. Don't
      open issues labelled `feature` or `problem`: they're this review's own bookkeeping. Quote the
