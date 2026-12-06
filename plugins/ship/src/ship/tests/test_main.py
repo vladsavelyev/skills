@@ -709,6 +709,14 @@ def _block(reason: str = "rediscovered", number: int = 8) -> None:
     cli.main(["problem", "block", str(number), "--reason", reason, "--branch", "add-oauth"])
 
 
+def test_block_refuses_to_reopen_a_problem_imported_as_history(fake_tracker):
+    """P31: reopening another feature's issue, imported here as history, would make it this feature's blocker again."""
+    _seed(fake_tracker, found=[fakes.problem(8, "low", closed="unknown", legacy_issue=8)])
+    with pytest.raises(SystemExit, match="Refusing to reopen P8: it was imported closed as unknown, history here"):
+        _block()
+    assert fake_tracker.writes() == []
+
+
 def test_block_reopens_a_wontfix_problem_with_the_reason(fake_tracker):
     _seed(fake_tracker, found=[fakes.problem(8, "low", closed="wontfix")])
     _block()

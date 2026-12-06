@@ -838,6 +838,12 @@ def cmd_problem_block(args: argparse.Namespace) -> None:
             _reconcile_block(change, args.number, done=None)
             print(f"{found.ref} is open, so it already blocks the gate.")
             return
+        if found.closed_as == problems.UNKNOWN_CLOSE:
+            sys.exit(
+                f"Refusing to reopen {found.ref}: it was imported closed as unknown, history here, as its issue "
+                f"(#{found.number}) is another feature's problem or was gone. File what the round found as a problem "
+                "of its own (`feature problem add`)."
+            )
         with feature.opening_problem(change.id, change.ref):
             tracker.reopen_problem(change.id, args.number, note=f"⛔ Blocking again: {args.reason}")
         _reconcile_block(change, args.number, done=f"{found.ref}'s reopen")

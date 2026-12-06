@@ -285,6 +285,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    - Same meaning as a problem of the feature: a repeated problem, sorted by how it closed, as
      `feature problem list` shows it:
      - Open → skip, kept as `matched=<#>`.
+     - Closed as `unknown`, in a feature imported from GitHub issues: history here, another
+       feature's problem or an issue that was gone → a new problem, filed as any other.
      - Closed without a fix: `wontfix` (closed as not relevant), or, in a feature imported from
        GitHub issues, not planned or a duplicate → skip, kept as
        `matched=<#>`, unless the new repro answers why it was closed. Then `block` it. A problem
