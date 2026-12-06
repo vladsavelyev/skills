@@ -33,7 +33,6 @@ _END = "<!-- /ship -->"
 # has `\r\n`.
 _TAG_RE = re.compile(r"(?m)^<!-- (/?)ship -->[ \t]*(?=\r?$)")
 _SIGNATURE_PREFIX = "🤖"
-# The line of the block naming its feature, as `assess.render` writes it.
 _TRACKED_RE = re.compile(r"(?m)^> \*\*Tracked:\*\* \[F(\d+)\]\(")
 
 
@@ -103,18 +102,11 @@ def with_description(text: str, content: str) -> str:
     return _one_block(_place(text, block), block)
 
 
-def tracked_feature(body: str) -> int | None:
-    """The feature ship's block in `body` names, None for a body with no block: a PR ship doesn't track. Refuses a
-    block that names no one feature (one written before the ship tracker, or edited by hand): it is a PR ship tracked,
-    whose gate can't be told."""
+def tracked_features(body: str) -> set[int] | None:
+    """The features on the ship tracker ship's block in `body` names, None for a body with no block: a PR ship doesn't
+    track. A block names one, as `assess.render` writes it; one written before the ship tracker, or edited by hand,
+    may name none or several."""
     if not (blocks := _blocks(body)):
         return None
     start, end = blocks[-1]
-    named = set(_TRACKED_RE.findall(body[start:end]))
-    if len(named) != 1:
-        raise Refusal(
-            f"ship's block in the PR body names {len(named)} features on the ship tracker, not one, so whose gate "
-            "holds the PR can't be told. `feature reconcile` rewrites the block of the PR a live feature links; for a "
-            f"PR no feature tracks any more, delete the block ({_BEGIN} … {_END}) from its body by hand."
-        )
-    return int(named.pop())
+    return {int(n) for n in _TRACKED_RE.findall(body[start:end])}

@@ -160,13 +160,31 @@ def test_merging_past_a_block_naming_a_feature_of_another_repo_records_it_on_the
     assert number == 5355 and "hotfix, review after" in text and "which is of org/else, not org/app" in text
 
 
-@pytest.mark.parametrize("body", [_body(), _body(1, 2)])
-def test_a_block_naming_no_one_feature_is_refused(monkeypatch, body):
-    _stub_pr(monkeypatch, verdict=Verdict.OPEN)
+_OLD_BLOCK = "Why.\n\n<!-- ship -->\n> **Tracking issue:** closes #12\n<!-- /ship -->\n"
+
+
+@pytest.mark.parametrize("body", [_body(), _body(1, 2), _OLD_BLOCK])
+def test_a_block_naming_no_one_feature_is_refused_with_how_to_bring_its_gate_back(monkeypatch, body):
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN)
     pr = github.pr_view(None, repo=None) | {"body": body}
     monkeypatch.setattr(github, "pr_view", lambda target, repo: pr)
-    with pytest.raises(Refusal, match="not one, so whose gate holds the PR can't be told"):
-        merge_guard.check(_call())
+    refusal = merge_guard.check(_call())
+    assert "not one (a block written before the ship tracker, or edited by hand)" in refusal
+    assert "`feature reconcile` rewrites the block" in refusal
+    assert refusal.endswith("the reason goes on PR #5355, as a comment.") and tracker.writes() == []
+
+
+def test_merging_past_a_block_naming_no_one_feature_records_it_on_the_pr(monkeypatch):
+    """P35: SHIP_PAST_GATE couldn't take the 23 open navari PRs still carrying the block from before the tracker."""
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN)
+    pr = github.pr_view(None, repo=None) | {"body": _OLD_BLOCK}
+    monkeypatch.setattr(github, "pr_view", lambda target, repo: pr)
+    commented: list[tuple[int, str]] = []
+    monkeypatch.setattr(github, "comment", lambda number, text: commented.append((number, text)))
+    assert merge_guard.check(_call(override="user ok")) is None
+    [(number, text)] = commented
+    assert number == 5355 and "user ok" in text and "names 0 features on the ship tracker" in text
+    assert tracker.writes() == []
 
 
 def test_a_tracked_pr_of_another_repo_than_the_checkout_is_refused(monkeypatch):

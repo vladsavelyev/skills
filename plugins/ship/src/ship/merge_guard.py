@@ -286,25 +286,39 @@ def _unjudged(found: tracker.Feature, pr: dict, here: github.Repository) -> str 
     return None
 
 
+def _unowned(named: set[int]) -> str:
+    """Why the gate of a PR whose ship block names `named`, not one feature, can't be judged."""
+    return (
+        f"its ship block names {len(named)} features on the ship tracker, not one (a block written before the ship "
+        "tracker, or edited by hand), so whose gate holds the PR can't be told. `feature reconcile` rewrites the block "
+        "of the PR a live feature links; for a PR no feature tracks any more, delete the block (<!-- ship --> … "
+        "<!-- /ship -->) from its body by hand"
+    )
+
+
 def check(call: MergeCall) -> str | None:
     """Why `call` must not run, or None if it may: its PR isn't ship's (its body has no ship block), its gate is
     OPEN, or the user's reason for merging past it is now on the record."""
     os.chdir(call.cwd)
     account.use_origin()
     pr = github.pr_view(call.target, repo=call.repo)
-    if pr["state"] != "OPEN" or (feature_id := prbody.tracked_feature(pr["body"])) is None:
+    if pr["state"] != "OPEN" or (named := prbody.tracked_features(pr["body"])) is None:
         return None
     if (here := github.current_repository()).full_name != pr["repo"]:
         return (
             f"ship can't check the gate of PR #{pr['number']} from {call.cwd}, a checkout of {here.full_name}: run "
             f"the merge from a checkout of {pr['repo']}."
         )
-    found = tracker.feature(feature_id)
     head = call.head or pr["headRefOid"]
-    if (why := _unjudged(found, pr, here)) is not None:
-        # A feature of another repo, which a copied or stale block names, has nothing to do with the PR: no feature
-        # owns it, so the record of a merge past the gate goes on the PR itself.
-        owned = found.repo.id == here.id
+    if len(named) == 1:
+        found = tracker.feature(next(iter(named)))
+        why = _unjudged(found, pr, here)
+    else:
+        found, why = None, _unowned(named)
+    if why is not None:
+        # A block naming no one feature of this repo, stale or copied, has nothing to do with any feature: none owns
+        # the PR, so the record of a merge past the gate goes on the PR itself.
+        owned = found is not None and found.repo.id == here.id
         recorded_on = "the feature's timeline" if owned else f"PR #{pr['number']}, as a comment"
         if call.override is None:
             return f"ship refuses to merge PR #{pr['number']}: {why}. {_past_gate(call, pr, head, recorded_on=recorded_on)}"

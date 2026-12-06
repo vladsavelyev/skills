@@ -87,5 +87,5 @@ def test_a_code_block_ending_in_a_robot_line_is_not_a_signature():
 
 def test_the_feature_a_rendered_block_names_is_read_back():
     content = assess.render(tracked="[F39](https://tracker.test/ship/features/39)", review=None)
-    assert prbody.tracked_feature(prbody.with_block("Why.\n\n🤖 Claude", content)) == 39
-    assert prbody.tracked_feature("Why.\n\n🤖 Claude") is None
+    assert prbody.tracked_features(prbody.with_block("Why.\n\n🤖 Claude", content)) == {39}
+    assert prbody.tracked_features("Why.\n\n🤖 Claude") is None
