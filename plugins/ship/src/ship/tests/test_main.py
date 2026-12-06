@@ -661,6 +661,17 @@ def test_hand_off_after_the_merge_records_the_reason_and_the_issue_that_carries_
     assert problems.undecided([handed]) == [] and _puts(fake_tracker) == []
 
 
+def test_hand_off_run_again_to_the_issue_it_went_to_is_done(monkeypatch, fake_tracker, capsys):
+    """P38: a re-run, after the hand-off was written and the command killed before it printed, exited 1."""
+    _seed(fake_tracker, found=[fakes.problem(8, "low", handed_off="https://github.com/o/r/issues/50")])
+    _stub_pr(monkeypatch, "MERGED")
+    _hand_off("--issue", "50")
+    assert capsys.readouterr().out == "Problem P8 [low] is handed off to #50 already\n"
+    assert fake_tracker.writes() == []
+    with pytest.raises(SystemExit, match="P8 is handed off already, to https://github.com/o/r/issues/50, not #51."):
+        _hand_off("--issue", "51")
+
+
 @pytest.mark.parametrize(
     ("issues", "refusal"),
     [

@@ -799,7 +799,12 @@ def cmd_problem_hand_off(args: argparse.Namespace) -> None:
         if not found.open:
             sys.exit(f"{found.ref} is already closed.")
         if found.handed_off is not None:
-            sys.exit(f"{found.ref} is handed off already, to {found.handed_off}.")
+            # Every issue a problem names is of its feature's repo (`problems.IssueRef`), which `--issue` names by its
+            # number: the same is a re-run, done, as resolve and wontfix take one (`_closed_already`).
+            if found.handed_off.number != args.issue:
+                sys.exit(f"{found.ref} is handed off already, to {found.handed_off}, not #{args.issue}.")
+            print(f"Problem {found.ref} [{found.severity}] is handed off to #{args.issue} already")
+            return
         pr = feat.state["pr"]
         pr_state = github.pr_state(pr) if pr is not None else None
         if pr_state != "MERGED":
