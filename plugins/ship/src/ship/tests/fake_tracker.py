@@ -17,6 +17,8 @@ class FakeTracker:
         self.login = login
         self.features: dict[int, dict] = {}
         self.calls: list[tuple[str, str, dict | None]] = []
+        # How long each call gave the tracker to answer, beside `calls`.
+        self.timeouts: list[tuple[str, str, float]] = []
         self.clock = 0
         # The permission GitHub gives `login` on each repo, by its node id; WRITE on one not named, None on one it shows
         # the token none of.
@@ -76,17 +78,27 @@ class FakeTracker:
         """Answer the next `times` calls of `method` with a 503, as a proxy in front of a tracker that is down would."""
         answer = self.call
 
-        def call(m, path, body=None, *, query=None, write=True):
+        def call(m, path, body=None, *, query=None, write=True, timeout=tracker.TIMEOUT_SECONDS):
             nonlocal times
             if m == method and times > 0:
                 times -= 1
                 raise tracker.refusal(m, path, 503, None, raw="down")
-            return answer(m, path, body, query=query, write=write)
+            return answer(m, path, body, query=query, write=write, timeout=timeout)
 
         return call
 
-    def call(self, method: str, path: str, body: dict | None = None, *, query: dict | None = None, write: bool = True):
+    def call(
+        self,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        *,
+        query: dict | None = None,
+        write: bool = True,
+        timeout: float = tracker.TIMEOUT_SECONDS,
+    ):
         self.calls.append((method, path, copy.deepcopy(body)))
+        self.timeouts.append((method, path, timeout))
         if write and method == "GET":
             raise AssertionError(f"a read sent a token: {path}")
         if not write and method != "GET":

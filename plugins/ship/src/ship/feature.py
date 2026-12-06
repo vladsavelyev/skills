@@ -48,10 +48,10 @@ def repo_of(here: github.Repository) -> tracker.Repo:
     return tracker.Repo(here.id, here.full_name)
 
 
-def of_branch(branch: str) -> tracker.Feature | None:
+def of_branch(branch: str, *, timeout: float = tracker.TIMEOUT_SECONDS) -> tracker.Feature | None:
     """The feature of `branch` in this checkout's repo, its live one, else None: the one every command acting on the
-    branch's feature or judging its gate reads."""
-    return next(iter(tracker.features(repository(), branch=branch, live=True)), None)
+    branch's feature or judging its gate reads. The tracker has `timeout` seconds to answer."""
+    return next(iter(tracker.features(repository(), branch=branch, live=True, timeout=timeout)), None)
 
 
 def last_of_branch(branch: str) -> tracker.Feature | None:

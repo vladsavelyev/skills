@@ -17,6 +17,10 @@ from .gitwiring import current_branch
 from .shell import CommandFailed
 from .state import StaleSchema
 
+# How long a session start waits on the tracker for the branch's feature: an unreachable tracker (a laptop off the VPN)
+# must not hold every session start for the CLI's minute.
+TRACKER_TIMEOUT_SECONDS = 5
+
 
 def main() -> None:
     # The only "expected absent" case is running outside a git repo: `git rev-parse` exits
@@ -30,7 +34,7 @@ def main() -> None:
         return  # no origin, or one off GitHub, so no feature of it is tracked; nothing to inject
     try:
         account.use_origin()
-        tracked = feature.of_branch(branch)
+        tracked = feature.of_branch(branch, timeout=TRACKER_TIMEOUT_SECONDS)
     except StaleSchema as exc:
         # A state this CLI doesn't understand fires on EVERY session start until the plugin is updated: its message
         # (which says so) beats a traceback in the session-context hook. Caught before the `Refusal` it is, so the

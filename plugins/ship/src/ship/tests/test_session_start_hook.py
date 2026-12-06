@@ -59,6 +59,14 @@ def test_a_tracked_branch_gets_its_status_and_the_routing(monkeypatch, capsys, f
     assert [path for method, path, _ in fake_tracker.calls if method == "GET"] == ["/features"]
 
 
+def test_a_session_start_gives_the_tracker_seconds_not_the_clis_minute(monkeypatch, capsys, fake_tracker):
+    """P42: the hook's read waited the CLI's 60 s on a tracker that didn't answer, at every session start."""
+    _on_branch(monkeypatch)
+    session_start_hook.main()
+    (waited,) = fake_tracker.timeouts
+    assert waited[:2] == ("GET", "/features") and waited[2] <= 5
+
+
 def test_a_status_ship_cannot_render_goes_into_the_context_not_out_as_a_traceback(monkeypatch, capsys, fake_tracker):
     _on_branch(monkeypatch)
     fake_tracker.add(state=new_state(branch="add-oauth", base="main", updated="t0"))

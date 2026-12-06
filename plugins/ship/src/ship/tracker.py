@@ -32,6 +32,8 @@ from .state import require_schema
 
 URL_ENV = "SHIP_TRACKER_URL"
 CA_ENV = "SHIP_TRACKER_CA"
+# How long a call waits on the tracker, at each step of its exchange, unless its caller gives it a shorter deadline (a
+# hook, which must not hold a session start).
 TIMEOUT_SECONDS = 60
 _PEM = "-----BEGIN CERTIFICATE-----"
 
@@ -241,18 +243,28 @@ class _Answer:
     body: bytes
 
 
-def _exchange(method: str, path: str, request: urllib.request.Request) -> _Answer:
-    """Send `request` and read its answer whole, whatever its status: the one place a failed exchange becomes
-    `TrackerError`, from the send to the last byte of the answer. urllib raises a failed send as `URLError`, and a
-    connection dropped, stalled or cut short after it as another `OSError` (`RemoteDisconnected`, `TimeoutError`) or
-    an `HTTPException` (`IncompleteRead`)."""
+def _exchange(method: str, path: str, request: urllib.request.Request, *, timeout: float) -> _Answer:
+    """Send `request` and read its answer whole, whatever its status, waiting at most `timeout` seconds at each step:
+    the one place a failed exchange becomes `TrackerError`, from the send to the last byte of the answer. urllib raises
+    a failed send as `URLError`, and a connection dropped, stalled or cut short after it as another `OSError`
+    (`RemoteDisconnected`, `TimeoutError`) or an `HTTPException` (`IncompleteRead`)."""
     try:
-        with _opener().open(request, timeout=TIMEOUT_SECONDS) as response:
+        with _opener().open(request, timeout=timeout) as response:
             return _Answer(response.status, response.reason, response.headers.get("Location"), response.read())
     except urllib.error.URLError as exc:
+        if isinstance(exc.reason, TimeoutError):
+            raise _silent(method, path, timeout) from None
         raise TrackerError(f"Can't reach the ship tracker at {root()}: {exc.reason}") from None
+    except TimeoutError:
+        raise _silent(method, path, timeout) from None
     except (OSError, http.client.HTTPException) as exc:
         raise TrackerError(f"Can't reach the ship tracker at {root()}: {method} {path} failed: {exc}") from None
+
+
+def _silent(method: str, path: str, timeout: float) -> TrackerError:
+    return TrackerError(
+        f"Can't reach the ship tracker at {root()}: it didn't answer {method} {path} within {timeout:g} s"
+    )
 
 
 def _answered(method: str, path: str, answer: _Answer) -> dict:
@@ -276,7 +288,15 @@ def _answered(method: str, path: str, answer: _Answer) -> dict:
         raise TrackerError(f"The ship tracker at {root()} answered {method} {path} with no JSON: {text}") from None
 
 
-def _call(method: str, path: str, body: dict | None = None, *, query: dict | None = None, write: bool = True) -> dict:
+def _call(
+    method: str,
+    path: str,
+    body: dict | None = None,
+    *,
+    query: dict | None = None,
+    write: bool = True,
+    timeout: float = TIMEOUT_SECONDS,
+) -> dict:
     url = f"{root()}/api{path}"
     if query:
         url += "?" + urllib.parse.urlencode(
@@ -290,7 +310,7 @@ def _call(method: str, path: str, body: dict | None = None, *, query: dict | Non
     if write:
         headers["Authorization"] = f"Bearer {_token()}"
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
-    return _answered(method, path, _exchange(method, path, request))
+    return _answered(method, path, _exchange(method, path, request, timeout=timeout))
 
 
 def _repo(repo: Repo) -> dict:
@@ -312,7 +332,9 @@ def feature(feature_id: int) -> Feature:
     return Feature.of(_call("GET", f"/features/{feature_id}", write=False))
 
 
-def _listed(repo: Repo, *, branch: str | None, pr: int | None, live: bool, whole: bool) -> list[dict]:
+def _listed(
+    repo: Repo, *, branch: str | None, pr: int | None, live: bool, whole: bool, timeout: float = TIMEOUT_SECONDS
+) -> list[dict]:
     query = {
         "repo_id": repo.id,
         "branch": branch,
@@ -320,7 +342,7 @@ def _listed(repo: Repo, *, branch: str | None, pr: int | None, live: bool, whole
         "live": "1" if live else None,
         "problems": "1" if whole else None,
     }
-    return _call("GET", "/features", query=query, write=False)["features"]
+    return _call("GET", "/features", query=query, write=False, timeout=timeout)["features"]
 
 
 def summaries(repo: Repo, *, branch: str | None = None, pr: int | None = None, live: bool = False) -> list[Summary]:
@@ -329,10 +351,13 @@ def summaries(repo: Repo, *, branch: str | None = None, pr: int | None = None, l
     return [Summary.of(f) for f in _listed(repo, branch=branch, pr=pr, live=live, whole=False)]
 
 
-def features(repo: Repo, *, branch: str | None = None, live: bool = False) -> list[Feature]:
+def features(
+    repo: Repo, *, branch: str | None = None, live: bool = False, timeout: float = TIMEOUT_SECONDS
+) -> list[Feature]:
     """The features of `repo` that match, newest first, whole, with their problems and timelines: on `branch`, `live`
-    (not merged or abandoned). Refused (`StaleSchema`) when one is of a schema this CLI doesn't speak."""
-    return [Feature.of(f) for f in _listed(repo, branch=branch, pr=None, live=live, whole=True)]
+    (not merged or abandoned), the tracker given `timeout` seconds to answer. Refused (`StaleSchema`) when one is of a
+    schema this CLI doesn't speak."""
+    return [Feature.of(f) for f in _listed(repo, branch=branch, pr=None, live=live, whole=True, timeout=timeout)]
 
 
 def create(repo: Repo, *, title: str, state: dict, note: str | None = None) -> Feature:

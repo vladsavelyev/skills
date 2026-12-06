@@ -1,6 +1,7 @@
 import json
 import socket
 import threading
+import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -70,7 +71,6 @@ def served(monkeypatch):
         threading.Thread(target=run, daemon=True).start()
         monkeypatch.setattr(tracker, "root", lambda: f"http://127.0.0.1:{listener.getsockname()[1]}/ship")
         monkeypatch.setattr(tracker, "_opener", lambda: urllib.request.build_opener(tracker._EveryAnswer()))
-        monkeypatch.setattr(tracker, "TIMEOUT_SECONDS", 0.5)
 
     yield serve
     for listener in servers:
@@ -109,13 +109,13 @@ def _head_then_stall(code: int):
     ("answer", "failed"),
     [
         (lambda conn: conn.close(), "Remote end closed connection without response"),
-        (_stall, "timed out"),
+        (_stall, "didn't answer GET /features/1 within 0.5 s"),
         (_not_json, "answered GET /features/1 with no JSON"),
         (_cut_short(200), "IncompleteRead"),
         (_cut_short(502), "IncompleteRead"),
         (_cut_short(404), "IncompleteRead"),
-        (_head_then_stall(200), "timed out"),
-        (_head_then_stall(500), "timed out"),
+        (_head_then_stall(200), "didn't answer GET /features/1 within 0.5 s"),
+        (_head_then_stall(500), "didn't answer GET /features/1 within 0.5 s"),
     ],
     ids=[
         "dropped",
@@ -135,7 +135,17 @@ def test_a_failed_exchange_is_a_tracker_error_not_a_traceback(served, answer, fa
     short escaped as `IncompleteRead`, read in a handler outside the boundary P16 drew around the success answer."""
     served(answer)
     with pytest.raises(tracker.TrackerError, match=f"ship tracker at http://127.0.0.1:\\d+/ship.*{failed}"):
-        _CALL("GET", "/features/1", write=False)
+        _CALL("GET", "/features/1", write=False, timeout=0.5)
+
+
+def test_a_call_waits_on_the_tracker_no_longer_than_its_own_deadline(served):
+    """P42: every call waited the CLI's minute, the SessionStart hook's read included, on a tracker that didn't
+    answer."""
+    served(_stall)
+    started = time.monotonic()
+    with pytest.raises(tracker.TrackerError, match="didn't answer GET /features within 0.2 s"):
+        _CALL("GET", "/features", write=False, timeout=0.2)
+    assert time.monotonic() - started < 2 < tracker.TIMEOUT_SECONDS
 
 
 def _answer(**changes) -> dict:
