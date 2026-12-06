@@ -93,25 +93,31 @@ class Base:
 @dataclass(frozen=True)
 class Measured:
     """What ship measured of a round: its PR's base as `feature reviewer` pinned it, the round's size, and the gate's
-    verdict on it."""
+    verdict on it with the `reasons` it gave (`GateDecision.reasons`), which the tracker's dashboard shows behind the
+    verdict; None for a round recorded before rounds kept them."""
 
     base: Base
     size: RoundSize
     verdict: Verdict
+    reasons: tuple[str, ...] | None
 
     def stored(self) -> dict:
-        return {
+        stored = {
             "base": asdict(self.base),
             "fork": self.size.fork,
             "pr": asdict(self.size.pr),
             "since_last": _stored_since(self.size.since_last),
             "verdict": self.verdict.value,
         }
+        return stored if self.reasons is None else stored | {"reasons": list(self.reasons)}
 
     @classmethod
     def parse(cls, stored: dict) -> "Measured":
         size = RoundSize(stored["fork"], Size(**stored["pr"]), _parse_since(stored["since_last"]))
-        return cls(Base(**stored["base"]), size, Verdict(stored["verdict"]))
+        # A round recorded before rounds kept the gate's reasons has no `reasons`. Kept ON PURPOSE: those rounds are
+        # already stored on the tracker, and `stats` and `review record` read them back.
+        reasons = tuple(stored["reasons"]) if "reasons" in stored else None
+        return cls(Base(**stored["base"]), size, Verdict(stored["verdict"]), reasons)
 
 
 def _stored_since(since: Size | Unmeasured | None) -> dict | None:
@@ -149,7 +155,7 @@ def previous_pin(history: list[dict]) -> Reviewed | Unmeasured | None:
         return None
     last = rounds[-1]
     # A round recorded before the schema-2 upgrade or before ship measured its rounds. Kept ON PURPOSE: those rounds
-    # are already written into feature issues, which `review record` reads back.
+    # are in features imported from GitHub issues (`legacy`), which `review record` reads back.
     if "sha" not in last or "measured" not in last:
         return Unmeasured.UNRECORDED
     measured = Measured.parse(last["measured"])

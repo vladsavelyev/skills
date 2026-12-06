@@ -42,7 +42,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .errors import Refusal
-from .gitwiring import feature_issue, probe
+from .gitwiring import probe
 from .placement import Repo, Run, checkout_repo, is_folder
 from .processes import Started
 from .statedir import ship_state_dir
@@ -131,9 +131,6 @@ class Hold:
         rounds = {self.round_description(kind) for kind in ROUND_KINDS}
         return any(t["type"] == "subagent" and t["description"] in rounds for t in tasks)
 
-    def untracked(self) -> bool:
-        return feature_issue(self.run.branch, cwd=self.checkout) is None
-
 
 _HANDING_OVER = {"handing_over": True}
 
@@ -202,7 +199,6 @@ def _legacy_checkout_repo(checkout: str) -> Repo | None:
 def _migrated(entries: list, path: Path) -> tuple[list[Hold], list[str]]:
     holds: list[Hold] = []
     dropped: list[str] = []
-    legacy: dict[Run, Hold] = {}
     for entry in entries:
         if not _is_legacy(entry):
             holds = _with(holds, _decode(entry, path))
@@ -218,13 +214,7 @@ def _migrated(entries: list, path: Path) -> tuple[list[Hold], list[str]]:
                 why = f"{checkout} isn't a checkout of a GitHub repository"
             dropped.append(f"ship: stopped holding `{branch}`: its checkout {why}.")
             continue
-        new = Hold(Run(repo, branch), checkout)
-        # Two clones of a repository holding one run: the later is kept, as `hold` would have, unless only the
-        # earlier tracks the branch, without which the Stop hook drops the run unjudged.
-        earlier = legacy.get(new.run)
-        if earlier is None or earlier.untracked() or not new.untracked():
-            legacy[new.run] = new
-            holds = _with(holds, new)
+        holds = _with(holds, Hold(Run(repo, branch), checkout))
     return holds, dropped
 
 

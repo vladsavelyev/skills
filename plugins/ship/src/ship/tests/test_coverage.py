@@ -10,8 +10,8 @@ import pytest
 from ship import __main__ as cli
 from ship import feature, github
 from ship.shell import CommandFailed
-from ship.state import new_state, record_fix
-from .factories import record_round
+from ship.state import new_state
+from .factories import problem, record_round
 
 LOW, HIGH = 5, 6
 
@@ -54,10 +54,24 @@ def repo(tmp_path, monkeypatch):
     return state
 
 
-SUBS = [
-    {"number": LOW, "title": "a docstring", "state": "CLOSED", "labels": ["problem", "sev:low"]},
-    {"number": HIGH, "title": "a crash", "state": "CLOSED", "labels": ["problem", "sev:high"]},
-]
+# The fix commits of each problem, as `fix` records them: a low one and a high one.
+FIXED: dict[int, list[str]] = {}
+
+
+@pytest.fixture(autouse=True)
+def _no_fixes_yet():
+    FIXED.clear()
+
+
+def fix(number: int, commits: list[str]) -> None:
+    FIXED.setdefault(number, []).extend(commits)
+
+
+def found() -> list:
+    return [
+        problem(LOW, "low", closed="fixed", commits=tuple(FIXED.get(LOW, ()))),
+        problem(HIGH, "high", closed="fixed", commits=tuple(FIXED.get(HIGH, ()))),
+    ]
 
 
 def advance_main(path: str, text: str) -> None:
@@ -68,15 +82,15 @@ def advance_main(path: str, text: str) -> None:
 
 
 def unreviewed(state: dict) -> list[str]:
-    return feature.unreviewed(state, git("rev-parse", "HEAD"), SUBS)
+    return feature.unreviewed(state, git("rev-parse", "HEAD"), found())
 
 
 def test_fixes_of_low_problems_and_a_clean_base_merge_need_no_review(repo):
     """A low fix, a merge of the base that git made by itself, another low fix."""
-    record_fix(repo, LOW, [commit("feat.py", "feature, documented\n", "fix the docstring")])
+    fix(LOW, [commit("feat.py", "feature, documented\n", "fix the docstring")])
     advance_main("other.py", "x\n")
     merge("origin/main")
-    record_fix(repo, LOW, [commit("feat.py", "feature, documented well\n", "fix the docstring again")])
+    fix(LOW, [commit("feat.py", "feature, documented well\n", "fix the docstring again")])
     assert unreviewed(repo) == []
 
 
@@ -84,8 +98,8 @@ def test_new_work_and_fixes_of_serious_problems_need_review(repo):
     work = commit("more.py", "more\n", "more feature")
     high_fix = commit("feat.py", "feature, fixed\n", "fix the crash")
     both = commit("feat.py", "feature, fixed and documented\n", "fix the crash and the docstring")
-    record_fix(repo, HIGH, [high_fix, both])
-    record_fix(repo, LOW, [both])
+    fix(HIGH, [high_fix, both])
+    fix(LOW, [both])
     assert unreviewed(repo) == [work, high_fix, both]
 
 
@@ -101,7 +115,7 @@ def resolve_conflict(ref: str, path: str, text: str) -> str:
 
 
 def test_a_merge_that_resolved_code_by_hand_needs_review(repo):
-    record_fix(repo, LOW, [commit("shared.py", "b\n", "a fix that edits shared.py")])
+    fix(LOW, [commit("shared.py", "b\n", "a fix that edits shared.py")])
     advance_main("shared.py", "c\n")
     resolved = resolve_conflict("origin/main", "shared.py", "b and c\n")
     assert unreviewed(repo) == [resolved]
@@ -109,10 +123,10 @@ def test_a_merge_that_resolved_code_by_hand_needs_review(repo):
 
 def test_the_navari_4890_shape_needs_no_second_round(repo):
     """A low fix of a decision doc, then a merge of the parent that resolved a conflict in it."""
-    record_fix(repo, LOW, [commit("docs/D-x.md", "shared on a live site\n", "fix the decision doc")])
+    fix(LOW, [commit("docs/D-x.md", "shared on a live site\n", "fix the decision doc")])
     advance_main("docs/D-x.md", "only a site's CRAs decide\n")
     resolve_conflict("origin/main", "docs/D-x.md", "only a site's CRAs decide; shared on a live site\n")
-    record_fix(repo, LOW, [commit("tests/test_x.py", "def test(): ...\n", "rename a misnamed test")])
+    fix(LOW, [commit("tests/test_x.py", "def test(): ...\n", "rename a misnamed test")])
     assert unreviewed(repo) == []
 
 
@@ -154,16 +168,15 @@ def test_a_review_of_the_head_needs_no_walk(repo, monkeypatch):
 
 
 @pytest.fixture
-def sync(repo, monkeypatch):
+def sync(repo, monkeypatch, fake_tracker):
+    """`feature sync` of `repo`'s feature, as the tracker holds it; returns how to read its state back."""
     record_round(repo, sha=git("rev-parse", "HEAD"), new_blocking=0, new_low=0, regressions=0, summary="clean")
-    monkeypatch.setattr(feature, "resolve_issue", lambda branch: 7)
-    monkeypatch.setattr(feature, "load_state", lambda branch, raw=False: (7, repo))
-    monkeypatch.setattr(github, "comment", lambda issue, note: None)
-    monkeypatch.setattr(cli, "_save", lambda change, published=None, note=None: None)
+    fid = fake_tracker.add(state=repo | {"status": "in-review"})
 
     def run(git_town):
         monkeypatch.setattr(cli, "git_town_sync", lambda stack: git_town())
         cli.cmd_sync(Namespace(branch="feat", stack=False))
+        return fake_tracker.features[fid]["state"]
 
     return run
 
@@ -179,22 +192,22 @@ def test_a_rerun_after_a_conflicted_sync_invalidates_the_review(repo, sync):
     with pytest.raises(CommandFailed):
         sync(stop_at_conflict)
     continue_after_resolving("shared.py", "b and c\n")
-    sync(lambda: "")
-    assert repo["last_review"] is None
-    assert [entry.get("event") for entry in repo["review_history"]] == [None, "base-advanced"]
-    sync(lambda: "")
-    assert [entry.get("event") for entry in repo["review_history"]] == [None, "base-advanced"]
+    state = sync(lambda: "")
+    assert state["last_review"] is None
+    assert [entry.get("event") for entry in state["review_history"]] == [None, "base-advanced"]
+    state = sync(lambda: "")
+    assert [entry.get("event") for entry in state["review_history"]] == [None, "base-advanced"]
 
 
 def test_a_clean_merge_of_the_base_keeps_the_review(repo, sync):
     advance_main("other.py", "x\n")
-    sync(lambda: merge("origin/main"))
-    assert repo["last_review"] is not None
-    assert len(repo["review_history"]) == 1
+    state = sync(lambda: merge("origin/main"))
+    assert state["last_review"] is not None
+    assert len(state["review_history"]) == 1
 
 
 def test_sync_leaves_a_merge_of_another_branch_to_the_coverage_rule(repo, sync):
     merged = merge_another_branch()
-    sync(lambda: "")
-    assert len(repo["review_history"]) == 1
-    assert unreviewed(repo) == [merged]
+    state = sync(lambda: "")
+    assert len(state["review_history"]) == 1
+    assert unreviewed(state) == [merged]

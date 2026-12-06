@@ -186,7 +186,7 @@ def test_a_regression_is_a_fix_that_didnt_hold_so_it_asks_for_a_redesign():
     history = [run(1, blocking=2), run(2, blocking=1, regressed=[7])]
     d = gate(blocking_open=1, last_review=history[-1], history=history, budget=4)
     assert d.verdict is Verdict.REDESIGN
-    assert any("re-opened 1 fixed high/med problem(s) (#7)" in r for r in d.reasons)
+    assert any("re-opened 1 fixed high/med problem(s) (P7)" in r for r in d.reasons)
     assert d.next_step == _NEXT_REDESIGN
 
 
@@ -195,7 +195,7 @@ def test_a_new_bug_of_a_kind_already_fixed_asks_for_a_redesign_not_another_round
     history = [run(1, blocking=1), run(2, blocking=1, med_repeats={"12": 10})]
     d = gate(blocking_open=1, last_review=history[-1], history=history, budget=4)
     assert d.verdict is Verdict.REDESIGN
-    assert any("#12 like #10" in r and "redesign" in r for r in d.reasons)
+    assert any("P12 like P10" in r and "redesign" in r for r in d.reasons)
     assert d.next_step == _NEXT_REDESIGN
 
 
@@ -245,7 +245,7 @@ def test_the_kind_back_after_a_redesign_goes_to_a_human():
     d = gate(blocking_open=1, last_review=history[-1], history=history, budget=3, budget_run=2, redesigns={2: [10]})
     assert d.verdict is Verdict.NEEDS_DECISION
     assert d.next_step == _NEXT_REDESIGN_FAILED
-    assert any("#20 like #12" in r and "already redesigned for that kind after run 2" in r for r in d.reasons)
+    assert any("P20 like P12" in r and "already redesigned for that kind after run 2" in r for r in d.reasons)
 
 
 def test_a_problem_of_the_redesigned_chain_back_again_goes_to_a_human():
@@ -335,7 +335,7 @@ def test_a_regression_the_old_cli_counted_without_naming_it_still_asks_for_a_red
     assert recurrences(history, closed_unfixed=frozenset()) == {7: 7}
     d = gate(blocking_open=0, last_review=history[-1], history=history, unreviewed=["c3"])
     assert d.verdict is Verdict.REDESIGN
-    assert any("re-opened 1 fixed high/med problem(s) (#7)" in r for r in d.reasons)
+    assert any("re-opened 1 fixed high/med problem(s) (P7)" in r for r in d.reasons)
 
 
 def test_an_old_cli_regression_count_the_finds_dont_account_for_aborts():
@@ -388,7 +388,7 @@ def test_a_round_after_the_bought_one_is_judged_on_its_own():
     ]
     d = gate(blocking_open=1, last_review=history[-1], history=history, budget=5, budget_run=2)
     assert d.next_step == _NEXT_REDESIGN
-    assert any("#20 like #12" in r for r in d.reasons)
+    assert any("P20 like P12" in r for r in d.reasons)
 
 
 def test_a_budget_pinned_before_any_round_answers_no_recurrence():
@@ -423,7 +423,7 @@ def test_navari_5176_asks_for_a_redesign_at_round_2():
     d = gate(blocking_open=5, last_review=NAVARI_5176[-1], history=NAVARI_5176, budget=3)
     assert d.verdict is Verdict.REDESIGN
     assert d.next_step == _NEXT_REDESIGN
-    assert any("#5214 like #5201, #5215 like #5201, #5216 like #5202, #5217 like #5203" in r for r in d.reasons)
+    assert any("P5214 like P5201, P5215 like P5201, P5216 like P5202, P5217 like P5203" in r for r in d.reasons)
     # Rising too (3 then 4), but the recurrence is the specific diagnosis, so it's the one named.
     assert not any("rising" in r for r in d.reasons)
 
@@ -544,13 +544,13 @@ def _refusal(verdict, open_problems, named):
 
 
 def test_escalation_waits_until_every_problem_nobody_asked_about_is_closed():
-    assert "#7 still open" in _refusal(Verdict.NEEDS_DECISION, [7, 8], [8])
+    assert "P7 still open" in _refusal(Verdict.NEEDS_DECISION, [7, 8], [8])
     assert _refusal(Verdict.NEEDS_DECISION, [7, 8], [7, 8]) is None
     assert _refusal(Verdict.NEEDS_DECISION, [], []) is None
 
 
 def test_escalation_refuses_a_number_that_is_not_an_open_problem():
-    assert "#9 is not an open problem" in _refusal(Verdict.NEEDS_DECISION, [7], [7, 9])
+    assert "P9 is not an open problem" in _refusal(Verdict.NEEDS_DECISION, [7], [7, 9])
 
 
 def test_escalation_with_budget_left_is_only_for_a_problem_that_needs_the_user():
@@ -566,7 +566,7 @@ def test_there_is_nothing_to_escalate_once_the_gate_is_open_or_the_pr_merged():
 def test_a_redesign_is_not_escalated_but_made():
     history = [run(1, blocking=1), run(2, blocking=1, med_repeats={"12": 10})]
     d = gate(blocking_open=1, last_review=history[-1], history=history)
-    assert "#12 still open" in escalation_refusal(d, open_problems=[12], named=[])
+    assert "P12 still open" in escalation_refusal(d, open_problems=[12], named=[])
     fixed = gate(blocking_open=0, last_review=history[-1], history=history, unreviewed=["redesign"])
     assert fixed.verdict is Verdict.REDESIGN
     assert "yours to make" in escalation_refusal(fixed, open_problems=[], named=[])
@@ -576,7 +576,7 @@ def test_a_redesign_is_not_escalated_but_made():
 def test_a_redesign_is_recorded_once_its_problems_are_closed():
     history = [run(1, blocking=1), run(2, blocking=1, med_repeats={"12": 10})]
     d = gate(blocking_open=1, last_review=history[-1], history=history, unreviewed=["redesign"])
-    assert "#12 still open" in redesign_refusal(d, open_problems=[12], commits=["c3"])
+    assert "P12 still open" in redesign_refusal(d, open_problems=[12], commits=["c3"])
     assert redesign_refusal(d, open_problems=[], commits=["c3"]) is None
     assert "nothing was redesigned" in redesign_refusal(d, open_problems=[], commits=[])
     reviewing = gate(

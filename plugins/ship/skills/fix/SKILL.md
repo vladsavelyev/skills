@@ -13,7 +13,7 @@ or close it as `wontfix` if it isn't relevant. Then end with the **report** belo
 
 Your arguments name the feature worktree and the PR, and may name the problems to take (else every
 open one: `feature problem list --open`), a merge conflict `feature sync` stopped at, and what the
-caller knows that the code and the issues don't say: what the user asked of the change, a
+caller knows that the code and the problems don't say: what the user asked of the change, a
 constraint they set, a fix they turned down.
 
 **Never ship debt.** Every problem, at every severity including `low`, is fixed or, if it isn't
@@ -65,8 +65,13 @@ the critiques picked it>`.
 2. Commit the fix apart from other work (a commit that fixes only `low` problems needs no review),
    push, then `feature problem resolve <#> --commit <sha>…` with every commit of the fix.
 
-Not relevant (wrong, by design, out of this PR's scope): `feature problem wontfix <#> --reason
-"<evidence>"`, changing no code. A choice only the user can make, which neither the code nor their
+Problems live on the ship tracker, never in GitHub issues: `feature problem show <#>` prints one whole, what the
+review filed and its timeline.
+
+Not relevant (wrong, or by design): `feature problem wontfix <#> --reason "<evidence>"`, changing no code. Out of
+this PR's scope but worth doing later: file it as a GitHub issue, the only one the review leaves (`gh issue create
+--repo <OWNER/NAME>` with the problem's title and body, labelled and given a milestone as your instructions on issues
+say), then `feature problem wontfix <#> --issue <issue#> --reason "<why it's out of this PR's scope>"`. A choice only the user can make, which neither the code nor their
 request settles: leave it open, and put the question, its options and your recommendation in the
 report. So is a `wontfix` a reviewer disputed (the problem's last comment), when the evidence still
 says it isn't relevant: give both sides.

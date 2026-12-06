@@ -16,7 +16,6 @@ from . import account
 from .errors import Refusal
 from .gitwiring import main_checkout_root, new_worktree_path, probe, worktree_for_branch
 from .paths import within
-from .shell import run
 
 # An enterprise-managed user's login has an underscore (`kbww511_AZU`).
 _REPO_RE = re.compile(r"(?P<owner>[A-Za-z0-9][A-Za-z0-9_-]*)/(?P<name>[A-Za-z0-9._-]+)")
@@ -69,8 +68,6 @@ def _is_checkout(path: str) -> bool:
 
 
 def _origin(path: str) -> Repo | None:
-    if "origin" not in run(["git", "remote"], cwd=path).split():
-        return None
     repo = account.origin_repo(cwd=path)
     return Repo(*repo.lower().split("/")) if repo else None
 

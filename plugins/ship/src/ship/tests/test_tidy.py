@@ -24,12 +24,11 @@ from ship import __main__ as cli
 from ship import account, containers, feature, github, rooted, roots, t3, tidy
 from ship import processes as procs
 from ship.errors import Refusal
-from ship.issuebody import render_block
 from ship.shell import CommandFailed, run
 from ship.state import new_state
 from ship.tests.conftest import t3_home
 
-LOAD_STATE = feature.load_state
+LOAD_STATE = feature.last_state
 T3_SERVER_HOMES = t3._server_homes
 CONTAINERS = containers.read
 
@@ -39,7 +38,7 @@ def _git(*args: str, cwd: Path) -> str:
 
 
 @pytest.fixture
-def repo(tmp_path, monkeypatch):
+def repo(tmp_path, monkeypatch, fake_tracker):
     """A main checkout with what running a project leaves in it, and a merged feature `feat` in its own worktree."""
     main = tmp_path / "repo"
     main.mkdir()
@@ -71,10 +70,12 @@ def repo(tmp_path, monkeypatch):
     head = _git("rev-parse", "HEAD", cwd=checkout)
     state = new_state(branch="feat", base="main", updated="2026-11-23T00:00:00Z")
     state["pr"], state["status"] = 5, "merged"
-    monkeypatch.setattr(feature, "load_state", lambda branch: (7, state))
+    fake_tracker.add(state=state, fid=7)
+    monkeypatch.setattr(feature, "last_state", lambda branch: (7, state))
     monkeypatch.setattr(feature, "pr_merged", lambda state: True)
     monkeypatch.setattr(github, "pr_head_sha", lambda number: head)
     monkeypatch.setattr(github, "pr_base_branch", lambda number: "main")
+    monkeypatch.setattr(github, "open_pr_for_branch", lambda branch: None)
     monkeypatch.setattr(account, "use_origin", lambda: None)
     monkeypatch.chdir(main)
     return main, checkout
@@ -116,6 +117,28 @@ def _kept(main: Path, checkout: Path) -> None:
     assert (checkout / "app.py").is_file()
     assert str(checkout) in _git("worktree", "list", cwd=main)
     assert "feat" in _branches(main)
+
+
+def test_keeps_a_checkout_of_a_closed_out_features_branch_that_an_open_pr_proposes_again(repo, monkeypatch):
+    """P14: a branch name cut again for new work, its PR open and not yet tracked, was judged as the closed-out
+    feature's, and its checkout, at that feature's PR head, removed."""
+    main, checkout = repo
+    monkeypatch.setattr(github, "open_pr_for_branch", lambda branch: 90)
+    assert _refused() == (
+        f"Keeping {checkout} and the branch feat: F7, which had the branch, closed out, but open PR #90 proposes it "
+        "again: new work under its name."
+    )
+    _kept(main, checkout)
+
+
+def test_judges_the_newest_feature_a_branch_had_once_all_closed_out(repo, monkeypatch, fake_tracker):
+    main, checkout = repo
+    monkeypatch.setattr(feature, "last_state", LOAD_STATE)
+    older = new_state(branch="feat", base="main", updated="t") | {"pr": 4, "status": "abandoned"}
+    fake_tracker.add(state=older, fid=3)
+    fake_tracker.features[7] = fake_tracker.features.pop(7)  # F7 made last, so the tracker lists it first
+    cli.main(["tidy", "--branch", "feat"])
+    assert not checkout.exists() and "feat" not in _branches(main)
 
 
 def test_removes_the_checkout_and_branch_when_all_it_holds_is_what_running_the_project_made(repo, capsys):
@@ -2445,7 +2468,7 @@ def _feature_state(branch: str, pr: int, status: str) -> dict:
 
 
 @pytest.fixture
-def features(repo, monkeypatch):
+def features(repo, monkeypatch, fake_tracker):
     """`feat` (the repo fixture's) and `free` merged and closed out, `open` not merged; each tracked, in its own
     worktree, its PR at its head."""
     main, feat = repo
@@ -2454,7 +2477,8 @@ def features(repo, monkeypatch):
         checkouts[branch] = main / ".claude" / "worktrees" / branch
         _git("worktree", "add", "-q", "-b", branch, str(checkouts[branch]), cwd=main)
     for number, branch in enumerate(checkouts, start=7):
-        _git("config", f"branch.{branch}.feature-issue", str(number), cwd=main)
+        if branch != "feat":
+            fake_tracker.add(state=new_state(branch=branch, base="main", updated="t"), fid=number)
     heads = {branch: _git("rev-parse", "HEAD", cwd=path) for branch, path in checkouts.items()}
     prs = {"feat": 5, "free": 6, "open": 7}
     judged: list[str] = []
@@ -2463,7 +2487,7 @@ def features(repo, monkeypatch):
         judged.append(branch)
         return 7, _feature_state(branch, prs[branch], "in-review" if branch == "open" else "merged")
 
-    monkeypatch.setattr(feature, "load_state", load_state)
+    monkeypatch.setattr(feature, "last_state", load_state)
     monkeypatch.setattr(feature, "pr_merged", lambda state: state["pr"] != prs["open"])
     monkeypatch.setattr(github, "pr_head_sha", lambda number: heads[{v: k for k, v in prs.items()}[number]])
     return main, checkouts, judged
@@ -2529,29 +2553,21 @@ def test_the_merged_sweep_reads_who_is_rooted_where_once_and_again_before_each_r
     assert len(reads) == 3
 
 
-def _worktree(main: Path, branch: str, issue: int) -> Path:
+def _worktree(main: Path, branch: str, fake, state: dict | None = None) -> Path:
+    """A worktree of `branch`, a feature the tracker holds at `state` (default: a new one's)."""
     path = main / ".claude" / "worktrees" / branch
     _git("worktree", "add", "-q", "-b", branch, str(path), cwd=main)
-    _git("config", f"branch.{branch}.feature-issue", str(issue), cwd=main)
+    fake.add(state=state or new_state(branch=branch, base="main", updated="t"))
     return path
 
 
 def test_the_merged_sweep_reports_each_worktree_it_cant_judge_or_remove_goes_on_and_fails_at_the_end(
-    features, monkeypatch, capsys
+    features, monkeypatch, capsys, fake_tracker
 ):
     main, checkouts, _ = features
-    stale, blockless, gh_down, late = (
-        _worktree(main, b, n) for b, n in (("stale", 20), ("blockless", 21), ("gh-down", 22), ("late", 23))
-    )
-    bodies = {
-        7: render_block(_feature_state("feat", 5, "merged")),
-        8: render_block(_feature_state("free", 6, "merged")),
-        9: render_block(_feature_state("open", 7, "in-review")),
-        20: render_block(_feature_state("stale", 30, "merged") | {"schema": 1}),
-        21: "A feature issue whose state block someone deleted.",
-        22: render_block(_feature_state("gh-down", 32, "merged")),
-        23: render_block(_feature_state("late", 33, "merged")),
-    }
+    stale = _worktree(main, "stale", fake_tracker, _feature_state("stale", 30, "merged") | {"schema": 3})
+    gh_down = _worktree(main, "gh-down", fake_tracker, _feature_state("gh-down", 32, "merged"))
+    late = _worktree(main, "late", fake_tracker, _feature_state("late", 33, "merged"))
     heads = {5: "feat", 6: "free", 33: "late"}
 
     def pr_head_sha(number):
@@ -2559,30 +2575,24 @@ def test_the_merged_sweep_reports_each_worktree_it_cant_judge_or_remove_goes_on_
             return run(["git", "rev-parse", "--verify", "refs/heads/no-such-branch"], cwd=str(main))
         return _git("rev-parse", heads[number], cwd=main)
 
-    monkeypatch.setattr(feature, "load_state", LOAD_STATE)
-    monkeypatch.setattr(github, "get_issue_body", lambda number: bodies[number])
+    fake_tracker.features[7]["state"] |= {"pr": 5, "status": "merged"}
+    fake_tracker.features[7]["pr"], fake_tracker.features[7]["status"] = 5, "merged"
+    fake_tracker.features[8]["state"] |= {"pr": 6, "status": "merged"}
+    fake_tracker.features[8]["pr"], fake_tracker.features[8]["status"] = 6, "merged"
+    fake_tracker.features[9]["state"] |= {"pr": 7, "status": "in-review"}
+    fake_tracker.features[9]["pr"], fake_tracker.features[9]["status"] = 7, "in-review"
+    monkeypatch.setattr(feature, "last_state", LOAD_STATE)
+    monkeypatch.setattr(feature, "pr_merged", lambda state: state["status"] == "merged")
     monkeypatch.setattr(github, "pr_head_sha", pr_head_sha)
     with pytest.raises(SystemExit) as failed:
         cli.main(["tidy", "--merged"])
     out = capsys.readouterr().out
-    assert f"Couldn't tidy {stale}, the checkout of stale: StaleSchema: Feature state is schema 1" in out
-    assert f"Couldn't tidy {blockless}, the checkout of blockless:" in out
+    assert f"Couldn't tidy {stale}, the checkout of stale: F10's state is schema 3, but this CLI speaks" in out
     assert f"Couldn't tidy {gh_down}, the checkout of gh-down:" in out and "no-such-branch" in out
-    assert str(failed.value.code).startswith("Couldn't tidy 3 checkout(s)")
+    assert str(failed.value.code).startswith("Couldn't tidy 2 checkout(s)")
     assert not late.exists() and "late" not in _branches(main)
     assert not checkouts["feat"].exists() and not checkouts["free"].exists()
-    assert stale.exists() and blockless.exists() and gh_down.exists()
-
-
-def test_the_merged_sweep_reports_a_worktree_whose_feature_wiring_it_cant_read_and_goes_on(
-    features, monkeypatch, capsys
-):
-    main, checkouts, _ = features
-    _git("config", "branch.free.feature-issue", "broken", cwd=main)
-    with pytest.raises(SystemExit, match=r"Couldn't tidy 1 checkout\(s\)"):
-        cli.main(["tidy", "--merged"])
-    assert f"Couldn't tidy {checkouts['free']}, the checkout of free: ValueError:" in capsys.readouterr().out
-    assert not checkouts["feat"].exists() and checkouts["free"].exists()
+    assert stale.exists() and gh_down.exists()
 
 
 def test_the_merged_sweep_stops_before_any_worktree_when_the_repositorys_account_cant_be_picked(features, monkeypatch):
@@ -2597,18 +2607,18 @@ def test_the_merged_sweep_stops_before_any_worktree_when_the_repositorys_account
     assert judged == [] and all(path.exists() for path in checkouts.values())
 
 
-def test_the_merged_sweep_says_what_git_lists_of_a_worktree_it_cant_remove(features, monkeypatch, capsys):
+def test_the_merged_sweep_says_what_git_lists_of_a_worktree_it_cant_remove(features, monkeypatch, capsys, fake_tracker):
     main, checkouts, _ = features
-    gone, unlinked = _worktree(main, "gone", 20), _worktree(main, "unlinked", 21)
+    gone, unlinked = _worktree(main, "gone", fake_tracker), _worktree(main, "unlinked", fake_tracker)
     shutil.rmtree(gone)  # deleted by hand, without `git worktree prune`
     (unlinked / ".git").unlink()
     _git("worktree", "lock", "--reason", "on a USB disk", str(checkouts["free"]), cwd=main)
-    load_state = feature.load_state
+    load_state = feature.last_state
 
     def closed_out(branch):
         return (20, _feature_state(branch, 5, "merged")) if branch in ("gone", "unlinked") else load_state(branch)
 
-    monkeypatch.setattr(feature, "load_state", closed_out)
+    monkeypatch.setattr(feature, "last_state", closed_out)
     cli.main(["tidy", "--merged"])
     out = capsys.readouterr().out
     assert f"Keeping {gone} and the branch gone:\ngit can't follow its registration (" in out
@@ -2629,10 +2639,10 @@ def test_the_merged_sweep_says_nothing_of_a_locked_or_folderless_worktree_whose_
 
 def test_the_merged_sweep_leaves_a_merged_feature_not_yet_closed_out_to_the_close_skill(features, monkeypatch, capsys):
     main, checkouts, _ = features
-    load_state = feature.load_state
+    load_state = feature.last_state
     monkeypatch.setattr(
         feature,
-        "load_state",
+        "last_state",
         lambda branch: (8, _feature_state("free", 6, "in-review")) if branch == "free" else load_state(branch),
     )
     cli.main(["tidy", "--merged"])
@@ -2640,7 +2650,6 @@ def test_the_merged_sweep_leaves_a_merged_feature_not_yet_closed_out_to_the_clos
     assert f"Keeping {checkouts['free']} and the branch free: its PR merged, but the feature isn't closed out" in out
     assert "`Skill(ship:close)`" in out
     assert checkouts["free"].exists() and "free" in _branches(main)
-    assert _git("config", "branch.free.feature-issue", cwd=main) == "8"
     assert not checkouts["feat"].exists()
 
 
@@ -2648,14 +2657,14 @@ def test_the_merged_sweep_keeps_a_checkout_switched_to_another_branch_while_it_a
     features, monkeypatch, capsys
 ):
     main, checkouts, _ = features
-    load_state = feature.load_state
+    load_state = feature.last_state
 
     def then_someone_switches(branch):
         if branch == "free":
             _git("switch", "-q", "-c", "new-unmerged-branch", cwd=checkouts["free"])
         return load_state(branch)
 
-    monkeypatch.setattr(feature, "load_state", then_someone_switches)
+    monkeypatch.setattr(feature, "last_state", then_someone_switches)
     cli.main(["tidy", "--merged"])
     out = capsys.readouterr().out
     assert "it has the branch new-unmerged-branch checked out now, not free" in out
@@ -2677,8 +2686,8 @@ def test_the_merged_sweep_takes_no_branch_or_accepted_path(repo):
 
 def test_tidy_keeps_a_merged_feature_not_yet_closed_out_for_the_close_skill(repo, monkeypatch):
     main, checkout = repo
-    _, state = feature.load_state("feat")
-    monkeypatch.setattr(feature, "load_state", lambda branch: (7, state | {"status": "in-review"}))
+    _, state = feature.last_state("feat")
+    monkeypatch.setattr(feature, "last_state", lambda branch: (7, state | {"status": "in-review"}))
     refusal = _refused()
     assert "its PR merged, but the feature isn't closed out yet" in refusal and "`Skill(ship:close)`" in refusal
     _kept(main, checkout)

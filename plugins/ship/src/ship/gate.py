@@ -188,7 +188,7 @@ def _regressed(entry: dict, serious: set[int], *, earlier: set[int]) -> list[int
     the rounds before it found (`earlier`).
 
     A round recorded before `regressed` existed kept only their count (`regressions`), and is read ON
-    PURPOSE, as such rounds are written into feature issues of PRs in flight: its regressions are the high/med
+    PURPOSE, as such rounds are in features imported from GitHub issues (`legacy`): its regressions are the high/med
     finds an earlier round found, which is what a regression is (its `--found` named them too). Aborts if
     those don't add up to the count, rather than drop or guess one.
     """
@@ -196,11 +196,10 @@ def _regressed(entry: dict, serious: set[int], *, earlier: set[int]) -> list[int
         return entry["regressed"]
     derived = sorted(serious & earlier)
     if len(derived) != entry["regressions"]:
-        named = ", ".join(f"#{n}" for n in derived) or "none"
+        named = ", ".join(f"P{n}" for n in derived) or "none"
         raise ValueError(
             f"Run {entry['run']} recorded {entry['regressions']} regression(s) without naming them, and the "
-            f"high/med finds an earlier round found are {named}. Name them in the feature issue's state block: "
-            f'add `"regressed": [<problem#>, …]` to run {entry["run"]} in `review_history` and `last_review`.'
+            f"high/med finds an earlier round found are {named}, so its regressions can't be told."
         )
     return derived
 
@@ -212,9 +211,9 @@ def _recurrence_reason(entry: dict, back: dict[int, int]) -> str:
     repeats = {problem: repeated for problem, repeated in back.items() if problem != repeated}
     said = []
     if regressed:
-        said.append(f"re-opened {len(regressed)} fixed high/med problem(s) ({', '.join(f'#{n}' for n in regressed)})")
+        said.append(f"re-opened {len(regressed)} fixed high/med problem(s) ({', '.join(f'P{n}' for n in regressed)})")
     if repeats:
-        pairs = ", ".join(f"#{problem} like #{repeated}" for problem, repeated in repeats.items())
+        pairs = ", ".join(f"P{problem} like P{repeated}" for problem, repeated in repeats.items())
         said.append(f"found {len(repeats)} new high/med problem(s) of a kind already fixed ({pairs})")
     cause = "the fixes patch instances, not the cause, so redesign rather than review again"
     return f"run {entry['run']} {' and '.join(said)}: {cause}"
@@ -285,10 +284,10 @@ def escalation_refusal(decision: GateDecision, *, open_problems: list[int], name
     if decision.verdict is Verdict.MERGED:
         return "the PR has merged: close the feature out with `Skill(ship:close)` instead."
     if stray := sorted(set(named) - set(open_problems)):
-        return f"{', '.join(f'#{n}' for n in stray)} is not an open problem of this feature."
+        return f"{', '.join(f'P{n}' for n in stray)} is not an open problem of this feature."
     if unnamed := sorted(set(open_problems) - set(named)):
         return (
-            f"{', '.join(f'#{n}' for n in unnamed)} still open. Fix each (`feature problem resolve <#> --commit "
+            f"{', '.join(f'P{n}' for n in unnamed)} still open. Fix each (`feature problem resolve <#> --commit "
             f"<sha>`) or close it as not relevant (`feature problem wontfix <#> --reason '<why>'`) first: the "
             f"budget limits reviews, not fixes. Name with `--problem` only a problem that needs the user's call."
         )
@@ -310,7 +309,7 @@ def redesign_refusal(decision: GateDecision, *, open_problems: list[int], commit
         return f"the gate is {decision.verdict}, not REDESIGN: no recurrence is waiting for a redesign."
     if open_problems:
         return (
-            f"{', '.join(f'#{n}' for n in sorted(open_problems))} still open. Close each the redesign fixes "
+            f"{', '.join(f'P{n}' for n in sorted(open_problems))} still open. Close each the redesign fixes "
             f"with its commits (`feature problem resolve <#> --commit <sha>…`), and fix or `wontfix` the rest."
         )
     if not commits:
@@ -340,7 +339,7 @@ def evaluate(
     """Decide the gate from the open problems and whether a review covers the current code.
 
     `blocking_open` counts every open problem of the feature, at every severity (see
-    `problems.is_blocking`): nothing ships as debt, so any open problem keeps the gate shut.
+    `problems.blocking`): nothing ships as debt, so any open problem keeps the gate shut.
 
     Note what the second condition is NOT. It used to be "the last review reported zero new blocking
     problems", which reads a *count* — and a count goes stale the moment a problem is closed without

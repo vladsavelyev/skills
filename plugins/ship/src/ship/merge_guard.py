@@ -4,16 +4,17 @@ On navari PR #5355 a review filed a med problem, the fix was left to the calling
 session admin-merged the PR at the user's next message with the problem still open. Nothing between
 the gate and the merge looked at the gate. Now this hook sees both ways an agent merges: `gh pr
 merge` in any Bash command, and T3 Code's `pull_request_merge` tool, which T3 tells agents to use
-instead of `gh` (#179). For a PR whose ship block names a tracking issue, it judges the gate at the
-commit the merge would land (the head it pins, else the PR's) and denies the merge unless the gate
-is OPEN, naming what's open. A merge GitHub defers until CI passes (auto-merge, a merge queue) lands
+instead of `gh` (#179). For a PR whose body has ship's block, it judges the gate of the feature the
+block names on the ship tracker, at the commit the merge would land (the head it pins, else the
+PR's), and denies the merge unless the gate is OPEN, naming what's open. A PR with no block isn't
+ship's and merges unasked, so a repo that never used ship needs no tracker to merge. A merge GitHub defers until CI passes (auto-merge, a merge queue) lands
 whichever head passes, even one pushed after the gate was judged, so it is refused on a tracked PR.
 A T3 `stack` merge is refused on any PR: T3 reads the lower layers' heads after this hook has run.
 
 A user who has been told and still wants the merge says so, and the agent re-runs its `gh pr
 merge` with `SHIP_PAST_GATE="<the user's reason>"` in front of `gh`. A tool call can't carry that
 prefix, so the refusal of a T3 merge prints the `gh pr merge` that makes the same merge. The hook
-then lets it through and posts the reason and the gate on the tracking issue first, so merging past
+then lets it through and puts the reason and the gate on the feature's timeline first, so merging past
 the gate is a decision on the record, never a silent skip. A merge by hand in GitHub's UI is the
 user's own and isn't seen here.
 
@@ -29,8 +30,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from . import account, feature, github, prbody, problems, shellscan
+from . import account, feature, github, prbody, problems, shellscan, tracker
 from .gitwiring import fetch_pr_head, has_object
+from .state import TERMINAL_STATUS
 
 OVERRIDE = "SHIP_PAST_GATE"
 T3_MERGE = "mcp__t3-code__pull_request_merge"
@@ -67,6 +69,24 @@ class MergeCall:
     head: str | None = None
     method: str | None = None
     origin: Literal["gh", "t3"] = "gh"
+
+    @property
+    def named_repo(self) -> str | None:
+        """`OWNER/NAME` of the repo the merge names, by its repo (`[HOST/]OWNER/NAME`, as gh takes it, or its URL) or
+        by a PR's URL as its target; None when it names none, for the checkout's. Raises ValueError for a repo on
+        another host than GitHub's."""
+        if self.repo is not None:
+            owner_name = self.repo.removeprefix("https://").removesuffix("/").split("/")
+            if len(owner_name) == 3 and owner_name[0].lower() == "github.com":
+                owner_name = owner_name[1:]
+            if len(owner_name) != 2 or not all(owner_name):
+                raise ValueError(f"the merge names repo {self.repo}, which is no GitHub repo")
+            return "/".join(owner_name)
+        if self.target is not None and (
+            m := re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/pull/\d+/?", self.target)
+        ):
+            return m[1]
+        return None
 
 
 def _gh_args(words: list[str]) -> tuple[list[str], dict[str, str | bool], list[str]]:
@@ -217,9 +237,10 @@ def t3_merge_call(tool_input: dict, cwd: str) -> MergeCall:
     )
 
 
-def _past_gate(call: MergeCall, pr: dict, head: str) -> str:
+def _past_gate(call: MergeCall, pr: dict, head: str, *, recorded_on: str = "the feature's timeline") -> str:
     """How the user's merge runs past the gate: its `gh pr merge` with the reason in front, or for a
-    T3 call, the `gh pr merge` that makes it, pinned to the head the gate was judged at."""
+    T3 call, the `gh pr merge` that makes it, pinned to the head the gate was judged at. The reason is
+    `recorded_on` the feature that owns the PR, else the PR."""
     if call.origin == "gh":
         how = f're-run the command with `{OVERRIDE}="<their reason>"` in front of `gh`'
     else:
@@ -231,13 +252,13 @@ def _past_gate(call: MergeCall, pr: dict, head: str) -> str:
         )
         if call.method not in _GH_METHODS:
             how += f" with the method the user picks: GitHub has no {call.method} merge"
-    return f"Only if the user, told this, still wants it merged now, {how}; the reason goes on the tracking issue."
+    return f"Only if the user, told this, still wants it merged now, {how}; the reason goes on {recorded_on}."
 
 
-def _refusal(pr: dict, issue: int, decision, blocking: list[dict], past_gate: str) -> str:
-    listed = "\n".join(f"  #{s['number']} [{problems.severity(s)}] {s['title']}" for s in blocking) or "  none"
+def _refusal(pr: dict, ref: str, decision, blocking: list[problems.Problem], past_gate: str) -> str:
+    listed = "\n".join(f"  {p.ref} [{p.severity}] {p.title}" for p in blocking) or "  none"
     return (
-        f"ship refuses to merge PR #{pr['number']}: its gate (feature #{issue}) is {decision}.\n"
+        f"ship refuses to merge PR #{pr['number']}: its gate (feature {ref}) is {decision}.\n"
         f"Open problems, every one blocking:\n{listed}\n"
         f"Nothing ships as debt. Close them with `Skill(ship:ship)`, which fixes each one and reviews again "
         f"until the gate is OPEN. Tell the user what is open. {past_gate}"
@@ -255,53 +276,119 @@ def _deferral(call: MergeCall, pr: dict) -> str | None:
     return None
 
 
-def _deferred_refusal(pr: dict, issue: int, deferral: str, call: MergeCall, past_gate: str) -> str:
+def _deferred_refusal(pr: dict, ref: str, deferral: str, call: MergeCall, past_gate: str) -> str:
     wait = "Wait for the checks, then merge without auto. " if call.auto else ""
     return (
-        f"ship refuses to merge PR #{pr['number']} {deferral} (feature #{issue}): GitHub then lands whichever "
+        f"ship refuses to merge PR #{pr['number']} {deferral} (feature {ref}): GitHub then lands whichever "
         f"head passes CI, even one pushed after the gate was judged. {wait}{past_gate}"
     )
 
 
-def check(call: MergeCall) -> str | None:
-    """Why `call` must not run, or None if it may: its PR isn't ship's, its gate is OPEN, or the
-    user's reason for merging past it is now on the record."""
-    os.chdir(call.cwd)
-    account.use_origin()
-    pr = github.pr_view(call.target, repo=call.repo)
-    issue = prbody.tracking_issue(pr["body"])
-    if issue is None:
-        issue = next((n for n in prbody.part_of_references(pr["body"]) if "feature" in github.issue_labels(n)), None)
-    if issue is None or pr["state"] != "OPEN":
-        return None
-    if (here := github.current_repo()) != pr["repo"]:
+def _unjudged(found: tracker.Feature, pr: dict, here: github.Repository) -> str | None:
+    """Why the gate of `found`, the feature PR `pr`'s ship block names, can't be judged for the merge, None if it
+    can: the feature is of another repo, links another PR, or is closed out (a PR reopened after its feature was
+    recorded abandoned)."""
+    if found.repo.id != here.id:
+        return f"its ship block names feature {found.ref}, which is of {found.repo.name}, not {here.full_name}"
+    if found.state["pr"] != pr["number"]:
+        links = "no PR" if found.state["pr"] is None else f"PR #{found.state['pr']}"
         return (
-            f"ship can't check the gate of PR #{pr['number']} from {call.cwd}, a checkout of {here}: run the "
-            f"merge from a checkout of {pr['repo']}."
+            f"its ship block names feature {found.ref}, which links {links} now. Link it back (`feature pr "
+            f"{pr['number']}` on branch {found.state['branch']!r}) so a review judges its gate"
+        )
+    if found.state["status"] in TERMINAL_STATUS:
+        return (
+            f"its feature {found.ref} is closed out as {found.state['status']}, so no gate holds it. Track the branch "
+            f"again (`feature adopt --branch {found.state['branch']}`), so a review judges its gate"
+        )
+    return None
+
+
+def _holder(named: tracker.Feature, pr: dict, here: github.Repository) -> tracker.Feature:
+    """The feature whose gate holds PR `pr`, whose ship block names `named`: the live feature of the repo the tracker
+    has linking it, as the tracker lets one live feature link a PR, else `named`. A block names the feature that
+    published it, which a race lost to another linking the PR at once, or a close-out left behind."""
+    if named.repo.id != here.id or (named.state["pr"] == pr["number"] and named.state["status"] not in TERMINAL_STATUS):
+        return named
+    linking = tracker.summaries(feature.repo_of(here), pr=pr["number"], live=True)
+    return tracker.feature(linking[0].id) if linking else named
+
+
+def _unowned(named: set[int]) -> str:
+    """Why the gate of a PR whose ship block names `named`, not one feature, can't be judged."""
+    return (
+        f"its ship block names {len(named)} features on the ship tracker, not one (a block written before the ship "
+        "tracker, or edited by hand), so whose gate holds the PR can't be told. `feature reconcile` rewrites the block "
+        "of the PR a live feature links; for a PR no feature tracks any more, delete the block (<!-- ship --> … "
+        "<!-- /ship -->) from its body by hand"
+    )
+
+
+def check(call: MergeCall) -> str | None:
+    """Why `call` must not run, or None if it may: its PR isn't ship's (its body has no ship block), its gate is
+    OPEN, or the user's reason for merging past it is now on the record."""
+    os.chdir(call.cwd)
+    origin = account.origin_repo()
+    # The PR is read as the account its repo needs, which may not be the checkout's: a merge can name another repo.
+    merged = call.named_repo or origin
+    account.use_repo(merged)
+    pr = github.pr_view(call.target, repo=call.repo)
+    if pr["state"] != "OPEN" or (named := prbody.tracked_features(pr["body"])) is None:
+        return None
+    if (merged or "").lower() != (origin or "").lower():
+        account.use_repo(origin)
+    if (here := github.current_repository()).full_name != pr["repo"]:
+        return (
+            f"ship can't check the gate of PR #{pr['number']} from {call.cwd}, a checkout of {here.full_name}: run "
+            f"the merge from a checkout of {pr['repo']}."
         )
     head = call.head or pr["headRefOid"]
+    if len(named) != 1:
+        found, why = None, _unowned(named)
+    else:
+        (number,) = named
+        try:
+            found = _holder(tracker.feature(number), pr, here)
+        except tracker.TrackerError as exc:
+            found, why = None, f"ship can't read feature F{number}, which its ship block names: {exc}"
+        else:
+            why = _unjudged(found, pr, here)
+    if why is not None:
+        # A block naming no one feature of this repo, stale or copied, has nothing to do with any feature: none owns
+        # the PR, so the record of a merge past the gate goes on the PR itself.
+        owned = found is not None and found.repo.id == here.id
+        recorded_on = "the feature's timeline" if owned else f"PR #{pr['number']}, as a comment"
+        if call.override is None:
+            return f"ship refuses to merge PR #{pr['number']}: {why}. {_past_gate(call, pr, head, recorded_on=recorded_on)}"
+        record = (
+            f"⚠️ **Merging PR #{pr['number']} past the gate**, at the user's request: {call.override}\n\n"
+            f"Gate: not judged: {why}."
+        )
+        if owned:
+            tracker.note(found.id, record)
+        else:
+            github.comment(pr["number"], record)
+        return None
     if not has_object(head):
         fetch_pr_head(pr["number"])
-    state = feature.issue_state(issue)
-    subs = feature.problems_of(issue, state)
-    decision = feature.decide(pr["headRefName"], state, subs, False, head=head)
+    decision = feature.decide(pr["headRefName"], found.state, found.problems, False, head=head)
     deferral = _deferral(call, pr)
     if decision.settled and deferral is None:
         return None
-    blocking = problems.blocking(subs)
+    blocking = problems.blocking(found.problems)
     if call.override is None:
         past_gate = _past_gate(call, pr, head)
         return (
-            _deferred_refusal(pr, issue, deferral, call, past_gate)
+            _deferred_refusal(pr, found.ref, deferral, call, past_gate)
             if decision.settled
-            else _refusal(pr, issue, decision, blocking, past_gate)
+            else _refusal(pr, found.ref, decision, blocking, past_gate)
         )
     how = f" {deferral}" if deferral else ""
-    github.comment(
-        issue,
+    tracker.note(
+        found.id,
         f"⚠️ **Merging PR #{pr['number']}{how} past the gate**, at the user's request: {call.override}\n\n"
         f"Gate: {decision}\n\n"
-        f"Open problems, every one blocking: {len(blocking)} — {feature.blocking_refs(blocking)}",
+        f"Open problems, every one blocking: {len(blocking)} — {problems.refs(blocking)}",
     )
     return None
 

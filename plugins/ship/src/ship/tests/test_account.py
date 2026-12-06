@@ -131,6 +131,39 @@ def test_the_account_is_picked_by_origins_owner_through_an_ssh_alias(monkeypatch
     assert os.environ["GH_TOKEN"] == "token-of-vladsavelyev" and os.environ["GH_REPO"] == "vladsavelyev/skills"
 
 
+def _two_accounts(monkeypatch) -> None:
+    accounts = [
+        {"login": "work", "active": True, "state": "success"},
+        {"login": "vladsavelyev", "active": False, "state": "success"},
+    ]
+    gh = {
+        ("auth", "status", "--json", "hosts"): json.dumps({"hosts": {"github.com": accounts}}),
+        ("api", "user/orgs", "--paginate", "--jq", ".[].login"): "azu-oncology-rd",
+        ("auth", "token", "--user", "vladsavelyev"): "token-of-vladsavelyev",
+    }
+    monkeypatch.setattr(account, "run_gh", lambda cmd, **kwargs: gh[tuple(cmd[1:])])
+    monkeypatch.delenv("GH_REPO", raising=False)
+
+
+def test_a_process_turns_from_one_repo_to_another_as_each_ones_account(monkeypatch):
+    _two_accounts(monkeypatch)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    account.use_repo("vladsavelyev/skills")
+    assert os.environ["GH_TOKEN"] == "token-of-vladsavelyev"
+    account.use_repo("azu-oncology-rd/ship-tracker")
+    assert os.environ["GH_REPO"] == "azu-oncology-rd/ship-tracker" and "GH_TOKEN" not in os.environ
+    account.use_repo("vladsavelyev/skills")
+    assert os.environ["GH_TOKEN"] == "token-of-vladsavelyev"
+
+
+def test_a_token_the_environment_gives_wins_for_every_repo(monkeypatch):
+    _two_accounts(monkeypatch)
+    monkeypatch.setenv("GH_TOKEN", "given")
+    for repo in ("vladsavelyev/skills", "azu-oncology-rd/ship-tracker"):
+        account.use_repo(repo)
+        assert os.environ["GH_TOKEN"] == "given"
+
+
 def test_gh_output_parses_and_the_picked_account_reaches_gh_with_colour_forced(monkeypatch, tmp_path, fake_gh):
     monkeypatch.chdir(_clone(tmp_path / "clone", origin="https://github.com/vladsavelyev/skills"))
     accounts = [
@@ -201,12 +234,12 @@ def test_a_command_picks_the_account_once_right_before_its_first_github_call(mon
     events = _record(monkeypatch)
     with account.picked_on_first_call():
         gitwiring.current_branch()
-        github.relabel(5, add=["x"])
+        github.comment(5, "x")
         gitwiring.remote_tip("main")
     assert events == [
         ["git", "rev-parse", "--abbrev-ref", "HEAD"],
         "pick",
-        ["gh", "issue", "edit", "5", "--add-label", "x"],
+        ["gh", "issue", "comment", "5", "--body", "x"],
         ["git", "ls-remote", "origin", "refs/heads/main"],
     ]
 
@@ -221,17 +254,17 @@ def test_a_failed_pick_is_tried_again_by_the_next_github_call(monkeypatch):
     events = _record(monkeypatch, flaky)
     with account.picked_on_first_call():
         with pytest.raises(CommandFailed, match="HTTP 503"):
-            github.relabel(5, add=["x"])
-        github.relabel(5, add=["x"])
-    assert events == ["pick", "pick", ["gh", "issue", "edit", "5", "--add-label", "x"]]
+            github.comment(5, "x")
+        github.comment(5, "x")
+    assert events == ["pick", "pick", ["gh", "issue", "comment", "5", "--body", "x"]]
 
 
 def test_nothing_is_picked_outside_a_command(monkeypatch):
     events = _record(monkeypatch)
     with pytest.raises(RuntimeError), account.picked_on_first_call():
         raise RuntimeError("the command failed before reaching GitHub")
-    github.relabel(5, add=["x"])
-    assert events == [["gh", "issue", "edit", "5", "--add-label", "x"]]
+    github.comment(5, "x")
+    assert events == [["gh", "issue", "comment", "5", "--body", "x"]]
 
 
 @pytest.mark.parametrize(

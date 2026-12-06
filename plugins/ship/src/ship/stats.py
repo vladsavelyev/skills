@@ -7,10 +7,10 @@ from pathlib import Path
 from . import assess, outcomes, problems
 from .assess import Credit, Door, Level, Reviewer
 from .errors import Refusal
-from .feature import problems_among
-from .github import PullRequest
+from .github import Issue, PullRequest
 from .measure import Measured
-from .state import found, found_in, landed, redesigns, repeats, review_rounds, reviewed, reviewed_prs, unlinked
+from .problems import Problem as ProblemOnTracker
+from .state import found, found_in, landed, redesigns, repeats, review_rounds, reviewed, reviewed_prs
 
 OPEN = "open"
 
@@ -44,7 +44,7 @@ class Grade:
     complexity: Level
     why: str
     # Both None for a grade recorded before the door and blast radius existed (`assess.door`). Kept ON PURPOSE:
-    # those grades are already written into feature issues, which the stats read in full.
+    # those grades are in features imported from GitHub issues (`legacy`).
     door: Door | None
     blast_radius: str | None
 
@@ -60,29 +60,20 @@ class Grade:
         )
 
 
-class Source(StrEnum):
-    """What a feature read one of its problems from, the strongest first: its issue as it is now; the feature's record
-    of it, unlinked at the sub-issue limit (`state.unlinked`), which keeps how it closed when it was that feature's but
-    no time (`_make_room` unlinks only a closed problem, so all it proves is that it had closed); or nothing, its issue
-    gone and no record kept, so it closed as `problems.UNKNOWN_CLOSE`."""
-
-    ISSUE = "issue"
-    RECORD = "record"
-    GONE = "gone"
-
-
 @dataclass(frozen=True)
 class Problem:
     """A problem the feature's rounds found, or dropped a finding as repeating, judged once for all of them: its
-    severity is the one the last round that found it filed it at, else its issue's."""
+    severity is the one the last round that found it filed it at, else its own."""
 
     number: int
     severity: str
     closed_as: str
-    # When its issue closed, None while it is open, and for one read from anything but its issue (`source`).
+    # When it closed, None while it is open, and for one imported from an issue that was gone (`legacy`).
     closed_at: str | None
     handed_off: bool
-    source: Source
+    # The GitHub issue it was before the tracker, for one imported from one (`legacy`): one issue is one problem,
+    # whichever features it was imported into (`report`).
+    legacy_issue: int | None
 
     @property
     def serious(self) -> bool:
@@ -105,8 +96,8 @@ class Find:
 @dataclass(frozen=True)
 class Roster:
     """The reviewers a round names, crediting none of its finds to any: rounds recorded before the credits name
-    their two models, and rounds from before that name none. Kept ON PURPOSE: those rounds are already written into
-    feature issues, which the stats read in full."""
+    their two models, and rounds from before that name none. Kept ON PURPOSE: those rounds are in features imported from
+    GitHub issues (`legacy`)."""
 
     reviewers: tuple[Reviewer, ...]
 
@@ -145,20 +136,20 @@ class Round:
     pr: int | None
     sha: str
     # When the round was recorded, None for one recorded before rounds kept it, and so before every round that does.
-    # Kept ON PURPOSE: those rounds are already written into feature issues, which the stats read in full.
+    # Kept ON PURPOSE: those rounds are in features imported from GitHub issues (`legacy`).
     at: str | None
     # How many problems the round filed. Only its finds split them by severity: a round recorded before them
     # can't be told from the one the schema-1 migration rebuilt, which counted every problem as high/med.
     filed: int
-    # None for a round recorded before rounds were graded. Kept ON PURPOSE: those rounds are already written into
-    # feature issues, which the stats read in full.
+    # None for a round recorded before rounds were graded. Kept ON PURPOSE: those rounds are in features imported
+    # from GitHub issues (`legacy`).
     grade: Grade | None
     attribution: Roster | Credited
-    # None for a round recorded before ship kept its finds. Kept ON PURPOSE: those rounds are already written into
-    # feature issues, which the stats read in full.
+    # None for a round recorded before ship kept its finds. Kept ON PURPOSE: those rounds are in features imported
+    # from GitHub issues (`legacy`).
     finds: tuple[Find, ...] | None
-    # None for a round recorded before ship measured its rounds. Kept ON PURPOSE: those rounds are already written
-    # into feature issues, which the stats read in full.
+    # None for a round recorded before ship measured its rounds. Kept ON PURPOSE: those rounds are in features imported
+    # from GitHub issues (`legacy`).
     measured: Measured | None
     after: AfterRound
     redesigned: bool
@@ -217,16 +208,14 @@ class Repo:
     # GitHub's node id, which a rename keeps, beside the `OWNER/NAME` it had when exported.
     id: str
     name: str
-    # When the repo got its `never-landed` label, None while it has none: the CLI that marks a close-out's problems
-    # so makes it (`github.init_labels`) before it closes any, and no later event moves the time, so a `wontfix`
-    # from before it is one that can't say whether a review dismissed it or a close-out closed it unjudged.
-    never_landed_since: str | None
 
 
 @dataclass(frozen=True)
 class Feature:
     repo: Repo
-    issue: int
+    # Its id on the ship tracker, None for one an import is checking before it gives the tracker (`Source`), which
+    # is never exported.
+    id: int | None
     title: str
     branch: str
     base: str
@@ -242,26 +231,77 @@ class Feature:
     rounds: tuple[Round | Unrecorded, ...]
 
 
+@dataclass(frozen=True)
+class Source:
+    """A feature as the review stats read it (`feature_record`): what the tracker holds of one
+    (`tracker.Feature.stats_source`), or what an import is about to give it (`legacy.importer.Imported.stats_source`).
+    `id` is its id on the tracker, None for one not imported yet; `name` is how a refusal names it."""
+
+    id: int | None
+    name: str
+    title: str
+    state: dict
+    problems: tuple[ProblemOnTracker, ...]
+
+
+@dataclass(frozen=True)
+class _Close:
+    """How a GitHub issue from before the tracker closed (`closed_as`, None while open), and when, as the copy of it
+    that knows has it, which feature `name` holds."""
+
+    closed_as: str | None
+    closed_at: str | None
+    name: str
+
+
+type LegacyCloses = Mapping[int, _Close]
+
+
+def legacy_closes(sources: Iterable[Source]) -> LegacyCloses:
+    """How each GitHub issue from before the tracker that `sources`, one repo's features, hold as a problem closed.
+
+    An issue is one problem: actionable on the one feature that owns it, and history on any other whose rounds name
+    it, imported there closed as `unknown` (`legacy.importer`), as is one whose issue was gone with no record of how it
+    closed. Those copies don't know how it closed; the owner's does, as the problem is on the tracker now, or a
+    record another kept of a gone issue. Refused when two copies that know disagree: the record contradicts itself."""
+    known: dict[int, _Close] = {}
+    for source in sources:
+        for p in source.problems:
+            if p.legacy is None or p.closed_as == problems.UNKNOWN_CLOSE:
+                continue
+            close = _Close(p.closed_as, p.closed_at, source.name)
+            if (other := known.get(p.legacy.number)) is not None and other.closed_as != close.closed_as:
+                said = {c.name: c.closed_as or "open" for c in (other, close)}
+                raise Refusal(
+                    f"Issue #{p.legacy.number} from before the ship tracker is one problem, but its copies say it "
+                    f"closed two ways: {', '.join(f'{how} in {name}' for name, how in said.items())}."
+                )
+            if other is None or other.closed_at is None:
+                known[p.legacy.number] = close
+    return known
+
+
 def feature_record(
     *,
     repo: Repo,
-    issue: int,
-    title: str,
-    state: dict,
+    feature: Source,
     pr: PullRequest | None,
     prs: Mapping[int, PullRequest | None],
-    issues: Mapping[int, dict | None],
+    bugs: Mapping[int, Issue | None],
     reproposed: bool,
+    closes: LegacyCloses,
 ) -> Feature:
-    """The stats record of feature `issue` of `repo`: its `state`, records and all, as `issuebody.parse` reads it and
-    `state.migrate` upgrades it, its PR (`github.pr_facts`, None while no PR is linked), the PRs (`prs_read`, by
-    `github.pr_facts`) and issues (`issues_read`, by `github.problems_by_number`) it names, and whether an open PR
-    proposes its branch again after its PR closed unmerged (`__main__._proposed_again`)."""
+    """The stats record of `feature` of `repo`, with its PR (`github.pr_facts`, None while no PR is linked), the PRs
+    (`prs_read`, by `github.pr_facts`) and bugs (`bugs_read`, by `github.issues_by_number`) it names, whether an open
+    PR proposes its branch again after its PR closed unmerged (`__main__._proposed_again`), and how each issue from
+    before the tracker its problems are closed (`legacy_closes`, over every feature of the repo)."""
+    state = feature.state
     history = state["review_history"]
-    subs = problems_among(issue, state, {n: issues[n] for n in named_in(history)})
-    records = unlinked(state)
+    by_number = {p.number: p for p in feature.problems}
+    if missing := sorted(named_in(history) - by_number.keys()):
+        raise Refusal(f"Its rounds name problems it doesn't have: {', '.join(f'P{n}' for n in missing)}.")
     filed_at = {n: sev for entry in history for sev, numbers in (found(entry) or {}).items() for n in numbers}
-    unfiled_at = {n: _labelled(subs[n]) for n in assess.matched_in(history) - filed_at.keys()}
+    unfiled_at = {n: by_number[n].severity for n in assess.matched_in(history) - filed_at.keys()}
     entries = review_rounds(history)
     runs = [e["run"] for e in entries]
     redesigned = {r["run"] for r in redesigns(state)}
@@ -271,21 +311,22 @@ def feature_record(
     of_rounds = reviewed_prs(state)
     if unreviewed := sorted({o.pr for o in (*splits, *escapes)} - of_rounds):
         raise Refusal(
-            f"Its state block records a split or an escaped bug of PR {', '.join(f'#{n}' for n in unreviewed)}, which "
-            "none of its rounds reviewed."
+            f"It records a split or an escaped bug of PR {', '.join(f'#{n}' for n in unreviewed)}, which none of its "
+            "rounds reviewed."
         )
-    if (gone := next((e for e in escapes if issues[e.issue] is None), None)) is not None:
+    if (gone := next((e for e in escapes if bugs[e.issue] is None), None)) is not None:
+        withdraw = f"--feature {feature.id}" if feature.id is not None else "--feature <its id, once imported>"
         raise Refusal(
-            f"Its state block records bug #{gone.issue} as escaping the review of PR #{gone.pr}, but this repo has no "
-            f"issue #{gone.issue} (deleted, or moved to another repo). Withdraw it: `feature escaped {gone.issue} "
-            f"--pr {gone.pr} --feature {issue} --withdraw --reason '<why>'`."
+            f"It records bug #{gone.issue} as escaping the review of PR #{gone.pr}, but this repo has no issue "
+            f"#{gone.issue} (deleted, or moved to another repo). Withdraw it: `feature escaped {gone.issue} --pr "
+            f"{gone.pr} {withdraw} --withdraw --reason '<why>'`."
         )
     outcome = _outcome(state["status"], pr, reproposed=reproposed)
     escalated, split = _runs_answered_by(escalations, entries, state), _runs_answered_by(splits, entries, state)
     return Feature(
         repo=repo,
-        issue=issue,
-        title=title,
+        id=feature.id,
+        title=feature.title,
         branch=state["branch"],
         base=state["base"],
         status=state["status"],
@@ -295,8 +336,8 @@ def feature_record(
         redesigns=tuple(Redesign(r["run"], r["reason"]) for r in redesigns(state)),
         escalations=tuple(Escalation(e.run, e.reason) for e in escalations),
         splits=tuple(Split(s.run, s.pr, s.into, s.reason) for s in splits),
-        escapes=tuple(Escape(e.issue, e.pr, e.sev, _closed_as(issues[e.issue])) for e in escapes),
-        problems=tuple(_problem(n, sev, subs[n], records) for n, sev in sorted((filed_at | unfiled_at).items())),
+        escapes=tuple(Escape(e.issue, e.pr, e.sev, _bug_closed_as(bugs[e.issue])) for e in escapes),
+        problems=tuple(_problem(by_number[n], sev, closes) for n, sev in sorted((filed_at | unfiled_at).items())),
         rounds=tuple(
             _round(
                 e,
@@ -321,8 +362,9 @@ def _runs_answered_by(
     return {run for run in answered if run is not None}
 
 
-def issues_read(state: dict) -> set[int]:
-    return named_in(state["review_history"]) | {e.issue for e in outcomes.read(state, outcomes.Escape)}
+def bugs_read(state: dict) -> set[int]:
+    """The GitHub issues feature `state` records as bugs that got past its review."""
+    return {e.issue for e in outcomes.read(state, outcomes.Escape)}
 
 
 def prs_read(state: dict) -> set[int]:
@@ -335,30 +377,26 @@ def _facts(prs: Mapping[int, PullRequest | None], number: int) -> PullRequest:
     return pr
 
 
-def escaped_once(features: Iterable[Feature]) -> None:
+def escaped_once(features: Iterable[tuple[str, Feature]]) -> None:
     """Refuse a bug recorded twice as escaping a review, by two features or by one: counted twice, it would be two
-    misses, where one review let it through."""
-    by: dict[tuple[str, int], tuple[Feature, Escape]] = {}
-    for feature in features:
+    misses, where one review let it through. `features` are each stats record with how a refusal names it."""
+    by: dict[tuple[str, int], tuple[str, Escape]] = {}
+    for name, feature in features:
         for escape in feature.escapes:
             if (recorded := by.get((feature.repo.id, escape.issue))) is not None:
                 other, first = recorded
                 raise Refusal(
                     f"Bug {feature.repo.name}#{escape.issue} is recorded as escaping the review of PR #{first.pr} by "
-                    f"feature #{other.issue}, and of PR #{escape.pr} by feature #{feature.issue}, where only one "
+                    f"{other}, and of PR #{escape.pr} by {name}, where only one "
                     f"review let it through. Withdraw the wrong one: `feature escaped {escape.issue} --pr <its PR#> "
-                    "--feature <its feature issue#> --withdraw --reason '<why>'`."
+                    "--feature <its feature id> --withdraw --reason '<why>'`."
                 )
-            by[feature.repo.id, escape.issue] = feature, escape
+            by[feature.repo.id, escape.issue] = name, escape
 
 
 def named_in(history: list[dict]) -> set[int]:
     """Every problem the recorded rounds of `history` found, or dropped a finding as repeating."""
     return found_in(history) | assess.matched_in(history)
-
-
-def _labelled(sub: dict | None) -> str:
-    return (problems.UNKNOWN_SEV if sub is None else problems.severity(sub)).removeprefix("sev:")
 
 
 def _outcome(status: str, pr: PullRequest | None, *, reproposed: bool) -> Outcome:
@@ -416,25 +454,30 @@ def _finds(entry: dict, by_severity: dict[str, list[int]]) -> tuple[Find, ...]:
     return tuple(sorted(finds, key=lambda f: f.number))
 
 
-def _closed_as(issue: dict | None) -> str:
-    return problems.UNKNOWN_CLOSE if issue is None else problems.closed_as(issue) or OPEN
+def _bug_closed_as(bug: Issue) -> str:
+    return bug.closed_as or OPEN
 
 
-def _problem(number: int, severity: str, sub: dict | None, records: list[dict]) -> Problem:
-    if sub is None:
-        return Problem(number, severity, problems.UNKNOWN_CLOSE, closed_at=None, handed_off=False, source=Source.GONE)
+def _problem(problem: ProblemOnTracker, severity: str, closes: LegacyCloses) -> Problem:
+    """`problem` as the stats judge it: one from before the tracker as its issue closed (`legacy_closes`)."""
+    closed_as, closed_at = problem.closed_as, problem.closed_at
+    if problem.legacy is not None and closed_as == problems.UNKNOWN_CLOSE and problem.legacy.number in closes:
+        close = closes[problem.legacy.number]
+        closed_as, closed_at = close.closed_as, close.closed_at
     return Problem(
-        number,
+        problem.number,
         severity,
-        _closed_as(sub),
-        closed_at=sub["closed_at"],
-        handed_off=problems.is_handed_off(sub),
-        source=Source.RECORD if sub in records else Source.ISSUE,
+        closed_as or OPEN,
+        closed_at=closed_at,
+        handed_off=problem.handed_off is not None,
+        legacy_issue=problem.legacy_issue,
     )
 
 
 def dumps(feature: Feature) -> str:
     """`feature` as one line of an export, which `loads` reads back."""
+    if feature.id is None:
+        raise ValueError(f"{feature.title!r} is on no tracker yet, so it has no record to export")
     return json.dumps(feature, default=_stored)
 
 
@@ -465,14 +508,14 @@ def read(exports: Iterable[str]) -> list[Feature]:
             except Exception as exc:
                 exc.add_note(f"in {path}, line {number}")
                 raise
-            if (where := seen.get((feature.repo.id, feature.issue))) is not None:
+            if (where := seen.get((feature.repo.id, feature.id))) is not None:
                 raise Refusal(
-                    f"Feature {feature.repo.name}#{feature.issue} is in {where} and in {path}: pass each repo's "
+                    f"Feature {feature.repo.name} F{feature.id} is in {where} and in {path}: pass each repo's "
                     "export once."
                 )
-            seen[feature.repo.id, feature.issue] = path
+            seen[feature.repo.id, feature.id] = path
             features.append(feature)
-    escaped_once(features)
+    escaped_once((f"feature F{f.id}", f) for f in features)
     return features
 
 
@@ -489,7 +532,7 @@ def loads(line: str) -> Feature:
             "escalations": tuple(Escalation(**e) for e in stored["escalations"]),
             "splits": tuple(Split(**{**s, "into": tuple(s["into"])}) for s in stored["splits"]),
             "escapes": tuple(Escape(**e) for e in stored["escapes"]),
-            "problems": tuple(Problem(**p | {"source": Source(p["source"])}) for p in stored["problems"]),
+            "problems": tuple(Problem(**p) for p in stored["problems"]),
             "rounds": tuple(_load_round(r) for r in stored["rounds"]),
         }
     )

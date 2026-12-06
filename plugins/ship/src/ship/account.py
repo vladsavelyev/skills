@@ -58,8 +58,10 @@ def _ssh_hostname(host: str) -> str:
 
 
 def origin_repo(cwd: str | None = None) -> str | None:
-    """`OWNER/NAME` of the GitHub repository the checkout's `origin` points at, or None for a remote on another
-    host."""
+    """`OWNER/NAME` of the GitHub repository the checkout's `origin` points at, or None for a checkout with no
+    `origin` or one on another host."""
+    if "origin" not in run(["git", "remote"], cwd=cwd).split():
+        return None
     return remote_repo(run(["git", "remote", "get-url", "origin"], cwd=cwd), ssh_hostname=_ssh_hostname)
 
 
@@ -82,31 +84,44 @@ def personal_account(accounts: list[dict]) -> str:
 
 
 def use_origin() -> None:
-    """Point every `gh` and `git` call this process makes at origin's repository, as the right one of two gh accounts.
+    """Point every `gh` and `git` call this process makes at origin's repository (`use_repo`): git fetches and pushes
+    origin, but gh picks its own repository among the checkout's remotes (an `upstream` before `origin`)."""
+    use_repo(origin_repo())
 
-    git fetches and pushes origin, but gh picks its own repository among the checkout's remotes (an `upstream` before
-    `origin`), so `GH_REPO` names origin's for gh, over any the environment had.
 
-    The active account is the work one, and repos owned by it or one of its orgs use it. Every other
-    repo uses the personal account, the other logged-in one. Switching accounts is out, since the
-    active account is machine-wide and other sessions rely on it; an exported `GH_TOKEN` reaches both
-    `gh` and `git push` (through gh's credential helper) for this process only. An explicit
-    `GH_TOKEN` already in the environment wins.
+# The token `use_repo` exported, so a later pick for another repo can tell it from one the environment gave.
+_picked_token: str | None = None
+
+
+def use_repo(repo: str | None) -> None:
+    """Point every `gh` and `git` call this process makes at `repo` (`OWNER/NAME`), as the right one of two gh
+    accounts; None for no GitHub repository, which leaves gh to the environment's.
+
+    `GH_REPO` names it for gh, over any the environment had. The active account is the work one, and repos owned by
+    it or one of its orgs use it. Every other repo uses the personal account, the other logged-in one. Switching
+    accounts is out, since the active account is machine-wide and other sessions rely on it; an exported `GH_TOKEN`
+    reaches both `gh` and `git push` (through gh's credential helper) for this process only. A `GH_TOKEN` the
+    environment gave wins; one an earlier pick exported gives way to the one this repo needs, so a process can turn
+    from one repo to another (the merge guard reads the PR of the repo a merge names, then the checkout's).
     """
-    repo = origin_repo()
+    global _picked_token
     if repo is None:
         os.environ.pop("GH_REPO", None)
         return
     os.environ["GH_REPO"] = repo
-    if "GH_TOKEN" in os.environ:
+    if (given := os.environ.get("GH_TOKEN")) is not None and given != _picked_token:
         return
+    os.environ.pop("GH_TOKEN", None)
+    _picked_token = None
     owner = repo.split("/")[0]
     accounts = json.loads(run_gh(["gh", "auth", "status", "--json", "hosts"]))["hosts"]["github.com"]
     active_login = next(a["login"] for a in accounts if a["active"])
     if owner.lower() != active_login.lower():
         active_orgs = run_gh(["gh", "api", "user/orgs", "--paginate", "--jq", ".[].login"]).splitlines()
         if not is_work_repo(owner, active_login, active_orgs):
-            os.environ["GH_TOKEN"] = run_gh(["gh", "auth", "token", "--user", personal_account(accounts)])
+            _picked_token = os.environ["GH_TOKEN"] = run_gh(
+                ["gh", "auth", "token", "--user", personal_account(accounts)]
+            )
 
 
 _unpicked = False

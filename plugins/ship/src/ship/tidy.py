@@ -57,9 +57,9 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import account, feature, github, gitwiring, rooted, roots
+from . import account, feature, github, gitwiring, rooted, roots, tracker
 from .errors import Refusal
-from .gitwiring import ListedWorktree, feature_issue, fetch_tip, probe, status
+from .gitwiring import ListedWorktree, fetch_tip, probe, status
 from .shell import nul_fields, run, run_bytes, run_raw, try_run
 
 # Folder names whose contents any checkout rebuilds: environments, dependency trees, bytecode, tool caches.
@@ -630,11 +630,12 @@ def judge(
     """The one decision on the feature of `target`: what keeps its checkout and branch, else remove them, telling
     `did` each removal as it is made, so one made before a failure is still told.
 
-    Only a closed-out feature is tidied: its PR merged and its state says `merged`. Deleting the branch deletes its
-    `feature-issue` wiring, so one merged but not closed out would lose its undecided problems and unwritten record.
+    Only a closed-out feature is tidied: its PR merged and its state says `merged`. One merged but not closed out still
+    has its open problems to decide and its record to write, which the close-out does from its checkout. Nor is one
+    whose branch an open PR proposes again: its name was cut again for new work, not yet tracked.
     """
     branch, tree = target.branch, target.tree
-    _, state = feature.load_state(branch)
+    feature_id, state = feature.last_state(branch)
     if not feature.pr_merged(state):
         return Open()
     where = f"{tree.path} and the branch {branch}" if tree is not None else f"the branch {branch}"
@@ -642,6 +643,11 @@ def judge(
         return Kept(
             f"Keeping {where}: its PR merged, but the feature isn't closed out yet. `Skill(ship:close)` for {branch} "
             "decides its open problems, records it and tidies it."
+        )
+    if (again := github.open_pr_for_branch(branch)) is not None:
+        return Kept(
+            f"Keeping {where}: F{feature_id}, which had the branch, closed out, but open PR #{again} proposes it "
+            "again: new work under its name."
         )
     head = github.pr_head_sha(state["pr"])
     if tree is None:
@@ -675,11 +681,14 @@ def judge(
 type Outcome = Tidied | Kept | Open | InUse | Failed
 
 
-def _swept(tree: ListedWorktree, main: str, did: Callable[[str], None], everyone: roots.Everyone) -> Outcome | None:
-    """The sweep's outcome for `tree`, None for one of no tracked feature. One a session, a thread or this command is
-    rooted in is passed over before GitHub is asked about it. One only a process or a container holds is judged: its
-    feature's PR may be open, and only a closed-out one's are leftovers the user is told to stop."""
-    if tree.path == main or tree.branch is None or feature_issue(tree.branch, cwd=main) is None:
+def _swept(
+    tree: ListedWorktree, main: str, did: Callable[[str], None], everyone: roots.Everyone, tracked: frozenset[str]
+) -> Outcome | None:
+    """The sweep's outcome for `tree`, None for one of no tracked feature (none of the `tracked` branches). One a
+    session, a thread or this command is rooted in is passed over before GitHub is asked about it. One only a process
+    or a container holds is judged: its feature's PR may be open, and only a closed-out one's are leftovers the user is
+    told to stop."""
+    if tree.path == main or tree.branch is None or tree.branch not in tracked:
         return None
     if any(isinstance(held, rooted.Passing) for held in rooted.rooted_in(tree.path, everyone)):
         return InUse()
@@ -694,9 +703,10 @@ def sweep(main: str, did: Callable[[str], None]) -> Iterator[tuple[ListedWorktre
     """
     everyone = roots.live()
     account.before_github()
+    tracked = frozenset(f.branch for f in tracker.summaries(feature.repository()))
     for tree in gitwiring.worktrees(cwd=main):
         try:
-            outcome = _swept(tree, main, did, everyone)
+            outcome = _swept(tree, main, did, everyone, tracked)
         except roots.Unknown:
             raise
         except Exception as error:

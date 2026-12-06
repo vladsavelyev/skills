@@ -5,28 +5,30 @@ description: Use when a PR has merged and its feature should be closed out, or t
 
 # close
 
-Closing out records what shipped and closes the feature's tracking issue. It never reviews: once
+Closing out records what shipped and marks the feature merged on the ship tracker. It never reviews: once
 the PR has merged a review can block nothing, so don't call `Skill(ship:ship)` for it. If the PR
 hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
 
 1. **Find the feature.** The branch is the PR's head branch
    (`gh pr view <PR#> --repo <the PR's OWNER/NAME> --json headRefName,state,headRefOid`: without
    `--repo`, gh picks among the checkout's remotes itself, preferring `upstream`). `feature status --branch <branch>`
-   works from any checkout of the repo. Not tracked: there's nothing to close, say so and stop
-   (don't `feature adopt` a merged PR).
-2. **Check the gate says `MERGED`.** Anything else means the PR hasn't merged: stop. If the status
-   says it's already closed out, go to step 5.
+   works from any checkout of the repo. If it says the branch's last feature is closed out, go to step 5. Not
+   tracked at all: there's nothing to close, say so and stop (don't `feature adopt` a merged PR).
+2. **Check the gate says `MERGED`.** Anything else means the PR hasn't merged: stop.
 3. **Decide the open problems.** A PR merged past the gate can leave problems open
    (`feature problem list --open --branch <branch>`), and `feature merge` refuses until each has a
    decision. One the list marks `handed-off` is decided already: leave it. Ask the user, for each
-   of the others:
-   - fix it in a separate PR: `feature problem hand-off <#> --reason "fix in a separate PR" --branch
-     <branch>`, then, after closing out, start that PR (`Skill(ship:start)` off the base branch)
-     with `Closes #<problem>` in its description;
-   - or just keep it as an issue: `feature problem hand-off <#> --reason "kept as an issue: …"
-     --branch <branch>`.
+   of the others, whether to fix it in a separate PR or do it later. Either way it goes to a GitHub
+   issue, the one a review leaves: file it (`gh issue create --repo <OWNER/NAME>`) with the
+   problem's title and body as `feature problem show <#> --branch <branch>` prints them, labelled and
+   given a milestone as your instructions on issues say, then:
+   - fix it in a separate PR: `feature problem hand-off <#> --issue <issue#> --reason "fix in a
+     separate PR" --branch <branch>`, then, after closing out, start that PR (`Skill(ship:start)` off
+     the base branch) with `Closes #<issue#>` in its description;
+   - or do it later: `feature problem hand-off <#> --issue <issue#> --reason "later: …" --branch
+     <branch>`.
 
-   Either way it stays open, labelled `handed-off`, outside the feature. A problem that isn't
+   Either way it stays open on that issue, outside the feature. A problem that isn't
    relevant closes instead: `feature problem wontfix <#> --reason "…" --branch <branch>`. Use decisions the user already gave in this
    conversation; otherwise ask, with one recommendation and its reason for each, then apply them.
 4. **Close out**: `feature merge --branch <branch>`. Never `--force`: it exists for features that
@@ -98,7 +100,7 @@ hasn't merged, stop and say so; reviewing and the merge gate are `ship`'s job.
      features: name it in the report (the ones in use or open by their count). When it stops
      because it can't read who is rooted where, it has removed nothing more: report its error.
 6. **Report** in two or three lines: the feature closed, what shipped outstanding, what happened to
-   each open problem (handed off to a fix PR, kept as an issue, or wontfix), any fix PR you
+   each open problem (handed off to an issue for a fix PR or for later, or wontfix), any fix PR you
    started, and what you removed or left, with why (a checkout kept because a session or thread
    is rooted in it is named with them).
 

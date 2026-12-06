@@ -1,8 +1,8 @@
-"""Git/git-town wiring: branches, worktrees, parent pointers, and the branch->issue link.
+"""Git/git-town wiring: branches, worktrees and parent pointers.
 
-All per-branch wiring lives in git config so a fresh session reconstructs it exactly:
-  git-town-branch.<branch>.parent   -> base branch (owned by git-town)
-  branch.<branch>.feature-issue     -> feature issue number (owned by us)
+The one per-branch wiring ship reads lives in git config, owned by git-town, so a fresh session reconstructs it:
+  git-town-branch.<branch>.parent   -> base branch
+The feature a branch is tracked as is the ship tracker's to say (`feature.of_branch`).
 """
 
 import os
@@ -234,15 +234,6 @@ def parent_branch(branch: str, cwd: str | None = None) -> str | None:
 def set_parent_branch(branch: str, base: str, cwd: str | None = None) -> None:
     """Record the git-town parent pointer for a branch (the base a session bootstraps from)."""
     run(["git", "config", f"git-town-branch.{branch}.parent", base], cwd=cwd)
-
-
-def feature_issue(branch: str, cwd: str | None = None) -> int | None:
-    raw = try_run(["git", "config", f"branch.{branch}.feature-issue"], cwd=cwd)
-    return int(raw) if raw else None
-
-
-def set_feature_issue(branch: str, issue: int, cwd: str | None = None) -> None:
-    run(["git", "config", f"branch.{branch}.feature-issue", str(issue)], cwd=cwd)
 
 
 def local_only_commits(base: str, remote: str, cwd: str | None = None) -> list[str]:
