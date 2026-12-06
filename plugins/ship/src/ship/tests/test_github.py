@@ -16,7 +16,7 @@ REPO = "me/skills"
 
 
 def _fake_pulls_api(monkeypatch, prs: list[dict], *, origin: str = REPO) -> None:
-    """Stub github.run as gh and GitHub's pulls API for `REPO` over `prs`, with `GH_REPO` set to `origin`.
+    """Stub github.run_gh as gh and GitHub's pulls API for `REPO` over `prs`, with `GH_REPO` set to `origin`.
 
     gh fills its placeholders from `origin`, which may name `REPO`'s old owner: GitHub redirects that in
     the path, not in the `head` filter. A `head` with no `:` is ignored, which lists every PR."""
@@ -46,7 +46,7 @@ def _fake_pulls_api(monkeypatch, prs: list[dict], *, origin: str = REPO) -> None
         size = int(params["per_page"])
         return json.dumps([listed[i : i + size] for i in range(0, len(listed), size)])
 
-    monkeypatch.setattr(github, "run", fake_run)
+    monkeypatch.setattr(github, "run_gh", fake_run)
 
 
 MERGED_AT = "2026-12-01T00:00:00Z"
@@ -136,7 +136,7 @@ def test_pr_for_branch_finds_the_pr_when_origin_names_the_repo_old_owner(monkeyp
 
 
 def _fake_pr_body_editor(monkeypatch, body: str) -> dict:
-    """Stub github.run so `gh pr view` returns `body` and `gh pr edit` captures the new body."""
+    """Stub github.run_gh so `gh pr view` returns `body` and `gh pr edit` captures the new body."""
     captured: dict = {}
 
     def fake_run(cmd, *, input_text=None):
@@ -147,7 +147,7 @@ def _fake_pr_body_editor(monkeypatch, body: str) -> dict:
             return ""
         raise AssertionError(f"unexpected command: {cmd}")
 
-    monkeypatch.setattr(github, "run", fake_run)
+    monkeypatch.setattr(github, "run_gh", fake_run)
     return captured
 
 
@@ -200,7 +200,7 @@ def test_the_current_repository_is_its_id_owner_and_name_of_one_read(monkeypatch
         calls.append(cmd)
         return "R_navari\tacme\tnavari"
 
-    monkeypatch.setattr(github, "run", fake_run)
+    monkeypatch.setattr(github, "run_gh", fake_run)
     repo = github.current_repository()
     assert (repo.id, repo.full_name) == ("R_navari", "acme/navari")
     assert calls == [["gh", "api", "repos/{owner}/{repo}", "--jq", "[.node_id, .owner.login, .name] | @tsv"]]
@@ -224,7 +224,7 @@ def test_pr_states_batches_into_one_aliased_query(monkeypatch):
             }
         )
 
-    monkeypatch.setattr(github, "run", fake_run)
+    monkeypatch.setattr(github, "run_gh", fake_run)
     assert github.pr_states([2506, 2494, 2506]) == {2494: "MERGED", 2506: "OPEN"}
     # One repo lookup + ONE graphql call for both PRs (a `gh pr view` each is what made the sweep
     # too slow to run from a hook).
@@ -249,7 +249,7 @@ def test_pr_facts_asks_for_each_field_of_a_pull_request_and_decodes_it(monkeypat
             return "R_navari\tacme\tnavari"
         return json.dumps({"data": {"repository": {"n12": node}}})
 
-    monkeypatch.setattr(github, "run", fake_run)
+    monkeypatch.setattr(github, "run_gh", fake_run)
     assert github.pr_facts([12]) == {
         12: github.PullRequest(
             number=12,
@@ -319,7 +319,7 @@ def _stub_partial_graphql_failure(
         answer = json.dumps({"data": {"repository": repository}, "errors": errors}) if stdout is None else stdout
         raise CommandFailed(1, cmd, answer, "gh: " + "; ".join(e["message"] for e in errors))
 
-    monkeypatch.setattr(github, "run", fake_run)
+    monkeypatch.setattr(github, "run_gh", fake_run)
     return calls
 
 
@@ -388,7 +388,7 @@ def test_pr_states_asks_nothing_when_given_nothing(monkeypatch):
     def fake_run(cmd, **kwargs):
         raise AssertionError(f"should not have run: {cmd}")
 
-    monkeypatch.setattr(github, "run", fake_run)
+    monkeypatch.setattr(github, "run_gh", fake_run)
     assert github.pr_states([]) == {}
 
 
@@ -404,7 +404,7 @@ def test_feature_issues_flattens_paginated_pages(monkeypatch):
         assert "--paginate" in cmd
         return f"{page1}\n{page2}"
 
-    monkeypatch.setattr(github, "run", fake_run)
+    monkeypatch.setattr(github, "run_gh", fake_run)
     assert [i["number"] for i in github.feature_issues()] == [1, 2]
 
 
@@ -419,7 +419,7 @@ def _rest_comments_of_issue_7(monkeypatch, comments: list[dict]) -> None:
         comments.append({"id": 1000 + len(comments), "body": json.loads(kwargs["input_text"])["body"]})
         return str(comments[-1]["id"])
 
-    monkeypatch.setattr(github, "run", fake_run)
+    monkeypatch.setattr(github, "run_gh", fake_run)
 
 
 def test_a_comment_added_to_an_issue_reads_back_by_its_id(monkeypatch):
@@ -445,7 +445,7 @@ def _graphql_first_pages_and_rest_comments(
         number = int(re.fullmatch(r"repos/acme/navari/issues/(\d+)/comments\?per_page=100", cmd[3])[1])
         return "\n".join(json.dumps(c) for c in rest[number])
 
-    monkeypatch.setattr(github, "run", fake_run)
+    monkeypatch.setattr(github, "run_gh", fake_run)
     return calls
 
 
@@ -479,7 +479,7 @@ def test_sub_issues_say_how_each_problem_was_closed(monkeypatch):
         assert "stateReason" in next(arg for arg in cmd if arg.startswith("query="))
         return json.dumps([node])
 
-    monkeypatch.setattr(github, "run", fake_run)
+    monkeypatch.setattr(github, "run_gh", fake_run)
     assert github.sub_issues(1) == [
         {"number": 5, "title": "A", "state": "CLOSED", "state_reason": "NOT_PLANNED", "labels": []}
     ]
@@ -494,7 +494,7 @@ def test_pr_changed_paths_pages_the_files_listing(monkeypatch):
         assert "--paginate" in cmd
         return "a.py\nb/c.py\nd.md"
 
-    monkeypatch.setattr(github, "run", fake_run)
+    monkeypatch.setattr(github, "run_gh", fake_run)
     assert github.pr_changed_paths(7, expected=3) == ["a.py", "b/c.py", "d.md"]
 
 
@@ -506,7 +506,7 @@ def test_pr_changed_paths_refuses_a_truncated_listing(monkeypatch):
             return "R_navari\tacme\tnavari"
         return "a.py\nb.py"
 
-    monkeypatch.setattr(github, "run", fake_run)
+    monkeypatch.setattr(github, "run_gh", fake_run)
     with pytest.raises(RuntimeError, match="3 changed files but the files listing returned 2"):
         github.pr_changed_paths(7, expected=3)
 
@@ -516,7 +516,7 @@ def _deployment(environment: str, state: str, url: str | None) -> dict:
 
 
 def _fake_timeline(monkeypatch, pages: list[list[dict]]) -> None:
-    """Stub github.run so the timeline query answers `pages`, one JSON document per page as
+    """Stub github.run_gh so the timeline query answers `pages`, one JSON document per page as
     `gh api graphql --paginate --jq` prints them."""
 
     def fake_run(cmd):
@@ -525,7 +525,7 @@ def _fake_timeline(monkeypatch, pages: list[list[dict]]) -> None:
         assert cmd[:4] == ["gh", "api", "graphql", "--paginate"] and "n=7" in cmd, cmd
         return "\n".join(json.dumps(page) for page in pages)
 
-    monkeypatch.setattr(github, "run", fake_run)
+    monkeypatch.setattr(github, "run_gh", fake_run)
 
 
 def test_pr_deployments_lists_each_environments_latest_deployment_while_it_is_active(monkeypatch):
@@ -556,7 +556,7 @@ def test_set_pr_description_uploads_each_attachment(monkeypatch):
     # A screencast placed with `![](./demo.mp4)` reaches GitHub only through `gh pr edit --attach`;
     # without it the body links a file on the agent's disk.
     calls: list[tuple[list[str], str]] = []
-    monkeypatch.setattr(github, "run", lambda cmd, *, input_text=None: calls.append((cmd, input_text)) or "")
+    monkeypatch.setattr(github, "run_gh", lambda cmd, *, input_text=None: calls.append((cmd, input_text)) or "")
     github.set_pr_description(7, "Why.\n\n**After**: ![](./demo.mp4)", None, QUOTE, ["./before.png", "./demo.mp4"])
     [(cmd, body)] = calls
     assert cmd == ["gh", "pr", "edit", "7", "--body-file", "-", "--attach", "./before.png", "--attach", "./demo.mp4"]
@@ -595,12 +595,14 @@ def test_label_created_reads_when_the_repo_got_a_label_and_none_while_it_has_non
         asked.append(cmd)
         return json.dumps({"data": {"repository": {"label": label}}})
 
-    monkeypatch.setattr(github, "run", fake_run)
+    monkeypatch.setattr(github, "run_gh", fake_run)
     assert github.label_created(github.Repository("R_1", "o", "r"), "never-landed") == created
     assert asked[0][-2:] == ["-f", "l=never-landed"]
 
 
 def test_label_created_refuses_a_label_github_gives_no_creation_time_for(monkeypatch):
-    monkeypatch.setattr(github, "run", lambda cmd, **kwargs: '{"data": {"repository": {"label": {"createdAt": null}}}}')
+    monkeypatch.setattr(
+        github, "run_gh", lambda cmd, **kwargs: '{"data": {"repository": {"label": {"createdAt": null}}}}'
+    )
     with pytest.raises(RuntimeError, match="GitHub gives no time o/r's label 'never-landed' was made"):
         github.label_created(github.Repository("R_1", "o", "r"), "never-landed")

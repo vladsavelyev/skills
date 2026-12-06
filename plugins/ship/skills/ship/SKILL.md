@@ -29,7 +29,9 @@ them, `unwatch_pull_request` if you watched the PR.
   which feature issue tracks the PR, the fix waits on something only the user has, or the user
   stopped the run; once a `feature round` of this run
   has held it, released on the record (`feature release --repo <OWNER/NAME> --branch <the PR's
-  head branch> --reason "…"`, from wherever you are).
+  head branch> --reason "…"`, from wherever you are). Stop a round of the run that still runs
+  first (`TaskStop` on its background task): the release frees the run for another session, and
+  a round left running would write to the worktree under it.
 
 The **run** is the PR's repository, `OWNER/NAME` from its URL, and its head branch: pass both as
 `--repo <OWNER/NAME> --branch <the PR's head branch>` to every `feature round`, `feature release`,
@@ -51,7 +53,8 @@ work to `delegate_task`: a child thread per round clutters the user's thread lis
 
 1. **Hold the run.** `feature round review` (or `fix`) `<the run> --inside <this thread's
    checkout>`. It prints the round's description. Exit 3: this thread's checkout can't hold the
-   PR, and it holds nothing: **Handover**.
+   PR, and it holds nothing: **Handover**. Refused because another live session holds the run:
+   start no round, and end `STOPPED` with its message.
 2. **Start it.** `Agent` with `run_in_background: true`, `description` exactly as printed, and
    `prompt: "Run Skill(ship:review) with args: <args>. Reply with only its report, verbatim."`
    (`ship:fix` for a fix round). The Stop hook knows the round runs by that description.
@@ -73,7 +76,8 @@ says. Don't ask them to start it.
    to `feature handover <the run> --inside <this thread's checkout> --projects-file -`. It prints
    the launch as JSON: `projectId`, `workspaceStrategy`, `clientRequestId` and `checkout`, a
    checkout `feature round` accepts that isn't this thread's, so the new thread can't hand over
-   again. A refusal: no project's checkout can hold it, so end `STOPPED` with its message.
+   again. It marks what an earlier round of this session held as handed over, so the new thread's
+   first round can hold the run before step 3 releases it. A refusal: no project's checkout can hold it, so end `STOPPED` with its message.
 2. **Launch.** `t3_thread_launch` with `projectId`, `workspaceStrategy` and `clientRequestId` as
    printed, `title` `ship <OWNER/NAME>#<PR#>`, and `message` `ship <the PR's URL>`, then what the
    user asked of the run and what you know that the code and the PR don't say. On an error or no

@@ -1,14 +1,21 @@
 """Tests for the subprocess wrappers — a failure must say why it failed."""
 
+import os
 import subprocess
 
 import pytest
 
+from ship.gitwiring import probe
 from ship.shell import CommandFailed, Ran, nul_fields, run, run_bytes, try_run
 
 
 def test_run_returns_stripped_stdout():
     assert run(["echo", "  hi  "]) == "hi"
+
+
+@pytest.mark.parametrize("read", [run, try_run, probe])
+def test_output_that_isnt_utf8_reads_as_os_functions_take_a_path_back(read):
+    assert os.fsencode(read(["printf", r"caf\351"])) == b"caf\xe9"
 
 
 def test_failure_message_includes_stderr():

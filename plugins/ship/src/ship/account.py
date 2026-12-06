@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from urllib.parse import urlsplit
 
 from .errors import Refusal
-from .shell import CommandFailed, run
+from .shell import CommandFailed, run, run_gh
 
 # `ssh.github.com` is GitHub's SSH over port 443, for networks that block port 22.
 _GITHUB_HOSTS = {"github.com", "www.github.com", "ssh.github.com"}
@@ -52,7 +52,7 @@ def _ssh_hostname(host: str) -> str:
     resolve, or a machine without ssh, leaves it as it is: git can't reach GitHub through it either."""
     try:
         config = run(["ssh", "-G", "--", host]).splitlines()
-    except (CommandFailed, FileNotFoundError):
+    except CommandFailed, FileNotFoundError:
         return host
     return next(line.split(" ", 1)[1] for line in config if line.startswith("hostname "))
 
@@ -101,12 +101,12 @@ def use_origin() -> None:
     if "GH_TOKEN" in os.environ:
         return
     owner = repo.split("/")[0]
-    accounts = json.loads(run(["gh", "auth", "status", "--json", "hosts"]))["hosts"]["github.com"]
+    accounts = json.loads(run_gh(["gh", "auth", "status", "--json", "hosts"]))["hosts"]["github.com"]
     active_login = next(a["login"] for a in accounts if a["active"])
     if owner.lower() != active_login.lower():
-        active_orgs = run(["gh", "api", "user/orgs", "--paginate", "--jq", ".[].login"]).splitlines()
+        active_orgs = run_gh(["gh", "api", "user/orgs", "--paginate", "--jq", ".[].login"]).splitlines()
         if not is_work_repo(owner, active_login, active_orgs):
-            os.environ["GH_TOKEN"] = run(["gh", "auth", "token", "--user", personal_account(accounts)])
+            os.environ["GH_TOKEN"] = run_gh(["gh", "auth", "token", "--user", personal_account(accounts)])
 
 
 _unpicked = False

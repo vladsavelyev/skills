@@ -34,7 +34,9 @@ def probe(cmd: list[str], cwd: str | None = None) -> str | None:
     """Run a git command where there may be no repository: its output, or None when git says there is none (a folder
     outside any repository, or a `.git` file pointing nowhere). Any other failure raises. In the C locale, since git
     words that answer in the user's language."""
-    result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=os.environ | {"LC_ALL": "C"})
+    result = subprocess.run(
+        cmd, cwd=cwd, capture_output=True, text=True, errors="surrogateescape", env=os.environ | {"LC_ALL": "C"}
+    )
     if result.returncode == 0:
         return result.stdout.strip()
     if result.returncode == 128 and ("not a git repository" in result.stderr or "invalid gitfile" in result.stderr):
