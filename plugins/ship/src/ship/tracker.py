@@ -7,12 +7,12 @@ signed it or the path of a file holding it. Every call, read or write, goes out 
 ship uses for the repo (`account`), which the tracker asks GitHub about: whether it may read the repo, for a read, and
 who is writing, for a write.
 
-Every call fails loudly: an unreachable tracker, an answer that isn't JSON, a refusal (`refusal`). A 409 is `Conflict`
-(the feature moved on since the command read it, a problem isn't in the state the change needs, another live feature
-has the branch or the PR, the feature ended or would end with a problem undecided), a 404 `NotFound` (no such feature
-or problem, or one of a repo the account ship calls as may not read) and a 403 `Forbidden` (that account may not push
-to the repo), each a `Refusal` worded by the tracker for the person who hit it, with what to do where only ship knows
-it; so is a 401, a token GitHub refuses.
+Every call fails loudly: a tracker that can't answer (`Unreachable`: unreachable, silent, or failing with a 5xx), an
+answer that isn't JSON, a refusal (`refusal`). A 409 is `Conflict` (the feature moved on since the command read it, a
+problem isn't in the state the change needs, another live feature has the branch or the PR, the feature ended or would
+end with a problem undecided), a 404 `NotFound` (no such feature or problem, or one of a repo the account ship calls as
+may not read) and a 403 `Forbidden` (that account may not push to the repo), each a `Refusal` worded by the tracker for
+the person who hit it, with what to do where only ship knows it; so is a 401, a token GitHub refuses.
 """
 
 import http.client
@@ -42,6 +42,11 @@ _PEM = "-----BEGIN CERTIFICATE-----"
 
 class TrackerError(Refusal):
     """The tracker refused a call, or couldn't be reached."""
+
+
+class Unreachable(TrackerError):
+    """The tracker couldn't answer: it couldn't be reached, didn't answer in time, cut its answer short, or failed
+    (HTTP 5xx). Unlike a refusal, it says nothing of whether the call was allowed."""
 
 
 class Conflict(TrackerError):
@@ -86,7 +91,7 @@ _ADVICE = {
 def refusal(method: str, path: str, code: int, error: str | None, *, raw: str = "") -> TrackerError:
     """The tracker's refusal of `method path` with HTTP `code`, as ship raises it. `error` is the tracker's own words
     (its JSON answer's `error`), None when something before it answered (a proxy), whose `raw` body is all there is."""
-    kind = {403: Forbidden, 404: NotFound, 409: Conflict}.get(code, TrackerError)
+    kind = Unreachable if code >= 500 else {403: Forbidden, 404: NotFound, 409: Conflict}.get(code, TrackerError)
     said = f"The ship tracker refused {method} {path} (HTTP {code}): {raw if error is None else error}"
     if error is not None and (advice := _ADVICE.get(code)) is not None:
         said += f" {advice}"
@@ -267,7 +272,7 @@ class _Answer:
 
 def _exchange(method: str, path: str, request: urllib.request.Request, *, timeout: float) -> _Answer:
     """Send `request` and read its answer whole, whatever its status, waiting at most `timeout` seconds at each step:
-    the one place a failed exchange becomes `TrackerError`, from the send to the last byte of the answer. urllib raises
+    the one place a failed exchange becomes `Unreachable`, from the send to the last byte of the answer. urllib raises
     a failed send as `URLError`, and a connection dropped, stalled or cut short after it as another `OSError`
     (`RemoteDisconnected`, `TimeoutError`) or an `HTTPException` (`IncompleteRead`)."""
     try:
@@ -276,15 +281,15 @@ def _exchange(method: str, path: str, request: urllib.request.Request, *, timeou
     except urllib.error.URLError as exc:
         if isinstance(exc.reason, TimeoutError):
             raise _silent(method, path, timeout) from None
-        raise TrackerError(f"Can't reach the ship tracker at {root()}: {exc.reason}") from None
+        raise Unreachable(f"Can't reach the ship tracker at {root()}: {exc.reason}") from None
     except TimeoutError:
         raise _silent(method, path, timeout) from None
     except (OSError, http.client.HTTPException) as exc:
-        raise TrackerError(f"Can't reach the ship tracker at {root()}: {method} {path} failed: {exc}") from None
+        raise Unreachable(f"Can't reach the ship tracker at {root()}: {method} {path} failed: {exc}") from None
 
 
-def _silent(method: str, path: str, timeout: float) -> TrackerError:
-    return TrackerError(
+def _silent(method: str, path: str, timeout: float) -> Unreachable:
+    return Unreachable(
         f"Can't reach the ship tracker at {root()}: it didn't answer {method} {path} within {timeout:g} s"
     )
 

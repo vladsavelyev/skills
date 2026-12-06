@@ -377,10 +377,10 @@ def _unowned(named: set[int]) -> str:
 def _linked(pr: dict, repo: github.Repository) -> Ownership:
     """Who holds PR `pr` of `repo`, whose body has no ship block: the live feature the tracker has linking it. While the
     tracker can't answer, a PR whose body never had a block isn't ship's, so a repo that never used ship merges
-    through an outage."""
+    through an outage. A tracker that answers with a refusal was asked, so the merge is refused with it."""
     try:
         found = feature.of_pr(feature.repo_of(repo), pr["number"])
-    except tracker.TrackerError as exc:
+    except tracker.Unreachable as exc:
         if (had := _had_block(pr)) is None:
             return Untracked()
         return Unjudged(f"{had}, and ship can't tell from the ship tracker whether a feature links it: {exc}")

@@ -110,16 +110,16 @@ def _head_then_stall(code: int):
 
 
 @pytest.mark.parametrize(
-    ("answer", "failed"),
+    ("answer", "failed", "kind"),
     [
-        (lambda conn: conn.close(), "Remote end closed connection without response"),
-        (_stall, "didn't answer GET /features/1 within 0.5 s"),
-        (_not_json, "answered GET /features/1 with no JSON"),
-        (_cut_short(200), "IncompleteRead"),
-        (_cut_short(502), "IncompleteRead"),
-        (_cut_short(404), "IncompleteRead"),
-        (_head_then_stall(200), "didn't answer GET /features/1 within 0.5 s"),
-        (_head_then_stall(500), "didn't answer GET /features/1 within 0.5 s"),
+        (lambda conn: conn.close(), "Remote end closed connection without response", tracker.Unreachable),
+        (_stall, "didn't answer GET /features/1 within 0.5 s", tracker.Unreachable),
+        (_not_json, "answered GET /features/1 with no JSON", tracker.TrackerError),
+        (_cut_short(200), "IncompleteRead", tracker.Unreachable),
+        (_cut_short(502), "IncompleteRead", tracker.Unreachable),
+        (_cut_short(404), "IncompleteRead", tracker.Unreachable),
+        (_head_then_stall(200), "didn't answer GET /features/1 within 0.5 s", tracker.Unreachable),
+        (_head_then_stall(500), "didn't answer GET /features/1 within 0.5 s", tracker.Unreachable),
     ],
     ids=[
         "dropped",
@@ -132,14 +132,16 @@ def _head_then_stall(code: int):
         "500-stalled",
     ],
 )
-def test_a_failed_exchange_is_a_tracker_error_not_a_traceback(served, answer, failed):
+def test_a_failed_exchange_is_a_tracker_error_not_a_traceback(served, answer, failed, kind):
     """A tracker that drops the connection, answers too slowly, cuts its answer short, success or error alike, or
     answers with no JSON (a login page in front of it) fails the call as `TrackerError`, which every command and hook
     words, not as the raw exception urllib raises past `URLError` once the request is sent. P30: an error answer cut
-    short escaped as `IncompleteRead`, read in a handler outside the boundary P16 drew around the success answer."""
+    short escaped as `IncompleteRead`, read in a handler outside the boundary P16 drew around the success answer. An
+    answer that never came whole is `Unreachable`; one with no JSON came, so it isn't."""
     served(answer)
-    with pytest.raises(tracker.TrackerError, match=f"ship tracker at http://127.0.0.1:\\d+/ship.*{failed}"):
+    with pytest.raises(kind, match=f"ship tracker at http://127.0.0.1:\\d+/ship.*{failed}") as failure:
         tracker._call("GET", "/features/1", timeout=0.5)
+    assert type(failure.value) is kind
 
 
 def test_a_call_waits_on_the_tracker_no_longer_than_its_own_deadline(served):
@@ -227,12 +229,12 @@ _UNSEEN = "tester may not read o/r: GitHub shows their token no repository R_1."
         (
             502,
             b'{"error": "GitHub answered 500 when asked who the token belongs to."}',
-            tracker.TrackerError,
+            tracker.Unreachable,
             "500 when asked who the token belongs to. The tracker does nothing it can't check with GitHub, so nothing "
             "was read or written: run the command again.",
             None,
         ),
-        (502, b"Bad Gateway", tracker.TrackerError, "(HTTP 502): Bad Gateway", "nothing was read"),
+        (502, b"Bad Gateway", tracker.Unreachable, "(HTTP 502): Bad Gateway", "nothing was read"),
     ],
     ids=["401", "401-from-a-proxy", "403", "403-from-a-proxy", "404", "404-from-a-proxy", "502", "502-from-a-proxy"],
 )
@@ -247,6 +249,7 @@ def test_the_trackers_refusal_says_what_to_do_where_only_ship_knows_it(
     with pytest.raises(kind) as refused:
         tracker._call("PUT", "/features/1", {})
     assert says in str(refused.value)
+    assert type(refused.value) is kind
     assert not_said is None or not_said not in str(refused.value)
 
 

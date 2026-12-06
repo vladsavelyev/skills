@@ -18,6 +18,9 @@ from ship.shell import CommandFailed
 from ship.state import SCHEMA, StaleSchema, new_state
 from ship.tests import fake_tracker as fakes
 
+# The tracker's own send, which the `fake_tracker` fixture replaces: it checks `SHIP_TRACKER_URL` before it sends.
+_REAL_SEND = merge_guard.tracker._send
+
 
 def test_a_bare_merge_names_the_current_branchs_pr():
     assert merge_calls("gh pr merge --admin --squash", "/repo") == [
@@ -200,6 +203,37 @@ def test_a_pr_without_a_block_is_refused_while_the_tracker_cant_answer_when_its_
     refusal = merge_guard.check(_call())
     assert refusal.startswith(f"ship refuses to merge PR #5355: {says}")
     assert "ship can't tell from the ship tracker whether a feature links it" in refusal
+
+
+def _refusing(code: int):
+    """A tracker that answers every call with a refusal of HTTP `code`."""
+
+    def send(method, path, body=None, **kwargs):
+        raise merge_guard.tracker.refusal(method, path, code, "no")
+
+    return send
+
+
+@pytest.mark.parametrize(
+    ("tracker_url", "code", "says"),
+    [(None, 403, "(HTTP 403)"), (None, 401, "(HTTP 401)"), ("http://tracker.test/ship", None, "over https only")],
+    ids=["forbidden", "token-refused", "not-https"],
+)
+def test_a_pr_without_a_block_is_refused_when_the_tracker_refuses_rather_than_cant_answer(
+    monkeypatch, capsys, tracker_url, code, says
+):
+    """P19: a refusal or a misconfigured tracker took the outage path, so a PR a live feature links merged with its
+    gate shut, its body's history showing no block."""
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN, tracked=False)
+    tracker.add(repo="org/app", state=new_state(branch="fix-it", base="main", updated="t0") | {"pr": 5355})
+    if tracker_url is not None:
+        monkeypatch.setenv(merge_guard.tracker.URL_ENV, tracker_url)
+        monkeypatch.setattr(merge_guard.tracker, "_send", _REAL_SEND)
+    else:
+        monkeypatch.setattr(merge_guard.tracker, "_send", _refusing(code))
+    _history(monkeypatch, "Why.\n")
+    out = json.loads(_run_hook(monkeypatch, capsys, "gh pr merge 5355"))["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny" and says in out["permissionDecisionReason"]
 
 
 def test_a_pr_without_a_block_is_refused_when_github_cant_give_its_bodys_history_while_the_tracker_cant_answer(
