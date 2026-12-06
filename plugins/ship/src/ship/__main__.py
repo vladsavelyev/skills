@@ -892,7 +892,7 @@ def cmd_status(args: argparse.Namespace) -> None:
         # Not a tracked feature — report plainly rather than crash (bootstrap-friendly).
         print(f"Branch '{branch}' is not a tracked feature.")
         return
-    state, found = tracked.state, tracked.problems
+    state = tracked.state
     if state["status"] in TERMINAL_STATUS:
         # Said, not judged: the branch's name may have been cut again for new work, whose PR this feature never saw.
         linked = "no PR" if state["pr"] is None else f"PR #{state['pr']}"
