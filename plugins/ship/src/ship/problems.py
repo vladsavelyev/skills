@@ -76,6 +76,16 @@ def issue_url(repo_name: str, number: int) -> str:
     return f"https://github.com/{repo_name}/issues/{number}"
 
 
+def ref(number: int) -> str:
+    """`P<number>`, the name of problem `number` of a feature, and its anchor on the feature's page on the tracker."""
+    return f"P{number}"
+
+
+def page(feature_page: str, number: int) -> str:
+    """Problem `number` on `feature_page`, its feature's page on the tracker (`tracker.page`)."""
+    return f"{feature_page}#{ref(number)}"
+
+
 @dataclass(frozen=True)
 class Event:
     """One step of a problem's timeline: `filed`, `closed` (as `closed_as`, a fix with its `commits`), `reopened`,
@@ -144,7 +154,7 @@ class Problem:
 
     @property
     def ref(self) -> str:
-        return f"P{self.number}"
+        return ref(self.number)
 
     @property
     def legacy_issue(self) -> int | None:

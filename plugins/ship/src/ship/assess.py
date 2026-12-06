@@ -177,43 +177,68 @@ def matched_in(history: list[dict]) -> set[int]:
     return {n for entry in history for c in credits(entry) or () if c.dropped is not None for n in c.dropped.matched}
 
 
-def _refs(numbers: list[int]) -> str:
-    return ", ".join(f"P{n}" for n in numbers)
+@dataclass(frozen=True)
+class Tracked:
+    """The feature a PR's ship block names: its `ref` (`F39`) and its `page` on the tracker (`tracker.page`), which
+    the block links it and each problem it numbers to."""
+
+    ref: str
+    page: str
+
+    @property
+    def link(self) -> str:
+        return f"[{self.ref}]({self.page})"
+
+    def problem(self, number: int) -> str:
+        """Problem `number` of the feature, linked to it on the feature's page."""
+        return f"[{problems.ref(number)}]({problems.page(self.page, number)})"
+
+    def problems_linked(self, numbers: list[int]) -> str:
+        return ", ".join(self.problem(n) for n in numbers)
 
 
-def _severity_group(sev: str, reported: list[int], closes: Mapping[int, str | None], *, linked: bool) -> str:
-    """`4/5 med (4 fixed: P41, P42, P43, P44, 1 wontfix: P45)`, or `5 med (P41, …)` when every one was fixed. Not
-    `linked`, the counts stand without the numbers: `1/2 low (1 fixed, 1 wontfix)`, or `2 low`."""
+def _severity_group(
+    sev: str, reported: list[int], closes: Mapping[int, str | None], tracked: Tracked, *, linked: bool
+) -> str:
+    """`4/5 med (4 fixed: P41, P42, P43, P44, 1 wontfix: P45)`, or `5 med (P41, …)` when every one was fixed, each
+    problem linked to it on the tracker. Not `linked`, the counts stand without the numbers: `1/2 low (1 fixed, 1
+    wontfix)`, or `2 low`."""
     by_close: dict[str, list[int]] = {}
     for n in reported:
         by_close.setdefault(closes.get(n, problems.UNKNOWN_CLOSE), []).append(n)
     fixed = by_close.get(problems.FIXED, [])
     if len(fixed) == len(reported):
-        return f"{len(reported)} {sev}" + (f" ({_refs(fixed)})" if linked else "")
+        return f"{len(reported)} {sev}" + (f" ({tracked.problems_linked(fixed)})" if linked else "")
     order = [
         *problems.CLOSE_ORDER,
         *sorted(by_close.keys() - {*problems.CLOSE_ORDER, problems.UNKNOWN_CLOSE}),
         problems.UNKNOWN_CLOSE,
     ]
     groups = ", ".join(
-        f"{len(by_close[c])} {c}" + (f": {_refs(by_close[c])}" if linked else "") for c in order if c in by_close
+        f"{len(by_close[c])} {c}" + (f": {tracked.problems_linked(by_close[c])}" if linked else "")
+        for c in order
+        if c in by_close
     )
     return f"{len(fixed)}/{len(reported)} {sev} ({groups})"
 
 
 def _tally(
-    found: dict[str, list[int]], numbers: AbstractSet[int], closes: Mapping[int, str | None], unlinked: AbstractSet[str]
+    found: dict[str, list[int]],
+    numbers: AbstractSet[int],
+    closes: Mapping[int, str | None],
+    tracked: Tracked,
+    unlinked: AbstractSet[str],
 ) -> str:
     parts = []
     for sev in [*FOUND_SEVS, *sorted(found.keys() - set(FOUND_SEVS))]:
         if reported := [n for n in found.get(sev, []) if n in numbers]:
-            parts.append(_severity_group(sev, reported, closes, linked=sev not in unlinked))
+            parts.append(_severity_group(sev, reported, closes, tracked, linked=sev not in unlinked))
     return ", ".join(parts) or "none"
 
 
-def _problems_cell(entry: dict, closes: Mapping[int, str | None], unlinked: AbstractSet[str]) -> str:
+def _problems_cell(entry: dict, closes: Mapping[int, str | None], tracked: Tracked, unlinked: AbstractSet[str]) -> str:
     if (by_severity := found(entry)) is not None:
-        tally = _tally(by_severity, found_in([entry]), closes, unlinked)
+        tally = _tally(by_severity, found_in([entry]), closes, tracked, unlinked)
     else:
         counts = (("blocking", entry["new_blocking"]), ("low", entry["new_low"]))
         tally = ", ".join(f"{n} {kind}" for kind, n in counts if n) or "none"
@@ -296,9 +321,11 @@ def _row(cells: Sequence[str]) -> str:
     return f"| {' | '.join(_cell(c) for c in cells)} |"
 
 
-def _rounds_table(shown: list[dict], closes: Mapping[int, str | None], unlinked: AbstractSet[str]) -> list[str]:
-    """A row per round of `shown`, each cell numbering its problems but those of an `unlinked` severity, and each
-    reviewer's counting its unique finds apart (`_RoundFinds`)."""
+def _rounds_table(
+    shown: list[dict], closes: Mapping[int, str | None], tracked: Tracked, unlinked: AbstractSet[str]
+) -> list[str]:
+    """A row per round of `shown`, each cell linking its problems to `tracked`'s page but those of an `unlinked`
+    severity, and each reviewer's counting its unique finds apart (`_RoundFinds`)."""
     columns = sorted(dict.fromkeys(r for e in shown for r in reviewers(e)), key=lambda r: r.code_review)
     headings = [c.heading for c in columns]
     rows = [
@@ -312,13 +339,13 @@ def _rounds_table(shown: list[dict], closes: Mapping[int, str | None], unlinked:
         if (credited := credits(entry)) is None:
             ran = reviewers(entry) or columns
             cells = [_NOT_RECORDED if c in ran else _DIDNT_RUN for c in columns]
-            rows.append([str(entry["run"]), _problems_cell(entry, closes, unlinked), *cells, _NOT_RECORDED])
+            rows.append([str(entry["run"]), _problems_cell(entry, closes, tracked, unlinked), *cells, _NOT_RECORDED])
             continue
         round_finds = _RoundFinds.of(credited)
-        show = partial(_tally, found(entry), closes=closes, unlinked=unlinked)
+        show = partial(_tally, found(entry), closes=closes, tracked=tracked, unlinked=unlinked)
         cells = [_reviewer_cell(round_finds.by_reviewer.get(c), show) for c in columns]
         found_by = show(round_finds.found_by_several)
-        rows.append([str(entry["run"]), _problems_cell(entry, closes, unlinked), *cells, found_by])
+        rows.append([str(entry["run"]), _problems_cell(entry, closes, tracked, unlinked), *cells, found_by])
     return [_row(row) for row in rows]
 
 
@@ -366,22 +393,22 @@ def _shown(review: Review) -> list[dict]:
     return [e for e in review.history if is_round(e) and not found_in([e]) & still_open]
 
 
-def render(*, tracked: str, review: Review | None, deployments: Sequence[tuple[str, str]] = ()) -> str:
+def render(*, tracked: Tracked, review: Review | None, deployments: Sequence[tuple[str, str]] = ()) -> str:
     """The content of the PR body's ship block: one quote, with no header, so it reads as a footnote
     to the author's description. Once a review has graded the PR, it opens with the latest review's grade;
     then the URL of each environment the PR is deployed to now (`deployments`, `(environment, url)` pairs), named for
-    its environment when there are several, the link to the feature on the tracker (`tracked`, a Markdown link), and a
-    table with a row per review round shown (`_shown`), its low problems counted but not numbered: the tracker's page
-    of the feature lists them all. GitHub breaks a PR body's lines where they break here."""
+    its environment when there are several, the link to the feature on the tracker (`tracked`), and a table with a row
+    per review round shown (`_shown`), each problem it numbers linked to it on the feature's page, its low problems
+    counted but not numbered: that page lists them all. GitHub breaks a PR body's lines where they break here."""
     several = len(deployments) > 1
     head = [
         f"**Deployed preview**{f' ({environment})' if several else ''}: [{url}]({url})"
         for environment, url in deployments
     ]
-    head.append(f"**Tracked:** {tracked}")
+    head.append(f"**Tracked:** {tracked.link}")
     if review is None:
         return "\n".join(f"> {line}" for line in head)
     shown = _shown(review)
     # A table needs a blank line above it, or GitHub reads its header as the paragraph's last line.
-    table = ["", *_rounds_table(shown, review.closes, _PR_UNLINKED)] if shown else []
+    table = ["", *_rounds_table(shown, review.closes, tracked, _PR_UNLINKED)] if shown else []
     return "\n".join(f"> {line}".rstrip() for line in [*_grade_lines(review), *head, *table])

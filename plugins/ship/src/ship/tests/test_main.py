@@ -772,7 +772,7 @@ def test_problem_show_prints_the_problem_whole_with_its_timeline(fake_tracker, c
         "P9 [med] Says checked\n"
         "Closed as fixed at 2026-12-01T01:00:00Z\n"
         "Repeats P5: the same kind of bug, back after its fix.\n"
-        "Tracker: https://tracker.test/ship/features/7#p9\n"
+        "Tracker: https://tracker.test/ship/features/7#P9\n"
         "\n"
         "The body of P9.\n"
         "\n"
@@ -2552,8 +2552,11 @@ def test_reviewer_refuses_a_base_with_no_commit_in_common(pr_repo):
         cli.main(["reviewer", "--branch", "add-oauth"])
 
 
-# navari-stack #23 in small: round 1's P30 is fixed; round 2 filed P36 (med) and P38 (low).
-_ROUND_2 = "| 2 | 1 med (P36), "
+# navari-stack #23 in small: round 1's P30 is fixed; round 2 filed P36 (med) and P38 (low). The block links each
+# problem it numbers to its anchor on F7's page.
+_P30 = "[P30](https://tracker.test/ship/features/7#P30)"
+_P36 = "[P36](https://tracker.test/ship/features/7#P36)"
+_ROUND_2 = f"| 2 | 1 med ({_P36}), "
 
 
 def _graded_state() -> dict:
@@ -2607,7 +2610,7 @@ def test_closing_a_rounds_last_open_problem_shows_its_row(monkeypatch, fake_trac
     ]
     blocks = _stub_pr_block(monkeypatch, fake_tracker, _graded_state(), found)
     _wontfix(number=38)
-    assert "> | 2 | 1 med (P36), 0/1 low (1 wontfix) |" in blocks[-1]
+    assert f"> | 2 | 1 med ({_P36}), 0/1 low (1 wontfix) |" in blocks[-1]
     assert "**Tracked:** [F7](https://tracker.test/ship/features/7)" in blocks[-1]
 
 
@@ -2617,15 +2620,15 @@ def test_a_problem_closed_not_planned_reads_as_not_planned(monkeypatch, fake_tra
     found = [fakes.problem(30, "med", closed="fixed"), fakes.problem(36, "med"), by_hand]
     blocks = _stub_pr_block(monkeypatch, fake_tracker, _graded_state(), found)
     _resolve_36()
-    assert "| 2 | 1 med (P36), 0/1 low (1 not planned) |" in blocks[-1]
+    assert f"| 2 | 1 med ({_P36}), 0/1 low (1 not planned) |" in blocks[-1]
 
 
 def test_a_found_problem_the_feature_has_no_record_of_reads_unknown(monkeypatch, fake_tracker):
     found = [fakes.problem(36, "med"), fakes.problem(38, "low", closed="fixed")]
     blocks = _stub_pr_block(monkeypatch, fake_tracker, _graded_state(), found)
     _resolve_36()
-    assert "| 1 | 0/1 med (1 unknown: P30) |" in blocks[-1]
-    assert "| 2 | 1 med (P36), 1 low |" in blocks[-1]
+    assert f"| 1 | 0/1 med (1 unknown: {_P30}) |" in blocks[-1]
+    assert f"| 2 | 1 med ({_P36}), 1 low |" in blocks[-1]
 
 
 def test_resolving_a_rounds_last_open_problem_shows_its_row(monkeypatch, fake_tracker):
@@ -2636,7 +2639,7 @@ def test_resolving_a_rounds_last_open_problem_shows_its_row(monkeypatch, fake_tr
     ]
     blocks = _stub_pr_block(monkeypatch, fake_tracker, _graded_state(), found)
     _resolve_36()
-    assert "| 2 | 1 med (P36), 1 low |" in blocks[-1]
+    assert f"| 2 | 1 med ({_P36}), 1 low |" in blocks[-1]
     assert _puts(fake_tracker) == []
 
 
@@ -3303,7 +3306,7 @@ def test_describe_writes_the_block_and_nothing_on_the_tracker(monkeypatch, fake_
     )
     _describe(tmp_path)
     ((pr, text, block),) = published
-    assert (pr, text) == (123, "Why it changed.") and "| 2 | 1 med (P36), 1 low |" in block
+    assert (pr, text) == (123, "Why it changed.") and f"| 2 | 1 med ({_P36}), 1 low |" in block
     assert fake_tracker.writes() == []
 
 

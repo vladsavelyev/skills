@@ -252,7 +252,7 @@ def _review(feat: feature.Snapshot) -> assess.Review | None:
 def _render(feat: feature.Snapshot) -> str:
     """The PR's ship block, from one read of the feature."""
     return assess.render(
-        tracked=f"[{feat.ref}]({tracker.page(feat.id)})",
+        tracked=assess.Tracked(feat.ref, tracker.page(feat.id)),
         review=_review(feat),
         deployments=github.pr_deployments(feat.state["pr"]),
     )
@@ -909,7 +909,7 @@ def cmd_problem_show(args: argparse.Namespace) -> None:
         print(f"Closed as {found.closed_as} at {found.closed_at}")
     if found.repeats is not None:
         print(f"Repeats P{found.repeats}: the same kind of bug, back after its fix.")
-    print(f"Tracker: {tracker.page(feat.id)}#p{found.number}")
+    print(f"Tracker: {problems.page(tracker.page(feat.id), found.number)}")
     print()
     print(found.body)
     for event in found.events:
