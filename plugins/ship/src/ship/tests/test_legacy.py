@@ -347,6 +347,17 @@ def test_a_fix_recorded_for_an_issue_that_never_closed_as_fixed_is_refused(githu
         _payloads(_read(_state(fixes={"abc": [14]})))
 
 
+def test_a_closed_issue_whose_timeline_holds_no_close_closes_as_the_issue_says_with_its_fix(github_held, monkeypatch):
+    """navari #7359: closed as completed, its timeline has no close event, and the fix the feature recorded had no close
+    to go on."""
+    monkeypatch.setattr(old, "timelines", lambda repo, numbers: {n: [] for n in numbers})
+    (payload,) = _payloads(_read(_state()))
+    closes = [e for e in _problems(payload)[11]["events"] if e["kind"] == "closed"]
+    assert [(e["at"], e["actor"], e["closed_as"], e["commits"]) for e in closes] == [
+        ("2026-01-03T00:00:00Z", "ghost", "fixed", ["abc"])
+    ]
+
+
 def test_a_fix_recorded_for_an_issue_that_is_gone_closes_it_as_fixed_with_its_commits(github_held):
     """P32: `_gone` took no fix commits at all."""
     (payload,) = _payloads(_read(_state(fixes={"abc": [11], "def": [13]})))

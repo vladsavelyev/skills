@@ -270,6 +270,11 @@ def _event(at: str, actor: str, kind: str, note: str = "", closed_as: str | None
 def _problem(issue: old.Issue, steps: list[old.Step], commits: list[str], judged) -> dict:
     labels = list(issue.labels)
     closed_as = judged(old_problems.closed_as(issue.state, issue.state_reason, labels, issue.number), issue.closed_at)
+    if closed_as is not None and next((s.kind for s in reversed(steps) if s.kind in ("closed", "reopened")), None) != (
+        "closed"
+    ):
+        # GitHub gives some closed issues no close in their timeline (navari #7359): the issue says when and how.
+        steps = [*steps, old.Step("closed", issue.closed_at, old.GHOST, reason=issue.state_reason)]
     closes = [i for i, s in enumerate(steps) if s.kind == "closed"]
     last_close = closes[-1] if closed_as is not None and closes else None
     closes_as = {i: closed_as if i == last_close else _reason(steps[i].reason) for i in closes}
