@@ -21,9 +21,6 @@ from .state import StaleSchema
 def main() -> None:
     # The only "expected absent" case is running outside a git repo: `git rev-parse` exits
     # non-zero. That's not an error for a hook that may fire anywhere, so we return quietly.
-    # The feature is read once, and its status rendered from that read: whatever fails in either (GitHub, the tracker)
-    # goes into the context. ANY OTHER failure propagates and aborts loudly — per repo policy we never hide problems
-    # behind a blanket catch.
     try:
         branch = current_branch()
     except subprocess.CalledProcessError:
@@ -43,7 +40,6 @@ def main() -> None:
         print("</feature-context>")
         return
     except (Refusal, CommandFailed) as exc:
-        # Surfaced, not swallowed: an agent on this branch must know ship can't see its feature, which may exist.
         print("<feature-context>")
         print(f"ship can't tell whether branch '{branch}' is a tracked feature: {exc}")
         print("</feature-context>")

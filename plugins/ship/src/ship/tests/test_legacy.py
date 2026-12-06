@@ -29,9 +29,6 @@ def _comment(cid: int, record: dict, note: str = "🔍 Review run 1 (abc1234): 1
     return {"id": cid, "body": f"{note}\n\n<!--ship-record\n{json.dumps(record)}\n-->"}
 
 
-# ── issuebody ────────────────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize("rounds", [False, True])
 def test_a_block_reads_as_ship_wrote_it_with_or_without_the_rounds_above_it(rounds):
     block = {"schema": 3, "branch": "b", "records": 501}
@@ -71,9 +68,6 @@ def test_only_a_schema_3_block_points_to_its_records():
     assert issuebody.records_head({"schema": 3, "records": 501}) == 501
     assert issuebody.records_head({"schema": 3}) is None
     assert issuebody.records_head({"schema": 2, "records": 501}) is None
-
-
-# ── records ──────────────────────────────────────────────────────────────────
 
 
 def test_the_chain_folds_back_into_the_records_each_write_added():
@@ -144,9 +138,6 @@ def test_a_comment_quoting_a_record_mid_text_holds_none():
     assert records.parse(quoted) is None and records.note(quoted) == quoted
 
 
-# ── state ────────────────────────────────────────────────────────────────────
-
-
 def _block(schema: int, **more) -> dict:
     return {"schema": schema, "branch": "b", "base": "main", "pr": 12, "status": "merged", "review_runs": 1} | more
 
@@ -191,9 +182,6 @@ def test_a_schema_1_block_whose_sync_nulled_its_review_keeps_its_rounds_behind_t
         {"run": 2, "placeholder": True},
         {"event": "base-advanced-before-upgrade"},
     ]
-
-
-# ── the import ───────────────────────────────────────────────────────────────
 
 
 def _issue(number: int, *, state: str = "CLOSED", reason: str | None = "COMPLETED", labels=("sev:high",), body=""):

@@ -214,7 +214,6 @@ def _migrated(entries: list, path: Path) -> tuple[list[Hold], list[str]]:
                 why = f"{checkout} isn't a checkout of a GitHub repository"
             dropped.append(f"ship: stopped holding `{branch}`: its checkout {why}.")
             continue
-        # Two clones of a repository holding one run: the later is kept, as `hold` would have.
         holds = _with(holds, Hold(Run(repo, branch), checkout))
     return holds, dropped
 

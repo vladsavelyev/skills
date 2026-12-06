@@ -55,7 +55,6 @@ def test_a_tracked_branch_gets_its_status_and_the_routing(monkeypatch, capsys, f
     session_start_hook.main()
     out = capsys.readouterr().out
     assert out.startswith("<feature-context>\nBranch     : add-oauth\n") and "MUST go through `Skill(ship:ship)`" in out
-    # P17: read once, and its status rendered from that read, so no second read can fail outside the boundary.
     assert rendered == [("add-oauth", 1, False)]
     assert [path for method, path, _ in fake_tracker.calls if method == "GET"] == ["/features"]
 

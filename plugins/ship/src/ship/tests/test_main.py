@@ -655,7 +655,6 @@ def test_hand_off_after_the_merge_records_the_reason_and_the_issue_that_carries_
     _stub_issues(monkeypatch, _issue(50))
     _hand_off("--issue", "50")
     handed = _problem(fake_tracker)
-    # Still open, outside the feature: it releases the close-out, and the issue carries it on.
     assert (handed.open, handed.handed_off) == (True, problems.IssueRef("R_o/r", 50, ""))
     assert handed.events[-1].note == "📤 Handed off after PR #123 merged: fix in a separate PR"
     assert problems.undecided([handed]) == [] and _puts(fake_tracker) == []
