@@ -69,6 +69,8 @@ class _Attributed:
 @dataclass(frozen=True)
 class _RoundWithFinds:
     round: Round
+    # The round's finds as it filed them, each at its own severity, and the problems they are, judged once.
+    filed: tuple[stats.Find, ...]
     finds: tuple[_Attributed, ...]
     matched: tuple[_Attributed, ...]
 
@@ -136,6 +138,7 @@ def _judged(feature: Feature, problems_judged: _Problems) -> _Judged:
     with_finds = tuple(
         _RoundWithFinds(
             r,
+            r.finds,
             tuple(
                 _Attributed(problems_judged[feature.repo.id, f.number], r.attribution.found_by(f.number))
                 for f in r.finds
@@ -225,7 +228,9 @@ def _problems(rounds: Iterable[_RoundWithFinds]) -> set[_Problem]:
 
 
 def _serious(round_: _RoundWithFinds) -> int:
-    return sum(f.problem.serious for f in round_.finds)
+    """How many high/med problems the round filed, each at the severity it filed it at: a problem a later round filed
+    again at another is still what this round found."""
+    return sum(f.serious for f in round_.filed)
 
 
 def _confirmed(found: Iterable[_Problem]) -> Share:
@@ -735,8 +740,9 @@ def _table(t: Table) -> str:
 
 _INTRO = (
     "A find is a problem a review round filed, after it checked each reviewer's findings against the code and "
-    "merged the duplicates. High/med counts every severity but low, and a problem has one severity on the page: the "
-    "one the last round that found it filed it at. Confirmed: fixed, of the finds judged (a find "
+    "merged the duplicates. High/med counts every severity but low. A count of problems gives each one severity: the "
+    "one the last round that found it filed it at; a count of a round's finds (per round, Clean) gives each the one "
+    "that round filed it at. Confirmed: fixed, of the finds judged (a find "
     "closed without a fix, as wontfix, not planned or a duplicate, is dismissed). A find still open, one whose issue "
     "is gone, and one closed as never-landed (by the close-out of a feature whose PR closed unmerged, which judges "
     "nothing) are not judged either way. Nor, from before a repo's close-outs marked theirs never-landed, is a "

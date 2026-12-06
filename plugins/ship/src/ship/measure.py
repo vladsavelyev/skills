@@ -168,9 +168,7 @@ def round_size(
     objects of `clone` alone. `old_base_now` is where the branch of the round before's base is now, as the clone last
     fetched it, None when it has no such branch. None when `head` has no commit in common with `base`."""
     with sealed(clone) as git:
-        fork = git.merge_base(base, head)
-        if fork is None and git.cut:
-            raise cut(f"{head} shares no commit with its base {base} in the history this shallow clone holds")
+        fork = _fork(git, base, head)
         if fork is None:
             return None
         if isinstance(before, Reviewed) and not (git.has_commit(before.head) and git.has_commit(before.fork)):
@@ -180,6 +178,20 @@ def round_size(
         git.fetch_trees(fork, head, *((before.fork, before.head) if isinstance(before, Reviewed) else ()))
         since = _Replay(git, before, head, base, old_base_now).written() if isinstance(before, Reviewed) else before
         return RoundSize(fork, _size(git, fork, head), since)
+
+
+def fork(base: str, head: str, *, clone: str | None = None) -> str | None:
+    """Where `head` left `base`, as the round's measure finds it (`round_size`), from the commits of `clone` alone, so
+    no replace ref of the clone moves it, as none moves GitHub's. None when they have no commit in common."""
+    with sealed(clone) as git:
+        return _fork(git, base, head)
+
+
+def _fork(git: Sealed, base: str, head: str) -> str | None:
+    found = git.merge_base(base, head)
+    if found is None and git.cut:
+        raise cut(f"{head} shares no commit with its base {base} in the history this shallow clone holds")
+    return found
 
 
 def _size(git: Sealed, old: str, new: str) -> Size:

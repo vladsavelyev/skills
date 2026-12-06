@@ -99,7 +99,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    changes to tracked files. When GitHub hasn't yet moved the PR's head to a push, it waits for it,
    for up to five minutes, so run it with a ten-minute timeout. It prints a T3 provider instance
    and a model id for each default reviewer, the worktree all read, the head, which step 7 records,
-   and the range `<base sha>...<head sha>` all review, the diff GitHub shows of the PR, stacked or
+   and the range `<fork sha>..<head sha>` all review, the diff GitHub shows of the PR, stacked or
    not, whatever its size:
    - **the brief reviewers**, with the brief below: the ones your arguments name ("review with
      Grok"), which replace every default brief reviewer for the run, else each default reviewer
