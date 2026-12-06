@@ -2,7 +2,6 @@
 
 import json
 import re
-import subprocess
 from urllib.parse import unquote
 
 import pytest
@@ -458,5 +457,3 @@ def test_set_pr_description_uploads_each_attachment(monkeypatch):
     [(cmd, body)] = calls
     assert cmd == ["gh", "pr", "edit", "7", "--body-file", "-", "--attach", "./before.png", "--attach", "./demo.mp4"]
     assert body.startswith("Why.\n\n**After**: ![](./demo.mp4)")
-
-

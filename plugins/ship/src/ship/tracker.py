@@ -151,7 +151,7 @@ def _call(method: str, path: str, body: dict | None = None, *, query: dict | Non
         raw = exc.read().decode(errors="replace")
         try:
             why = json.loads(raw)["error"]
-        except (ValueError, KeyError, TypeError):
+        except ValueError, KeyError, TypeError:
             why = raw.strip() or exc.reason
         kind = {404: NotFound, 409: Conflict}.get(exc.code, TrackerError)
         raise kind(f"The ship tracker refused {method} {path} (HTTP {exc.code}): {why}") from None
@@ -246,7 +246,9 @@ def reopen_problem(feature_id: int, number: int, *, note: str) -> Problem:
 
 
 def hand_off(feature_id: int, number: int, *, issue: str, note: str) -> Problem:
-    return Problem.of(_call("POST", f"/features/{feature_id}/problems/{number}/hand-off", {"issue": issue, "note": note}))
+    return Problem.of(
+        _call("POST", f"/features/{feature_id}/problems/{number}/hand-off", {"issue": issue, "note": note})
+    )
 
 
 def comment(feature_id: int, number: int, *, note: str) -> Problem:

@@ -193,8 +193,12 @@ def save(change: Draft, *, updated: str, published: str | None = None, note: str
     try:
         saved = tracker.save(change.id, version=change.version, title=change.title, state=state, note=note)
     except tracker.Conflict as exc:
-        written = "nothing was written" if published is None else f"the state wasn't written, though {published} went out"
-        raise StateChanged(f"{exc} {change.ref} moved on since this command read it, so {written}: run it again.") from exc
+        written = (
+            "nothing was written" if published is None else f"the state wasn't written, though {published} went out"
+        )
+        raise StateChanged(
+            f"{exc} {change.ref} moved on since this command read it, so {written}: run it again."
+        ) from exc
     change.version, change.state, change.problems = saved.version, saved.state, saved.problems
     change.linked = saved.state["pr"]
 
@@ -202,7 +206,6 @@ def save(change: Draft, *, updated: str, published: str | None = None, note: str
 def note(change: Draft, text: str) -> None:
     """Put `text` on `change`'s timeline, for a command that changes no state."""
     tracker.note(change.id, text)
-
 
 
 def resolve_budget(state: dict) -> tuple[int, bool, list[str]]:

@@ -13,6 +13,7 @@ from . import account, prbody
 from .errors import Refusal
 from .shell import CommandFailed, run_gh
 
+
 def _gh(cmd: list[str], **kwargs) -> str:
     """Every `gh` call goes out as the account `account` picks for this repo."""
     account.before_github()
@@ -360,8 +361,12 @@ def _issue(repo: Repository, node: dict) -> Issue:
                 f"#{node['number']} is closed, but GitHub gives no reason it closed, so ship can't tell fixed from "
                 "dismissed. Reopen it on GitHub and close it again as completed or not planned."
             )
-        closed_as = "wontfix" if "wontfix" in names else "fixed" if reason == "COMPLETED" else reason.lower().replace("_", " ")
-    return Issue(node["number"], node["title"], node["url"], node["state"] == "OPEN", closed_as, node["closedAt"], names)
+        closed_as = (
+            "wontfix" if "wontfix" in names else "fixed" if reason == "COMPLETED" else reason.lower().replace("_", " ")
+        )
+    return Issue(
+        node["number"], node["title"], node["url"], node["state"] == "OPEN", closed_as, node["closedAt"], names
+    )
 
 
 def _repository_where_some_are_missing(cmd: list[str], aliases: Iterable[str]) -> dict:

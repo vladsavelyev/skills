@@ -14,7 +14,9 @@ from ..shell import CommandFailed, run_gh
 # The login GitHub shows for an account that was deleted: an event whose actor is gone was still someone's.
 GHOST = "ghost"
 
-_ISSUE = "number title url state stateReason body createdAt closedAt author{login} labels(first:100){totalCount nodes{name}}"
+_ISSUE = (
+    "number title url state stateReason body createdAt closedAt author{login} labels(first:100){totalCount nodes{name}}"
+)
 _TIMELINE = (
     "timelineItems(first:100,after:$endCursor,itemTypes:[ISSUE_COMMENT,CLOSED_EVENT,REOPENED_EVENT,LABELED_EVENT])"
     "{pageInfo{hasNextPage,endCursor} nodes{__typename "
@@ -100,7 +102,18 @@ def _issue(node: dict) -> Issue:
 
 def _pages(query: str, repo: Repository, jq: str, **variables: int) -> list[dict]:
     """Every node of a paginated GraphQL `query` (with `$endCursor`) over `repo`, `jq` picking each page's nodes."""
-    cmd = ["gh", "api", "graphql", "--paginate", "-f", f"query={query}", "-f", f"o={repo.owner}", "-f", f"r={repo.name}"]
+    cmd = [
+        "gh",
+        "api",
+        "graphql",
+        "--paginate",
+        "-f",
+        f"query={query}",
+        "-f",
+        f"o={repo.owner}",
+        "-f",
+        f"r={repo.name}",
+    ]
     for name, value in variables.items():
         cmd += ["-F", f"{name}={value}"]
     out = _gh([*cmd, "--jq", jq])
@@ -195,8 +208,18 @@ def _step(node: dict) -> Step:
 def label_created(repo: Repository, name: str) -> str | None:
     """When `repo`'s label `name` was made, or None while it has none."""
     q = "query($o:String!,$r:String!,$l:String!){repository(owner:$o,name:$r){label(name:$l){createdAt}}}"
-    cmd = ["gh", "api", "graphql", "-f", f"query={q}", "-f", f"o={repo.owner}", "-f", f"r={repo.name}", "-f", f"l={name}"]
+    cmd = [
+        "gh",
+        "api",
+        "graphql",
+        "-f",
+        f"query={q}",
+        "-f",
+        f"o={repo.owner}",
+        "-f",
+        f"r={repo.name}",
+        "-f",
+        f"l={name}",
+    ]
     label = json.loads(_gh(cmd))["data"]["repository"]["label"]
     return None if label is None else label["createdAt"]
-
-

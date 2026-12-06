@@ -97,7 +97,9 @@ def _judge(features: list[Feature]) -> _Problems:
     """Each problem the features found, by its repo, feature and number, judged by how it closed: a close-out's
     `never-landed` judged nothing, a fix confirmed it, and any other close dismissed it."""
     return {
-        (f.repo.id, f.id, p.number): _Problem(f.repo.id, f.id, p.number, p.serious, p.closed_as, _judged_as(p.closed_as))
+        (f.repo.id, f.id, p.number): _Problem(
+            f.repo.id, f.id, p.number, p.serious, p.closed_as, _judged_as(p.closed_as)
+        )
         for f in features
         for p in f.problems
     }
@@ -207,7 +209,10 @@ def _confirmed(found: Iterable[_Problem]) -> Share:
     return Share(sum(p.verdict == _Verdict.CONFIRMED for p in judged), len(judged))
 
 
-_CLOSE_LABELS = {stats.OPEN: "Problems still open", problems.UNKNOWN_CLOSE: "Problems imported from an issue that was gone"}
+_CLOSE_LABELS = {
+    stats.OPEN: "Problems still open",
+    problems.UNKNOWN_CLOSE: "Problems imported from an issue that was gone",
+}
 
 
 def _overview(

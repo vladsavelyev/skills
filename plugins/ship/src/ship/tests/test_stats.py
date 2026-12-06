@@ -39,7 +39,9 @@ def tracked(state: dict, found=(), *, fid: int = 7, title: str = "T") -> tracker
     problem its rounds name as an import of one whose issue was gone left it: closed, how unknown."""
     named = {n: sev for e in state["review_history"] for sev, ns in (e.get("found") or {}).items() for n in ns}
     given = {p["number"] for p in found}
-    gone = [problem(n, named.get(n, "?"), closed="unknown") for n in sorted(stats.named_in(state["review_history"]) - given)]
+    gone = [
+        problem(n, named.get(n, "?"), closed="unknown") for n in sorted(stats.named_in(state["review_history"]) - given)
+    ]
     return tracker.Feature.of(
         {
             "id": fid,
@@ -144,8 +146,18 @@ def test_a_problem_found_again_at_another_severity_has_the_last_rounds_and_each_
 def test_a_round_naming_a_problem_its_feature_doesnt_have_is_refused():
     state = new_state(branch="b", base="main", updated="t") | {"review_history": [_round(1, found={"med": [40]})]}
     feature = tracker.Feature.of(
-        {"id": 7, "repo": {"id": "R_1", "name": "o/r"}, "title": "T", "branch": "b", "status": "planning", "pr": None,
-         "version": 1, "state": state, "problems": [], "events": []}
+        {
+            "id": 7,
+            "repo": {"id": "R_1", "name": "o/r"},
+            "title": "T",
+            "branch": "b",
+            "status": "planning",
+            "pr": None,
+            "version": 1,
+            "state": state,
+            "problems": [],
+            "events": [],
+        }
     )
     with pytest.raises(Refusal, match="Its rounds name problems it doesn't have: P40"):
         stats.feature_record(repo=stats.Repo("R_1", "o/r"), feature=feature, pr=None, prs={}, bugs={}, reproposed=False)

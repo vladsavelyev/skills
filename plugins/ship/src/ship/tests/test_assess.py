@@ -74,7 +74,10 @@ def test_render_keeps_a_grade_recorded_before_the_door_and_blast_radius():
 
 
 def test_render_before_any_review_is_the_link_to_the_feature_alone():
-    assert assess.render(tracked=_tracked(39), review=None) == "> **Tracked:** [F39](https://tracker.test/ship/features/39)"
+    assert (
+        assess.render(tracked=_tracked(39), review=None)
+        == "> **Tracked:** [F39](https://tracker.test/ship/features/39)"
+    )
 
 
 def _table(out: str) -> list[str]:
@@ -136,7 +139,9 @@ def test_the_table_has_a_column_per_reviewer_with_what_it_found_and_how_each_clo
             ],
         },
     ]
-    out = assess.render(tracked=_tracked(39), review=_review(grade, history, _fixed(40, 41, 42, 43, 44) | {45: "wontfix"}))
+    out = assess.render(
+        tracked=_tracked(39), review=_review(grade, history, _fixed(40, 41, 42, 43, 44) | {45: "wontfix"})
+    )
     assert _table(out) == [
         "> | # | Problems (fixed/reported) | Sol 6.1 | Gemini 4 Neon | Claude Opus 5.5 /code-review | Found by ≥2 |",
         "> | --- | --- | --- | --- | --- | --- |",
@@ -266,7 +271,8 @@ def test_a_pipe_in_a_models_name_stays_inside_its_cell():
     grade = {"risk": "low", "complexity": "low", "why": "docs"}
     reviewers = [_reviewer("Sol | fast"), _reviewer("Claude Opus 5.5", code_review=True)]
     out = assess.render(
-        tracked=_tracked(39), review=_review(grade, [{"run": 1, "found": {}, "regressions": 0, "reviewers": reviewers}], {})
+        tracked=_tracked(39),
+        review=_review(grade, [{"run": 1, "found": {}, "regressions": 0, "reviewers": reviewers}], {}),
     )
     assert _table(out)[0] == (
         r"> | # | Problems (fixed/reported) | Sol \| fast | Claude Opus 5.5 /code-review | Found by ≥2 |"

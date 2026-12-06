@@ -24,7 +24,14 @@ class FakeTracker:
         return f"2026-12-06T10:{self.clock // 60:02d}:{self.clock % 60:02d}Z"
 
     def add(
-        self, *, repo: str = "o/r", title: str = "A feature", state: dict, problems=(), events=(), fid: int | None = None
+        self,
+        *,
+        repo: str = "o/r",
+        title: str = "A feature",
+        state: dict,
+        problems=(),
+        events=(),
+        fid: int | None = None,
     ) -> int:
         """A feature as if a command made it, at version 1, with `problems` (as `problem` makes them): F`fid`, else the
         next id."""
@@ -279,17 +286,40 @@ def problem(
     legacy_issue: int | None = None,
 ) -> dict:
     """Problem P`number` as the tracker answers it: open, or `closed` as given (a fix with its `commits`)."""
-    events = [{"at": "2026-12-01T00:00:00Z", "actor": "tester", "kind": "filed", "note": "", "closed_as": None,
-               "commits": None, "issue": None}]
+    events = [
+        {
+            "at": "2026-12-01T00:00:00Z",
+            "actor": "tester",
+            "kind": "filed",
+            "note": "",
+            "closed_as": None,
+            "commits": None,
+            "issue": None,
+        }
+    ]
     if closed is not None:
         events.append(
-            {"at": "2026-12-01T01:00:00Z", "actor": "tester", "kind": "closed", "note": "", "closed_as": closed,
-             "commits": list(commits) if closed == "fixed" else None, "issue": None}
+            {
+                "at": "2026-12-01T01:00:00Z",
+                "actor": "tester",
+                "kind": "closed",
+                "note": "",
+                "closed_as": closed,
+                "commits": list(commits) if closed == "fixed" else None,
+                "issue": None,
+            }
         )
     if handed_off is not None:
         events.append(
-            {"at": "2026-12-01T02:00:00Z", "actor": "tester", "kind": "handed-off", "note": "", "closed_as": None,
-             "commits": None, "issue": handed_off}
+            {
+                "at": "2026-12-01T02:00:00Z",
+                "actor": "tester",
+                "kind": "handed-off",
+                "note": "",
+                "closed_as": None,
+                "commits": None,
+                "issue": handed_off,
+            }
         )
     return {
         "number": number,
@@ -300,7 +330,9 @@ def problem(
         "closed_as": closed,
         "closed_at": None if closed is None else "2026-12-01T01:00:00Z",
         "repeats": repeats,
-        "handed_off": None if handed_off is None else {"issue": handed_off, "at": "2026-12-01T02:00:00Z", "by": "tester"},
+        "handed_off": None
+        if handed_off is None
+        else {"issue": handed_off, "at": "2026-12-01T02:00:00Z", "by": "tester"},
         "legacy_issue": legacy_issue,
         "created_at": "2026-12-01T00:00:00Z",
         "created_by": "tester",
