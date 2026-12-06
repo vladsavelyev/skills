@@ -70,6 +70,24 @@ class MergeCall:
     method: str | None = None
     origin: Literal["gh", "t3"] = "gh"
 
+    @property
+    def named_repo(self) -> str | None:
+        """`OWNER/NAME` of the repo the merge names, by its repo (`[HOST/]OWNER/NAME`, as gh takes it, or its URL) or
+        by a PR's URL as its target; None when it names none, for the checkout's. Raises ValueError for a repo on
+        another host than GitHub's."""
+        if self.repo is not None:
+            owner_name = self.repo.removeprefix("https://").removesuffix("/").split("/")
+            if len(owner_name) == 3 and owner_name[0].lower() == "github.com":
+                owner_name = owner_name[1:]
+            if len(owner_name) != 2 or not all(owner_name):
+                raise ValueError(f"the merge names repo {self.repo}, which is no GitHub repo")
+            return "/".join(owner_name)
+        if self.target is not None and (
+            m := re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/pull/\d+/?", self.target)
+        ):
+            return m[1]
+        return None
+
 
 def _gh_args(words: list[str]) -> tuple[list[str], dict[str, str | bool], list[str]]:
     """The positional words of a gh command line, its flags by long name, and the flag words gh
@@ -300,10 +318,15 @@ def check(call: MergeCall) -> str | None:
     """Why `call` must not run, or None if it may: its PR isn't ship's (its body has no ship block), its gate is
     OPEN, or the user's reason for merging past it is now on the record."""
     os.chdir(call.cwd)
-    account.use_origin()
+    origin = account.origin_repo()
+    # The PR is read as the account its repo needs, which may not be the checkout's: a merge can name another repo.
+    merged = call.named_repo or origin
+    account.use_repo(merged)
     pr = github.pr_view(call.target, repo=call.repo)
     if pr["state"] != "OPEN" or (named := prbody.tracked_features(pr["body"])) is None:
         return None
+    if (merged or "").lower() != (origin or "").lower():
+        account.use_repo(origin)
     if (here := github.current_repository()).full_name != pr["repo"]:
         return (
             f"ship can't check the gate of PR #{pr['number']} from {call.cwd}, a checkout of {here.full_name}: run "

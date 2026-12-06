@@ -131,6 +131,39 @@ def test_the_account_is_picked_by_origins_owner_through_an_ssh_alias(monkeypatch
     assert os.environ["GH_TOKEN"] == "token-of-vladsavelyev" and os.environ["GH_REPO"] == "vladsavelyev/skills"
 
 
+def _two_accounts(monkeypatch) -> None:
+    accounts = [
+        {"login": "work", "active": True, "state": "success"},
+        {"login": "vladsavelyev", "active": False, "state": "success"},
+    ]
+    gh = {
+        ("auth", "status", "--json", "hosts"): json.dumps({"hosts": {"github.com": accounts}}),
+        ("api", "user/orgs", "--paginate", "--jq", ".[].login"): "azu-oncology-rd",
+        ("auth", "token", "--user", "vladsavelyev"): "token-of-vladsavelyev",
+    }
+    monkeypatch.setattr(account, "run_gh", lambda cmd, **kwargs: gh[tuple(cmd[1:])])
+    monkeypatch.delenv("GH_REPO", raising=False)
+
+
+def test_a_process_turns_from_one_repo_to_another_as_each_ones_account(monkeypatch):
+    _two_accounts(monkeypatch)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    account.use_repo("vladsavelyev/skills")
+    assert os.environ["GH_TOKEN"] == "token-of-vladsavelyev"
+    account.use_repo("azu-oncology-rd/ship-tracker")
+    assert os.environ["GH_REPO"] == "azu-oncology-rd/ship-tracker" and "GH_TOKEN" not in os.environ
+    account.use_repo("vladsavelyev/skills")
+    assert os.environ["GH_TOKEN"] == "token-of-vladsavelyev"
+
+
+def test_a_token_the_environment_gives_wins_for_every_repo(monkeypatch):
+    _two_accounts(monkeypatch)
+    monkeypatch.setenv("GH_TOKEN", "given")
+    for repo in ("vladsavelyev/skills", "azu-oncology-rd/ship-tracker"):
+        account.use_repo(repo)
+        assert os.environ["GH_TOKEN"] == "given"
+
+
 def test_gh_output_parses_and_the_picked_account_reaches_gh_with_colour_forced(monkeypatch, tmp_path, fake_gh):
     monkeypatch.chdir(_clone(tmp_path / "clone", origin="https://github.com/vladsavelyev/skills"))
     accounts = [

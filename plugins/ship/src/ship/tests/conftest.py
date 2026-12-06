@@ -47,6 +47,7 @@ def _no_real_github(monkeypatch):
 
     monkeypatch.setattr(github, "run_gh", refuse)
     monkeypatch.setattr(account, "run_gh", refuse)
+    monkeypatch.setattr(account, "_picked_token", None)
 
 
 # Colours its answer the way gh colours `--json` and `--jq` output: unless CLICOLOR_FORCE is unset or 0, even with

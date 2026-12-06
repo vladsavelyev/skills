@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import re
 from pathlib import Path
 
@@ -59,7 +60,8 @@ def _stub_pr(monkeypatch, *, verdict: Verdict, tracked: bool = True, queue: bool
         verdict=verdict, reasons=["1 problem(s) open, every one blocking"], next_step="", rounds_used=1, budget=2
     )
     monkeypatch.setattr(merge_guard.os, "chdir", lambda path: None)
-    monkeypatch.setattr(account, "use_origin", lambda: None)
+    monkeypatch.setattr(account, "origin_repo", lambda: "org/app")
+    monkeypatch.setattr(account, "use_repo", lambda repo: None)
     monkeypatch.setattr(github, "pr_view", lambda target, repo: pr)
     monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_org/app", "org", "app"))
     monkeypatch.setattr(github, "merge_queue_enabled", lambda number, repo: queue)
@@ -187,6 +189,72 @@ def test_merging_past_a_block_naming_no_one_feature_records_it_on_the_pr(monkeyp
     assert tracker.writes() == []
 
 
+def _accounts(monkeypatch, *, origin: str) -> list[tuple[str, str | None]]:
+    """A checkout of `origin`, on a machine whose active gh account `work` is in org `work-org` beside the personal
+    `me`. Returns the PRs read, each as the repo gh was pointed at and the token it went out with."""
+    accounts = [
+        {"login": "work", "active": True, "state": "success"},
+        {"login": "me", "active": False, "state": "success"},
+    ]
+    gh = {
+        ("auth", "status", "--json", "hosts"): json.dumps({"hosts": {"github.com": accounts}}),
+        ("api", "user/orgs", "--paginate", "--jq", ".[].login"): "work-org",
+        ("auth", "token", "--user", "me"): "token-of-me",
+    }
+    monkeypatch.setattr(account, "run_gh", lambda cmd, **kwargs: gh[tuple(cmd[1:])])
+    monkeypatch.setattr(account, "origin_repo", lambda: origin)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GH_REPO", raising=False)
+    read: list[tuple[str, str | None]] = []
+
+    def pr_view(target, repo):
+        read.append((os.environ["GH_REPO"], os.environ.get("GH_TOKEN")))
+        return {"number": 1, "repo": "work-org/svc", "state": "OPEN", "body": "Why.\n", "headRefOid": "f" * 40}
+
+    monkeypatch.setattr(github, "pr_view", pr_view)
+    return read
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        MergeCall(target="1", repo="work-org/svc", cwd="/repo", override=None),
+        MergeCall(target="https://github.com/work-org/svc/pull/1", repo=None, cwd="/repo", override=None),
+        MergeCall(target="1", repo="github.com/work-org/svc", cwd="/repo", override=None, origin="t3"),
+    ],
+)
+def test_a_merge_naming_another_repo_reads_its_pr_as_that_repos_account(monkeypatch, call):
+    """P28: a thread in a checkout of a personal repo merged work-org/svc#1, and the guard read the PR with the
+    personal token, which GitHub answered "Could not resolve to a Repository", and refused even a PR ship doesn't
+    track."""
+    monkeypatch.setattr(merge_guard.os, "chdir", lambda path: None)
+    read = _accounts(monkeypatch, origin="me/skills")
+    assert merge_guard.check(call) is None
+    assert read == [("work-org/svc", None)]
+
+
+def test_a_tracked_pr_of_a_repo_the_merge_names_is_refused_from_a_checkout_of_another(monkeypatch):
+    monkeypatch.setattr(merge_guard.os, "chdir", lambda path: None)
+    _accounts(monkeypatch, origin="me/skills")
+    pr = {"number": 1, "repo": "work-org/svc", "state": "OPEN", "body": _body(1), "headRefOid": "f" * 40}
+    seen: list[str | None] = []
+    monkeypatch.setattr(github, "pr_view", lambda target, repo: pr)
+
+    def here():
+        seen.append(os.environ.get("GH_TOKEN"))
+        return github.Repository("R_skills", "me", "skills")
+
+    monkeypatch.setattr(github, "current_repository", here)
+    refusal = merge_guard.check(MergeCall(target="1", repo="work-org/svc", cwd="/repo", override=None))
+    assert "run the merge from a checkout of work-org/svc" in refusal
+    assert seen == ["token-of-me"]
+
+
+def test_a_repo_on_another_host_than_githubs_is_no_repo_a_merge_names():
+    with pytest.raises(ValueError, match="no GitHub repo"):
+        MergeCall(target="1", repo="ghe.example.com/o/r", cwd="/repo", override=None).named_repo
+
+
 def test_a_tracked_pr_of_another_repo_than_the_checkout_is_refused(monkeypatch):
     _stub_pr(monkeypatch, verdict=Verdict.OPEN)
     monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_org/other", "org", "other"))
@@ -225,11 +293,12 @@ def test_a_refusal_from_the_account_check_denies_the_merge(monkeypatch, capsys):
     """#136: `personal_account` used to end the process with SystemExit, which `except Exception`
     let through, so the hook exited quietly and the merge ran unchecked."""
 
-    def two_personal_accounts():
+    def two_personal_accounts(repo):
         raise Refusal("Found 2 personal accounts")
 
     monkeypatch.setattr(merge_guard.os, "chdir", lambda path: None)
-    monkeypatch.setattr(account, "use_origin", two_personal_accounts)
+    monkeypatch.setattr(account, "origin_repo", lambda: "org/app")
+    monkeypatch.setattr(account, "use_repo", two_personal_accounts)
     out = json.loads(_run_hook(monkeypatch, capsys, "gh pr merge 5355 --admin"))["hookSpecificOutput"]
     assert out["permissionDecision"] == "deny" and "Found 2 personal accounts" in out["permissionDecisionReason"]
 
