@@ -645,6 +645,11 @@ def _require_fixed(feat: feature.Snapshot, number: int) -> None:
             f"{found.ref} is still open, so nothing came back after a fix. If the finding means the same "
             f"as {found.ref}, skip it; if it's only the same kind, file it without --repeats."
         )
+    if found.closed_as == problems.UNKNOWN_CLOSE:
+        sys.exit(
+            f"{found.ref} was imported with no record here of how it closed (another feature's problem, or an issue "
+            "that was gone), so nothing says it was fixed: file the finding without --repeats."
+        )
     if problems.is_closed_unfixed(found):
         sys.exit(
             f"{found.ref} was closed as {found.closed_as}, not fixed. If the finding answers why, `feature "

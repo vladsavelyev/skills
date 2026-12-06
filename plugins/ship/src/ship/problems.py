@@ -38,8 +38,9 @@ WONTFIX = "wontfix"
 # The close-out of a feature whose PR closed unmerged (`feature problem wontfix --never-landed`): nobody judged it, its
 # PR just never landed it.
 NEVER_LANDED = "never-landed"
-# How problems imported from GitHub issues closed besides those: by hand as not planned or a duplicate, and `unknown`
-# for one whose issue was gone.
+# How problems imported from GitHub issues closed besides those: by hand as not planned or a duplicate. `unknown` is
+# none of them: the copy was imported closed with no record of how, as history of another feature's problem
+# (`legacy.importer`) or from an issue that was gone, so it is neither a fix nor a close without one.
 NOT_PLANNED = "not planned"
 UNKNOWN_CLOSE = "unknown"
 CLOSE_ORDER = (FIXED, WONTFIX, NEVER_LANDED, NOT_PLANNED)
@@ -174,8 +175,9 @@ def blocking(found: Iterable[Problem]) -> list[Problem]:
 
 
 def is_closed_unfixed(problem: Problem) -> bool:
-    """Closed without a fix: by `feature problem wontfix`, or, imported, by hand on GitHub."""
-    return problem.closed_as not in (None, FIXED)
+    """Closed without a fix: by `feature problem wontfix`, or, imported, by hand on GitHub; not one imported with no
+    record of how it closed (`UNKNOWN_CLOSE`)."""
+    return problem.closed_as not in (None, FIXED, UNKNOWN_CLOSE)
 
 
 def undecided(found: Iterable[Problem]) -> list[Problem]:

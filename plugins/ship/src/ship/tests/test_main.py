@@ -738,6 +738,16 @@ def test_problem_list_and_the_gate_read_a_problem_closed_by_hand_as_closed_that_
     assert feature.closed_unfixed([by_hand, problem(39, "low", closed="fixed"), duplicate]) == {38, 40}
 
 
+def test_a_find_repeating_a_fix_recurs_though_it_was_imported_with_no_record_of_how_it_closed():
+    """P49: a find imported as history, or from an issue that was gone, read as closed without a fix, so the gate
+    dropped its recurrence of a fixed problem."""
+    state = new_state(branch="b", base="main", updated="t")
+    details = {"found": {"high": [812]}, "repeats": {"812": 700}}
+    record_round(state, sha="a", new_blocking=1, new_low=0, regressions=0, summary="s", details=details)
+    found = [problem(700, closed="fixed"), problem(812, closed="unknown", legacy_issue=812)]
+    assert cli.gate.recurrences(state["review_history"], closed_unfixed=feature.closed_unfixed(found)) == {812: 700}
+
+
 def test_problem_list_marks_each_problem_open_blocking_handed_off_or_closed_the_way_it_closed(fake_tracker, capsys):
     found = [
         fakes.problem(3, "high", title="Blocks"),
@@ -1469,6 +1479,11 @@ def test_problem_add_with_no_body_given_files_the_default(fake_tracker):
         (fakes.problem(10, "high", closed="never-landed"), "P10 was closed as never-landed, not fixed"),
         (fakes.problem(10, "high", closed="not planned"), "P10 was closed as not planned, not fixed"),
         (fakes.problem(10, "high", closed="duplicate"), "P10 was closed as duplicate, not fixed"),
+        # P49: it advised `feature problem block`, which refuses one imported closed as unknown.
+        (
+            fakes.problem(10, "high", closed="unknown", legacy_issue=10),
+            "P10 was imported with no record here of how it closed .*: file the finding without --repeats",
+        ),
         (fakes.problem(9, "high", closed="fixed"), "P10 is not a problem of feature F7"),
     ],
 )

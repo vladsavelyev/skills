@@ -34,9 +34,10 @@ def test_a_problem_reads_as_the_tracker_answers_it():
     assert p.fix_commits == ("a" * 40,)
 
 
-def test_closed_unfixed_is_every_close_but_a_fix():
+def test_closed_unfixed_is_every_close_but_a_fix_and_one_imported_with_no_record_of_how_it_closed():
+    """P49: `unknown` counted as a close without a fix, so a find through one was no recurrence."""
     closes = (None, "fixed", "wontfix", "never-landed", "not planned", "unknown")
-    assert [is_closed_unfixed(problem(1, closed=c)) for c in closes] == [False, False, True, True, True, True]
+    assert [is_closed_unfixed(problem(1, closed=c)) for c in closes] == [False, False, True, True, True, False]
 
 
 def test_every_open_problem_blocks_at_every_severity_and_a_closed_one_never():

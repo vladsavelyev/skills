@@ -566,6 +566,15 @@ def test_escaped_run_again_after_the_pr_went_to_another_feature_is_a_retry_of_th
     assert "F9 records #40 as escaping the review of PR #12 already" in capsys.readouterr().out
 
 
+def test_escaped_records_a_bug_on_a_feature_holding_it_only_as_history(monkeypatch, fake_tracker):
+    """P49: a copy of another feature's issue, imported as history (an escalation's problem, a redesign chain, a
+    recorded fix), made the feature's review "find" the bug, so its escape was refused."""
+    history = fakes.problem(40, closed="unknown", legacy_issue=40)
+    repo = _EscapeRepo(monkeypatch, fake_tracker, {9: _merged()}, problems={9: [history]})
+    _escaped()
+    assert repo.escapes(9) == [(40, 12, REVIEWED, "low", _REASON)]
+
+
 def test_escaped_refuses_a_bug_another_feature_that_reviewed_the_pr_found(monkeypatch, fake_tracker):
     finder = {**_merged(), "pr": None, "links": [{"pr": 12, "until": 1}]}
     finder["review_history"] = [_round(1, pr=12, found={"low": [40]}, **_measured())]

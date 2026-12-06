@@ -15,7 +15,7 @@ from enum import Enum, auto
 
 from . import outcomes
 from .github import Issue
-from .problems import Problem
+from .problems import UNKNOWN_CLOSE, Problem
 from .state import Recorded, last_recorded, review_rounds, reviewed, reviewed_prs
 from .stats import named_in
 
@@ -40,9 +40,10 @@ class Feature:
     def found(self, bug: Issue, pr: int) -> bool:
         """Whether its review of PR `pr` found issue `bug`: the bug is one of its problems (`Problem.is_issue`) that a
         round of that PR filed or matched, or that no round of another PR names, which a round recorded before rounds
-        kept their finds may have filed. A find of its review of another PR is how an escape of this one comes to
+        kept their finds may have filed. A copy imported with no record of how it closed (`UNKNOWN_CLOSE`) is
+        none: history of another feature's problem, or an issue that was gone, which its review found nothing of. A find of its review of another PR is how an escape of this one comes to
         light, not a find of this one's."""
-        mine = {p.number for p in self.problems if p.is_issue(bug.ref)}
+        mine = {p.number for p in self.problems if p.is_issue(bug.ref) and p.closed_as != UNKNOWN_CLOSE}
         if mine & named_in(self.rounds_of(pr)):
             return True
         others = [e for e in review_rounds(self.state["review_history"]) if reviewed(e, self.state) != pr]
