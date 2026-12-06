@@ -69,6 +69,8 @@ class _Attributed:
 @dataclass(frozen=True)
 class _RoundWithFinds:
     round: Round
+    # The round's finds as it filed them, each at its own severity, and the problems they are, judged once.
+    filed: tuple[stats.Find, ...]
     finds: tuple[_Attributed, ...]
     matched: tuple[_Attributed, ...]
 
@@ -138,6 +140,7 @@ def _judged(feature: Feature, problems_judged: _Problems) -> _Judged:
     with_finds = tuple(
         _RoundWithFinds(
             r,
+            r.finds,
             tuple(_Attributed(held[f.number], r.attribution.found_by(f.number)) for f in r.finds),
             tuple(_Attributed(held[n], by) for n, by in r.attribution.matched().items()),
         )
@@ -224,7 +227,9 @@ def _problems(rounds: Iterable[_RoundWithFinds]) -> set[_Problem]:
 
 
 def _serious(round_: _RoundWithFinds) -> int:
-    return sum(f.problem.serious for f in round_.finds)
+    """How many high/med problems the round filed, each at the severity it filed it at: a problem a later round filed
+    again at another is still what this round found."""
+    return sum(f.serious for f in round_.filed)
 
 
 def _confirmed(found: Iterable[_Problem]) -> Share:
@@ -516,7 +521,12 @@ class _ReviewerDrops:
     @property
     def held_up(self) -> Share:
         confirmed = self.verdicts[_Verdict.CONFIRMED] + self.dropped[DropReason.PRE_EXISTING]
-        return Share(confirmed, confirmed + self.verdicts[_Verdict.DISMISSED] + self.dropped[DropReason.UNCONFIRMED])
+        didnt_hold_up = (
+            self.verdicts[_Verdict.DISMISSED]
+            + self.dropped[DropReason.UNCONFIRMED]
+            + self.dropped[DropReason.OUT_OF_SCOPE]
+        )
+        return Share(confirmed, confirmed + didnt_hold_up)
 
 
 def _drops(credited: list[_RoundWithFinds]) -> Table:
@@ -545,7 +555,7 @@ def _drops(credited: list[_RoundWithFinds]) -> Table:
         "dropped. Matched: dropped as the same as a problem of the feature, open or closed as not relevant. "
         f"{' '.join(f'{r.capitalize()}: {r.meaning}.' for r in DropReason)} Held up: of what it reported, the "
         "share that held up: a finding filed, or matched to a problem, by how that problem closed (confirmed if "
-        "fixed), left out while it is open; one dropped as pre-existing held up, one dropped as unconfirmed didn't.",
+        "fixed), left out while it is open; one dropped as pre-existing held up, one dropped as unconfirmed or out of scope didn't.",
         ("Reviewer", "Rounds", "Reported", "Filed", "Matched", *(r.capitalize() for r in DropReason), "Held up"),
         rows,
     )
@@ -737,8 +747,9 @@ def _table(t: Table) -> str:
 
 _INTRO = (
     "A find is a problem a review round filed, after it checked each reviewer's findings against the code and "
-    "merged the duplicates. High/med counts every severity but low, and a problem has one severity on the page: the "
-    "one the last round that found it filed it at. Confirmed: fixed, of the finds judged (a find "
+    "merged the duplicates. High/med counts every severity but low. A count of problems gives each one severity: the "
+    "one the last round that found it filed it at; a count of a round's finds (per round, Clean) gives each the one "
+    "that round filed it at. Confirmed: fixed, of the finds judged (a find "
     "closed without a fix, as wontfix, not planned or a duplicate, is dismissed). A find still open, one imported "
     "from an issue that was gone, and one closed as never-landed (by the close-out of a feature whose PR closed "
     "unmerged, which judges nothing) are not judged either way. A bug every reviewer missed isn't recorded, so a reviewer's share is of what the "
