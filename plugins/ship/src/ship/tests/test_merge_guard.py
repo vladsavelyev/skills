@@ -38,17 +38,30 @@ def test_commands_that_only_mention_a_merge_are_not_merges(command):
     assert merge_calls(command, "/repo") == []
 
 
-def _stub_pr(monkeypatch, *, verdict: Verdict, tracked: bool = True, queue: bool = False) -> list[str]:
-    """PR #5355 of org/app, linked by a live feature with problem P5400 open unless not `tracked`, its gate `verdict`.
-    Returns the notes put on the feature's timeline."""
-    pr = {"number": 5355, "repo": "org/app", "state": "OPEN", "headRefName": "fix-it", "headRefOid": "f" * 40}
+def _body(*features: int) -> str:
+    """A PR description with ship's block naming `features`."""
+    named = "\n".join(f"> **Tracked:** [F{n}](https://tracker.test/ship/features/{n})" for n in features)
+    return f"Why.\n\n<!-- ship -->\n> **Grade: A**\n{named}\n<!-- /ship -->\n"
+
+
+def _stub_pr(monkeypatch, *, verdict: Verdict, tracked: bool = True, queue: bool = False) -> fakes.FakeTracker:
+    """PR #5355 of org/app, linked by live feature F1 with problem P5400 open, which its body's ship block names,
+    unless not `tracked` (no block); its gate `verdict`. Returns the tracker."""
+    pr = {
+        "number": 5355,
+        "repo": "org/app",
+        "state": "OPEN",
+        "headRefName": "fix-it",
+        "headRefOid": "f" * 40,
+        "body": _body(1) if tracked else "Why.\n",
+    }
     decision = GateDecision(
         verdict=verdict, reasons=["1 problem(s) open, every one blocking"], next_step="", rounds_used=1, budget=2
     )
     monkeypatch.setattr(merge_guard.os, "chdir", lambda path: None)
     monkeypatch.setattr(account, "use_origin", lambda: None)
     monkeypatch.setattr(github, "pr_view", lambda target, repo: pr)
-    monkeypatch.setattr(github, "current_repo", lambda: "org/app")
+    monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_org/app", "org", "app"))
     monkeypatch.setattr(github, "merge_queue_enabled", lambda number, repo: queue)
     monkeypatch.setattr(merge_guard, "has_object", lambda sha: True)
     tracker = fakes.FakeTracker()
@@ -93,15 +106,58 @@ def test_a_pr_ship_doesnt_track_merges(monkeypatch):
     assert merge_guard.check(_call()) is None
 
 
-def test_a_pr_two_live_features_link_is_refused_as_whose_gate_holds_it_cant_be_told(monkeypatch):
+def test_a_pr_ship_doesnt_track_merges_without_asking_the_tracker(monkeypatch):
+    """A repo that never used ship merges with the tracker down or its URL unset."""
+    _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN, tracked=False)
+    monkeypatch.delenv(merge_guard.tracker.URL_ENV)
+    monkeypatch.setattr(merge_guard.tracker, "_call", lambda *a, **k: pytest.fail("asked the tracker"))
+    assert merge_guard.check(_call()) is None
+
+
+def test_a_tracked_pr_is_judged_by_the_feature_its_block_names_whatever_the_repo_is_called_now(monkeypatch):
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN)
+    tracker.features[1]["repo"]["name"] = "org/old-name"
+    assert "its gate (feature F1) is REVIEW_AGAIN" in merge_guard.check(_call())
+
+
+@pytest.mark.parametrize(
+    ("change", "says"),
+    [
+        ({"status": "abandoned"}, "its feature F1 is closed out as abandoned, so no gate holds it"),
+        ({"pr": 5400}, "its ship block names feature F1, which links PR #5400 now"),
+        ({"pr": None}, "its ship block names feature F1, which links no PR now"),
+    ],
+)
+def test_a_pr_whose_feature_cant_hold_it_is_refused_with_how_to_bring_its_gate_back(monkeypatch, change, says):
+    """P1: a PR reopened after its feature was recorded abandoned merged with no gate judged."""
     tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN)
-    tracker.add(repo="org/app", state=new_state(branch="other", base="main", updated="t0") | {"pr": 5355})
-    assert "features F2, F1 each link it" in merge_guard.check(_call())
+    tracker.features[1].update(change)
+    tracker.features[1]["state"].update(change)
+    refusal = merge_guard.check(_call())
+    assert refusal.startswith(f"ship refuses to merge PR #5355: {says}") and "SHIP_PAST_GATE" in refusal
+    assert merge_guard.check(_call(override="hotfix, review after")) is None
+    [note] = _notes(tracker)
+    assert "hotfix, review after" in note and f"Gate: not judged: {says}" in note
+
+
+def test_a_pr_whose_block_names_a_feature_of_another_repo_is_refused(monkeypatch):
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN)
+    tracker.features[1]["repo"] = {"id": "R_else", "name": "org/else"}
+    assert "names feature F1, which is of org/else, not org/app" in merge_guard.check(_call())
+
+
+@pytest.mark.parametrize("body", [_body(), _body(1, 2)])
+def test_a_block_naming_no_one_feature_is_refused(monkeypatch, body):
+    _stub_pr(monkeypatch, verdict=Verdict.OPEN)
+    pr = github.pr_view(None, repo=None) | {"body": body}
+    monkeypatch.setattr(github, "pr_view", lambda target, repo: pr)
+    with pytest.raises(Refusal, match="not one, so whose gate holds the PR can't be told"):
+        merge_guard.check(_call())
 
 
 def test_a_tracked_pr_of_another_repo_than_the_checkout_is_refused(monkeypatch):
     _stub_pr(monkeypatch, verdict=Verdict.OPEN)
-    monkeypatch.setattr(github, "current_repo", lambda: "org/other")
+    monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_org/other", "org", "other"))
     assert "run the merge from a checkout of org/app" in merge_guard.check(_call())
 
 

@@ -56,7 +56,7 @@ A feature is the live one (not `merged` or `abandoned`) of its repo with its bra
 branch, so a branch names its feature on every machine, with nothing wired in git (`feature.of_branch`). Once it is
 finished, the branch names the newest one it had, for the commands that read a finished feature (`status`, `tidy`); a
 later feature on a reused branch name is a new one. A PR is one feature's: `adopt` and `pr` refuse a PR another live
-feature links, and the merge guard refuses a merge of one that several link.
+feature links, and a PR names its feature in its ship block, which the merge guard reads.
 
 The tracker's API is `docs/api.md` in its repo; `tracker.py` is its client. It answers reads to anyone and takes writes
 with a GitHub token, the one ship uses for the repo (`account`), which it asks GitHub about to name the writer on what
@@ -930,10 +930,14 @@ expands a substitution. The guard walks the tree, into `sh -c` scripts and `eval
 takes the `cd`s of its own scope, and reads the words after `gh` the way gh's flag parser does
 (a value flag's value is never a PR or a flag, `--auto=false` is no auto-merge): the PR it names
 (number, URL, branch, or the current branch's), `--repo` before or after `merge`, `--auto`,
-`--admin` and `--match-head-commit`. `--disable-auto` and `--help` aren't merges. A PR a live feature on the tracker
-links, which the tracker says from any machine, is judged at the commit the merge would land (a PR several live
-features link is refused, as whose gate holds it can't be told): the head it pins (`--match-head-commit`, T3's `expectedHeadSha`), else the
-PR's head. It is refused unless the gate is `OPEN`, with the open problems listed.
+`--admin` and `--match-head-commit`. `--disable-auto` and `--help` aren't merges. A PR whose body has no ship
+block isn't ship's and merges without the tracker being asked, so a repo that never used ship merges with the
+tracker down or `SHIP_TRACKER_URL` unset. A PR with one is judged by the feature the block names (`**Tracked:**
+[F<n>](…)`, read by its id, so a renamed repo keeps its gate), at the commit the merge would land: the head it pins
+(`--match-head-commit`, T3's `expectedHeadSha`), else the PR's head. It is refused unless the gate is `OPEN`, with
+the open problems listed; and refused too, as no gate holds it, when the block names no one feature, or one of
+another repo, one that links another PR now, or one closed out (a PR reopened after its feature was recorded
+abandoned), each with how to bring its gate back (`feature adopt`, `feature pr`).
 A command it can't read (an unclosed quote) that mentions `gh … pr merge` is refused too.
 
 T3 Code tells agents to merge with its own `pull_request_merge` tool rather than `gh` (#179), so the

@@ -2,7 +2,7 @@
 
 import pytest
 
-from ship import prbody
+from ship import assess, prbody
 from ship.errors import Refusal
 
 SIG = "🤖 Claude Opus 5.5 in Claude Code (T3 Code)"
@@ -83,3 +83,9 @@ def test_a_written_body_without_exactly_one_block_is_refused():
 def test_a_code_block_ending_in_a_robot_line_is_not_a_signature():
     text = "Output:\n\n```\nfoo\n\n🤖 Bot\n```"
     assert prbody.with_description(text, CONTENT) == f"{text}\n\n{_block()}\n"
+
+
+def test_the_feature_a_rendered_block_names_is_read_back():
+    content = assess.render(tracked="[F39](https://tracker.test/ship/features/39)", review=None)
+    assert prbody.tracked_feature(prbody.with_block("Why.\n\n🤖 Claude", content)) == 39
+    assert prbody.tracked_feature("Why.\n\n🤖 Claude") is None

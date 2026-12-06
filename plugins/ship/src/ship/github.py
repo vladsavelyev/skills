@@ -254,11 +254,6 @@ def merge_queue_enabled(number: int, repo: str) -> bool:
     return {"true": True, "false": False}[out]
 
 
-def current_repo() -> str:
-    """`OWNER/NAME` of the repo the current directory is a checkout of."""
-    return current_repository().full_name
-
-
 def pr_head_sha(number: int) -> str:
     """The commit a PR's head points at (`headRefOid`): for a merged PR, the code that went in."""
     out = _gh(["gh", "pr", "view", str(number), "--json", "headRefOid", "--jq", ".headRefOid"])
