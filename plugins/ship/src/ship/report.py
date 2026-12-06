@@ -519,12 +519,12 @@ class _ReviewerDrops:
     @property
     def held_up(self) -> Share:
         confirmed = self.verdicts[_Verdict.CONFIRMED] + self.dropped[DropReason.PRE_EXISTING]
-        missed = (
+        didnt_hold_up = (
             self.verdicts[_Verdict.DISMISSED]
             + self.dropped[DropReason.UNCONFIRMED]
             + self.dropped[DropReason.OUT_OF_SCOPE]
         )
-        return Share(confirmed, confirmed + missed)
+        return Share(confirmed, confirmed + didnt_hold_up)
 
 
 def _drops(credited: list[_RoundWithFinds]) -> Table:
