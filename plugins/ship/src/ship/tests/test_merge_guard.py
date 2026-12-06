@@ -14,6 +14,7 @@ from ship import account, github, merge_guard
 from ship.errors import Refusal
 from ship.gate import GateDecision, Verdict
 from ship.merge_guard import MergeCall, merge_calls
+from ship.shell import CommandFailed
 from ship.state import SCHEMA, StaleSchema, new_state
 from ship.tests import fake_tracker as fakes
 
@@ -68,6 +69,7 @@ def _stub_pr(monkeypatch, *, verdict: Verdict, tracked: bool = True, queue: bool
     monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_org/app", "org", "app"))
     monkeypatch.setattr(github, "repository", lambda name: github.Repository(f"R_{name}", *name.split("/")))
     monkeypatch.setattr(github, "merge_queue_enabled", lambda number, repo: queue)
+    monkeypatch.setattr(github, "run_gh", lambda cmd, **kwargs: pytest.fail(f"ran {cmd[:4]}"))
     monkeypatch.setattr(merge_guard, "has_object", lambda sha: True)
     tracker = fakes.FakeTracker()
     monkeypatch.setattr(merge_guard.tracker, "_send", tracker.call)
@@ -149,13 +151,79 @@ def test_a_pr_whose_block_was_removed_is_refused_at_an_open_gate_until_the_block
     assert "block lost, user ok" in note and "Ship block: missing from the PR's body" in note
 
 
+def _history(monkeypatch, *versions: str | None) -> None:
+    """GitHub's edit history of PR #5355's body of org/app: `versions`, newest first, None for one deleted from it."""
+
+    def history(number, repo):
+        assert (number, repo) == (5355, "org/app")
+        return list(versions)
+
+    monkeypatch.setattr(github, "pr_body_history", history)
+
+
+def _had_block(monkeypatch) -> None:
+    """PR #5355's body once carried ship's block naming F1, and lost it in an edit."""
+    _history(monkeypatch, "Why, rewritten.\n", _body(1), "Why.\n")
+
+
+@pytest.mark.parametrize("versions", [(), ("Why.\n", "Draft.\n")], ids=["never-edited", "edited-never-blocked"])
+def test_a_pr_whose_body_never_had_a_block_merges_while_the_tracker_cant_answer(monkeypatch, versions):
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN, tracked=False)
+    monkeypatch.setattr(merge_guard.tracker, "_send", tracker.failing("GET"))
+    _history(monkeypatch, *versions)
+    monkeypatch.setattr(github, "comment", lambda number, text: pytest.fail("commented on the PR"))
+    assert merge_guard.check(_call()) is None
+    assert tracker.writes() == []
+
+
+@pytest.mark.parametrize(
+    ("versions", "says"),
+    [
+        (("Why, rewritten.\n", _body(1), "Why.\n"), "its body has lost the ship block it once had"),
+        (
+            ("Why, rewritten.\n", "Why.\n\n<!-- ship -->\n> **Grade: A**\n"),
+            "its body has lost the ship block it once had",
+        ),
+        (
+            ("Why, rewritten.\n", None, "Why.\n"),
+            "its body has no ship block, but a version deleted from GitHub's edit history",
+        ),
+    ],
+    ids=["had-a-block", "had-half-a-block", "a-version-deleted"],
+)
+def test_a_pr_without_a_block_is_refused_while_the_tracker_cant_answer_when_its_body_may_have_had_one(
+    monkeypatch, versions, says
+):
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN, tracked=False)
+    monkeypatch.setattr(merge_guard.tracker, "_send", tracker.failing("GET"))
+    _history(monkeypatch, *versions)
+    refusal = merge_guard.check(_call())
+    assert refusal.startswith(f"ship refuses to merge PR #5355: {says}")
+    assert "ship can't tell from the ship tracker whether a feature links it" in refusal
+
+
+def test_a_pr_without_a_block_is_refused_when_github_cant_give_its_bodys_history_while_the_tracker_cant_answer(
+    monkeypatch, capsys
+):
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN, tracked=False)
+    monkeypatch.setattr(merge_guard.tracker, "_send", tracker.failing("GET"))
+
+    def unreadable(number, repo):
+        raise CommandFailed(1, ["gh", "api", "graphql"], "", "gh: HTTP 502")
+
+    monkeypatch.setattr(github, "pr_body_history", unreadable)
+    out = json.loads(_run_hook(monkeypatch, capsys, "gh pr merge 5355"))["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny" and "HTTP 502" in out["permissionDecisionReason"]
+
+
 def test_a_pr_without_a_block_is_refused_while_the_tracker_cant_say_whether_a_feature_links_it(monkeypatch):
     tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN, tracked=False)
     monkeypatch.setattr(merge_guard.tracker, "_send", tracker.failing("GET"))
+    _had_block(monkeypatch)
     refusal = merge_guard.check(_call())
     assert refusal.startswith(
-        "ship refuses to merge PR #5355: its body has no ship block, and ship can't tell from the ship tracker whether "
-        "a feature links it"
+        "ship refuses to merge PR #5355: its body has lost the ship block it once had, and ship can't tell from the "
+        "ship tracker whether a feature links it"
     )
     assert "(HTTP 503)" in refusal and refusal.endswith("the reason goes on PR #5355, as a comment.")
     commented: list[tuple[int, str]] = []
@@ -193,6 +261,7 @@ def test_merging_a_pr_without_a_block_past_a_tracker_that_cant_say_needs_no_chec
     monkeypatch.setattr(github, "current_repository", lambda: pytest.fail("read the checkout's repo"))
     call = MergeCall(target="5355", repo="org/app", cwd="/repo", override=None)
     monkeypatch.setattr(merge_guard.tracker, "_send", tracker.failing("GET"))
+    _had_block(monkeypatch)
     refusal = merge_guard.check(call)
     assert "(HTTP 503)" in refusal and refusal.endswith("the reason goes on PR #5355, as a comment.")
     commented: list[tuple[int, str]] = []
@@ -216,10 +285,15 @@ def test_merging_past_an_unjudged_gate_records_it_on_the_pr_gh_read(monkeypatch,
     monkeypatch.setattr(account, "use_repo", lambda repo: monkeypatch.setenv("GH_REPO", repo))
     monkeypatch.setattr(merge_guard.tracker, "_send", tracker.failing("GET"))
     gh: list[tuple[str, list[str]]] = []
-    monkeypatch.setattr(github, "run_gh", lambda cmd, **kwargs: gh.append((os.environ["GH_REPO"], cmd[:4])) or "")
+
+    def run_gh(cmd, **kwargs):
+        gh.append((os.environ["GH_REPO"], cmd[:4]))
+        return json.dumps([_body(1)]) if cmd[:3] == ["gh", "api", "graphql"] else ""
+
+    monkeypatch.setattr(github, "run_gh", run_gh)
     [call] = merge_calls(command, "/repo")
     assert merge_guard.check(call) is None
-    assert gh == [("org/app", ["gh", "issue", "comment", "5355"])]
+    assert gh == [("org/app", ["gh", "api", "graphql", "--paginate"]), ("org/app", ["gh", "issue", "comment", "5355"])]
 
 
 def test_the_gate_judged_for_a_pr_without_a_block_is_of_a_feature_linking_it_in_that_very_read(monkeypatch):

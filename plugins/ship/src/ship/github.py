@@ -251,6 +251,21 @@ def pr_view(target: str | None, *, repo: str | None) -> dict:
     return {**pr, "repo": f"{owner}/{name}"}
 
 
+def pr_body_history(number: int, repo: str) -> list[str | None]:
+    """Every version of PR `number`'s body of `repo` (`OWNER/NAME`) in GitHub's edit history of it, newest first, the
+    original among them once it has been edited; None for a version deleted from the history. Fully paginated, so a
+    body's oldest version is seen however often it was edited."""
+    owner, name = repo.split("/")
+    q = (
+        "query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r){pullRequest(number:$n)"
+        "{userContentEdits(first:100,after:$endCursor){pageInfo{hasNextPage,endCursor} nodes{diff}}}}}"
+    )
+    query = ["-f", f"query={q}", "-f", f"o={owner}", "-f", f"r={name}", "-F", f"n={number}"]
+    jq = "[.data.repository.pullRequest.userContentEdits.nodes[].diff]"
+    out = _gh(["gh", "api", "graphql", "--paginate", *query, "--jq", jq])
+    return [body for page in out.splitlines() if page.strip() for body in json.loads(page)]
+
+
 def merge_queue_enabled(number: int, repo: str) -> bool:
     """Whether PR `number` of `repo` (`OWNER/NAME`) merges into a base that requires a merge queue."""
     owner, name = repo.split("/")

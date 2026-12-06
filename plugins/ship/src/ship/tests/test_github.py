@@ -450,6 +450,20 @@ def test_pr_deployments_passes_over_a_removed_preview(monkeypatch):
     assert github.pr_deployments(7) == []
 
 
+def test_pr_body_history_reads_every_page_of_the_bodys_edits(monkeypatch):
+    # gh prints one JSON document per page; the version with the block is on the second.
+    pages = [["Why, rewritten.\n"], ["Why.\n\n<!-- ship -->\n> **Grade: A**\n<!-- /ship -->\n", None]]
+
+    def fake_run(cmd):
+        assert cmd[:4] == ["gh", "api", "graphql", "--paginate"] and {"o=org", "r=app", "n=7"} <= set(cmd), cmd
+        [query] = [arg for arg in cmd if arg.startswith("query=")]
+        assert "userContentEdits(first:100,after:$endCursor)" in query and "pageInfo{hasNextPage,endCursor}" in query
+        return "\n".join(json.dumps(page) for page in pages)
+
+    monkeypatch.setattr(github, "run_gh", fake_run)
+    assert github.pr_body_history(7, "org/app") == [*pages[0], *pages[1]]
+
+
 def test_set_pr_description_uploads_each_attachment(monkeypatch):
     # A screencast placed with `![](./demo.mp4)` reaches GitHub only through `gh pr edit --attach`;
     # without it the body links a file on the agent's disk.

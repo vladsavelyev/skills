@@ -10,7 +10,9 @@ PR's), and denies the merge unless the gate is OPEN, naming what's open. The blo
 view of the link the tracker keeps, so for a PR whose body has none the hook asks the tracker which
 live feature links it, judges that feature's gate, and denies the merge until `feature reconcile`
 writes the block back. A PR no live feature links isn't ship's and merges; on a machine with no
-tracker set up, a PR with no block merges unasked. A merge GitHub defers until CI passes
+tracker set up, a PR with no block merges unasked. While the tracker can't answer, a PR with no block
+merges unless GitHub's edit history of its body shows it once had one: that PR may be ship's, so it
+is denied, and a repo that never used ship merges through the outage. A merge GitHub defers until CI passes
 (auto-merge, a merge queue) lands whichever head passes, even one pushed after the gate was judged,
 so it is refused on a tracked PR.
 A T3 `stack` merge is refused on any PR: T3 reads the lower layers' heads after this hook has run.
@@ -305,8 +307,8 @@ def _blockless_refusal(pr: dict, found: tracker.Feature, decision, past_gate: st
 
 @dataclass(frozen=True)
 class Untracked:
-    """No feature holds the PR, so it isn't ship's: its body has no ship block, and no live feature links it or this
-    machine has no tracker set up."""
+    """No feature holds the PR, so it isn't ship's: its body has no ship block, and no live feature links it, this
+    machine has no tracker set up, or the tracker can't answer and the body never had one."""
 
 
 @dataclass(frozen=True)
@@ -373,14 +375,27 @@ def _unowned(named: set[int]) -> str:
 
 
 def _linked(pr: dict, repo: github.Repository) -> Ownership:
-    """Who holds PR `pr` of `repo`, whose body has no ship block: the live feature the tracker has linking it."""
+    """Who holds PR `pr` of `repo`, whose body has no ship block: the live feature the tracker has linking it. While the
+    tracker can't answer, a PR whose body never had a block isn't ship's, so a repo that never used ship merges
+    through an outage."""
     try:
         found = feature.of_pr(feature.repo_of(repo), pr["number"])
     except tracker.TrackerError as exc:
-        return Unjudged(
-            f"its body has no ship block, and ship can't tell from the ship tracker whether a feature links it: {exc}"
-        )
+        if (had := _had_block(pr)) is None:
+            return Untracked()
+        return Unjudged(f"{had}, and ship can't tell from the ship tracker whether a feature links it: {exc}")
     return Untracked() if found is None else Held(found, blockless=True)
+
+
+def _had_block(pr: dict) -> str | None:
+    """How PR `pr`'s body, which has no ship block now, may have had one, by GitHub's edit history of it, or None if it
+    never had: a version deleted from the history may have."""
+    history = github.pr_body_history(pr["number"], pr["repo"])
+    if any(body is not None and prbody.carries_block(body) for body in history):
+        return "its body has lost the ship block it once had"
+    if None in history:
+        return "its body has no ship block, but a version deleted from GitHub's edit history of it may have had one"
+    return None
 
 
 def _named(named: set[int], pr: dict, repo: github.Repository) -> Ownership:

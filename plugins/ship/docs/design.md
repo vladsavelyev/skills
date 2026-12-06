@@ -944,9 +944,13 @@ view of the feature–PR link the tracker keeps, so a PR whose body has none (de
 pr edit --body-file` that bypassed `feature describe`, #1201) is looked up on the tracker by its repo and number: if a
 live feature links it, that feature's gate is judged as below, and the merge is refused even at `OPEN` until `feature
 reconcile --branch <branch>` writes the block back. A PR no live feature links isn't ship's and merges, from a checkout
-of any repo. While the tracker can't answer, the merge is refused, and `SHIP_PAST_GATE` takes it past with the reason
-in a comment on the PR, from a checkout of any repo too: only a gate that is judged needs a checkout of the PR's repo,
-to fetch the head it is judged at. A feature at a schema this ship doesn't speak refuses the merge even past the gate,
+of any repo. While the tracker can't answer, the guard reads GitHub's edit history of the PR's body (`userContentEdits`,
+every page): a body that never had a block isn't ship's, so a repo that never used ship merges through an outage, and
+`SHIP_TRACKER_URL`, set on every machine of the fleet, doesn't stop every merge anywhere. A body that once had one
+(or a version deleted from the history, which may have) keeps the merge refused, and `SHIP_PAST_GATE` takes it past
+with the reason in a comment on the PR, so that comment lands only on a PR that was ship's; a failure reading the
+history refuses the merge, like any other error. Either way a checkout of any repo will do: only a gate that is judged
+needs a checkout of the PR's repo, to fetch the head it is judged at. A feature at a schema this ship doesn't speak refuses the merge even past the gate,
 until the ship plugin is updated. On a machine with `SHIP_TRACKER_URL` unset, which never used ship, a PR with no
 block merges unasked. A PR with a block is judged by the feature the block names (`**Tracked:**
 [F<n>](…)`, read by its id, so a renamed repo keeps its gate), at the commit the merge would land: the head it pins
