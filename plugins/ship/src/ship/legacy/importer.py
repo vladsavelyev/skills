@@ -380,19 +380,36 @@ def _history(problem: dict, owner: int) -> dict:
     }
 
 
-def send(
-    repo: Repository, imported: Iterable[Imported], *, replace: bool
-) -> Iterator[tuple[Imported, tracker.Feature | tracker.Summary, bool]]:
-    """Import each of `imported` into the tracker, each with the feature made of it and whether this call made it. One
-    an earlier import made already is left as it is, unless `replace`, which imports over it (refused for one ship has
-    written since): so an import stopped midway goes on where it stopped when run again."""
-    made = {
-        f.legacy_issue: f
-        for f in tracker.summaries(tracker.Repo(repo.id, repo.full_name))
-        if f.legacy_issue is not None
-    }
-    for i in imported:
-        if i.issue in made and not replace:
-            yield i, made[i.issue], False
-        else:
-            yield i, tracker.import_feature(i.payload, replace=replace), True
+@dataclass(frozen=True)
+class Step:
+    """What the import does with feature issue `imported.issue`: imports it as a new feature, leaves `held`, the
+    feature an earlier import made of it, as it is, or, `replacing`, imports it over `held`."""
+
+    imported: Imported
+    held: tracker.Feature | None
+    replacing: bool
+
+    @property
+    def sends(self) -> bool:
+        return self.held is None or self.replacing
+
+
+def plan(held: Iterable[tracker.Feature], imported: Iterable[Imported], *, replace: bool) -> list[Step]:
+    """What the import does with each of `imported`, given `held`, every feature the tracker holds of the repo: one an
+    earlier import made is left as it is, unless `replace`; so an import stopped midway goes on where it stopped when
+    run again."""
+    made = {f.legacy_issue: f for f in held if f.legacy_issue is not None}
+    return [Step(i, made.get(i.issue), replace and i.issue in made) for i in imported]
+
+
+def send(steps: Iterable[Step]) -> Iterator[tuple[Step, tracker.Feature | tracker.Conflict]]:
+    """Carry out each of `steps`, with the feature it leaves, or the tracker's refusal of it (a feature written since
+    its import, which a replace would undo; a live one on another's branch or PR), which leaves the others to go on."""
+    for step in steps:
+        if not step.sends:
+            yield step, step.held
+            continue
+        try:
+            yield step, tracker.import_feature(step.imported.payload, replace=step.replacing)
+        except tracker.Conflict as refused:
+            yield step, refused

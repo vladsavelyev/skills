@@ -766,9 +766,12 @@ def test_export_refuses_a_bug_two_features_record_naming_both(monkeypatch, tmp_p
     assert not (tmp_path / "x.jsonl").exists()
 
 
-def _import(monkeypatch, features: dict[int, dict], *, prs: dict, bugs: dict, replace: bool = False) -> None:
-    """`feature import --dry-run` of feature issues `features`, each issue's number with its state, as the importer
-    reads them, the repo having PRs `prs` and issues `bugs`; `replace`, over those an earlier import made."""
+def _import(
+    monkeypatch, features: dict[int, dict], *, prs: dict, bugs: dict, replace: bool = False, dry_run: bool = True
+) -> None:
+    """`feature import --dry-run` (unless not to `dry_run`) of feature issues `features`, each issue's number with its
+    state, as the importer reads them, the repo having PRs `prs` and issues `bugs`; `replace`, over those an earlier
+    import made."""
     monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_o/r", "o", "r"))
     imported = [
         importer.Imported(
@@ -793,7 +796,7 @@ def _import(monkeypatch, features: dict[int, dict], *, prs: dict, bugs: dict, re
     monkeypatch.setattr(importer, "read", lambda repo: (imported, []))
     monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: prs.get(n) for n in numbers})
     monkeypatch.setattr(github, "issues_by_number", lambda numbers: {n: bugs.get(n) for n in numbers})
-    cli.main(["import", "--dry-run", *(["--replace"] if replace else [])])
+    cli.main(["import", *(["--dry-run"] if dry_run else []), *(["--replace"] if replace else [])])
 
 
 def test_import_refuses_a_feature_linking_a_pr_the_repo_has_none_of_as_the_export_would(monkeypatch, fake_tracker):
@@ -992,6 +995,23 @@ def test_links_that_arent_the_prs_it_moved_off_are_refused(stored):
     state = {**new_state(branch="b", base="main", updated="t"), "pr": 12, "links": stored}
     with pytest.raises(ValueError, match="Its `links` is not the PRs it moved off"):
         reviewed({"run": 1}, state)
+
+
+def test_import_replaces_every_feature_but_one_written_since_and_exits_naming_that_one(
+    monkeypatch, fake_tracker, capsys
+):
+    """P43: the first feature written since its import stopped `import --replace`, so none after it was ever
+    replaced."""
+    prs = {12: PR, 13: replace(PR, number=13)}
+    _import(monkeypatch, {39: _merged(), 41: _merged(pr=13)}, prs=prs, bugs={}, dry_run=False)
+    tracker.note(1, "📝 Written since.")
+    _import(monkeypatch, {39: _merged(), 41: _merged(pr=13)}, prs=prs, bugs={}, replace=True, dry_run=True)
+    assert "#39 merged         PR 12  0 problem(s)  T: replaces F1" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match=r"The tracker refused 1 feature issue\(s\), #39, as said above"):
+        _import(monkeypatch, {39: _merged(), 41: _merged(pr=13)}, prs=prs, bugs={}, replace=True, dry_run=False)
+    out = capsys.readouterr().out
+    assert "#39 refused: The ship tracker refused POST /import (HTTP 409): Feature 1 of o/r was written since" in out
+    assert "#41 → F2" in out and fake_tracker.features[2]["version"] == 2
 
 
 @pytest.mark.parametrize("replacing", [False, True])

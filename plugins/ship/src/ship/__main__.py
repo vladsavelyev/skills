@@ -1465,16 +1465,14 @@ def _abandoned_note(pr: int, blocking: list[Problem]) -> str:
 def cmd_import(args: argparse.Namespace) -> None:
     """Import every feature this repo tracked in GitHub issues before the ship tracker (`legacy.importer`), checked
     first with every check the review stats make (`_stats_records`), over what the tracker will hold once it has
-    imported them: so nothing that imports is unreadable there."""
+    carried out the import's plan (`importer.plan`): so nothing that imports is unreadable there."""
     here = github.current_repository()
     imported, unblocked = importer.read(here)
     held = tracker.export(feature.repo_of(here))
-    # As `importer.send` leaves them: a feature an earlier import made stays as it is, unless the import replaces it.
-    made = {f.legacy_issue for f in held} - {None}
-    issues = {i.issue for i in imported}
-    kept = [f for f in held if not (args.replace and f.legacy_issue in issues)]
-    sources = [f.stats_source() for f in kept] + [
-        i.stats_source() for i in imported if args.replace or i.issue not in made
+    steps = importer.plan(held, imported, replace=args.replace)
+    replaced = {s.held.id for s in steps if s.replacing}
+    sources = [f.stats_source() for f in held if f.id not in replaced] + [
+        s.imported.stats_source() for s in steps if s.sends
     ]
     _stats_records(here, sources, reproposed=lambda f, pr: False)
     problem_count = sum(len(i.payload["problems"]) for i in imported)
@@ -1483,12 +1481,34 @@ def cmd_import(args: argparse.Namespace) -> None:
         + (f"; {len(unblocked)} `feature`-labelled issue(s) with no state block, not ship's" if unblocked else "")
     )
     if args.dry_run:
-        for i in imported:
-            p = i.payload
-            print(f"  #{i.issue} {p['status']:<14} PR {p['pr']}  {len(p['problems'])} problem(s)  {i.title}")
+        for s in steps:
+            p = s.imported.payload
+            print(
+                f"  #{s.imported.issue} {p['status']:<14} PR {p['pr']}  {len(p['problems'])} problem(s)  "
+                f"{s.imported.title}: {_import_step(s)}"
+            )
         return
-    for i, made, now in importer.send(here, imported, replace=args.replace):
-        print(f"  #{i.issue} → {made.ref} {made.url}" + ("" if now else " (imported before, left as it is)"))
+    refused = []
+    for s, made in importer.send(steps):
+        if isinstance(made, tracker.Conflict):
+            refused.append(s.imported.issue)
+            print(f"  #{s.imported.issue} refused: {made}")
+        else:
+            print(
+                f"  #{s.imported.issue} → {made.ref} {made.url}"
+                + ("" if s.sends else " (imported before, left as it is)")
+            )
+    if refused:
+        raise Refusal(
+            f"The tracker refused {len(refused)} feature issue(s), {', '.join(f'#{n}' for n in refused)}, as said "
+            "above; every other one imported."
+        )
+
+
+def _import_step(step: importer.Step) -> str:
+    if step.held is None:
+        return "new"
+    return f"replaces {step.held.ref}" if step.replacing else f"imported before as {step.held.ref}, left as it is"
 
 
 def cmd_stats_export(args: argparse.Namespace) -> None:
