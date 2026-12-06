@@ -88,6 +88,10 @@ class Find:
     severity: str
     repeats: int | None
 
+    @property
+    def serious(self) -> bool:
+        return problems.is_serious(self.severity)
+
 
 @dataclass(frozen=True)
 class Roster:

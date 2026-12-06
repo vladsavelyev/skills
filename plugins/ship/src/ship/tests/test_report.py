@@ -372,7 +372,7 @@ def test_a_round_that_kept_only_its_counts_counts_in_new_per_round_and_in_no_sev
     assert size[4] == Mean(1, 2)
 
 
-def test_a_problem_filed_at_another_severity_in_a_later_round_has_the_later_one_in_every_table():
+def test_a_problem_filed_at_another_severity_in_a_later_round_has_the_later_one_in_every_problems_table():
     rounds = [
         _round_and_problems(1, [_find(20), _find(21)], after="review again"),
         _round_and_problems(2, [_find(20, sev="low", by=(OPUS,))]),
@@ -387,10 +387,20 @@ def test_a_problem_filed_at_another_severity_in_a_later_round_has_the_later_one_
     assert reviewers == {"sol": (1, 1), "opus /code-review": (0, 1)}
     overview = dict(_table(features, "Overview").rows)
     assert (overview["Problems found, high/med"], overview["Problems found, low"]) == (1, 1)
-    assert [row[3:5] for row in _table(features, "By round").rows] == [
-        (Mean(1, 1), Mean(1, 1)),
-        (Mean(0, 1), Mean(1, 1)),
+
+
+def test_each_round_counts_its_finds_at_the_severity_it_filed_them_at_whatever_a_later_round_filed():
+    rounds = [
+        _round_and_problems(1, [_find(20)], after="review again"),
+        _round_and_problems(2, [_find(20, sev="low")]),
     ]
+    features = [_feature(rounds)]
+    assert [row[3:6] for row in _table(features, "By round").rows] == [
+        (Mean(1, 1), Mean(0, 1), Share(0, 1)),
+        (Mean(0, 1), Mean(1, 1), Share(1, 1)),
+    ]
+    (size,) = _table(features, "By PR size").rows
+    assert size[4] == Mean(1, 2)
 
 
 def test_problems_of_two_features_are_theirs_whatever_their_numbers():
@@ -442,8 +452,8 @@ def test_a_reviewers_findings_hold_up_by_how_the_problem_they_went_into_or_repea
     round_ = _round_and_problems(1, finds, dropped=dropped, matched=(wontfix, still_open, fixed_since))
     rows = _table([_feature([round_])], "Findings dropped").rows
     assert rows == [
-        ("sol", 1, 4, 2, 0, 1, 1, Share(3, 4)),
-        ("opus /code-review", 1, 4, 1, 3, 0, 0, Share(2, 3)),
+        ("sol", 1, 4, 2, 0, 1, 1, 0, Share(3, 4)),
+        ("opus /code-review", 1, 4, 1, 3, 0, 0, 0, Share(2, 3)),
     ]
 
 
@@ -460,7 +470,13 @@ def test_a_filed_finding_holds_up_by_how_its_problem_closed_and_an_open_one_isnt
     finds = [_find(1, closed="wontfix"), _find(2, closed="open"), _find(3)]
     round_ = _round_and_problems(1, finds, reviewers=(SOL,), dropped={SOL: _drops(pre_existing=1)})
     rows = _table([_feature([round_])], "Findings dropped").rows
-    assert rows == [("sol", 1, 4, 3, 0, 0, 1, Share(2, 3))]
+    assert rows == [("sol", 1, 4, 3, 0, 0, 1, 0, Share(2, 3))]
+
+
+def test_a_finding_dropped_as_out_of_scope_counts_against_its_reviewer_as_an_unconfirmed_one_does():
+    round_ = _round_and_problems(1, [_find(1)], reviewers=(SOL,), dropped={SOL: _drops(out_of_scope=2)})
+    rows = _table([_feature([round_])], "Findings dropped").rows
+    assert rows == [("sol", 1, 3, 1, 0, 0, 0, 2, Share(1, 3))]
 
 
 def test_a_round_from_before_drops_were_counted_is_left_out_of_the_drops():

@@ -150,11 +150,12 @@ Under T3, `link_pull_request` the PR to this thread before the first round, unle
    - `NEEDS_DECISION`: once step 3 has closed every open problem, follow its next step and end
      `NEEDS_DECISION`. After a redesign that didn't hold, say what it missed.
    - `OPEN`: step 5.
-5. **Babysit.** If the description shows no proof the change works and it can be run or seen, run
-   it and add the evidence "Prove the PR works" in your instructions asks for, with `feature
-   describe`: place each screencast or screenshot as `![](./<file>)` in the body and
-   pass `--attach ./<file>` for it, which uploads it to GitHub. If the user asked to ship it and
-   it's a draft, `gh pr ready <PR#> --repo <OWNER/NAME>`. The PR is **ready** when, at
+5. **Babysit.** If the change shows in a screenshot or a command's output and the description
+   lacks the evidence "Prove the PR works" in your instructions asks for of what the PR's head
+   does, make it and add it with `feature describe`: place each screenshot or screencast as
+   `![](./<file>)` in the body and pass `--attach ./<file>` for it, which uploads it to GitHub. The
+   rounds leave it to this step, so it's made once, for the head that ships. If the user asked to
+   ship it and it's a draft, `gh pr ready <PR#> --repo <OWNER/NAME>`. The PR is **ready** when, at
    its head:
    - the required checks pass, and the review bots the repo uses have reviewed it;
    - every review thread is resolved, and no requested review is pending: once you've answered a

@@ -296,15 +296,27 @@ def test_a_round_recorded_before_rounds_kept_the_gates_reasons_reads_as_having_n
     assert (round_.measured.verdict, round_.measured.reasons) == (Verdict.REVIEW_AGAIN, None)
 
 
+def test_a_round_recorded_before_out_of_scope_drops_existed_dropped_none_as_out_of_scope():
+    old = {"matched": [], "unconfirmed": 1, "pre-existing": 0}
+    (round_,) = _record(
+        [_round(1, found={}, reviewers=[{"model": "sol", "code_review": False, "found": [], "dropped": old}])]
+    ).rounds
+    assert round_.attribution.credits[0].dropped.counts[DropReason.OUT_OF_SCOPE] == 0
+
+
 @pytest.mark.parametrize(
     ("dropped", "error"),
     [
         ({"matched": [], "duplicate": 1}, "'duplicate' is not a valid DropReason"),
         ({"matched": [], "tracked": 1}, "'tracked' is not a valid DropReason"),
         ({"unconfirmed": 1}, "'matched'"),
+        ({"matched": [], "pre-existing": 1, "out-of-scope": 0}, "'unconfirmed'"),
+        ({"matched": [], "unconfirmed": 1, "out-of-scope": 0}, "'pre-existing'"),
     ],
 )
-def test_a_round_that_dropped_a_finding_for_no_known_reason_or_kept_no_matched_problems_fails_to_load(dropped, error):
+def test_a_round_that_dropped_a_finding_for_no_known_reason_or_lost_a_field_it_always_stored_fails_to_load(
+    dropped, error
+):
     reviewers = [{"model": "sol", "code_review": False, "found": [], "dropped": dropped}]
     with pytest.raises((ValueError, KeyError), match=error):
         _record([_round(1, found={}, reviewers=reviewers)])
