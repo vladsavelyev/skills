@@ -141,10 +141,13 @@ class Drops:
 
     @classmethod
     def parse(cls, stored: dict) -> "Drops":
-        # A round recorded before a reason existed (out-of-scope came last) stores no count of it, and dropped
-        # none as it. Kept ON PURPOSE, as those rounds are written into the feature issues.
-        counts = {DropReason(reason): count for reason, count in stored.items() if reason != MATCHED}
-        return cls(frozenset(stored[MATCHED]), {reason: counts.get(reason, 0) for reason in DropReason})
+        # A round recorded before out-of-scope existed stores no count of it, and dropped none as it. Kept ON
+        # PURPOSE, as those rounds are written into the feature issues. Every other reason was stored from the
+        # start, so a round missing one fails to load.
+        counts = {DropReason.OUT_OF_SCOPE: 0} | {
+            DropReason(reason): count for reason, count in stored.items() if reason != MATCHED
+        }
+        return cls(frozenset(stored[MATCHED]), {reason: counts[reason] for reason in DropReason})
 
     def stored(self) -> dict:
         return {MATCHED: sorted(self.matched), **{reason.value: count for reason, count in self.counts.items()}}
