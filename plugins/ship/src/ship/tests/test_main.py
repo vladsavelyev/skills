@@ -303,7 +303,7 @@ def test_merge_run_late_dates_its_record_when_the_pr_merged(monkeypatch, fake_tr
     _stub_close_out(monkeypatch, fake_tracker, _decision(cli.gate.Verdict.MERGED))
     _merge()
     assert [e["at"] for e in fake_tracker.features[7]["events"]] == [MERGED_AT]
-    assert fake_tracker.features[7]["updated_at"] > MERGED_AT  # the write itself is now
+    assert fake_tracker.features[7]["updated_at"] > MERGED_AT
 
 
 def test_a_forced_merge_record_is_dated_now(monkeypatch, fake_tracker):
