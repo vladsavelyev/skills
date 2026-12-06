@@ -58,8 +58,10 @@ def _ssh_hostname(host: str) -> str:
 
 
 def origin_repo(cwd: str | None = None) -> str | None:
-    """`OWNER/NAME` of the GitHub repository the checkout's `origin` points at, or None for a remote on another
-    host."""
+    """`OWNER/NAME` of the GitHub repository the checkout's `origin` points at, or None for a checkout with no
+    `origin` or one on another host."""
+    if "origin" not in run(["git", "remote"], cwd=cwd).split():
+        return None
     return remote_repo(run(["git", "remote", "get-url", "origin"], cwd=cwd), ssh_hostname=_ssh_hostname)
 
 

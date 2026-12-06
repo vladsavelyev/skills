@@ -44,7 +44,7 @@ def repository() -> tracker.Repo:
 def repo_name(cwd: str | None = None) -> str:
     """`OWNER/NAME` of the checkout's origin, read from git alone: what the tracker looks a feature up by."""
     if (name := account.origin_repo(cwd)) is None:
-        raise Refusal("This checkout's origin is no GitHub repository, so no feature of it is tracked.")
+        raise Refusal("This checkout has no GitHub origin, so no feature of it is tracked.")
     return name
 
 

@@ -31,7 +31,7 @@ def main() -> None:
         return  # not inside a git repo; nothing to inject
 
     if (repo := account.origin_repo()) is None:
-        return  # no GitHub origin, so no feature of it is tracked; nothing to inject
+        return  # no origin, or one off GitHub, so no feature of it is tracked; nothing to inject
     try:
         if feature.of_branch(branch, repo=repo) is None:
             return  # not a tracked feature; nothing to inject
