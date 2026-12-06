@@ -23,9 +23,12 @@ class FakeTracker:
         self.clock += 1
         return f"2026-12-06T10:{self.clock // 60:02d}:{self.clock % 60:02d}Z"
 
-    def add(self, *, repo: str = "o/r", title: str = "A feature", state: dict, problems=(), events=()) -> int:
-        """A feature as if a command made it, at version 1, with `problems` (as `problem` makes them)."""
-        fid = max(self.features, default=0) + 1
+    def add(
+        self, *, repo: str = "o/r", title: str = "A feature", state: dict, problems=(), events=(), fid: int | None = None
+    ) -> int:
+        """A feature as if a command made it, at version 1, with `problems` (as `problem` makes them): F`fid`, else the
+        next id."""
+        fid = fid if fid is not None else max(self.features, default=0) + 1
         self.features[fid] = {
             "id": fid,
             "repo": {"id": f"R_{repo}", "name": repo},
@@ -50,6 +53,23 @@ class FakeTracker:
 
     def writes(self) -> list[tuple[str, str, dict | None]]:
         return [c for c in self.calls if c[0] != "GET"]
+
+    def notes(self, fid: int) -> list[str]:
+        """The notes on feature `fid`'s timeline, oldest first."""
+        return [e["note"] for e in self.features[fid]["events"]]
+
+    def failing(self, method: str, times: int = 1):
+        """Answer the next `times` calls of `method` with a 503, as a tracker that is down would."""
+        answer = self.call
+
+        def call(m, path, body=None, *, query=None, write=True):
+            nonlocal times
+            if m == method and times > 0:
+                times -= 1
+                raise tracker.TrackerError(f"The ship tracker refused {m} {path} (HTTP 503): down")
+            return answer(m, path, body, query=query, write=write)
+
+        return call
 
     # ── the API ──
 

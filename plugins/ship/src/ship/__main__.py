@@ -1177,10 +1177,11 @@ def _escape_of_pr(recorded: tuple[outcomes.Escape, ...], issue: int, pr: int) ->
 def _features_of_repo() -> list[escaped.Feature]:
     """Every feature of the repo, with its state and problems: any of them might have reviewed the PR or record the
     bug."""
-    return [
-        escaped.Feature.of(f.id, f.state, f.problems)
-        for f in tracker.features(feature.repository().name, with_problems=True)
-    ]
+    features = []
+    for found in sorted(tracker.features(feature.repository().name, with_problems=True), key=lambda f: f.id):
+        with _of_feature(found):
+            features.append(escaped.Feature.of(found.id, found.state, found.problems))
+    return features
 
 
 def cmd_redesign(args: argparse.Namespace) -> None:
