@@ -102,7 +102,7 @@ def use_repo(repo: str | None) -> None:
     accounts is out, since the active account is machine-wide and other sessions rely on it; an exported `GH_TOKEN`
     reaches both `gh` and `git push` (through gh's credential helper) for this process only. A `GH_TOKEN` the
     environment gave wins; one an earlier pick exported gives way to the one this repo needs, so a process can turn
-    from one repo to another (the merge guard reads the PR of the repo a merge names, then the checkout's).
+    from one repo to another (`as_repo`).
     """
     global _picked_token
     if repo is None:
@@ -122,6 +122,25 @@ def use_repo(repo: str | None) -> None:
             _picked_token = os.environ["GH_TOKEN"] = run_gh(
                 ["gh", "auth", "token", "--user", personal_account(accounts)]
             )
+
+
+@contextmanager
+def as_repo(repo: str | None) -> Iterator[None]:
+    """Point the `gh` and `git` calls made inside at `repo` (`use_repo`), and back at whatever they went to before on
+    the way out: for a process whose calls go to more than one repo (the merge guard reads the PR of the repo a merge
+    names, then judges it as the PR's repo, and reads the checkout's as its own)."""
+    global _picked_token
+    before = {name: os.environ.get(name) for name in ("GH_REPO", "GH_TOKEN")}, _picked_token
+    use_repo(repo)
+    try:
+        yield
+    finally:
+        env, _picked_token = before
+        for name, value in env.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 _unpicked = False

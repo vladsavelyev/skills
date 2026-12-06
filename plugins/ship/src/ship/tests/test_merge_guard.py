@@ -585,6 +585,40 @@ def test_a_tracked_pr_of_a_repo_the_merge_names_is_refused_from_a_checkout_of_an
     assert seen == ["token-of-me"]
 
 
+def test_a_gate_is_judged_and_recorded_as_the_prs_repos_account_from_a_checkout_of_its_old_name(
+    monkeypatch, fake_tracker
+):
+    """P21: reading the checkout's repo pointed every later call at it, as its account, so a PR whose repo moved from
+    the personal account to work-org was judged and recorded as the personal account."""
+    monkeypatch.setattr(merge_guard.os, "chdir", lambda path: None)
+    _accounts(monkeypatch, origin="me/svc")
+    state = new_state(branch="b", base="main", updated="t0") | {"pr": 1, "status": "in-review"}
+    fid = fake_tracker.add(repo="work-org/svc", state=state)
+    pr = {"number": 1, "repo": "work-org/svc", "state": "OPEN", "body": _body(fid), "headRefName": "b"}
+    monkeypatch.setattr(github, "pr_view", lambda target, repo: pr | {"headRefOid": "f" * 40})
+    monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_work-org/svc", "me", "svc"))
+    monkeypatch.setattr(merge_guard, "has_object", lambda sha: True)
+    judged_as: list[tuple[str, str | None]] = []
+    decision = GateDecision(verdict=Verdict.REVIEW_AGAIN, reasons=[], next_step="", rounds_used=1, budget=2)
+
+    def decide(branch, state, found, merged, head):
+        judged_as.append((os.environ["GH_REPO"], os.environ.get("GH_TOKEN")))
+        return decision
+
+    def send(method, path, body=None, **kwargs):
+        if method != "GET":
+            judged_as.append((os.environ["GH_REPO"], os.environ.get("GH_TOKEN")))
+        return answer(method, path, body, **kwargs)
+
+    answer = fake_tracker.call
+    monkeypatch.setattr(merge_guard.tracker, "_send", send)
+    monkeypatch.setattr(merge_guard.feature, "decide", decide)
+    monkeypatch.setattr(github, "merge_queue_enabled", lambda number, repo: False)
+    assert merge_guard.check(MergeCall(target="1", repo=None, cwd="/repo", override="user ok")) is None
+    assert "user ok" in fake_tracker.notes(fid)[-1]
+    assert judged_as == [("work-org/svc", None)] * 2
+
+
 def test_a_repo_on_another_host_than_githubs_is_no_repo_a_merge_names():
     with pytest.raises(ValueError, match="no GitHub repo"):
         MergeCall(target="1", repo="ghe.example.com/o/r", cwd="/repo", override=None).named_repo

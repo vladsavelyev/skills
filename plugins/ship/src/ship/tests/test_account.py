@@ -156,6 +156,27 @@ def test_a_process_turns_from_one_repo_to_another_as_each_ones_account(monkeypat
     assert os.environ["GH_TOKEN"] == "token-of-vladsavelyev"
 
 
+def test_calls_go_to_a_repo_as_its_account_inside_as_repo_and_back_after(monkeypatch):
+    _two_accounts(monkeypatch)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    with account.as_repo("azu-oncology-rd/ship-tracker"):
+        assert os.environ["GH_REPO"] == "azu-oncology-rd/ship-tracker" and "GH_TOKEN" not in os.environ
+        with account.as_repo("vladsavelyev/skills"):
+            assert (os.environ["GH_REPO"], os.environ["GH_TOKEN"]) == ("vladsavelyev/skills", "token-of-vladsavelyev")
+        assert os.environ["GH_REPO"] == "azu-oncology-rd/ship-tracker" and "GH_TOKEN" not in os.environ
+    assert "GH_REPO" not in os.environ and "GH_TOKEN" not in os.environ
+
+
+def test_as_repo_puts_back_a_token_the_environment_gave(monkeypatch):
+    _two_accounts(monkeypatch)
+    monkeypatch.setenv("GH_TOKEN", "given")
+    monkeypatch.setenv("GH_REPO", "o/r")
+    with pytest.raises(RuntimeError), account.as_repo("vladsavelyev/skills"):
+        assert os.environ["GH_TOKEN"] == "given"
+        raise RuntimeError
+    assert (os.environ["GH_REPO"], os.environ["GH_TOKEN"]) == ("o/r", "given")
+
+
 def test_a_token_the_environment_gives_wins_for_every_repo(monkeypatch):
     _two_accounts(monkeypatch)
     monkeypatch.setenv("GH_TOKEN", "given")
