@@ -11,7 +11,7 @@ from ship import account, github, merge_guard
 from ship.errors import Refusal
 from ship.gate import GateDecision, Verdict
 from ship.merge_guard import MergeCall, merge_calls
-from ship.state import new_state
+from ship.state import SCHEMA, StaleSchema, new_state
 from ship.tests import fake_tracker as fakes
 
 
@@ -103,6 +103,13 @@ def test_a_tracked_pr_of_another_repo_than_the_checkout_is_refused(monkeypatch):
     _stub_pr(monkeypatch, verdict=Verdict.OPEN)
     monkeypatch.setattr(github, "current_repo", lambda: "org/other")
     assert "run the merge from a checkout of org/app" in merge_guard.check(_call())
+
+
+def test_a_feature_at_a_schema_this_cli_doesnt_speak_is_refused_not_judged(monkeypatch):
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN)
+    tracker.features[1]["state"]["schema"] = SCHEMA + 1
+    with pytest.raises(StaleSchema, match="update the ship plugin"):
+        merge_guard.check(_call())
 
 
 def _run_hook(monkeypatch, capsys, command: str) -> str:

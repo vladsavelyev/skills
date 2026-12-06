@@ -3146,3 +3146,10 @@ def test_a_command_that_never_reaches_github_runs_while_picking_the_account_woul
     monkeypatch.setattr(account, "use_origin", outage)
     cli.main(_round_args("review"))
     assert hold.held("s1") == [hold.Hold(Run(SKILLS, "add-oauth"), "/repo")]
+
+
+def test_status_refuses_a_state_of_another_schema_rather_than_judge_it(monkeypatch, fake_tracker, capsys):
+    _seed(fake_tracker, _merged_state() | {"schema": 5})
+    with pytest.raises(StaleSchema, match="Feature state is schema 5, but this CLI speaks schema 4"):
+        cli.main(["status", "--branch", "add-oauth"])
+    assert capsys.readouterr().out == ""

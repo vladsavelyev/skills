@@ -1,7 +1,7 @@
 import subprocess
 
 from ship import account, session_start_hook, tracker
-from ship.state import StaleSchema, new_state
+from ship.state import SCHEMA, new_state
 
 
 def _on_branch(monkeypatch, branch: str = "add-oauth") -> None:
@@ -32,16 +32,12 @@ def test_a_tracker_ship_cannot_reach_goes_into_the_context_not_out_as_a_tracebac
 
 def test_a_state_of_another_schema_goes_into_the_context_not_out_as_a_traceback(monkeypatch, capsys, fake_tracker):
     _on_branch(monkeypatch)
-    fake_tracker.add(state=new_state(branch="add-oauth", base="main", updated="t0"))
-
-    def status(args):
-        raise StaleSchema("Feature state is schema 5, but this CLI speaks schema 4: update the ship plugin.")
-
-    monkeypatch.setattr(session_start_hook, "cmd_status", status)
+    fake_tracker.add(state=new_state(branch="add-oauth", base="main", updated="t0") | {"schema": SCHEMA + 1})
     session_start_hook.main()
     assert capsys.readouterr().out == (
         "<feature-context>\nThis branch is a TRACKED FEATURE, but its state could not be read: Feature state is schema "
-        "5, but this CLI speaks schema 4: update the ship plugin.\n</feature-context>\n"
+        f"{SCHEMA + 1}, but this CLI speaks schema {SCHEMA}: update the ship plugin to the one that wrote it.\n"
+        "</feature-context>\n"
     )
 
 

@@ -41,21 +41,19 @@ def main() -> None:
         print(f"ship can't tell whether branch '{branch}' is a tracked feature: {exc}")
         print("</feature-context>")
         return
-    account.use_origin()
-
-    buf = io.StringIO()
-    try:
-        with redirect_stdout(buf):
-            cmd_status(_Args())
     except StaleSchema as exc:
         # A state this CLI doesn't understand fires on EVERY session start until the plugin is updated: its message
         # (which says so) beats a traceback in the session-context hook. Caught by its own exception type, not by
-        # `ValueError`: `cmd_status` also makes several `gh` calls whose parsing raises plain ValueErrors, and
-        # reporting those as a stale schema would be advice that cannot fix them.
+        # `ValueError`, which would also take a parsing failure the advice can't fix.
         print("<feature-context>")
         print(f"This branch is a TRACKED FEATURE, but its state could not be read: {exc}")
         print("</feature-context>")
         return
+    account.use_origin()
+
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        cmd_status(_Args())
 
     print("<feature-context>")
     print(buf.getvalue().rstrip())

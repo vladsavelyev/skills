@@ -31,7 +31,7 @@ from .gitwiring import (
     sensitive_patterns,
 )
 from .problems import Problem
-from .state import SCHEMA, TERMINAL_STATUS, budget_run, redesigns, require_schema
+from .state import SCHEMA, TERMINAL_STATUS, budget_run, redesigns
 from .statedir import ship_state_dir
 
 
@@ -59,7 +59,6 @@ def resolve(branch: str) -> tracker.Feature:
     """The feature of `branch` (`of_branch`), or raise `Refusal`."""
     if (found := of_branch(branch)) is None:
         raise Refusal(f"Branch '{branch}' is not a tracked feature. Run `feature adopt` first.")
-    require_schema(found.state)
     return found
 
 
@@ -138,7 +137,7 @@ class Draft:
 
     @classmethod
     def of(cls, found: tracker.Feature) -> "Draft":
-        return cls(found.id, found.title, found.version, require_schema(found.state), found.problems)
+        return cls(found.id, found.title, found.version, found.state, found.problems)
 
     @property
     def ref(self) -> str:

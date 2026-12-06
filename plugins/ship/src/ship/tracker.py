@@ -25,6 +25,7 @@ from .errors import Refusal
 from . import problems
 from .problems import Problem
 from .shell import run_gh
+from .state import require_schema
 
 URL_ENV = "SHIP_TRACKER_URL"
 CA_ENV = "SHIP_TRACKER_CA"
@@ -77,7 +78,9 @@ class Feature:
 
     @classmethod
     def of(cls, data: dict) -> "Feature":
-        state = data["state"]
+        """The feature as `data`, the tracker's answer, has it: refused (`StaleSchema`) when its state is of a schema
+        this CLI doesn't speak, so nothing acts on a state it can't read."""
+        state = require_schema(data["state"])
         for key in ("branch", "status", "pr"):
             if state.get(key) != data[key]:
                 raise ValueError(
@@ -221,6 +224,12 @@ def features(
         "problems": "1" if with_problems else None,
     }
     return [Feature.of(f) for f in _call("GET", "/features", query=query, write=False)["features"]]
+
+
+def branches(repo: str) -> frozenset[str]:
+    """The branches of `repo`'s features, whatever their state: a read that needs none of it, so a feature at a schema
+    this CLI doesn't speak names its branch here too."""
+    return frozenset(f["branch"] for f in _call("GET", "/features", query={"repo": repo}, write=False)["features"])
 
 
 def create(repo: Repo, *, title: str, state: dict, note: str | None = None) -> Feature:
