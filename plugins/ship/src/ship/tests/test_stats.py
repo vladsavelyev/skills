@@ -268,7 +268,8 @@ _MEASURED = {
         "fork": "f0rk",
         "pr": {"files": 4, "additions": 120, "deletions": 30},
         "since_last": {"files": 1, "additions": 5, "deletions": 1},
-        "verdict": "OPEN",
+        "verdict": "REVIEW_AGAIN",
+        "reasons": ["1 problem(s) open, every one blocking"],
     }
 }
 
@@ -282,8 +283,17 @@ def test_a_round_keeps_each_reviewers_drops_its_size_and_the_gates_verdict():
     ]
     assert all(type(r) is DropReason for c in round_.attribution.credits for r in c.dropped.counts)
     assert round_.measured == Measured(
-        Base("main", "t1p"), RoundSize("f0rk", Size(4, 120, 30), Size(1, 5, 1)), Verdict.OPEN
+        Base("main", "t1p"),
+        RoundSize("f0rk", Size(4, 120, 30), Size(1, 5, 1)),
+        Verdict.REVIEW_AGAIN,
+        ("1 problem(s) open, every one blocking",),
     )
+
+
+def test_a_round_recorded_before_rounds_kept_the_gates_reasons_reads_as_having_none():
+    measured = {k: v for k, v in _MEASURED["measured"].items() if k != "reasons"}
+    (round_,) = _record([_round(1, found={}, reviewers=_DROPPING, measured=measured)]).rounds
+    assert (round_.measured.verdict, round_.measured.reasons) == (Verdict.REVIEW_AGAIN, None)
 
 
 @pytest.mark.parametrize(

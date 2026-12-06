@@ -572,7 +572,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
 
     def judge(reviewed: dict) -> tuple[gate.GateDecision, dict]:
         decision = feature.decide(branch, reviewed, filed, merged)
-        return decision, {"measured": measure.Measured(base, size, decision.verdict).stored()}
+        return decision, {"measured": measure.Measured(base, size, decision.verdict, tuple(decision.reasons)).stored()}
 
     reviewed, decision = with_review(
         state,
