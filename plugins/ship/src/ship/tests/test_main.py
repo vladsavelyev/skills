@@ -2621,7 +2621,6 @@ def test_resolving_a_rounds_last_open_problem_shows_its_row(monkeypatch, fake_tr
     ]
     blocks = _stub_pr_block(monkeypatch, fake_tracker, _graded_state(), found)
     _resolve_36()
-    # The table counts the low problems without their numbers: the tracker's page of the feature lists them.
     assert "| 2 | 1 med (P36), 1 low |" in blocks[-1]
     assert _puts(fake_tracker) == []
 

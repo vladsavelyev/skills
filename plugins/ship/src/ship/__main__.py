@@ -1426,7 +1426,6 @@ def _merge(args: argparse.Namespace, branch: str, change: feature.Draft) -> None
     else:
         note = "✅ Merged. No open problems, and the last review covered it."
     set_status(state, "merged")
-    # Dated when the PR merged, however long after it this runs; a forced record of no verified merge, now.
     merged_at = None if decision.verdict is not gate.Verdict.MERGED else _merged_at([state["pr"]])[state["pr"]]
     _save(change, note=note + _handed_off_line(blocking), happened_at=merged_at)
     print(f"Marked feature {ref} merged.")
@@ -1715,8 +1714,6 @@ def _reconcile_one(
             return decision.outcome
         merged = decision.outcome is Outcome.MERGED
         set_status(change.state, "merged" if merged else "abandoned")
-        # Dated when the PR merged or closed, which is what it records, not now: a close-out swept up weeks late
-        # mustn't read as the feature's latest news.
         _save(
             change,
             note=_reconcile_note(pr, decision.blocking) if merged else _abandoned_note(pr, decision.blocking),

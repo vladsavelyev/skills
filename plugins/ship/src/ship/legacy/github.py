@@ -170,8 +170,7 @@ def timeline(repo: Repository, number: int) -> list[Step]:
     return [_step(node) for node in _pages(q, repo, ".data.repository.issue.timelineItems.nodes", n=number)]
 
 
-# How many issues' timelines one query asks for: their first pages in one round trip (`timelines`).
-_BATCH = 20
+_TIMELINES_PER_QUERY = 20
 
 
 def timelines(repo: Repository, numbers: list[int]) -> dict[int, list[Step]]:
@@ -180,8 +179,8 @@ def timelines(repo: Repository, numbers: list[int]) -> dict[int, list[Step]]:
     first = _TIMELINE.replace(",after:$endCursor", "")
     found: dict[int, list[Step]] = {}
     unique = sorted(set(numbers))
-    for start in range(0, len(unique), _BATCH):
-        batch = unique[start : start + _BATCH]
+    for start in range(0, len(unique), _TIMELINES_PER_QUERY):
+        batch = unique[start : start + _TIMELINES_PER_QUERY]
         aliased = " ".join(f"n{n}: issue(number:{n}){{{first}}}" for n in batch)
         q = f"query($o:String!,$r:String!){{repository(owner:$o,name:$r){{{aliased}}}}}"
         cmd = ["gh", "api", "graphql", "-f", f"query={q}", "-f", f"o={repo.owner}", "-f", f"r={repo.name}"]

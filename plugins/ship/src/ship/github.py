@@ -333,7 +333,6 @@ class Issue:
     state_reason: str | None
     closed_at: str | None
     labels: tuple[str, ...]
-    # The node id of the repo it is an issue of.
     repo_id: str
 
     @property

@@ -175,7 +175,6 @@ def test_set_pr_block_merges_duplicate_blocks(monkeypatch):
 
 
 def test_set_pr_block_replaces_only_the_block(monkeypatch):
-    # The PR body's own `Closes #<issue>` lines are the author's, and must survive.
     old = "Desc.\n\nCloses #2173\n\n<!-- ship -->\n> Feature tracking issue: closes #1981\n<!-- /ship -->\n"
     captured = _fake_pr_body_editor(monkeypatch, old)
     assert github.set_pr_block(1910, QUOTE) is True
