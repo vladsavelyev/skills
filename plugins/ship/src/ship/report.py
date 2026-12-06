@@ -519,7 +519,12 @@ class _ReviewerDrops:
     @property
     def held_up(self) -> Share:
         confirmed = self.verdicts[_Verdict.CONFIRMED] + self.dropped[DropReason.PRE_EXISTING]
-        return Share(confirmed, confirmed + self.verdicts[_Verdict.DISMISSED] + self.dropped[DropReason.UNCONFIRMED])
+        didnt_hold_up = (
+            self.verdicts[_Verdict.DISMISSED]
+            + self.dropped[DropReason.UNCONFIRMED]
+            + self.dropped[DropReason.OUT_OF_SCOPE]
+        )
+        return Share(confirmed, confirmed + didnt_hold_up)
 
 
 def _drops(credited: list[_RoundWithFinds]) -> Table:
@@ -548,7 +553,7 @@ def _drops(credited: list[_RoundWithFinds]) -> Table:
         "dropped. Matched: dropped as the same as a problem of the feature, open or closed as not relevant. "
         f"{' '.join(f'{r.capitalize()}: {r.meaning}.' for r in DropReason)} Held up: of what it reported, the "
         "share that held up: a finding filed, or matched to a problem, by how that problem closed (confirmed if "
-        "fixed), left out while it is open; one dropped as pre-existing held up, one dropped as unconfirmed didn't.",
+        "fixed), left out while it is open; one dropped as pre-existing held up, one dropped as unconfirmed or out of scope didn't.",
         ("Reviewer", "Rounds", "Reported", "Filed", "Matched", *(r.capitalize() for r in DropReason), "Held up"),
         rows,
     )

@@ -16,7 +16,8 @@ gate, another reviewer).
 
 **Never ship debt.** Every problem a review files, at every severity including `low`, is closed
 before the PR ships: fixed, or closed as `wontfix` because it isn't relevant. The gate stays shut
-while any problem is open, so file every real finding: the caller fixes them all.
+while any problem is open, so file every real finding that is the PR's to change: the caller
+fixes them all.
 
 The `feature` CLI keeps all state in GitHub and git config: a tracked feature is a branch, its
 worktree, its PR and a tracking issue, and review findings are its sub-issues. A merged PR is
@@ -167,6 +168,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    format, a DB column or stored file another reader parses, a config key or feature flag,
    another language reading the same bytes, code a few hops downstream, the source of a library
    the change leans on. Check each against the code before reporting it. Skip style and taste.
+   Skip a scenario no user, operator or deploy of this repo reaches in normal use (several
+   unlikely events at once, a timing window nobody hits, a caller or configuration nothing has),
+   unless the PR is about exactly that.
 
    For each finding give: a title; severity (high = data loss, security hole, crash or silently
    wrong result on a realistic path; med = a real bug on a narrower path; low = anything else);
@@ -177,8 +181,11 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 
    Then, separately from the defects, three more checks, each under its own heading. Give each
    finding a title, file:line where there is one, and the root-cause fix; no severity.
+   Each blocks the merge, so report only what this PR should change: not what main already does,
+   a case or change your finding asks for that its intent never did, or a restructuring of code it
+   barely touches.
    - Spec: what the PR's intent asks for that the diff leaves missing or partial, and behaviour
-     the diff adds that nothing asked for. The intent is the PR description's prose (its evidence
+     the diff adds that nothing asked for, always the PR's own. The intent is the PR description's prose (its evidence
      shows what was built, not what was asked), the issues it or its
      commits reference, and the user's request: <recorded request, or "none recorded">. Don't
      open issues labelled `feature` or `problem`: they're this review's own bookkeeping. Quote the
@@ -186,19 +193,10 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      it with the defects above.
    - Design: breaches of the repo's documented coding rules (AGENTS.md, CLAUDE.md,
      CONTRIBUTING.md and the like, and your own instructions), citing the file and the rule; and
-     these smells in the PR's own code, each a judgement call ("possible Feature Envy"):
-     - Mysterious Name: a name that hides or misstates what the thing does or holds.
-     - Duplicated Code: the same logic shape in more than one place in the change.
-     - Feature Envy: a function that works on another object's data more than its own.
-     - Data Clumps: the same few fields or parameters travelling together, a type wanting to exist.
-     - Primitive Obsession: a string or number standing in for a domain concept.
-     - Repeated Switches: the same switch or if-cascade on the same type in several places.
-     - Shotgun Surgery: one logical change scattered as edits across many files.
-     - Divergent Change: one module edited for several unrelated reasons.
-     - Speculative Generality: abstractions, parameters or hooks for needs nothing has.
-     - Message Chains: callers walking `a.b().c().d()` they shouldn't depend on.
-     - Middle Man: a class or function that mostly just delegates onward.
-     - Refused Bequest: a subclass or implementer that ignores most of what it inherits.
+     smells in the PR's own code (a name that misstates what it holds, duplicated logic, an
+     abstraction nothing needs), each only with its concrete cost here: a call site or input in
+     this codebase that goes wrong because of it, and a cheaper fix within the PR. A smell's name,
+     "a reader may be confused" or "a change must edit two places" is no cost.
      A documented rule wins over a smell. Skip what a linter or formatter enforces.
    - Comments: each comment, docstring and lint or type-checker suppression the diff adds or
      rewrites. A comment that explains our own code is usually covering for it, so read each one
@@ -208,21 +206,18 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
        ("fine for now", "too risky to change", "needed because X does Y"). The finding is the
        code, named by its symbol, and the fix is the redesign that makes the comment unnecessary:
        a rename, an extracted function, a type, the workaround removed at its cause. The comment
-       goes with it. A shorter comment is never the fix.
+       goes with it. A shorter comment is never the fix. Report it only with a concrete cost,
+       as a smell; where nothing goes wrong, the comment stays, with no finding.
      - Claims a constraint: "do not remove", "keep in sync with X", "must run before Y". Check the
        claim against the code. If it holds, the fix enforces it with a type, test, runtime check
        or lint, and deletes the comment; if it doesn't, the fix deletes the comment.
      - Says nothing the code doesn't: narration of what it does, banners, commented-out code,
        history ("was X", "now uses Y"). The fix is to delete it.
-     - Kept, and no finding:
-       - license headers and formatter directives (`# fmt: off`, `// prettier-ignore`);
-       - behaviour forced by an external dependency, platform, vendor or protocol we can't
-         change, checked against the code: a surprise in our own code doesn't qualify;
-       - doc comments and docstrings that define a public API's contract;
-       - issue or RFC links that explain a constraint the code can't express;
-       - comments the repo's AGENTS.md or CLAUDE.md asks for, by that file's own bar;
-       - text the code reads at runtime, where cutting it changes behaviour: a docstring that
-         becomes a schema or a prompt (a pydantic model's does), a tool description, CLI help.
+     - Kept, and no finding: license headers and formatter directives; behaviour forced by an
+       external dependency, platform, vendor or protocol, checked against the code; doc comments
+       defining a public API's contract; issue or RFC links for a constraint the code can't
+       express; comments the repo's AGENTS.md or CLAUDE.md asks for; text the code reads at
+       runtime (a docstring that becomes a schema or prompt, a tool description, CLI help).
      Report a comment when you're unsure a keep clause covers it, unless cutting it could change
      behaviour. A suppression stays only when its rule is wrong here or style-only; one that
      silences a correctness or safety rule covers a flaw, fixed in the code it silences.
@@ -273,20 +268,25 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    else its reason: `unconfirmed` (stuck at cited, or it didn't
    hold up against the code: a citation that doesn't say what it claims, a spec gap whose quoted
    intent doesn't, a rule breach the cited rule doesn't cover, a comment the brief's keep list
-   covers) or `pre-existing` (real, but this PR didn't cause it: a smell outside the PR's own code
-   and a comment the PR didn't add or rewrite among them). A finding merged into a problem this
+   covers), `pre-existing` (real, but this PR didn't cause it: a smell outside the PR's own code
+   and a comment the PR didn't add or rewrite among them) or `out-of-scope` (the bullet
+   below). A finding merged into a problem this
    round files or blocks is credited, not dropped, whoever else found it, and two findings of one
    reviewer that are the same defect are one finding of it.
    - The same defect from several reviewers is one finding: merge them, keeping the better
      evidence and failure scenario, and credit its problem to each of them.
    - Take its evidence at least to traced, and to ran when a script or test against the real
-     code is cheap. Stuck at cited → drop it.
+     code is cheap. Stuck at cited → drop it as `unconfirmed`.
    - Never run `sudo`, not even `sudo -n`: it stops for the user's approval. To make a file owned by
      root or by a uid the host doesn't know, chown it from a container (`docker run --rm -v <dir>:/d
      alpine chown -R <uid>:<gid> /d/<path>`), and hand it back the same way once done, so the
      scratch dir can be deleted.
-   - Outside the PR's intent (other paths, rare cases, small perf) → `low`. So is code, a test or
-     a guard the intent doesn't need.
+   - Not this PR's to change → `out-of-scope`, decided before severity: a scenario or case the brief
+     says to skip, a smell or a flaw a comment covers with no concrete cost, a restructuring of code
+     the PR barely touches. A breach of a documented rule in its own code, and a claim of its own
+     (description, test, comment, name) its code doesn't bear out, are always its own.
+   - A defect of its own off the PR's intent that normal use still reaches (another path, a rare
+     case, a small perf cost) → `low`.
    - Same meaning as a problem of the feature: a repeated problem, sorted by how it closed, as
      `feature problem list` shows it:
      - Open → skip, kept as `matched=<#>`.
@@ -309,20 +309,16 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      with the merged PR that brought it in if `git log -L` or `git blame` on its lines finds one
      (`gh pr list --repo <OWNER/NAME> --state merged --search <commit>`): the ship run records it as escaping that PR's
      review.
-   - Re-judge severity yourself, whatever a reviewer said: `high` = data loss, security hole, crash, or
-     silently wrong result on a realistic path; `med` = real bug on a narrower path; `low` =
-     everything else. Always pass `--sev`. Severity orders the work and feeds the churn trend; it
+   - Re-judge severity yourself on the brief's scale, whatever a reviewer said. Always pass `--sev`. Severity orders the work and feeds the churn trend; it
      doesn't decide what blocks. Every filed problem blocks until it's closed.
-   - Spec, design and comment findings (the `/code-review` reviewer's broken-rule and cleanup findings are design findings) go through the same dedup, then `--sev low`, always. They
-     block like any other problem. Their evidence is a citation, not a trace: drop a spec gap whose
-     quoted intent doesn't say what the reviewer claims, a rule breach the cited rule doesn't cover, a smell
-     outside the PR's own code, a comment the PR didn't add or rewrite, and one the brief's keep
-     list covers (read the code for the external constraint or the runtime read it claims). Title
+   - Spec, design and comment findings (the `/code-review` reviewer's broken-rule and cleanup findings are design findings) go through the same dedup, then `--sev low`, always.
+     Their evidence is a citation, not a trace; for a keep clause, read the code for the external
+     constraint or the runtime read it claims. Title
      them `Spec: …`, `Design: …` or `Comments: …`. A comment that covers a flaw is a design
      finding: file it as `Design: …` on the code it names, with the comment quoted in the body, and
      merge it with any smell or rule finding on the same code. If the reviewer proposed only deleting a
      comment that explains our own code or justifies a workaround, file the flaw it covers
-     instead, with its redesign. A constraint to enforce is a `Comments: …` problem of its own.
+     instead, with its redesign, or drop it as `out-of-scope` when the flaw has no concrete cost. A constraint to enforce is a `Comments: …` problem of its own.
      The comments that only need deleting go in one `Comments: …` problem, listing each
      `file:line`.
 6. **File new ones**: `feature problem add --title "…" --sev … [--repeats <#>] --body-file - <<'EOF' … EOF`, with
@@ -353,12 +349,12 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    `orchestrator_capabilities` listed it in step 3: its `label`, else its `id`. The numbers are the
    problems of `--found` its findings went into, none if it had none, then the findings step 5
    dropped: each problem one repeated as `matched=<#>`, once however many of its findings did, and
-   the others as `<reason>=<count>` (`matched=41 unconfirmed=2 pre-existing=1`), leaving out a reason
+   the others as `<reason>=<count>` (`matched=41 unconfirmed=2 out-of-scope=2`), leaving out a reason
    with none. A problem several reviewers found goes after each of them, and every problem of
    `--found` after at least one: the CLI refuses a problem no reviewer found, and a `matched` one
    that is in `--found`, isn't the feature's or closed as fixed by a fix the round's head holds (a
    regression, as step 5's bullet on a repeated problem says). The drops
-   are what the review stats measure each reviewer's false positives by, a matched one by how its
+   are what the review stats measure each reviewer's false positives and scope creep by, a matched one by how its
    problem closes, so record every one.
 
 ## Rules

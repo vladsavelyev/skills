@@ -393,6 +393,18 @@ own thread anyway, to keep the work organized.
 Its pin went with it: bringing it back is the one line #23 added to `reviewer.py`, with the
 OpenCode provider, since Antigravity lists the model with no reasoning-effort option.
 
+**27. Every real finding filed → only what the PR should change.** #8 filed spec, design and comment
+findings `low` so a judgement call couldn't hold the gate; #11 then made every `low` hold it. Judged
+blind against each PR's stated goal, 14% of the 4,864 problems ship had filed by 5 Dec 2026 were
+scope creep: mostly smells on code that read fine, then contrived edge cases and comments explaining
+a fine name (#17). It grew from 8% of round 1's problems to 19% from round 5 on. The brief now drops
+the smell list and asks for a smell, or a flaw a comment covers, only with a concrete cost (a call
+site or input that goes wrong); the triage drops what isn't the PR's to change as `out-of-scope`,
+which the stats count against the reviewer. Replayed on 120 past problems, half of them creep, it
+dropped 37 and 42 of the 60 creep ones and filed 49 and 50 of the 60 real ones. Narrowing rounds 2+
+to high and med defects (#1192) dropped 55 but filed only 26 and 28: the lows those rounds find in
+fix code are real.
+
 ## Deliberately deferred
 
 - Mirroring problems to PR review threads (native resolved-thread UX).
