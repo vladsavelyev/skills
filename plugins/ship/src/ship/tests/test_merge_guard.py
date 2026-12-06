@@ -188,7 +188,6 @@ def test_a_pr_whose_block_was_removed_is_refused_from_a_checkout_of_another_repo
 
 
 def test_merging_a_pr_without_a_block_past_a_tracker_that_cant_say_needs_no_checkout_of_its_repo(monkeypatch):
-    """P1: from a checkout of another repo, the guard asked for one of the PR's before it read SHIP_PAST_GATE."""
     tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN, tracked=False)
     monkeypatch.setattr(account, "origin_repo", lambda: "me/skills")
     monkeypatch.setattr(github, "current_repository", lambda: pytest.fail("read the checkout's repo"))
@@ -224,8 +223,6 @@ def test_merging_past_an_unjudged_gate_records_it_on_the_pr_gh_read(monkeypatch,
 
 
 def test_the_gate_judged_for_a_pr_without_a_block_is_of_a_feature_linking_it_in_that_very_read(monkeypatch):
-    """P2: the guard found the feature linking the PR in one read and judged it from another, so a relink between
-    the two judged F1, which linked #5400 by then, not F2, which had taken the PR."""
     tracker = _block_removed(monkeypatch, Verdict.OPEN)
     answer = tracker.call
 
@@ -249,7 +246,6 @@ def test_the_gate_judged_for_a_pr_without_a_block_is_of_a_feature_linking_it_in_
 
 @pytest.mark.parametrize("branch", ["x$(id)", "release/o'reilly"])
 def test_the_commands_a_refusal_prints_quote_the_branch_for_the_shell(monkeypatch, branch):
-    """P3: a branch named `x$(id)` printed `feature reconcile --branch x$(id)`, which runs `id` when pasted."""
     tracker = _block_removed(monkeypatch, Verdict.OPEN)
     tracker.features[1]["branch"] = tracker.features[1]["state"]["branch"] = branch
     assert f"`feature reconcile --branch {shlex.quote(branch)}`" in merge_guard.check(_call())
@@ -260,7 +256,6 @@ def test_the_commands_a_refusal_prints_quote_the_branch_for_the_shell(monkeypatc
 
 
 def test_a_pr_without_a_block_from_a_checkout_of_its_repo_reads_the_repo_once(monkeypatch):
-    """P4: the guard read the PR's repo to ask the tracker, then the checkout's, which is the same one."""
     _block_removed(monkeypatch, Verdict.REVIEW_AGAIN)
     reads: list[str] = []
     monkeypatch.setattr(
