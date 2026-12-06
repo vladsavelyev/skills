@@ -105,11 +105,14 @@ def _two_holds(
     hold.hold("s1", Run(SKILLS, "feat"), checkout=str(tmp_path))
     hold.hold("s1", Run(SKILLS, "fix-it"), checkout=str(tmp_path))
     decision = GateDecision(verdict=Verdict.REVIEW_AGAIN, reasons=[], next_step="", rounds_used=1, budget=2)
+    judged = feature.gate_for
 
     def gate_for(branch):
         if branch == "feat" and feat_error:
             raise feat_error
-        return None if branch == "untracked" else (_FEATURE, [], decision)
+        if branch not in ("feat", "fix-it"):
+            return judged(branch)  # of the tracker's features, which have none of the branch unless the test adds one
+        return _FEATURE, [], decision
 
     monkeypatch.setattr(stop_hook.os, "chdir", lambda path: None)
     monkeypatch.setattr(account, "use_origin", lambda: None)
@@ -125,6 +128,17 @@ def test_a_hold_whose_branch_isnt_tracked_is_dropped_and_the_others_still_hold(m
     out = json.loads(capsys.readouterr().out)
     assert out["decision"] == "block" and "`fix-it`" in out["reason"]
     assert "`untracked`: it isn't a tracked feature" in out["systemMessage"]
+    assert [h.run.branch for h in hold.held("s1")] == ["feat", "fix-it"]
+
+
+def test_a_hold_whose_feature_closed_out_is_released_quietly_as_settled(monkeypatch, capsys, tmp_path, fake_tracker):
+    """P50: the hook said a branch whose feature closed out "isn't a tracked feature"."""
+    _two_holds(monkeypatch, tmp_path, feat_error=None)
+    hold.hold("s1", Run(SKILLS, "shipped"), checkout=str(tmp_path))
+    fake_tracker.add(state=new_state(branch="shipped", base="main", updated="t0") | {"status": "merged", "pr": 9})
+    stop_hook.main()
+    out = json.loads(capsys.readouterr().out)
+    assert out["decision"] == "block" and "systemMessage" not in out
     assert [h.run.branch for h in hold.held("s1")] == ["feat", "fix-it"]
 
 

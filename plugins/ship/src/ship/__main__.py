@@ -987,9 +987,7 @@ def print_status(branch: str, tracked: tracker.Feature, *, as_json: bool) -> Non
 
 def cmd_gate(args: argparse.Namespace) -> None:
     branch = args.branch or current_branch()
-    if (judged := feature.gate_for(branch)) is None:
-        raise feature.untracked(branch)
-    feat, blocking, decision = judged
+    feat, blocking, decision = feature.gate_for(branch)
     print(f"GATE {decision} ({feat.ref})")
     print(f"  → {decision.next_step}")
     print(f"  open problems: {problems.refs(blocking)}")
@@ -1320,11 +1318,16 @@ def cmd_release(args: argparse.Namespace) -> None:
         print(f"This session holds no ship run of {run}: nothing to release.")
         return
     with contextlib.chdir(held.checkout):
-        if (judged := feature.gate_for(run.branch)) is None:
+        try:
+            feat, blocking, decision = feature.gate_for(run.branch)
+        except feature.Untracked as untracked:
             hold.release(session, run)
-            print(f"Released {run}: it isn't a tracked feature, so nothing went on record.")
+            if isinstance(untracked, feature.ClosedOut):
+                why = f"its feature {untracked.last.ref} closed out ({untracked.last.state['status']})"
+            else:
+                why = "it isn't a tracked feature"
+            print(f"Released {run}: {why}, so nothing went on record.")
             return
-        feat, blocking, decision = judged
         what = (
             f"⏏️ **Ship run stopped with the gate shut.** {args.reason}"
             if args.handed_over is None

@@ -58,15 +58,17 @@ def main() -> None:
             os.environ.pop("GH_TOKEN", None)
         try:
             account.use_origin()
-            judged = feature.gate_for(branch)
-        except Exception as exc:  # one hold that can't be judged must not keep the others from being checked
-            failed.append(f"ship couldn't judge the gate of `{branch}`, which this session holds: {exc}")
+            feat, blocking, decision = feature.gate_for(branch)
+        except feature.ClosedOut:
+            hold.release(session, held.run)  # settled: the run ended with its feature's close-out
             continue
-        if judged is None:
+        except feature.Untracked:
             hold.release(session, held.run)
             gone.append(f"ship: stopped holding `{branch}`: it isn't a tracked feature in {checkout}.")
             continue
-        feat, blocking, decision = judged
+        except Exception as exc:  # one hold that can't be judged must not keep the others from being checked
+            failed.append(f"ship couldn't judge the gate of `{branch}`, which this session holds: {exc}")
+            continue
         if decision.settled:
             hold.release(session, held.run)
             continue

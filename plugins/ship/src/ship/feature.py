@@ -68,7 +68,11 @@ def resolve(branch: str) -> tracker.Feature:
     return found
 
 
-class ClosedOut(Refusal):
+class Untracked(Refusal):
+    """The branch has no live feature: it never had one, or its last closed out (`ClosedOut`)."""
+
+
+class ClosedOut(Untracked):
     """The branch has no live feature, and its last, `last`, closed out: nothing is left to act on or judge."""
 
     def __init__(self, branch: str, last: tracker.Feature) -> None:
@@ -82,15 +86,15 @@ class ClosedOut(Refusal):
         )
 
 
-def untracked(branch: str) -> Refusal:
+def untracked(branch: str) -> Untracked:
     """Why `branch` has no feature to act on or judge: it never had one, or its last closed out (`ClosedOut`)."""
     if (last := last_of_branch(branch)) is None:
         return _never_tracked(branch)
     return ClosedOut(branch, last)
 
 
-def _never_tracked(branch: str) -> Refusal:
-    return Refusal(f"Branch '{branch}' is not a tracked feature. Run `feature adopt` first.")
+def _never_tracked(branch: str) -> Untracked:
+    return Untracked(f"Branch '{branch}' is not a tracked feature. Run `feature adopt` first.")
 
 
 def load_state(branch: str) -> tuple[int, dict]:
@@ -404,11 +408,10 @@ def decide(
     )
 
 
-def gate_for(branch: str) -> tuple[Snapshot, list[Problem], gate.GateDecision] | None:
-    """The feature of `branch`, its open problems and its gate, all of one read; None when `branch` is no tracked
-    feature."""
-    if (found := of_branch(branch)) is None:
-        return None
+def gate_for(branch: str) -> tuple[Snapshot, list[Problem], gate.GateDecision]:
+    """The feature of `branch`, its open problems and its gate, all of one read. Refused (`untracked`) when `branch`
+    has no live feature, as `ClosedOut` when its last closed out."""
+    found = resolve(branch)
     feat = Snapshot(found.id, found.state, found.problems)
     return feat, *judge(branch, feat)
 
