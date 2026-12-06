@@ -1204,7 +1204,7 @@ def _record_redesign(args: argparse.Namespace, branch: str, change: feature.Draf
     commits = (
         [] if state["last_review"] is None else [sha for sha, _ in commits_since(state["last_review"]["sha"], head)]
     )
-    if refusal := gate.redesign_refusal(decision, open_problems=[s["number"] for s in blocking], commits=commits):
+    if refusal := gate.redesign_refusal(decision, open_problems=[p.number for p in blocking], commits=commits):
         sys.exit(f"Refusing to record a redesign on {ref}: {refusal}")
     if full_sha(branch) != (pr_head := github.pr_head_sha(state["pr"])):
         sys.exit(
