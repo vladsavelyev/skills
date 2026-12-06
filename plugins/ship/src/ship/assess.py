@@ -125,7 +125,10 @@ class DropReason(StrEnum):
 _DROP_MEANINGS = {
     DropReason.UNCONFIRMED: "didn't hold up against the code, or its citation doesn't say what it claims",
     DropReason.PRE_EXISTING: "real, but not caused by the PR",
-    DropReason.OUT_OF_SCOPE: "real, but not the PR's to change: a contrived case, an unasked one, a smell of no cost",
+    DropReason.OUT_OF_SCOPE: (
+        "real, but not the PR's to change: a contrived case, a change past what the PR's intent asked for, "
+        "a smell of no cost"
+    ),
 }
 
 MATCHED = "matched"

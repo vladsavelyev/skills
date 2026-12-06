@@ -182,7 +182,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    Then, separately from the defects, three more checks, each under its own heading. Give each
    finding a title, file:line where there is one, and the root-cause fix; no severity.
    Each blocks the merge, so report only what this PR should change: not what main already does,
-   a case its intent never asked for, or a restructuring of code it barely touches.
+   a case or change your finding asks for that its intent never did, or a restructuring of code it
+   barely touches. Behaviour the diff adds that nothing asked for is the PR's own: a Spec finding.
    - Spec: what the PR's intent asks for that the diff leaves missing or partial, and behaviour
      the diff adds that nothing asked for. The intent is the PR description's prose (its evidence
      shows what was built, not what was asked), the issues it or its
