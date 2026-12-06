@@ -12,6 +12,7 @@ from ship.errors import Refusal
 from ship.gate import GateDecision, Verdict
 from ship.merge_guard import MergeCall, merge_calls
 from ship.state import new_state
+from ship.tests import fake_tracker as fakes
 
 
 def test_a_bare_merge_names_the_current_branchs_pr():
@@ -37,18 +38,10 @@ def test_commands_that_only_mention_a_merge_are_not_merges(command):
     assert merge_calls(command, "/repo") == []
 
 
-def _stub_pr(
-    monkeypatch, *, verdict: Verdict, body: str = "> **Tracking issue:** closes #39", queue: bool = False
-) -> list[tuple[int, str]]:
-    posted: list[tuple[int, str]] = []
-    pr = {
-        "number": 5355,
-        "repo": "org/app",
-        "state": "OPEN",
-        "headRefName": "fix-it",
-        "headRefOid": "f" * 40,
-        "body": f"Why.\n\n<!-- ship -->\n{body}\n<!-- /ship -->\n",
-    }
+def _stub_pr(monkeypatch, *, verdict: Verdict, tracked: bool = True, queue: bool = False) -> list[str]:
+    """PR #5355 of org/app, linked by a live feature with problem P5400 open unless not `tracked`, its gate `verdict`.
+    Returns the notes put on the feature's timeline."""
+    pr = {"number": 5355, "repo": "org/app", "state": "OPEN", "headRefName": "fix-it", "headRefOid": "f" * 40}
     decision = GateDecision(
         verdict=verdict, reasons=["1 problem(s) open, every one blocking"], next_step="", rounds_used=1, budget=2
     )
@@ -58,16 +51,17 @@ def _stub_pr(
     monkeypatch.setattr(github, "current_repo", lambda: "org/app")
     monkeypatch.setattr(github, "merge_queue_enabled", lambda number, repo: queue)
     monkeypatch.setattr(merge_guard, "has_object", lambda sha: True)
-    state = new_state(branch="feat", base="main", updated="t0") | {"pr": 5355}
-    monkeypatch.setattr(merge_guard.feature, "issue_state", lambda n: state)
-    monkeypatch.setattr(
-        github,
-        "sub_issues",
-        lambda n: [{"number": 5400, "title": "stale cache", "state": "OPEN", "labels": ["sev:med"]}],
-    )
-    monkeypatch.setattr(merge_guard.feature, "decide", lambda branch, state, subs, merged, head: decision)
-    monkeypatch.setattr(github, "comment", lambda n, text: posted.append((n, text)))
-    return posted
+    tracker = fakes.FakeTracker()
+    monkeypatch.setattr(merge_guard.tracker, "_call", tracker.call)
+    if tracked:
+        state = new_state(branch="fix-it", base="main", updated="t0") | {"pr": 5355, "status": "in-review"}
+        tracker.add(repo="org/app", state=state, problems=[fakes.problem(5400, "med", title="stale cache")])
+    monkeypatch.setattr(merge_guard.feature, "decide", lambda branch, state, found, merged, head: decision)
+    return tracker
+
+
+def _notes(tracker) -> list[str]:
+    return [e["note"] for f in tracker.features.values() for e in f["events"]]
 
 
 def _call(override=None):
@@ -75,28 +69,34 @@ def _call(override=None):
 
 
 def test_the_navari_5355_admin_merge_is_refused_with_whats_open(monkeypatch):
-    posted = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN)
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN)
     refusal = merge_guard.check(_call())
-    assert "refuses to merge PR #5355" in refusal and "#5400 [sev:med] stale cache" in refusal
-    assert posted == []
+    assert "refuses to merge PR #5355: its gate (feature F1)" in refusal and "P5400 [med] stale cache" in refusal
+    assert _notes(tracker) == []
 
 
 def test_the_users_reason_lets_it_through_on_the_record(monkeypatch):
-    posted = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN)
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN)
     assert merge_guard.check(_call(override="demo at 3pm, fix after")) is None
-    [(issue, text)] = posted
-    assert issue == 39 and "demo at 3pm, fix after" in text and "#5400 [sev:med]" in text
+    [note] = _notes(tracker)
+    assert "demo at 3pm, fix after" in note and "P5400 [med]" in note
 
 
 def test_an_open_gate_merges(monkeypatch):
-    posted = _stub_pr(monkeypatch, verdict=Verdict.OPEN)
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN)
     assert merge_guard.check(_call()) is None
-    assert posted == []
+    assert _notes(tracker) == []
 
 
 def test_a_pr_ship_doesnt_track_merges(monkeypatch):
-    _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN, body="> nothing of ship's")
+    _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN, tracked=False)
     assert merge_guard.check(_call()) is None
+
+
+def test_a_pr_two_live_features_link_is_refused_as_whose_gate_holds_it_cant_be_told(monkeypatch):
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN)
+    tracker.add(repo="org/app", state=new_state(branch="other", base="main", updated="t0") | {"pr": 5355})
+    assert "features F2, F1 each link it" in merge_guard.check(_call())
 
 
 def test_a_tracked_pr_of_another_repo_than_the_checkout_is_refused(monkeypatch):
@@ -177,14 +177,6 @@ def test_an_unreadable_command_that_merges_nothing_passes(monkeypatch, capsys):
     assert _run_hook(monkeypatch, capsys, "git merge x; echo 'unclosed") == ""
 
 
-def test_a_part_of_line_naming_a_feature_issue_is_tracked(monkeypatch):
-    _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN)
-    pr = github.pr_view(None, repo=None) | {"body": "Why.\n\nPart of #12\nPart of #39\n"}
-    monkeypatch.setattr(github, "pr_view", lambda target, repo: pr)
-    monkeypatch.setattr(github, "issue_labels", lambda n: ["feature"] if n == 39 else ["bug"])
-    assert "feature #39" in merge_guard.check(_call())
-
-
 @pytest.mark.parametrize(
     ("command", "repo"),
     [
@@ -229,7 +221,7 @@ def test_t3s_merge_tool_is_refused_at_a_shut_gate(monkeypatch, capsys):
     tool_input = {"number": 5355, "repository": "org/app", "expectedHeadSha": "f" * 40}
     out = json.loads(_run_t3_hook(monkeypatch, capsys, tool_input))
     reason = out["hookSpecificOutput"]["permissionDecisionReason"]
-    assert "refuses to merge PR #5355" in reason and "#5400 [sev:med] stale cache" in reason
+    assert "refuses to merge PR #5355" in reason and "P5400 [med] stale cache" in reason
 
 
 @pytest.mark.parametrize(
@@ -287,16 +279,16 @@ def test_a_t3_merge_must_name_the_pr_and_its_repo(monkeypatch, capsys, tool_inpu
 
 
 def test_auto_merge_of_a_tracked_pr_is_refused_even_at_an_open_gate(monkeypatch):
-    posted = _stub_pr(monkeypatch, verdict=Verdict.OPEN)
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN)
     refusal = merge_guard.check(MergeCall(target="5355", repo=None, cwd="/repo", override=None, auto=True))
-    assert "refuses to merge PR #5355 with auto-merge" in refusal and posted == []
+    assert "refuses to merge PR #5355 with auto-merge" in refusal and _notes(tracker) == []
 
 
 def test_the_users_reason_lets_an_auto_merge_through_on_the_record(monkeypatch):
-    posted = _stub_pr(monkeypatch, verdict=Verdict.OPEN)
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN)
     assert merge_guard.check(MergeCall(target="5355", repo=None, cwd="/repo", override="ok", auto=True)) is None
-    [(issue, text)] = posted
-    assert issue == 39 and "PR #5355 with auto-merge past the gate" in text
+    [note] = _notes(tracker)
+    assert "PR #5355 with auto-merge past the gate" in note
 
 
 @pytest.mark.parametrize(
@@ -386,14 +378,14 @@ def test_the_gate_is_judged_at_the_head_the_merge_pins(monkeypatch, capsys):
 
 def test_a_merge_into_a_queue_is_refused_even_at_an_open_gate(monkeypatch, capsys):
     """#191: T3 and gh join a merge queue by auto-merge, which lands a head pushed after the check."""
-    posted = _stub_pr(monkeypatch, verdict=Verdict.OPEN, queue=True)
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN, queue=True)
     refusal = "refuses to merge PR #5355 through its base's merge queue"
     assert refusal in merge_guard.check(_call())
     t3 = {"number": 5355, "repository": "org/app", "expectedHeadSha": "f" * 40}
     assert (
         refusal in json.loads(_run_t3_hook(monkeypatch, capsys, t3))["hookSpecificOutput"]["permissionDecisionReason"]
     )
-    assert posted == []
+    assert _notes(tracker) == []
 
 
 def test_an_admin_merge_skips_the_queue_so_merges_at_an_open_gate(monkeypatch):

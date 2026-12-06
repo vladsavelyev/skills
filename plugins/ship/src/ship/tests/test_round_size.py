@@ -30,7 +30,7 @@ def fork(tmp_path, monkeypatch):
 
 
 def _round_size(head: str, history: list[dict]) -> RoundSize:
-    return cli._round_size(7, Base("main", git("rev-parse", "main")), head, history)
+    return cli._round_size("F7", Base("main", git("rev-parse", "main")), head, history)
 
 
 def diff_size(old: str, new: str) -> Size:

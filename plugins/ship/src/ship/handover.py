@@ -12,7 +12,6 @@ import uuid
 from dataclasses import dataclass
 
 from .errors import Refusal
-from .gitwiring import feature_issue
 from .placement import Here, NotACheckout, OtherRepo, Outside, Run, place
 
 
@@ -62,13 +61,12 @@ class Launch:
 
 
 def plan(run: Run, inside: str, projects: list[Project]) -> Launch:
-    """The thread to hand `run` to, from this thread's checkout `inside`. Of the projects' checkouts that hold it, the
-    one whose repository tracks the branch first (its feature's record is there), its linked worktree before a root,
-    then by path, so planning again picks the same one."""
+    """The thread to hand `run` to, from this thread's checkout `inside`. Of the projects' checkouts that hold it, a
+    linked worktree before a root, then by path, so planning again picks the same one."""
     if isinstance(place(run, inside), Here):
         raise Refusal(f"This thread's checkout {inside} holds {run}: run the round here.")
     own = os.path.realpath(inside)
-    ranked: list[tuple[tuple[bool, bool, str], Launch]] = []
+    ranked: list[tuple[tuple[bool, str], Launch]] = []
     rejected: list[str] = []
     of_repo = False
     for project in projects:
@@ -92,9 +90,8 @@ def plan(run: Run, inside: str, projects: list[Project]) -> Launch:
         if os.path.realpath(checkout) == own:
             rejected.append(f"{checkout}: this thread's own checkout")
             continue
-        tracked = feature_issue(run.branch, cwd=project.root) is not None
         launch = Launch(project.id, checkout, worktree=linked, client_request_id=f"ship-{uuid.uuid4()}")
-        ranked.append(((not tracked, not linked, os.path.realpath(checkout)), launch))
+        ranked.append(((not linked, os.path.realpath(checkout)), launch))
     if not ranked:
         why = "".join(f"\n  {line}" for line in rejected)
         next_step = (

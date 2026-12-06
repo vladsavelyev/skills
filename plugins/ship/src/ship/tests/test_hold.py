@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from ship.state import new_state
 from ship import hold, processes
 from ship.errors import Refusal
 from ship.placement import Repo, Run
@@ -198,28 +199,11 @@ def test_a_dropped_hold_from_before_it_named_its_repo_is_told_on_stderr_to_a_com
     assert _nothing_for_the_stop_hook_wrapper()
 
 
-def _track(checkout: str, branch: str) -> None:
-    subprocess.run(["git", "config", f"branch.{branch}.feature-issue", "7"], cwd=checkout, check=True)
-
-
-@pytest.mark.parametrize("tracked", [(), ("a", "b")], ids=["neither-tracks", "both-track"])
-def test_two_holds_of_one_run_from_before_they_named_their_repo_become_its_one_hold_in_the_later_checkout(
-    tmp_path, tracked
-):
+def test_two_holds_of_one_run_from_before_they_named_their_repo_become_its_one_hold_in_the_later_checkout(tmp_path):
     first, later = _checkout(tmp_path / "a"), _checkout(tmp_path / "b")
-    for name in tracked:
-        _track(str(tmp_path / name), "feat")
     _write_hold_file([{"branch": "feat", "checkout": first}, {"branch": "feat", "checkout": later}])
     assert hold.held("s1") == [hold.Hold(Run(SKILLS, "feat"), later)]
     assert _stored() == [{"repo": "vladsavelyev/skills", "branch": "feat", "checkout": later}]
-
-
-def test_two_holds_of_one_run_from_before_they_named_their_repo_keep_the_one_whose_checkout_tracks_it(tmp_path):
-    first, later = _checkout(tmp_path / "a"), _checkout(tmp_path / "b")
-    _track(first, "feat")
-    _write_hold_file([{"branch": "feat", "checkout": first}, {"branch": "feat", "checkout": later}])
-    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "feat"), first)]
-    assert _stored() == [{"repo": "vladsavelyev/skills", "branch": "feat", "checkout": first}]
 
 
 _A, _B, _C = (hold.Hold(Run(SKILLS, branch), f"/{branch}") for branch in "abc")
@@ -272,9 +256,9 @@ def test_no_round_of_the_hold_runs_without_its_subagent(tasks):
     assert not _FIX_IT.round_running(tasks)
 
 
-def test_a_hold_is_untracked_once_its_branch_has_no_tracking_issue_in_its_repo(tmp_path):
-    subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
-    subprocess.run(["git", "config", "branch.feat.feature-issue", "39"], cwd=tmp_path, check=True)
+def test_a_hold_is_untracked_once_its_branch_has_no_feature_in_its_repo(tmp_path, fake_tracker):
+    fake_tracker.add(repo="vladsavelyev/skills", state=new_state(branch="feat", base="main", updated="t0"))
+    fake_tracker.add(repo="someone/else", state=new_state(branch="other", base="main", updated="t0"))
     assert not hold.Hold(Run(SKILLS, "feat"), str(tmp_path)).untracked()
     assert hold.Hold(Run(SKILLS, "other"), str(tmp_path)).untracked()
 

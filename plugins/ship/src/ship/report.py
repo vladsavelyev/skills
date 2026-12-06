@@ -54,6 +54,7 @@ def render(features: list[Feature]) -> str:
 @dataclass(frozen=True)
 class _Problem:
     repo_id: str
+    feature: int
     number: int
     serious: bool
     closed_as: str
@@ -89,46 +90,18 @@ def _judged_as(closed_as: str) -> _Verdict | None:
     return _Verdict.CONFIRMED if closed_as == problems.FIXED else _Verdict.DISMISSED
 
 
-def _verdict(feature: Feature, problem: stats.Problem) -> _Verdict | None:
-    """How `problem`'s close judged it, read off how it closed (its labels): a close-out's `never-landed` judged
-    nothing, and a `wontfix` dismissed it, but for one from before its repo could mark a close-out's."""
-    if (verdict := _judged_as(problem.closed_as)) != _Verdict.DISMISSED:
-        return verdict
-    if problem.closed_as == problems.WONTFIX and _unmarked_close_out(feature, problem):
-        return None
-    return _Verdict.DISMISSED
-
-
-def _unmarked_close_out(feature: Feature, problem: stats.Problem) -> bool:
-    """Kept ON PURPOSE for the wontfixes that closed before their repo got its `never-landed` label
-    (`Repo.never_landed_since`): those don't say whether a review judged them or a close-out closed them unjudged,
-    so they keep the rule the report judged them by until then. A feature closed unmerged's wontfix that closed once
-    its PR had is its close-out's, and so is any of one no PR is linked to anymore (`adopt --as`), with no close to
-    time it against; one unlinked at the sub-issue limit, which keeps no time, is a dismissal. Whatever reopened or
-    merged the PR since, as the rule had it."""
-    since = feature.repo.never_landed_since
-    if problem.source is stats.Source.RECORD or (since is not None and problem.closed_at >= since):
-        return False
-    return feature.outcome == Outcome.CLOSE and (feature.pr is None or problem.closed_at >= feature.pr.closed_at)
-
-
-type _Problems = dict[tuple[str, int], _Problem]
-
-_WEAKEST_FIRST = tuple(reversed(stats.Source))
+type _Problems = dict[tuple[str, int, int], _Problem]
 
 
 def _judge(features: list[Feature]) -> _Problems:
-    """Each problem the features found, by its repo and number, judged once: by the strongest source any feature read
-    it from (`stats.Source`), so its issue as it is now wins over a feature's record of it, and a record over a
-    feature that could read neither; among readings of one source, by the feature of the highest issue number, as a
-    feature's own problems are by the last round that found each, so one moved by hand to a later feature is that
-    feature's. Its severity is the one the highest-numbered feature that found it filed it at."""
-    found = sorted(((f, p) for f in features for p in f.problems), key=lambda found: found[0].issue)
-    serious = {(f.repo.id, p.number): p.serious for f, p in found}
-    weakest_first = sorted(found, key=lambda found: _WEAKEST_FIRST.index(found[1].source))
-    read = {(f.repo.id, p.number): (f, p) for f, p in weakest_first}
+    """Each problem the features found, by its repo, feature and number, judged by how it closed: a close-out's
+    `never-landed` judged nothing, a fix confirmed it, and any other close dismissed it."""
     return {
-        key: _Problem(f.repo.id, p.number, serious[key], p.closed_as, _verdict(f, p)) for key, (f, p) in read.items()
+        (f.repo.id, f.id, p.number): _Problem(
+            f.repo.id, f.id, p.number, p.serious, p.closed_as, _judged_as(p.closed_as)
+        )
+        for f in features
+        for p in f.problems
     }
 
 
@@ -137,10 +110,13 @@ def _judged(feature: Feature, problems_judged: _Problems) -> _Judged:
         _RoundWithFinds(
             r,
             tuple(
-                _Attributed(problems_judged[feature.repo.id, f.number], r.attribution.found_by(f.number))
+                _Attributed(problems_judged[feature.repo.id, feature.id, f.number], r.attribution.found_by(f.number))
                 for f in r.finds
             ),
-            tuple(_Attributed(problems_judged[feature.repo.id, n], by) for n, by in r.attribution.matched().items()),
+            tuple(
+                _Attributed(problems_judged[feature.repo.id, feature.id, n], by)
+                for n, by in r.attribution.matched().items()
+            ),
         )
         for r in feature.rounds
         if isinstance(r, Round) and r.finds is not None
@@ -162,7 +138,7 @@ class _ReviewedPR:
 def _reviewed_prs(features: list[Feature]) -> list[_ReviewedPR]:
     by: dict[tuple[str, int], list[Feature]] = defaultdict(list)
     facts: dict[tuple[str, int], PullRequest] = {}
-    for f in sorted(features, key=lambda f: (f.repo.id, f.issue)):
+    for f in sorted(features, key=lambda f: (f.repo.id, f.id)):
         for pr in f.reviewed:
             by[f.repo.id, pr.number].append(f)
             facts[f.repo.id, pr.number] = pr
@@ -186,7 +162,7 @@ def _reviewed_pr(pr: PullRequest, features: list[Feature]) -> _ReviewedPR:
 
 def _last_grade(graded: list[tuple[Feature, Round]]) -> stats.Grade | None:
     """The grade of the last recorded of `graded` (`state.last_recorded`), None when nothing orders them."""
-    last = last_recorded(Recorded((f.repo.id, f.issue), r.run, r.at, r) for f, r in graded)
+    last = last_recorded(Recorded((f.repo.id, f.id), r.run, r.at, r) for f, r in graded)
     return None if last is None else last.grade
 
 
@@ -233,7 +209,10 @@ def _confirmed(found: Iterable[_Problem]) -> Share:
     return Share(sum(p.verdict == _Verdict.CONFIRMED for p in judged), len(judged))
 
 
-_CLOSE_LABELS = {stats.OPEN: "Problems still open", problems.UNKNOWN_CLOSE: "Problems whose issue is gone"}
+_CLOSE_LABELS = {
+    stats.OPEN: "Problems still open",
+    problems.UNKNOWN_CLOSE: "Problems imported from an issue that was gone",
+}
 
 
 def _overview(
@@ -737,11 +716,9 @@ _INTRO = (
     "A find is a problem a review round filed, after it checked each reviewer's findings against the code and "
     "merged the duplicates. High/med counts every severity but low, and a problem has one severity on the page: the "
     "one the last round that found it filed it at. Confirmed: fixed, of the finds judged (a find "
-    "closed without a fix, as wontfix, not planned or a duplicate, is dismissed). A find still open, one whose issue "
-    "is gone, and one closed as never-landed (by the close-out of a feature whose PR closed unmerged, which judges "
-    "nothing) are not judged either way. Nor, from before a repo's close-outs marked theirs never-landed, is a "
-    "wontfix one of a feature closed unmerged that closed only once its PR had (one unlinked at the sub-issue limit "
-    "counts as dismissed). A bug every reviewer missed isn't recorded, so a reviewer's share is of what the "
+    "closed without a fix, as wontfix, not planned or a duplicate, is dismissed). A find still open, one imported "
+    "from an issue that was gone, and one closed as never-landed (by the close-out of a feature whose PR closed "
+    "unmerged, which judges nothing) are not judged either way. A bug every reviewer missed isn't recorded, so a reviewer's share is of what the "
     "reviewers found between them, not of the bugs in the PR. What a round dropped before filing has a table of its "
     "own."
 )

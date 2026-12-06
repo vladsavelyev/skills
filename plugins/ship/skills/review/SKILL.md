@@ -18,8 +18,9 @@ gate, another reviewer).
 before the PR ships: fixed, or closed as `wontfix` because it isn't relevant. The gate stays shut
 while any problem is open, so file every real finding: the caller fixes them all.
 
-The `feature` CLI keeps all state in GitHub and git config: a tracked feature is a branch, its
-worktree, its PR and a tracking issue, and review findings are its sub-issues. A merged PR is
+The `feature` CLI keeps every feature on the ship tracker, a service beside GitHub: a tracked feature
+is a branch, its worktree, its PR and its record on the tracker, and review findings are its problems
+there, P1, P2, …, never GitHub issues. A merged PR is
 `Skill(ship:close)`'s: if the PR has merged, or the gate says `MERGED`, do nothing else and report
 `MERGED`.
 
@@ -30,7 +31,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 
 | Situation | Command |
 | --- | --- |
-| Track the branch | `feature adopt` (also creates the workflow labels if the repo lacks them) |
+| Track the branch | `feature adopt` |
 | Resume | `feature status` |
 | Record the user's request | `feature prompt "<request>"` |
 | Link the PR | `feature pr <number>` |
@@ -38,9 +39,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 | Find the PR's worktree, refusing one outside this thread's checkout or a checkout of another repo | `feature worktree --repo <OWNER/NAME> --branch <branch> --inside <checkout>` |
 | Pin the round: the default reviewers, the worktree they read, the PR, head and base to record, the range they review | `feature reviewer --branch <branch>` |
 | Record a review | `feature review record --pr <PR#> --sha <sha> --base <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer "<model>" [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...] [--reviewer …] --code-review "<model>" [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...]` |
-| Problems | `feature problem list [--open]`, `add [--repeats <fixed #>]`, `block <#> --reason "…"` |
+| Problems | `feature problem list [--open]`, `show <#>`, `add [--repeats <fixed #>]`, `block <#> --reason "…"` |
 | Merge check | `feature gate`: exit 0 OPEN, 10 REVIEW_AGAIN, 20 NEEDS_DECISION, 30 MERGED, 40 REDESIGN; 1/2 mean the command failed |
-| Old repo/issue after a CLI upgrade | `feature migrate` |
 
 ## Review round
 
@@ -64,11 +64,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    - `Worktree to make`: `git worktree add --detach <the worktree>`, then `gh pr checkout <PR#> --repo <the PR's
      repository>` inside it.
    - Untracked branch (`feature status` says so): `feature adopt`. It links the open PR and takes the PR's base as the parent, or refuses if
-     the branch's git-town parent differs. When another feature issue links the PR already and is the branch's one
-     live record, it wires the branch to that issue instead: go on. When it refuses over whose the PR is (several
-     issues link it, the one that does is finished or tracks another branch, or a state block can't be read),
-     don't review, and report `Blocked:` feature ownership, with its message. It names `feature adopt --as
-     <issue>` and the issues to pick from: the pick is the user's, so don't run it unless your arguments name it.
+     the branch's git-town parent differs. When it refuses because another live feature links the PR, don't review,
+     and report `Blocked:` feature ownership, with its message: which feature keeps the PR is the user's call.
    - Tracked branch with no PR linked: `feature pr <PR#>`.
    - The PR's base isn't the tracked parent: don't review. Report the mismatch.
    - Unpushed commits in the worktree: push them first. The review reads the PR, not the disk.
@@ -179,8 +176,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    - Spec: what the PR's intent asks for that the diff leaves missing or partial, and behaviour
      the diff adds that nothing asked for. The intent is the PR description's prose (its evidence
      shows what was built, not what was asked), the issues it or its
-     commits reference, and the user's request: <recorded request, or "none recorded">. Don't
-     open issues labelled `feature` or `problem`: they're this review's own bookkeeping. Quote the
+     commits reference, and the user's request: <recorded request, or "none recorded">. Quote the
      line of intent each finding rests on. Something asked for but built wrong is a defect: report
      it with the defects above.
    - Design: breaches of the repo's documented coding rules (AGENTS.md, CLAUDE.md,
@@ -289,14 +285,13 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    - Same meaning as a problem of the feature: a repeated problem, sorted by how it closed, as
      `feature problem list` shows it:
      - Open → skip, kept as `matched=<#>`.
-     - Closed without a fix: `wontfix` (closed as not relevant; older ones are labelled
-       `rejected`), or by hand on GitHub as not planned or a duplicate → skip, kept as
+     - Closed without a fix: `wontfix` (closed as not relevant), or, in a feature imported from
+       GitHub issues, not planned or a duplicate → skip, kept as
        `matched=<#>`, unless the new repro answers why it was closed. Then `block` it. A problem
        disputed twice goes to the human: escalate with both sides.
      - Fixed, by a fix the round's head holds (`git merge-base --is-ancestor <fix> <head>` for one of
        its fix commits, or any fix when it has none) → regression. `feature problem block <#> --reason
        "rediscovered: <repro>"`, and pass it in `--found` (and, if high/med, in `--regressions`).
-       Never `gh issue reopen`.
      - Fixed, by a fix pushed after the round's head → skip, kept as `matched=<#>`: the head the
        reviewers read doesn't have the fix yet.
    - A new bug, but the same mistake as a CLOSED fixed problem in a new place: a fix at the root of
@@ -334,8 +329,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    there mid-round was reviewed by no reviewer, and recording the printed head leaves it to the next
    round. The base sizes the round as the diff the reviewers read, though the base moved since. Pass
    `--found` listing every problem steps 5–6 filed or blocked this round (bare `--found` if none);
-   the CLI counts them by severity and lists them in the round's row of the rounds table, in the PR body (low ones
-   counted, not numbered) and in the tracking issue (all numbered), which shows once they're all closed. Write
+   the CLI counts them by severity and lists them in the round's row of the rounds table in the PR body (low ones
+   counted, not numbered), which shows once they're all closed; the tracker's page of the feature numbers them all. Write
    `--summary` as a real sentence about what was reviewed and found, never a bare "clean pass";
    name any spec, design and comment findings in it. Pass the brief reviewers' grade as `--risk`,
    `--door`, `--blast-radius`, `--complexity` and `--why`, never lowered. Raise complexity when
@@ -366,7 +361,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 - Never ship debt. `wontfix` is only for a problem that isn't relevant (a false positive, by design,
   outside this PR's scope), never for a real problem nobody has fixed yet.
 - Never fix, commit, close a feature out or merge here.
-- Don't hand-edit the JSON block in a feature issue, or ship's block in a PR body.
+- Don't edit a feature's state on the tracker by hand, or ship's block in a PR body.
+- File no GitHub issue: findings are problems on the tracker. A pre-existing bug goes in the report, for the caller.
 - The CLI fails fast. Report its errors, don't work around them.
 
 ## Report
@@ -378,7 +374,7 @@ Feature: <name>  Branch: <branch>  PR: <url or none>  Worktree: <abs path>
 Did: <one line>
 Review: <provider> <model> for each reviewer, the /code-review one marked; graded risk <…> (<door> door, blast radius <…>), complexity <…>   (or not run: <why>, with the failing reviewer's error verbatim if it failed)
 Gate: <the gate line from `feature review record` or `feature gate`, its reasons included, or not run>
-Open: #<n> [sev] <title> — <file:line>, fix: <root-cause fix>   (every open problem, low included, one per line; or none)
+Open: P<n> [sev] <title> — <file:line>, fix: <root-cause fix>   (every open problem, low included, one per line; or none)
 Pre-existing: [sev] <title> — <file:line>, <failure scenario>, fix: <root-cause fix>, brought in by: <PR#, or unknown>   (bugs this PR didn't cause, one per line; or none)
 Blocked: <only when the round couldn't run: no PR, the PR's base isn't the tracked parent, this thread's checkout can't hold the PR, feature ownership (adopt's refusal over whose the PR is), a reviewer unavailable or failed; what it needs>
 ```

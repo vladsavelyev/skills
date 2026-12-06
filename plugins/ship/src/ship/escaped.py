@@ -14,38 +14,39 @@ from dataclasses import dataclass
 from enum import Enum, auto
 
 from . import outcomes
-from .state import Recorded, last_recorded, review_rounds, reviewed, reviewed_prs, unlinked
+from .github import Issue
+from .problems import Problem
+from .state import Recorded, last_recorded, review_rounds, reviewed, reviewed_prs
 from .stats import named_in
 
 
 @dataclass(frozen=True)
 class Feature:
-    """A feature issue of the repo, `number`, with its state folded from its block and its record comments, and the
-    escapes that state records."""
+    """Feature F`number` of the repo, with its state, its problems, and the escapes that state records."""
 
     number: int
     state: dict
+    problems: tuple[Problem, ...]
     escapes: tuple[outcomes.Escape, ...]
 
     @classmethod
-    def of(cls, number: int, state: dict) -> "Feature":
-        return cls(number, state, outcomes.read(state, outcomes.Escape))
+    def of(cls, number: int, state: dict, found: tuple[Problem, ...]) -> "Feature":
+        return cls(number, state, found, outcomes.read(state, outcomes.Escape))
 
     def rounds_of(self, pr: int) -> list[dict]:
         """Its review rounds of PR `pr`, placeholders included."""
         return [e for e in review_rounds(self.state["review_history"]) if reviewed(e, self.state) == pr]
 
-    def found(self, bug: dict, pr: int) -> bool:
-        """Whether its review of PR `pr` found issue `bug` (`github.problems_by_number`): a round of that PR filed or
-        matched it, or it is a problem of the feature (a sub-issue, or one unlinked at the sub-issue limit) that no
-        round of another PR names, which a round recorded before rounds kept their finds may have filed. A find of
-        its review of another PR is how an escape of this one comes to light, not a find of this one's."""
-        number = bug["number"]
-        if number in named_in(self.rounds_of(pr)):
+    def found(self, bug: Issue, pr: int) -> bool:
+        """Whether its review of PR `pr` found issue `bug`: the bug is one of its problems (`Problem.is_issue`) that a
+        round of that PR filed or matched, or that no round of another PR names, which a round recorded before rounds
+        kept their finds may have filed. A find of its review of another PR is how an escape of this one comes to
+        light, not a find of this one's."""
+        mine = {p.number for p in self.problems if p.is_issue(bug.number, bug.url)}
+        if mine & named_in(self.rounds_of(pr)):
             return True
         others = [e for e in review_rounds(self.state["review_history"]) if reviewed(e, self.state) != pr]
-        problem = bug["parent"] == self.number or number in {p["number"] for p in unlinked(self.state)}
-        return problem and number not in named_in(others)
+        return bool(mine - named_in(others))
 
 
 class Coverage(Enum):
@@ -65,7 +66,7 @@ class Judged:
     why: str | None = None
 
     def __str__(self) -> str:
-        return f"run {self.round['run']} of feature issue #{self.feature.number}"
+        return f"run {self.round['run']} of feature F{self.feature.number}"
 
 
 @dataclass(frozen=True)
@@ -132,7 +133,7 @@ def withdraw_command(escape: outcomes.Escape, feature: int) -> str:
     return f"`feature escaped {escape.issue} --pr {escape.pr} --feature {feature} --withdraw --reason '<why>'`"
 
 
-def resolve(features: list[Feature], escape: outcomes.Escape, bug: dict, clone: Clone) -> Retry | Owner | Refused:
+def resolve(features: list[Feature], escape: outcomes.Escape, bug: Issue, clone: Clone) -> Retry | Owner | Refused:
     """What `feature escaped` does with `escape` of issue `bug`, over every feature of the repo, `features`: the record
     of it some feature holds already is a retry; another record of the bug, or a find of it by a feature that reviewed
     the PR, refuses, as does a commit no round held, or one a PR that merged earlier held too (`_merged_earlier`); else
@@ -142,7 +143,7 @@ def resolve(features: list[Feature], escape: outcomes.Escape, bug: dict, clone: 
     if others := [(f, e) for f, e in held if not e.same(escape)]:
         return Refused(
             "; ".join(
-                f"feature issue #{f.number} records it as escaping the review of PR #{e.pr}, brought in by "
+                f"feature F{f.number} records it as escaping the review of PR #{e.pr}, brought in by "
                 f"{e.commit}, at {e.sev}. If that's wrong, withdraw it first: {withdraw_command(e, f.number)}"
                 for f, e in others
             )
@@ -153,7 +154,7 @@ def resolve(features: list[Feature], escape: outcomes.Escape, bug: dict, clone: 
     if not reviewers:
         return Refused(f"PR #{escape.pr} is one no ship round reviewed, so no ship review let it through.")
     if finders := [f for f in reviewers if f.found(bug, escape.pr)]:
-        return Refused(f"it is a problem of feature #{finders[0].number}, so its review found it.")
+        return Refused(f"it is a problem of feature F{finders[0].number}, so its review found it.")
     judged = judge(reviewers, escape.pr, escape.commit, clone)
     holding = [j for j in judged if j.coverage is Coverage.HELD]
     if not holding:
@@ -181,14 +182,14 @@ def resolve(features: list[Feature], escape: outcomes.Escape, bug: dict, clone: 
         last = last_recorded(Recorded(j.feature.number, j.round["run"], j.round.get("at"), j) for j in candidates)
         if last is None:
             return Refused(
-                f"the rounds of feature issues {', '.join(f'#{n}' for n in sorted(owners))} each held the commit or "
+                f"the rounds of features {', '.join(f'F{n}' for n in sorted(owners))} each held the commit or "
                 "can't be judged, and none was recorded last, so no one feature's review is the one it got past."
             )
         owner = last.feature
     if not any(j.feature is owner for j in holding):
         unknown = [j for j in candidates if j.feature is owner]
         return Refused(
-            f"feature issue #{owner.number} is the one whose review the commit would have got past, but its rounds "
+            f"feature F{owner.number} is the one whose review the commit would have got past, but its rounds "
             "of the PR can't be judged: " + "; ".join(f"{j} ({j.why})" for j in unknown) + "."
         )
     return Owner(owner)

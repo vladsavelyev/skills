@@ -23,10 +23,10 @@ them, `unwatch_pull_request` if you watched the PR.
 - `HANDED OVER`: this thread's checkout can't hold the PR (it's another repo's, or the PR's
   worktree is outside it), so the run goes on in a thread this run started on one that can
   (**Handover**). What an earlier round of this session held is released, with the new thread's
-  link on the tracking issue; a run handed over at its first round held nothing, so nothing goes
+  link on the feature's timeline; a run handed over at its first round held nothing, so nothing goes
   on record.
 - `STOPPED`: a reviewer can't run, no T3 project's checkout can hold the PR, the user has to settle
-  which feature issue tracks the PR, the fix waits on something only the user has, or the user
+  which feature tracks the PR, the fix waits on something only the user has, or the user
   stopped the run; once a `feature round` of this run
   has held it, released on the record (`feature release --repo <OWNER/NAME> --branch <the PR's
   head branch> --reason "…"`, from wherever you are). Stop a round of the run that still runs
@@ -106,9 +106,9 @@ Under T3, `link_pull_request` the PR to this thread before the first round, unle
      --repo <OWNER/NAME> --base <parent>`), and
      review again.
    - `Blocked:` a reviewer unavailable or failed: end `STOPPED` with its error.
-   - `Blocked:` feature ownership: end `STOPPED` with adopt's message. Which feature issue tracks
-     the PR is the user's to pick; another round would only block again. Once they name it, run
-     `feature adopt --as <issue>` in the worktree, then review again.
+   - `Blocked:` feature ownership: end `STOPPED` with adopt's message. Which feature tracks the
+     PR is the user's to pick; another round would only block again. Once they name it, link the
+     other feature to another PR or close it out, as adopt's message says, then review again.
    - `Blocked:` this thread's checkout can't hold the PR: something moved since `feature round`
      checked it. **Handover**.
    - `Gate: MERGED`: end `MERGED`.
@@ -126,7 +126,7 @@ Under T3, `link_pull_request` the PR to this thread before the first round, unle
    its URL. `high`: data loss, a security hole, a crash or a silently wrong result on a realistic
    path; `med`: a real bug on a narrower path; `low`: anything else.
 3. **Fix.** When a problem is open or a conflict waits, a fix round, with `args` naming the
-   worktree, the PR, the conflict if any, and what you know that the code and the issues don't
+   worktree, the PR, the conflict if any, and what you know that the code and the problems don't
    say: what the user asked of the change, a constraint they set, a fix they turned down.
    - `Question:` a choice only the user can make: step 4 escalates it.
    - `Not done:`, or a `Conflict:` it couldn't resolve: start another with what stopped it, or end
@@ -183,8 +183,8 @@ Under T3, `link_pull_request` the PR to this thread before the first round, unle
   it (`gh issue create --repo <OWNER/NAME>`, with the failure scenario, `file:line` and the
   root-cause fix). Only when a merged PR whose body holds ship's block (`<!-- ship -->`, so a ship
   feature tracked its review) brought it in does the bug need an issue of its own whatever the user
-  chose, even when a fix PR's feature will close it (that feature's tracking issue is not the
-  bug's): record it on the PR's feature, `feature escaped <issue#> --pr <that PR> --commit <the
+  chose, even when a fix PR's feature will close it (that feature is not the bug's issue): record
+  it on the PR's feature, `feature escaped <issue#> --pr <that PR> --commit <the
   commit blame named> --sev <sev> --reason "<the lines, and what they do wrong>"`. The review stats
   count it against that PR's review. When it refuses because no ship round reviewed the PR or the
   commit (it predates ship, or landed after the last round), that is the answer, not an error:
@@ -209,4 +209,5 @@ each applies:
 - the pre-existing bugs, each with the choice the Rules give the user;
 - what the user does next.
 
-Link the PR. Leave out what the PR body and the tracking issue already show, like the grade.
+Link the PR and the feature's page on the tracker. Leave out what the PR body and the tracker already show, like the
+grade.
