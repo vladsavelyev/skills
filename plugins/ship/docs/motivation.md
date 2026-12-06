@@ -393,11 +393,28 @@ own thread anyway, to keep the work organized.
 Its pin went with it: bringing it back is the one line #23 added to `reviewer.py`, with the
 OpenCode provider, since Antigravity lists the model with no reasoning-effort option.
 
+**27. Problems as GitHub sub-issues → features and problems on the ship tracker.** Every review round filed a
+GitHub issue per finding, labelled `problem`, `sev:*` and `ship`, under a tracking issue per feature: navari had over
+two hundred feature issues and thousands of problem issues, which filled the repo's issue list and its notifications
+with ship's own bookkeeping, needed a `-label:ship` in every human's search, and needed rules telling triage to leave
+them alone. The user wanted a review to file no issue, unless a finding is out of the PR's scope and left for later.
+So the features and their problems moved to a service of their own, the ship tracker
+(`azu-oncology-rd/ship-tracker`), and GitHub keeps the PR alone. The user chose a standalone service, sharing a host
+with another product only for now, over a vertical of that product, so it can move; and GitHub tokens as identity,
+the ones `gh` already holds on every machine, over a sign-in it would need its own way to refresh, since the stakes
+are low and its users are trusted. It also lifted what GitHub issues made ship work around: the 65,536-character body
+(the record comments, #24's tables), the 100 sub-issues a parent takes (unlinking), the write with no version to check
+(re-reading the body to refuse a conflict), the per-machine `branch.<b>.feature-issue` wiring and the sweep of every
+feature issue to tell whose a PR is. A problem is P`n` of its feature; an imported one keeps its issue's number, so the
+rounds that name problems needed no rewriting. The one GitHub issue a problem gets is the one it is handed off to after
+the merge, or the one an out-of-scope finding is filed in for later (`problem wontfix --issue`), filed by the agent
+with the repo's own labels and milestone. Every feature from before was imported (`feature import`), its rounds,
+problems, fixes and timelines with their own dates and authors, so the review stats kept their whole history; the
+issues stay as they were.
+
 ## Deliberately deferred
 
 - Mirroring problems to PR review threads (native resolved-thread UX).
-- Versioning state in git (an orphan `feature-state` branch) as a diffable backup — Issues +
-  their API history cover the current need.
 - Scoping middle review rounds to the fix commits instead of the whole PR, with a full-scope final
   round. Roughly halves the tokens of a 3-round feature. It is the pinned range (#22) with
   another base, `<last_review.sha>`, but that range also holds whatever a merge of the PR's base
