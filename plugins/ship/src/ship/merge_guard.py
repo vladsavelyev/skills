@@ -439,16 +439,6 @@ def _named(named: set[int], pr: dict, repo: github.Repository) -> Ownership:
     return Held(found, blockless=False)
 
 
-def _ownership(pr: dict) -> Ownership:
-    """Who holds PR `pr`, asked by its own repo, so a PR no feature holds merges from a checkout of any repo. The block
-    is only the PR's view of the link the tracker keeps, so a PR whose body has none is looked up by its number."""
-    named = prbody.tracked_features(pr["body"])
-    if named is None and not tracker.configured():
-        return Untracked()
-    repo = github.repository(pr["repo"])
-    return _linked(pr, repo) if named is None else _named(named, pr, repo)
-
-
 def _past_unjudged(call: MergeCall, pr: dict, unjudged: Unjudged) -> str | None:
     """Why `call` must not run past a gate that can't be judged, or None once the user's reason is on the record."""
     if call.override is None:
@@ -467,8 +457,8 @@ def _past_unjudged(call: MergeCall, pr: dict, unjudged: Unjudged) -> str | None:
     return None
 
 
-def _foreign_refusal(call: MergeCall, pr: dict, held: Held, here: github.Repository) -> str:
-    lost = _lost(held.feature) if held.blockless else ""
+def _foreign_refusal(call: MergeCall, pr: dict, ownership: Held | Unjudged, here: github.Repository) -> str:
+    lost = _lost(ownership.feature) if isinstance(ownership, Held) and ownership.blockless else ""
     return (
         f"ship can't check the gate of PR #{pr['number']} from {call.cwd}, a checkout of {here.full_name}: run the "
         f"merge from a checkout of {pr['repo']}. {lost}"
@@ -509,33 +499,40 @@ def _judged(call: MergeCall, pr: dict, held: Held) -> str | None:
 def check(call: MergeCall) -> str | None:
     """Why `call` must not run, or None if it may: its PR isn't ship's, its gate is OPEN and its block in place, or the
     user's reason for merging past it is now on the record. The PR is read as the account of the repo the merge names,
-    then judged and recorded as the account of the PR's repo, which a rename may have changed."""
+    then judged and recorded as the account of the PR's repo, which a rename may have changed.
+
+    Who holds the PR is asked by its own repo, so a PR no feature holds merges from a checkout of any repo, and so does
+    one whose body has no block merged past a tracker that can't answer. A gate to judge needs a checkout of the PR's
+    repo, to fetch the head it is judged at, and so does every merge of a PR whose block is in place."""
     os.chdir(call.cwd)
     origin = account.origin_repo()
     with account.as_repo(call.named_repo or origin):
         pr = github.pr_view(call.target, repo=call.repo)
     if pr["state"] != "OPEN":
         return None
+    named = prbody.tracked_features(pr["body"])
+    if named is None and not tracker.configured():
+        return None
     with account.as_repo(pr["repo"]):
-        match _ownership(pr):
-            case Untracked():
-                return None
-            case Unjudged() as unjudged:
-                return _past_unjudged(call, pr, unjudged)
-            case Held() as held:
-                if (here := _checkout_of_another(origin, pr, held.feature.repo.id)) is not None:
-                    return _foreign_refusal(call, pr, held, here)
-                return _judged(call, pr, held)
+        repo = github.repository(pr["repo"])
+        ownership = _linked(pr, repo) if named is None else _named(named, pr, repo)
+        if isinstance(ownership, Untracked):
+            return None
+        if named is not None or isinstance(ownership, Held):
+            if (here := _checkout_of_another(origin, repo)) is not None:
+                return _foreign_refusal(call, pr, ownership, here)
+        if isinstance(ownership, Unjudged):
+            return _past_unjudged(call, pr, ownership)
+        return _judged(call, pr, ownership)
 
 
-def _checkout_of_another(origin: str | None, pr: dict, repo_id: str) -> github.Repository | None:
-    """The repo the checkout is of, read as its own account, when it isn't PR `pr`'s, whose id is `repo_id`; None when
-    it is, so the head the gate is judged at can be fetched from it."""
-    if (origin or "").lower() == pr["repo"].lower():
+def _checkout_of_another(origin: str | None, repo: github.Repository) -> github.Repository | None:
+    """The repo the checkout is of, read as its own account, when it isn't `repo`; None when it is."""
+    if (origin or "").lower() == repo.full_name.lower():
         return None
     with account.as_repo(origin):
         here = github.current_repository()
-    return None if here.id == repo_id else here
+    return None if here.id == repo.id else here
 
 
 def main() -> None:

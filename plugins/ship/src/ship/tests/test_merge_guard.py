@@ -631,6 +631,22 @@ def test_a_tracked_pr_of_another_repo_than_the_checkout_is_refused(monkeypatch):
     assert "run the merge from a checkout of org/app" in merge_guard.check(_call())
 
 
+@pytest.mark.parametrize("override", [None, "tracker down, user ok"])
+def test_a_tracked_pr_whose_gate_cant_be_judged_is_refused_from_a_checkout_of_another_repo(monkeypatch, override):
+    """P20: with the tracker unable to read the feature its block names, a PR with its block in place was taken past
+    its gate from a checkout of another repo, which only a PR with no block may be."""
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN)
+    monkeypatch.setattr(merge_guard.tracker, "_send", tracker.failing("GET"))
+    monkeypatch.setattr(account, "origin_repo", lambda: "org/other")
+    monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_org/other", "org", "other"))
+    monkeypatch.setattr(github, "comment", lambda number, text: pytest.fail("commented on the PR"))
+    refusal = merge_guard.check(MergeCall(target="5355", repo="org/app", cwd="/repo", override=override))
+    assert refusal == (
+        "ship can't check the gate of PR #5355 from /repo, a checkout of org/other: run the merge from a checkout of "
+        "org/app."
+    )
+
+
 @pytest.mark.parametrize("tracked", [True, False])
 def test_a_feature_at_a_schema_this_cli_doesnt_speak_is_refused_even_past_the_gate(monkeypatch, tracked):
     tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN) if tracked else _block_removed(monkeypatch, Verdict.OPEN)

@@ -957,9 +957,10 @@ and for an empty body (a PR opened with no description); only `deletedAt` tells 
 block keeps the merge refused, and so does a history that can't tell: a version deleted from it, which may have had
 one, or a history at GitHub's cap of 100 versions, past which it keeps only the original and the newest 99. Then
 `SHIP_PAST_GATE` takes it past with the reason in a comment on the PR, so that comment lands only on a PR that may
-have been ship's; a failure reading the history refuses the merge, like any other error. Either way a checkout of any repo will do: only a gate that is judged
-needs a checkout of the PR's repo, to fetch the head it is judged at. A feature at a schema this ship doesn't speak refuses the merge even past the gate,
-until the ship plugin is updated. On a machine with `SHIP_TRACKER_URL` unset, which never used ship, a PR with no
+have been ship's; a failure reading the history refuses the merge, like any other error. Either way a checkout of any
+repo will do. A gate that is judged needs a checkout of the PR's repo, to fetch the head it is judged at, and so does
+every merge of a PR whose block is in place, past its gate or not. A feature at a schema this ship doesn't speak
+refuses the merge even past the gate, until the ship plugin is updated. On a machine with `SHIP_TRACKER_URL` unset, which never used ship, a PR with no
 block merges unasked. A PR with a block is judged by the feature the block names (`**Tracked:**
 [F<n>](…)`, read by its id, so a renamed repo keeps its gate), at the commit the merge would land: the head it pins
 (`--match-head-commit`, T3's `expectedHeadSha`), else the PR's head. It is refused unless the gate is `OPEN`, with
