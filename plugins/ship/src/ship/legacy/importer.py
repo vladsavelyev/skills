@@ -196,6 +196,9 @@ def _problem(issue: old.Issue, steps: list[old.Step], commits: list[str], judged
     closed_as = judged(old_problems.closed_as(issue.state, issue.state_reason, labels, issue.number), issue.closed_at)
     closes = [i for i, s in enumerate(steps) if s.kind == "closed"]
     last_close = closes[-1] if closed_as is not None and closes else None
+    closes_as = {i: closed_as if i == last_close else _reason(steps[i].reason) for i in closes}
+    # The feature recorded its fix commits by problem, not by close: they go on its latest close as fixed.
+    last_fix = max((i for i in closes if closes_as[i] == problems.FIXED), default=None)
     handed_off = None
     events = [_event(issue.created_at, issue.author, "filed")]
     for i, step in enumerate(steps):
@@ -203,11 +206,10 @@ def _problem(issue: old.Issue, steps: list[old.Step], commits: list[str], judged
             case "comment":
                 events.append(_event(step.at, step.actor, "comment", step.body))
             case "closed":
-                closes_as = closed_as if i == last_close else _reason(step.reason)
                 fix = None
-                if closes_as == problems.FIXED:
-                    fix = commits if i == last_close else []
-                events.append(_event(step.at, step.actor, "closed", closed_as=closes_as, commits=fix))
+                if closes_as[i] == problems.FIXED:
+                    fix = commits if i == last_fix else []
+                events.append(_event(step.at, step.actor, "closed", closed_as=closes_as[i], commits=fix))
             case "reopened":
                 events.append(_event(step.at, step.actor, "reopened"))
             case "labeled" if step.label in old_problems.HANDED_OFF and old_problems.handed_off(labels):
