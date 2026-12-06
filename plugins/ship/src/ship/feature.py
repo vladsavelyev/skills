@@ -58,8 +58,12 @@ def of_branch(branch: str, *, repo: str | None = None) -> tracker.Feature | None
 def resolve(branch: str) -> tracker.Feature:
     """The feature of `branch` (`of_branch`), or raise `Refusal`."""
     if (found := of_branch(branch)) is None:
-        raise Refusal(f"Branch '{branch}' is not a tracked feature. Run `feature adopt` first.")
+        raise untracked(branch)
     return found
+
+
+def untracked(branch: str) -> Refusal:
+    return Refusal(f"Branch '{branch}' is not a tracked feature. Run `feature adopt` first.")
 
 
 def load_state(branch: str) -> tuple[int, dict]:
@@ -314,9 +318,12 @@ def decide(
     )
 
 
-def gate_for(branch: str) -> tuple[Snapshot, list[Problem], gate.GateDecision]:
-    """The feature of `branch`, its open problems and its gate."""
-    feat = snapshot(branch)
+def gate_for(branch: str) -> tuple[Snapshot, list[Problem], gate.GateDecision] | None:
+    """The feature of `branch`, its open problems and its gate, all of one read; None when `branch` is no tracked
+    feature."""
+    if (found := of_branch(branch)) is None:
+        return None
+    feat = Snapshot(found.id, found.state, found.problems)
     return feat, *judge(branch, feat)
 
 

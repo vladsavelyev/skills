@@ -959,7 +959,9 @@ def cmd_status(args: argparse.Namespace) -> None:
 
 def cmd_gate(args: argparse.Namespace) -> None:
     branch = args.branch or current_branch()
-    feat, blocking, decision = feature.gate_for(branch)
+    if (judged := feature.gate_for(branch)) is None:
+        raise feature.untracked(branch)
+    feat, blocking, decision = judged
     print(f"GATE {decision} ({feat.ref})")
     print(f"  → {decision.next_step}")
     print(f"  open problems: {problems.refs(blocking)}")
@@ -1278,12 +1280,12 @@ def cmd_release(args: argparse.Namespace) -> None:
             )
         print(f"This session holds no ship run of {run}: nothing to release.")
         return
-    if held.untracked():
-        hold.release(session, run)
-        print(f"Released {run}: it isn't a tracked feature, so nothing went on record.")
-        return
     with contextlib.chdir(held.checkout):
-        feat, blocking, decision = feature.gate_for(run.branch)
+        if (judged := feature.gate_for(run.branch)) is None:
+            hold.release(session, run)
+            print(f"Released {run}: it isn't a tracked feature, so nothing went on record.")
+            return
+        feat, blocking, decision = judged
         what = (
             f"⏏️ **Ship run stopped with the gate shut.** {args.reason}"
             if args.handed_over is None

@@ -56,16 +56,17 @@ def main() -> None:
         if not own_token:
             # Holds may be in repos of different accounts; each picks its own (`use_origin`).
             os.environ.pop("GH_TOKEN", None)
-        if held.untracked():
-            hold.release(session, held.run)
-            gone.append(f"ship: stopped holding `{branch}`: it isn't a tracked feature in {checkout}.")
-            continue
         try:
             account.use_origin()
-            feat, blocking, decision = feature.gate_for(branch)
+            judged = feature.gate_for(branch)
         except Exception as exc:  # one hold that can't be judged must not keep the others from being checked
             failed.append(f"ship couldn't judge the gate of `{branch}`, which this session holds: {exc}")
             continue
+        if judged is None:
+            hold.release(session, held.run)
+            gone.append(f"ship: stopped holding `{branch}`: it isn't a tracked feature in {checkout}.")
+            continue
+        feat, blocking, decision = judged
         if decision.settled:
             hold.release(session, held.run)
             continue

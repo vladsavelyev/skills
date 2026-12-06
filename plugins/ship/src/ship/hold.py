@@ -41,7 +41,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import feature
 from .errors import Refusal
 from .gitwiring import probe
 from .placement import Repo, Run, checkout_repo, is_folder
@@ -131,9 +130,6 @@ class Hold:
         wakes it."""
         rounds = {self.round_description(kind) for kind in ROUND_KINDS}
         return any(t["type"] == "subagent" and t["description"] in rounds for t in tasks)
-
-    def untracked(self) -> bool:
-        return feature.of_branch(self.run.branch, repo=str(self.run.repo)) is None
 
 
 _HANDING_OVER = {"handing_over": True}

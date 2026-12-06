@@ -5,10 +5,11 @@ import json
 
 import pytest
 
-from ship import account, feature, hold, stop_hook
+from ship import account, feature, hold, stop_hook, tracker
 from ship.errors import Refusal
 from ship.gate import GateDecision, Verdict
 from ship.placement import Repo, Run
+from ship.state import new_state
 
 from .factories import problem
 
@@ -42,7 +43,6 @@ def _run(monkeypatch, capsys, tmp_path, verdict: Verdict, *, checkout: str | Non
     monkeypatch.setattr(stop_hook.os, "chdir", lambda path: None)
     monkeypatch.setattr(account, "use_origin", lambda: None)
     monkeypatch.setattr(stop_hook.feature, "gate_for", lambda branch: (_FEATURE, blocking, decision))
-    monkeypatch.setattr(hold.Hold, "untracked", lambda self: False)
     monkeypatch.setattr("sys.stdin", _payload("s1"))
     stop_hook.main()
     return capsys.readouterr().out
@@ -109,11 +109,10 @@ def _two_holds(
     def gate_for(branch):
         if branch == "feat" and feat_error:
             raise feat_error
-        return _FEATURE, [], decision
+        return None if branch == "untracked" else (_FEATURE, [], decision)
 
     monkeypatch.setattr(stop_hook.os, "chdir", lambda path: None)
     monkeypatch.setattr(account, "use_origin", lambda: None)
-    monkeypatch.setattr(hold.Hold, "untracked", lambda self: self.run.branch == "untracked")
     monkeypatch.setattr(stop_hook.feature, "gate_for", gate_for)
     monkeypatch.setattr("sys.stdin", _payload("s1", stop_hook_active=stop_hook_active, rounds=rounds))
 
@@ -148,6 +147,23 @@ def test_a_gate_github_cant_answer_keeps_the_hold_and_holds_the_stop_once(monkey
     stop_hook.main()
     out = json.loads(capsys.readouterr().out)
     assert out["decision"] == "block" and "HTTP 503" in out["reason"]
+    assert [h.run.branch for h in hold.held("s1")] == ["feat", "fix-it"]
+
+
+def test_a_tracker_it_cant_reach_for_one_hold_holds_the_stop_once_and_the_others_are_judged(
+    monkeypatch, capsys, tmp_path, fake_tracker
+):
+    gate_for = feature.gate_for
+    _two_holds(monkeypatch, tmp_path, feat_error=None)
+    monkeypatch.setattr(feature, "gate_for", gate_for)
+    fake_tracker.add(state=new_state(branch="fix-it", base="main", updated="t0"))
+    decision = GateDecision(verdict=Verdict.REVIEW_AGAIN, reasons=[], next_step="", rounds_used=1, budget=2)
+    monkeypatch.setattr(feature, "judge", lambda branch, feat: ([], decision))
+    monkeypatch.setattr(tracker, "_call", fake_tracker.failing("GET"))
+    stop_hook.main()
+    out = json.loads(capsys.readouterr().out)
+    assert "ship couldn't judge the gate of `feat`" in out["reason"] and "HTTP 503" in out["reason"]
+    assert "`fix-it` of vladsavelyev/skills" in out["reason"]
     assert [h.run.branch for h in hold.held("s1")] == ["feat", "fix-it"]
 
 
@@ -187,7 +203,6 @@ def test_a_round_of_one_repos_branch_leaves_the_same_branch_of_another_repo_judg
     judged = []
     monkeypatch.setattr(stop_hook.os, "chdir", judged.append)
     monkeypatch.setattr(account, "use_origin", lambda: None)
-    monkeypatch.setattr(hold.Hold, "untracked", lambda self: False)
     monkeypatch.setattr(stop_hook.feature, "gate_for", lambda branch: (_FEATURE, [], decision))
     monkeypatch.setattr("sys.stdin", _payload("s1", rounds=(_round(tmp_path / "a", "review", "fix-tests"),)))
     stop_hook.main()
