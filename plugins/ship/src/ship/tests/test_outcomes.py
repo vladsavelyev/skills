@@ -7,6 +7,7 @@ import pytest
 from ship import __main__ as cli
 from ship import feature, github, outcomes, stats, tracker
 from ship.errors import Refusal
+from ship.legacy import importer
 from ship.state import link, new_state, reviewed, reviewed_prs, set_status, with_review
 from ship.stats import Escalation, Escape, Split
 from ship.tests import fake_tracker as fakes
@@ -759,6 +760,54 @@ def test_export_refuses_a_bug_two_features_record_naming_both(monkeypatch, tmp_p
     with pytest.raises(SystemExit):
         _export(monkeypatch, tmp_path, fake_tracker, features, {40: _bug(40)})
     assert not (tmp_path / "x.jsonl").exists()
+
+
+def _import(monkeypatch, features: dict[int, dict], *, prs: dict, bugs: dict) -> None:
+    """`feature import --dry-run` of feature issues `features`, each issue's number with its state, as the importer
+    reads them, the repo having PRs `prs` and issues `bugs`."""
+    monkeypatch.setattr(github, "current_repository", lambda: github.Repository("R_o/r", "o", "r"))
+    imported = [
+        importer.Imported(
+            issue,
+            "T",
+            {
+                "repo": {"id": "R_o/r", "name": "o/r"},
+                "branch": state["branch"],
+                "title": "T",
+                "status": state["status"],
+                "pr": state["pr"],
+                "state": state,
+                "legacy_issue": issue,
+                "created_at": "2026-01-01T00:00:00Z",
+                "created_by": "a",
+                "events": [],
+                "problems": [],
+            },
+        )
+        for issue, state in features.items()
+    ]
+    monkeypatch.setattr(importer, "read", lambda repo: (imported, []))
+    monkeypatch.setattr(github, "pr_facts", lambda numbers: {n: prs.get(n) for n in numbers})
+    monkeypatch.setattr(github, "issues_by_number", lambda numbers: {n: bugs.get(n) for n in numbers})
+    cli.main(["import", "--dry-run"])
+
+
+def test_import_refuses_a_feature_linking_a_pr_the_repo_has_none_of_as_the_export_would(monkeypatch, fake_tracker):
+    """P20: the import imported it, and the export of the repo then refused it until it was fixed by hand."""
+    with pytest.raises(SystemExit, match="It links PR #12, which this repo has none of.\nin feature issue #39"):
+        unreviewed = {**new_state(branch="b", base="main", updated="t"), "pr": 12, "status": "in-review"}
+        _import(monkeypatch, {39: unreviewed}, prs={}, bugs={})
+    assert fake_tracker.writes() == []
+
+
+def test_import_refuses_a_bug_two_features_record_as_escaping_naming_both_issues(monkeypatch, fake_tracker):
+    features = {
+        39: _merged(escapes=[{"issue": 40, "pr": 12, "commit": REVIEWED, "sev": "high", "reason": "r", "at": "t"}]),
+        41: _merged(pr=13, escapes=[_RECORDED]),
+    }
+    with pytest.raises(SystemExit, match=r"o/r#40 .* PR #12 by feature issue #39, and of PR #13 by feature issue #41"):
+        _import(monkeypatch, features, prs={12: PR, 13: replace(PR, number=13)}, bugs={40: _bug(40)})
+    assert fake_tracker.writes() == []
 
 
 def test_reading_exports_refuses_a_bug_two_features_record_naming_both():

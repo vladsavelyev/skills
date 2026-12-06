@@ -1,5 +1,5 @@
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, fields, is_dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -318,9 +318,9 @@ def _facts(prs: Mapping[int, PullRequest | None], number: int) -> PullRequest:
     return pr
 
 
-def escaped_once(features: Iterable[Feature]) -> None:
+def escaped_once(features: Iterable[Feature], *, named: Callable[[int], str] = lambda fid: f"feature F{fid}") -> None:
     """Refuse a bug recorded twice as escaping a review, by two features or by one: counted twice, it would be two
-    misses, where one review let it through."""
+    misses, where one review let it through. The refusal names each feature by its id, as `named` does."""
     by: dict[tuple[str, int], tuple[Feature, Escape]] = {}
     for feature in features:
         for escape in feature.escapes:
@@ -328,7 +328,7 @@ def escaped_once(features: Iterable[Feature]) -> None:
                 other, first = recorded
                 raise Refusal(
                     f"Bug {feature.repo.name}#{escape.issue} is recorded as escaping the review of PR #{first.pr} by "
-                    f"feature F{other.id}, and of PR #{escape.pr} by feature F{feature.id}, where only one "
+                    f"{named(other.id)}, and of PR #{escape.pr} by {named(feature.id)}, where only one "
                     f"review let it through. Withdraw the wrong one: `feature escaped {escape.issue} --pr <its PR#> "
                     "--feature <its feature id> --withdraw --reason '<why>'`."
                 )

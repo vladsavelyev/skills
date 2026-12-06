@@ -12,7 +12,7 @@ import json
 import os
 import sys
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -1222,7 +1222,7 @@ def _features_of_repo(tracked: list[tracker.Feature]) -> list[escaped.Feature]:
     the PR or record the bug."""
     features = []
     for found in sorted(tracked, key=lambda f: f.id):
-        with _of_feature(found):
+        with _of_feature(f"feature {found.ref}"):
             features.append(escaped.Feature.of(found.id, found.state, found.problems))
     return features
 
@@ -1448,20 +1448,12 @@ def _abandoned_note(pr: int, blocking: list[Problem]) -> str:
 
 def cmd_import(args: argparse.Namespace) -> None:
     """Import every feature this repo tracked in GitHub issues before the ship tracker (`legacy.importer`), checked
-    first as the review stats read it, so nothing that imports is unreadable there."""
+    first with every check the review stats make (`_stats_records`), so nothing that imports is unreadable there."""
     here = github.current_repository()
     imported, unblocked = importer.read(here)
-    repo = stats.Repo(here.id, here.full_name)
-    prs = github.pr_facts(sorted({n for i in imported for n in stats.prs_read(i.payload["state"])}))
-    bugs = github.issues_by_number(sorted({n for i in imported for n in stats.bugs_read(i.payload["state"])}))
-    for i in imported:
-        as_tracked = tracker.Feature.of({"id": 0, "version": 0, **i.payload})
-        pr = None if as_tracked.state["pr"] is None else prs[as_tracked.state["pr"]]
-        try:
-            stats.feature_record(repo=repo, feature=as_tracked, pr=pr, prs=prs, bugs=bugs, reproposed=False)
-        except Exception as exc:
-            exc.add_note(f"in feature issue #{i.issue}")
-            raise
+    # Each stands as F<its issue's number> until the tracker gives it its id, and a refusal names it by that issue.
+    as_tracked = [tracker.Feature.of({"id": i.issue, "version": 0, **i.payload}) for i in imported]
+    _stats_records(here, as_tracked, reproposed=lambda f, pr: False, named=lambda fid: f"feature issue #{fid}")
     problem_count = sum(len(i.payload["problems"]) for i in imported)
     print(
         f"{here.full_name}: {len(imported)} feature issue(s), {problem_count} problem(s)"
@@ -1478,37 +1470,53 @@ def cmd_import(args: argparse.Namespace) -> None:
 
 def cmd_stats_export(args: argparse.Namespace) -> None:
     with newfile.making(args.out) as make:
-        repo, features = _export()
+        here = github.current_repository()
+        features = _stats_records(
+            here,
+            tracker.export(feature.repo_of(here)),
+            reproposed=lambda f, pr: _proposed_again(here, f.id, f.state, None if pr is None else pr.state) is not None,
+        )
         make("".join(f"{stats.dumps(f)}\n" for f in features))
     rounds = sum(len(f.rounds) for f in features)
-    print(f"Wrote {len(features)} feature(s) of {repo.name}, {rounds} review round(s), to {args.out}")
+    print(f"Wrote {len(features)} feature(s) of {here.full_name}, {rounds} review round(s), to {args.out}")
 
 
-def _export() -> tuple[stats.Repo, list[stats.Feature]]:
-    here = github.current_repository()
+def _stats_records(
+    here: github.Repository,
+    tracked: list[tracker.Feature],
+    *,
+    reproposed: Callable[[tracker.Feature, github.PullRequest | None], bool],
+    named: Callable[[int], str] = lambda fid: f"feature F{fid}",
+) -> list[stats.Feature]:
+    """`tracked`, features of `here`, as the review stats read them, with every check the stats make: each feature's
+    own (`stats.feature_record`, and a PR it links that the repo has none of) and the set's (`stats.escaped_once`). The
+    stats export writes them, and the import makes them first, so nothing it imports is unreadable there. Whether an
+    open PR proposes a feature's branch again is `reproposed`'s to say, given it and its PR; a refusal names a feature
+    by its id as `named` does."""
     repo = stats.Repo(here.id, here.full_name)
-    tracked = tracker.export(feature.repo_of(here))
     prs = github.pr_facts(sorted({n for f in tracked for n in stats.prs_read(f.state)}))
     bugs = github.issues_by_number(sorted({n for f in tracked for n in stats.bugs_read(f.state)}))
     records: list[stats.Feature] = []
     for f in tracked:
-        with _of_feature(f):
+        with _of_feature(named(f.id)):
             if f.state["pr"] is None:
                 pr = None
             elif (pr := prs[f.state["pr"]]) is None:
                 raise Refusal(f"It links PR #{f.state['pr']}, which this repo has none of.")
-            reproposed = _proposed_again(here, f.id, f.state, None if pr is None else pr.state) is not None
-            records.append(stats.feature_record(repo=repo, feature=f, pr=pr, prs=prs, bugs=bugs, reproposed=reproposed))
-    stats.escaped_once(records)
-    return repo, records
+            records.append(
+                stats.feature_record(repo=repo, feature=f, pr=pr, prs=prs, bugs=bugs, reproposed=reproposed(f, pr))
+            )
+    stats.escaped_once(records, named=named)
+    return records
 
 
 @contextmanager
-def _of_feature(found: tracker.Feature) -> Iterator[None]:
+def _of_feature(named: str) -> Iterator[None]:
+    """Name the feature, `named`, on whatever fails within."""
     try:
         yield
     except Exception as exc:
-        exc.add_note(f"in feature {found.ref}")
+        exc.add_note(f"in {named}")
         raise
 
 
