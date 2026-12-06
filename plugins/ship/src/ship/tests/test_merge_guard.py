@@ -14,7 +14,7 @@ from ship import account, github, merge_guard
 from ship.errors import Refusal
 from ship.gate import GateDecision, Verdict
 from ship.merge_guard import MergeCall, merge_calls
-from ship.state import SCHEMA, new_state
+from ship.state import SCHEMA, StaleSchema, new_state
 from ship.tests import fake_tracker as fakes
 
 
@@ -465,18 +465,13 @@ def test_a_tracked_pr_of_another_repo_than_the_checkout_is_refused(monkeypatch):
 
 
 @pytest.mark.parametrize("tracked", [True, False])
-def test_a_feature_at_a_schema_this_cli_doesnt_speak_is_refused_not_judged(monkeypatch, tracked):
-    """Whether its block names it or it links a PR whose body lost the block, SHIP_PAST_GATE takes the merge past."""
-    tracker = _block_removed(monkeypatch, Verdict.OPEN) if not tracked else _stub_pr(monkeypatch, verdict=Verdict.OPEN)
+def test_a_feature_at_a_schema_this_cli_doesnt_speak_is_refused_even_past_the_gate(monkeypatch, tracked):
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN) if tracked else _block_removed(monkeypatch, Verdict.OPEN)
     tracker.features[1]["state"]["schema"] = SCHEMA + 1
-    refusal = merge_guard.check(_call())
-    assert "F1's state is schema" in refusal and "update the ship plugin" in refusal
-    assert refusal.endswith("the reason goes on PR #5355, as a comment.")
-    commented: list[tuple[int, str]] = []
-    monkeypatch.setattr(github, "comment", lambda number, text: commented.append((number, text)))
-    assert merge_guard.check(_call(override="old plugin, user ok")) is None
-    [(number, text)] = commented
-    assert number == 5355 and "old plugin, user ok" in text and tracker.writes() == []
+    monkeypatch.setattr(github, "comment", lambda number, text: pytest.fail("commented on the PR"))
+    with pytest.raises(StaleSchema, match="F1's state is schema .* update the ship plugin"):
+        merge_guard.check(_call(override="old plugin, user ok"))
+    assert tracker.writes() == []
 
 
 def _run_hook(monkeypatch, capsys, command: str) -> str:

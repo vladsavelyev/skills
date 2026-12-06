@@ -37,7 +37,7 @@ from typing import Literal
 
 from . import account, feature, github, prbody, problems, shellscan, tracker
 from .gitwiring import fetch_pr_head, has_object
-from .state import TERMINAL_STATUS, StaleSchema
+from .state import TERMINAL_STATUS
 
 OVERRIDE = "SHIP_PAST_GATE"
 T3_MERGE = "mcp__t3-code__pull_request_merge"
@@ -329,9 +329,6 @@ class Unjudged:
 
 
 type Ownership = Untracked | Held | Unjudged
-# What the tracker answers when it can't tell ship a feature: it is down or refuses, or the feature's state is of a
-# schema this CLI doesn't speak.
-_UNREADABLE = (tracker.TrackerError, StaleSchema)
 
 
 def _unjudged(found: tracker.Feature, pr: dict, repo: github.Repository) -> str | None:
@@ -379,7 +376,7 @@ def _linked(pr: dict, repo: github.Repository) -> Ownership:
     """Who holds PR `pr` of `repo`, whose body has no ship block: the live feature the tracker has linking it."""
     try:
         found = feature.of_pr(feature.repo_of(repo), pr["number"])
-    except _UNREADABLE as exc:
+    except tracker.TrackerError as exc:
         return Unjudged(
             f"its body has no ship block, and ship can't tell from the ship tracker whether a feature links it: {exc}"
         )
@@ -393,7 +390,7 @@ def _named(named: set[int], pr: dict, repo: github.Repository) -> Ownership:
     (number,) = named
     try:
         found = _holder(tracker.feature(number), pr, repo)
-    except _UNREADABLE as exc:
+    except tracker.TrackerError as exc:
         return Unjudged(f"ship can't read feature F{number}, which its ship block names: {exc}")
     if (why := _unjudged(found, pr, repo)) is not None:
         return Unjudged(why, owner=found if found.repo.id == repo.id else None)
