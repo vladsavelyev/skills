@@ -5,12 +5,15 @@ import json
 
 import pytest
 
-from ship import account, hold, stop_hook
+from ship import account, feature, hold, stop_hook
 from ship.errors import Refusal
 from ship.gate import GateDecision, Verdict
 from ship.placement import Repo, Run
 
+from .factories import problem
+
 SKILLS = Repo("vladsavelyev", "skills")
+_FEATURE = feature.Snapshot(39, {"pr": 5355}, ())
 NAVARI = Repo("azu-oncology-rd", "navari")
 
 
@@ -35,11 +38,11 @@ def _run(monkeypatch, capsys, tmp_path, verdict: Verdict, *, checkout: str | Non
         rounds_used=1,
         budget=2,
     )
-    blocking = [{"number": 5400, "title": "stale cache", "state": "OPEN", "labels": ["sev:med"]}]
+    blocking = [problem(5400, "med", title="stale cache")]
     monkeypatch.setattr(stop_hook.os, "chdir", lambda path: None)
     monkeypatch.setattr(account, "use_origin", lambda: None)
-    monkeypatch.setattr(stop_hook.feature, "gate_for", lambda branch: (39, {"pr": 5355}, blocking, decision))
-    monkeypatch.setattr(hold, "feature_issue", lambda branch, cwd: 39)
+    monkeypatch.setattr(stop_hook.feature, "gate_for", lambda branch: (_FEATURE, blocking, decision))
+    monkeypatch.setattr(hold.Hold, "untracked", lambda self: False)
     monkeypatch.setattr("sys.stdin", _payload("s1"))
     stop_hook.main()
     return capsys.readouterr().out
@@ -49,7 +52,7 @@ def test_a_held_session_with_a_problem_open_is_sent_back_to_fix_it(monkeypatch, 
     """navari #5355: the round filed #5400 and the run ended. Now ending the turn there is refused."""
     out = json.loads(_run(monkeypatch, capsys, tmp_path, Verdict.REVIEW_AGAIN))
     assert out["decision"] == "block"
-    assert "#5400 [sev:med] stale cache" in out["reason"] and "REVIEW_AGAIN" in out["reason"]
+    assert "P5400 [med] stale cache" in out["reason"] and "REVIEW_AGAIN" in out["reason"]
     assert hold.held("s1") != []
 
 
@@ -106,11 +109,11 @@ def _two_holds(
     def gate_for(branch):
         if branch == "feat" and feat_error:
             raise feat_error
-        return 39, {"pr": 5355}, [], decision
+        return _FEATURE, [], decision
 
     monkeypatch.setattr(stop_hook.os, "chdir", lambda path: None)
     monkeypatch.setattr(account, "use_origin", lambda: None)
-    monkeypatch.setattr(hold, "feature_issue", lambda branch, cwd: None if branch == "untracked" else 39)
+    monkeypatch.setattr(hold.Hold, "untracked", lambda self: self.run.branch == "untracked")
     monkeypatch.setattr(stop_hook.feature, "gate_for", gate_for)
     monkeypatch.setattr("sys.stdin", _payload("s1", stop_hook_active=stop_hook_active, rounds=rounds))
 
@@ -184,8 +187,8 @@ def test_a_round_of_one_repos_branch_leaves_the_same_branch_of_another_repo_judg
     judged = []
     monkeypatch.setattr(stop_hook.os, "chdir", judged.append)
     monkeypatch.setattr(account, "use_origin", lambda: None)
-    monkeypatch.setattr(hold, "feature_issue", lambda branch, cwd: 39)
-    monkeypatch.setattr(stop_hook.feature, "gate_for", lambda branch: (39, {"pr": 5355}, [], decision))
+    monkeypatch.setattr(hold.Hold, "untracked", lambda self: False)
+    monkeypatch.setattr(stop_hook.feature, "gate_for", lambda branch: (_FEATURE, [], decision))
     monkeypatch.setattr("sys.stdin", _payload("s1", rounds=(_round(tmp_path / "a", "review", "fix-tests"),)))
     stop_hook.main()
     out = json.loads(capsys.readouterr().out)
