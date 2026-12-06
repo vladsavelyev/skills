@@ -154,6 +154,28 @@ def test_a_pr_is_judged_by_the_live_feature_linking_it_when_its_block_names_one_
     assert "refuses to merge PR #5355: its gate (feature F1) is REVIEW_AGAIN" in merge_guard.check(_call())
 
 
+@pytest.mark.parametrize("unreadable", ["down", "gone"])
+def test_merging_past_a_gate_the_tracker_cant_judge_records_it_on_the_pr(monkeypatch, unreadable):
+    """P48: with the tracker down, or the feature the block names gone from it, SHIP_PAST_GATE was never read."""
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN)
+    if unreadable == "down":
+        monkeypatch.setattr(merge_guard.tracker, "_call", tracker.failing("GET"))
+    else:
+        del tracker.features[1]
+    said = "503" if unreadable == "down" else "404"
+    refusal = merge_guard.check(_call())
+    assert refusal.startswith("ship refuses to merge PR #5355: ship can't read feature F1, which its ship block names")
+    assert f"(HTTP {said})" in refusal and refusal.endswith("the reason goes on PR #5355, as a comment.")
+    commented: list[tuple[int, str]] = []
+    monkeypatch.setattr(github, "comment", lambda number, text: commented.append((number, text)))
+    if unreadable == "down":
+        monkeypatch.setattr(merge_guard.tracker, "_call", tracker.failing("GET"))
+    assert merge_guard.check(_call(override="tracker down, user accepts")) is None
+    [(number, text)] = commented
+    assert number == 5355 and "tracker down, user accepts" in text
+    assert "Gate: not judged: ship can't read feature F1, which its ship block names" in text
+
+
 def test_a_pr_whose_block_names_a_feature_of_another_repo_is_refused(monkeypatch):
     tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN)
     tracker.features[1]["repo"] = {"id": "R_else", "name": "org/else"}

@@ -343,11 +343,16 @@ def check(call: MergeCall) -> str | None:
             f"the merge from a checkout of {pr['repo']}."
         )
     head = call.head or pr["headRefOid"]
-    if len(named) == 1:
-        found = _holder(tracker.feature(next(iter(named))), pr, here)
-        why = _unjudged(found, pr, here)
-    else:
+    if len(named) != 1:
         found, why = None, _unowned(named)
+    else:
+        (number,) = named
+        try:
+            found = _holder(tracker.feature(number), pr, here)
+        except tracker.TrackerError as exc:
+            found, why = None, f"ship can't read feature F{number}, which its ship block names: {exc}"
+        else:
+            why = _unjudged(found, pr, here)
     if why is not None:
         # A block naming no one feature of this repo, stale or copied, has nothing to do with any feature: none owns
         # the PR, so the record of a merge past the gate goes on the PR itself.
