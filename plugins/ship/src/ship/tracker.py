@@ -104,11 +104,16 @@ class Feature:
 
 
 def root() -> str:
-    """The tracker's root URL, from `SHIP_TRACKER_URL`."""
+    """The tracker's root URL, from `SHIP_TRACKER_URL`: `https://` only, since every write carries a GitHub token."""
     if not (url := os.environ.get(URL_ENV, "").strip()):
         raise TrackerError(
             f"{URL_ENV} is unset, so ship can't reach the ship tracker, where features and their problems live. Set it "
             f"to the tracker's root URL (`https://<host>/ship`) in Claude Code's settings (`env`)."
+        )
+    if not url.startswith("https://"):
+        raise TrackerError(
+            f"{URL_ENV} is {url}, but ship sends the tracker a GitHub token with every write, so it talks to it over "
+            f"https only. Set it to the tracker's https root (`https://<host>/ship`)."
         )
     return url.rstrip("/")
 
@@ -125,6 +130,23 @@ def _tls() -> ssl.SSLContext:
     if ca.startswith(_PEM):
         return ssl.create_default_context(cadata=ca)
     return ssl.create_default_context(cafile=ca)
+
+
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    """Refuses every redirect: urllib follows one with the request's `Authorization` header, which would send the
+    user's GitHub token on to wherever it points (a login page put in front of the tracker, another host)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise TrackerError(
+            f"The ship tracker answered {req.get_method()} {req.full_url} with a redirect (HTTP {code}) to {newurl}, "
+            f"which ship doesn't follow, as it would take the request's GitHub token there. Set {URL_ENV} to the URL "
+            "the tracker serves at."
+        )
+
+
+@cache
+def _opener() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(urllib.request.HTTPSHandler(context=_tls()), _NoRedirects())
 
 
 def _token() -> str:
@@ -148,7 +170,7 @@ def _call(method: str, path: str, body: dict | None = None, *, query: dict | Non
         headers["Authorization"] = f"Bearer {_token()}"
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS, context=_tls()) as response:
+        with _opener().open(request, timeout=TIMEOUT_SECONDS) as response:
             return json.loads(response.read())
     except urllib.error.HTTPError as exc:
         raw = exc.read().decode(errors="replace")
