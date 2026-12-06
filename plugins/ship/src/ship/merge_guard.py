@@ -4,7 +4,7 @@ On navari PR #5355 a review filed a med problem, the fix was left to the calling
 session admin-merged the PR at the user's next message with the problem still open. Nothing between
 the gate and the merge looked at the gate. Now this hook sees both ways an agent merges: `gh pr
 merge` in any Bash command, and T3 Code's `pull_request_merge` tool, which T3 tells agents to use
-instead of `gh` (#179). For a PR whose ship block names a tracking issue, it judges the gate at the
+instead of `gh` (#179). For a PR a live feature on the ship tracker links, it judges the gate at the
 commit the merge would land (the head it pins, else the PR's) and denies the merge unless the gate
 is OPEN, naming what's open. A merge GitHub defers until CI passes (auto-merge, a merge queue) lands
 whichever head passes, even one pushed after the gate was judged, so it is refused on a tracked PR.
@@ -13,7 +13,7 @@ A T3 `stack` merge is refused on any PR: T3 reads the lower layers' heads after 
 A user who has been told and still wants the merge says so, and the agent re-runs its `gh pr
 merge` with `SHIP_PAST_GATE="<the user's reason>"` in front of `gh`. A tool call can't carry that
 prefix, so the refusal of a T3 merge prints the `gh pr merge` that makes the same merge. The hook
-then lets it through and posts the reason and the gate on the tracking issue first, so merging past
+then lets it through and puts the reason and the gate on the feature's timeline first, so merging past
 the gate is a decision on the record, never a silent skip. A merge by hand in GitHub's UI is the
 user's own and isn't seen here.
 
@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from . import account, feature, github, prbody, problems, shellscan
+from . import account, feature, github, problems, shellscan, tracker
 from .gitwiring import fetch_pr_head, has_object
 
 OVERRIDE = "SHIP_PAST_GATE"
@@ -231,13 +231,13 @@ def _past_gate(call: MergeCall, pr: dict, head: str) -> str:
         )
         if call.method not in _GH_METHODS:
             how += f" with the method the user picks: GitHub has no {call.method} merge"
-    return f"Only if the user, told this, still wants it merged now, {how}; the reason goes on the tracking issue."
+    return f"Only if the user, told this, still wants it merged now, {how}; the reason goes on the feature's timeline."
 
 
-def _refusal(pr: dict, issue: int, decision, blocking: list[dict], past_gate: str) -> str:
-    listed = "\n".join(f"  #{s['number']} [{problems.severity(s)}] {s['title']}" for s in blocking) or "  none"
+def _refusal(pr: dict, ref: str, decision, blocking: list[problems.Problem], past_gate: str) -> str:
+    listed = "\n".join(f"  {p.ref} [{p.severity}] {p.title}" for p in blocking) or "  none"
     return (
-        f"ship refuses to merge PR #{pr['number']}: its gate (feature #{issue}) is {decision}.\n"
+        f"ship refuses to merge PR #{pr['number']}: its gate (feature {ref}) is {decision}.\n"
         f"Open problems, every one blocking:\n{listed}\n"
         f"Nothing ships as debt. Close them with `Skill(ship:ship)`, which fixes each one and reviews again "
         f"until the gate is OPEN. Tell the user what is open. {past_gate}"
@@ -255,10 +255,10 @@ def _deferral(call: MergeCall, pr: dict) -> str | None:
     return None
 
 
-def _deferred_refusal(pr: dict, issue: int, deferral: str, call: MergeCall, past_gate: str) -> str:
+def _deferred_refusal(pr: dict, ref: str, deferral: str, call: MergeCall, past_gate: str) -> str:
     wait = "Wait for the checks, then merge without auto. " if call.auto else ""
     return (
-        f"ship refuses to merge PR #{pr['number']} {deferral} (feature #{issue}): GitHub then lands whichever "
+        f"ship refuses to merge PR #{pr['number']} {deferral} (feature {ref}): GitHub then lands whichever "
         f"head passes CI, even one pushed after the gate was judged. {wait}{past_gate}"
     )
 
@@ -269,11 +269,17 @@ def check(call: MergeCall) -> str | None:
     os.chdir(call.cwd)
     account.use_origin()
     pr = github.pr_view(call.target, repo=call.repo)
-    issue = prbody.tracking_issue(pr["body"])
-    if issue is None:
-        issue = next((n for n in prbody.part_of_references(pr["body"]) if "feature" in github.issue_labels(n)), None)
-    if issue is None or pr["state"] != "OPEN":
+    if pr["state"] != "OPEN":
         return None
+    tracked = tracker.features(pr["repo"], pr=pr["number"], live=True, with_problems=True)
+    if not tracked:
+        return None
+    if len(tracked) > 1:
+        return (
+            f"ship refuses to merge PR #{pr['number']}: features {', '.join(f.ref for f in tracked)} each link it, so "
+            "it can't tell whose gate holds it. Link all but one to another PR (`feature pr`), then merge."
+        )
+    (found,) = tracked
     if (here := github.current_repo()) != pr["repo"]:
         return (
             f"ship can't check the gate of PR #{pr['number']} from {call.cwd}, a checkout of {here}: run the "
@@ -282,26 +288,24 @@ def check(call: MergeCall) -> str | None:
     head = call.head or pr["headRefOid"]
     if not has_object(head):
         fetch_pr_head(pr["number"])
-    state = feature.issue_state(issue)
-    subs = feature.problems_of(issue, state)
-    decision = feature.decide(pr["headRefName"], state, subs, False, head=head)
+    decision = feature.decide(pr["headRefName"], found.state, found.problems, False, head=head)
     deferral = _deferral(call, pr)
     if decision.settled and deferral is None:
         return None
-    blocking = problems.blocking(subs)
+    blocking = problems.blocking(found.problems)
     if call.override is None:
         past_gate = _past_gate(call, pr, head)
         return (
-            _deferred_refusal(pr, issue, deferral, call, past_gate)
+            _deferred_refusal(pr, found.ref, deferral, call, past_gate)
             if decision.settled
-            else _refusal(pr, issue, decision, blocking, past_gate)
+            else _refusal(pr, found.ref, decision, blocking, past_gate)
         )
     how = f" {deferral}" if deferral else ""
-    github.comment(
-        issue,
+    tracker.note(
+        found.id,
         f"⚠️ **Merging PR #{pr['number']}{how} past the gate**, at the user's request: {call.override}\n\n"
         f"Gate: {decision}\n\n"
-        f"Open problems, every one blocking: {len(blocking)} — {feature.blocking_refs(blocking)}",
+        f"Open problems, every one blocking: {len(blocking)} — {problems.refs(blocking)}",
     )
     return None
 

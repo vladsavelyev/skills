@@ -1,0 +1,258 @@
+"""The ship tracker: the service that holds every feature's state and its problems (`problems`), in place of GitHub
+issues. Its API is `docs/api.md` in `azu-oncology-rd/ship-tracker`.
+
+Where it is comes from the environment, the user's Claude Code settings on each machine: `SHIP_TRACKER_URL`, its root
+(`https://<host>/ship`), and, when the system doesn't trust its certificate, `SHIP_TRACKER_CA`, the PEM of the CA that
+signed it or the path of a file holding it. A write goes out with the GitHub token of the account ship uses for the
+repo (`account`), which the tracker asks GitHub about to name who wrote it; a read needs none.
+
+Every call fails loudly: an unreachable tracker, an answer that isn't JSON, a refusal. A 409 is `Conflict` (the feature
+moved on since the command read it, or a problem isn't in the state the change needs) and a 404 `NotFound`, both
+`Refusal`s worded by the tracker for the person who hit them.
+"""
+
+import json
+import os
+import ssl
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from functools import cache
+
+from . import account
+from .errors import Refusal
+from .problems import Problem
+from .shell import run_gh
+
+URL_ENV = "SHIP_TRACKER_URL"
+CA_ENV = "SHIP_TRACKER_CA"
+TIMEOUT_SECONDS = 60
+_PEM = "-----BEGIN CERTIFICATE-----"
+
+
+class TrackerError(Refusal):
+    """The tracker refused a call, or couldn't be reached."""
+
+
+class Conflict(TrackerError):
+    pass
+
+
+class NotFound(TrackerError):
+    pass
+
+
+@dataclass(frozen=True)
+class Repo:
+    # GitHub's node id, which a rename keeps, and the `OWNER/NAME` it has.
+    id: str
+    name: str
+
+
+@dataclass(frozen=True)
+class Note:
+    """One entry of a feature's timeline: what a write did, for people."""
+
+    at: str
+    actor: str
+    note: str
+
+
+@dataclass(frozen=True)
+class Feature:
+    """Feature F`id` as the tracker holds it: ship's `state` of it, whole, at `version`, and its problems and
+    timeline."""
+
+    id: int
+    repo: Repo
+    title: str
+    version: int
+    state: dict
+    problems: tuple[Problem, ...]
+    events: tuple[Note, ...]
+
+    @classmethod
+    def of(cls, data: dict) -> "Feature":
+        state = data["state"]
+        for key in ("branch", "status", "pr"):
+            if state.get(key) != data[key]:
+                raise ValueError(
+                    f"F{data['id']}'s {key} is {data[key]!r} on the tracker but {state.get(key)!r} in its state"
+                )
+        return cls(
+            id=data["id"],
+            repo=Repo(**data["repo"]),
+            title=data["title"],
+            version=data["version"],
+            state=state,
+            problems=tuple(Problem.of(p) for p in data.get("problems", ())),
+            events=tuple(Note(e["at"], e["actor"], e["note"]) for e in data.get("events", ())),
+        )
+
+    @property
+    def ref(self) -> str:
+        return f"F{self.id}"
+
+    @property
+    def url(self) -> str:
+        return page(self.id)
+
+
+def root() -> str:
+    """The tracker's root URL, from `SHIP_TRACKER_URL`."""
+    if not (url := os.environ.get(URL_ENV, "").strip()):
+        raise TrackerError(
+            f"{URL_ENV} is unset, so ship can't reach the ship tracker, where features and their problems live. Set it "
+            f"to the tracker's root URL (`https://<host>/ship`) in Claude Code's settings (`env`)."
+        )
+    return url.rstrip("/")
+
+
+def page(feature_id: int) -> str:
+    """The tracker's page of feature `feature_id`, for people."""
+    return f"{root()}/features/{feature_id}"
+
+
+@cache
+def _tls() -> ssl.SSLContext:
+    if not (ca := os.environ.get(CA_ENV, "").strip()):
+        return ssl.create_default_context()
+    if ca.startswith(_PEM):
+        return ssl.create_default_context(cadata=ca)
+    return ssl.create_default_context(cafile=ca)
+
+
+def _token() -> str:
+    """The GitHub token of the account ship uses for this repo (`account.use_origin`), which names the writer."""
+    account.before_github()
+    return os.environ.get("GH_TOKEN") or run_gh(["gh", "auth", "token"])
+
+
+def _call(method: str, path: str, body: dict | None = None, *, query: dict | None = None, write: bool = True) -> dict:
+    url = f"{root()}/api{path}"
+    if query:
+        url += "?" + urllib.parse.urlencode(
+            [(k, v) for k, vs in query.items() for v in (vs if isinstance(vs, list) else [vs]) if v is not None]
+        )
+    headers = {"Accept": "application/json"}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    if write:
+        headers["Authorization"] = f"Bearer {_token()}"
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS, context=_tls()) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode(errors="replace")
+        try:
+            why = json.loads(raw)["error"]
+        except (ValueError, KeyError, TypeError):
+            why = raw.strip() or exc.reason
+        kind = {404: NotFound, 409: Conflict}.get(exc.code, TrackerError)
+        raise kind(f"The ship tracker refused {method} {path} (HTTP {exc.code}): {why}") from None
+    except urllib.error.URLError as exc:
+        raise TrackerError(f"Can't reach the ship tracker at {root()}: {exc.reason}") from None
+
+
+def _repo(repo: Repo) -> dict:
+    return {"id": repo.id, "name": repo.name}
+
+
+def _noted(note: str | None) -> dict:
+    """A write's `note` for its feature's timeline, which the tracker takes only when there is one."""
+    return {} if note is None else {"note": note}
+
+
+def _whole(change: dict) -> dict:
+    state = change["state"]
+    return {"title": change["title"], "branch": state["branch"], "status": state["status"], "pr": state["pr"]} | change
+
+
+def feature(feature_id: int) -> Feature:
+    """Feature `feature_id`, its problems and timeline with it."""
+    return Feature.of(_call("GET", f"/features/{feature_id}", write=False))
+
+
+def features(
+    repo: str | None = None,
+    *,
+    branch: str | None = None,
+    pr: int | None = None,
+    live: bool = False,
+    with_problems: bool = False,
+) -> list[Feature]:
+    """The features of `repo` (`OWNER/NAME`, every repo's when None) that match, newest first: on `branch`, linking
+    `pr`, `live` (not merged or abandoned); each with its problems and timeline when `with_problems`."""
+    query = {
+        "repo": repo,
+        "branch": branch,
+        "pr": pr,
+        "live": "1" if live else None,
+        "problems": "1" if with_problems else None,
+    }
+    return [Feature.of(f) for f in _call("GET", "/features", query=query, write=False)["features"]]
+
+
+def create(repo: Repo, *, title: str, state: dict, note: str | None = None) -> Feature:
+    """A new feature of `repo`, at version 1. Refused (`Conflict`) while a live feature of the repo has its branch."""
+    body = _whole({"title": title, "state": state}) | {"repo": _repo(repo)} | _noted(note)
+    return Feature.of(_call("POST", "/features", body))
+
+
+def save(feature_id: int, *, version: int, title: str, state: dict, note: str | None = None) -> Feature:
+    """Write feature `feature_id` whole, as its writer read it at `version`. Refused (`Conflict`), writing nothing,
+    when it has moved past that version."""
+    body = _whole({"title": title, "state": state}) | {"version": version} | _noted(note)
+    return Feature.of(_call("PUT", f"/features/{feature_id}", body))
+
+
+def note(feature_id: int, text: str) -> None:
+    """Add `text` to feature `feature_id`'s timeline, changing nothing else."""
+    _call("POST", f"/features/{feature_id}/events", {"note": text})
+
+
+def add_problem(feature_id: int, *, title: str, severity: str, body: str, repeats: int | None) -> Problem:
+    return Problem.of(
+        _call(
+            "POST",
+            f"/features/{feature_id}/problems",
+            {"title": title, "severity": severity, "body": body, "repeats": repeats},
+        )
+    )
+
+
+def close_problem(
+    feature_id: int, number: int, *, closes_as: str, note: str, commits: list[str] = (), issue: str | None = None
+) -> Problem:
+    """Close problem `number` as `closes_as` (`fixed`, with its `commits`; `wontfix`, with the `issue` it went to for
+    later if it's out of the PR's scope; `never-landed`). Refused (`Conflict`) unless it is open and not handed off."""
+    body = {"as": closes_as, "note": note, "commits": list(commits)} | ({"issue": issue} if issue else {})
+    return Problem.of(_call("POST", f"/features/{feature_id}/problems/{number}/close", body))
+
+
+def reopen_problem(feature_id: int, number: int, *, note: str) -> Problem:
+    return Problem.of(_call("POST", f"/features/{feature_id}/problems/{number}/reopen", {"note": note}))
+
+
+def hand_off(feature_id: int, number: int, *, issue: str, note: str) -> Problem:
+    return Problem.of(_call("POST", f"/features/{feature_id}/problems/{number}/hand-off", {"issue": issue, "note": note}))
+
+
+def comment(feature_id: int, number: int, *, note: str) -> Problem:
+    return Problem.of(_call("POST", f"/features/{feature_id}/problems/{number}/comments", {"note": note}))
+
+
+def export(repo: str) -> list[Feature]:
+    """Every feature of `repo` (`OWNER/NAME`), oldest first, each with its problems and timeline: for the review
+    stats."""
+    return [Feature.of(f) for f in _call("GET", "/export", query={"repo": repo}, write=False)["features"]]
+
+
+def import_feature(payload: dict, *, replace: bool) -> Feature:
+    """Import a feature from before the tracker (`legacy.importer`), with its own times and authors; `replace` puts it
+    over the feature an earlier import made of the same issue, keeping its id."""
+    return Feature.of(_call("POST", "/import", {"feature": payload, "replace": replace}))

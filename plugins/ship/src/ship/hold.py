@@ -41,8 +41,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from . import feature
 from .errors import Refusal
-from .gitwiring import feature_issue, probe
+from .gitwiring import probe
 from .placement import Repo, Run, checkout_repo, is_folder
 from .processes import Started
 from .statedir import ship_state_dir
@@ -132,7 +133,7 @@ class Hold:
         return any(t["type"] == "subagent" and t["description"] in rounds for t in tasks)
 
     def untracked(self) -> bool:
-        return feature_issue(self.run.branch, cwd=self.checkout) is None
+        return feature.of_branch(self.run.branch, repo=str(self.run.repo)) is None
 
 
 _HANDING_OVER = {"handing_over": True}

@@ -10,10 +10,9 @@ import io
 import subprocess
 from contextlib import redirect_stdout
 
-from . import account
+from . import account, feature, tracker
 from .__main__ import cmd_status
-from .gitwiring import current_branch, feature_issue
-from .issuebody import UnreadableBody
+from .gitwiring import current_branch
 from .state import StaleSchema
 
 
@@ -31,8 +30,17 @@ def main() -> None:
     except subprocess.CalledProcessError:
         return  # not inside a git repo; nothing to inject
 
-    if feature_issue(branch) is None:
-        return  # not a tracked feature; nothing to inject
+    if (repo := account.origin_repo()) is None:
+        return  # no GitHub origin, so no feature of it is tracked; nothing to inject
+    try:
+        if feature.of_branch(branch, repo=repo) is None:
+            return  # not a tracked feature; nothing to inject
+    except tracker.TrackerError as exc:
+        # Surfaced, not swallowed: an agent on this branch must know ship can't see its feature, which may exist.
+        print("<feature-context>")
+        print(f"ship can't tell whether branch '{branch}' is a tracked feature: {exc}")
+        print("</feature-context>")
+        return
     account.use_origin()
 
     buf = io.StringIO()
@@ -40,20 +48,12 @@ def main() -> None:
         with redirect_stdout(buf):
             cmd_status(_Args())
     except StaleSchema as exc:
-        # A state block this CLI doesn't understand is the one failure with a known, one-command fix,
-        # and it fires on EVERY session start until someone applies it. Surfacing the message (which
-        # names `feature migrate`) beats a traceback in the session-context hook. Caught by its own
-        # exception type, not by `ValueError`: `cmd_status` also makes several `gh` calls whose
-        # parsing raises plain ValueErrors, and reporting those as "run feature migrate" would be
-        # advice that cannot fix them.
+        # A state this CLI doesn't understand fires on EVERY session start until the plugin is updated: its message
+        # (which says so) beats a traceback in the session-context hook. Caught by its own exception type, not by
+        # `ValueError`: `cmd_status` also makes several `gh` calls whose parsing raises plain ValueErrors, and
+        # reporting those as a stale schema would be advice that cannot fix them.
         print("<feature-context>")
         print(f"This branch is a TRACKED FEATURE, but its state could not be read: {exc}")
-        print("Run `feature migrate` on this branch before using any other `feature` command.")
-        print("</feature-context>")
-        return
-    except UnreadableBody as exc:
-        print("<feature-context>")
-        print(f"This branch is a TRACKED FEATURE, but its issue body could not be read: {exc}")
         print("</feature-context>")
         return
 
@@ -75,11 +75,11 @@ def main() -> None:
     )
     # A merged PR whose feature never closed out is the one state where reviewing is pointless, and
     # the branch you're on is the last place anyone will notice — after this session it gets deleted
-    # and the tracking issue is orphaned for good. The gate says MERGED there; route it to the
+    # and the feature is orphaned for good. The gate says MERGED there; route it to the
     # close-out skill, which never reviews, rather than to `ship`, which exists to review.
     print(
         "If the gate says MERGED, the PR is in: don't review it. Close the feature out with "
-        "`Skill(ship:close)`, which records what shipped and closes the tracking issue."
+        "`Skill(ship:close)`, which records what shipped and closes the feature out."
     )
     # Otherwise the gate line says what to do; make the stop condition explicit, because the failure
     # mode this replaced was an agent reviewing round after round chasing a clean sweep.
