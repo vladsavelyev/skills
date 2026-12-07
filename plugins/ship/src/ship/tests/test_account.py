@@ -265,6 +265,22 @@ def test_a_command_picks_the_account_once_right_before_its_first_github_call(mon
     ]
 
 
+def test_as_repo_inside_a_command_is_the_pick_for_the_calls_it_wraps(monkeypatch):
+    """A command reading another repo's PR (`feature handover`) had its first call pick origin's, over `as_repo`'s."""
+    events = _record(monkeypatch)
+    monkeypatch.setattr(account, "use_repo", lambda repo: events.append(f"use {repo}"))
+    with account.picked_on_first_call():
+        with account.as_repo("azu-oncology-rd/navari"):
+            github.comment(5, "x")
+        github.comment(6, "x")
+    assert events == [
+        "use azu-oncology-rd/navari",
+        ["gh", "issue", "comment", "5", "--body", "x"],
+        "pick",
+        ["gh", "issue", "comment", "6", "--body", "x"],
+    ]
+
+
 def test_a_failed_pick_is_tried_again_by_the_next_github_call(monkeypatch):
     outcomes = [CommandFailed(1, ["gh", "api", "user/orgs"], "", "HTTP 503"), None]
 

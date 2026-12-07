@@ -296,9 +296,13 @@ def cmd_handover(args: argparse.Namespace) -> None:
     )
     run = _the_run(args)
     launch = handover.plan(run, args.inside, projects)
+    with account.as_repo(str(run.repo)):
+        pr = github.newest_open_pr(github.repository(str(run.repo)), run.branch)
+    if pr is None:
+        raise Refusal(f"No open PR of {run.repo} has '{run.branch}' as its head, so there is no run to hand over.")
     if (session := hold.current_session()) is not None:
         hold.hand_over(session, run)
-    print(launch.as_json())
+    print(launch.as_json(handover.thread_title(pr, run.branch)))
 
 
 def cmd_reviewer(args: argparse.Namespace) -> None:

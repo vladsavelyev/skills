@@ -91,6 +91,8 @@ def use_origin() -> None:
 
 # The token `use_repo` exported, so a later pick for another repo can tell it from one the environment gave.
 _picked_token: str | None = None
+# Whether a command's pick (`picked_on_first_call`) waits for its first call to GitHub.
+_unpicked = False
 
 
 def use_repo(repo: str | None) -> None:
@@ -129,21 +131,21 @@ def as_repo(repo: str | None) -> Iterator[None]:
     """Point the `gh` and `git` calls made inside at `repo` (`use_repo`), and back at whatever they went to before on
     the way out: for a process whose calls go to more than one repo (the merge guard reads the PR of the repo a merge
     names, then judges it as the PR's repo, and reads the checkout's as its own)."""
-    global _picked_token
-    before = {name: os.environ.get(name) for name in ("GH_REPO", "GH_TOKEN")}, _picked_token
+    global _picked_token, _unpicked
+    before = {name: os.environ.get(name) for name in ("GH_REPO", "GH_TOKEN")}, _picked_token, _unpicked
     use_repo(repo)
+    # This is the pick for the calls inside: a command's pick still to come (`picked_on_first_call`) would point them
+    # back at origin's repository, so it waits until the way out.
+    _unpicked = False
     try:
         yield
     finally:
-        env, _picked_token = before
+        env, _picked_token, _unpicked = before
         for name, value in env.items():
             if value is None:
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
-
-
-_unpicked = False
 
 
 @contextmanager

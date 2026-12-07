@@ -58,6 +58,7 @@ def _pr(number: int, label: str, state: str, *, repo: str | None = REPO) -> dict
     api_state, merged_at = STATES[state]
     return {
         "number": number,
+        "title": f"title {number}",
         "state": api_state,
         "merged_at": merged_at,
         "head": {"label": label, "repo": repo and {"full_name": repo}},
@@ -92,6 +93,12 @@ def test_open_pr_for_branch_skips_a_fork_of_the_same_owner_and_a_deleted_head_re
         ],
     )
     assert github.open_pr_for_branch("docs") == 12
+
+
+def test_newest_open_pr_gives_the_number_and_title_of_the_one_open_pr_for_branch_names(monkeypatch):
+    _fake_pulls_api(monkeypatch, [_pr(12, "me:docs", "open"), _pr(30, "me:docs", "open"), _pr(40, "me:docs", "closed")])
+    assert github.newest_open_pr(github.Repository("R_skills", "me", "skills"), "docs") == github.OpenPR(30, "title 30")
+    assert github.open_pr_for_branch("docs") == 30
 
 
 def test_open_pr_for_branch_quotes_the_branch(monkeypatch):
