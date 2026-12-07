@@ -83,7 +83,7 @@ PR descriptions are minimal and have no headers. Open with the motivation, brief
 
 To ask a colleague of mine at AstraZeneca to review a PR, take their GitHub login from `docs/project_management/people.md` in `azu-oncology-rd/cra_agent` (`~/git/cra_agent`, else `gh api repos/azu-oncology-rd/cra_agent/contents/docs/project_management/people.md`), not from a search of the org's members. Their names and logins stay there: this repo is public.
 
-The PRs waiting on my review come from the `review-notifier` plugin in vlad-skills: a macOS popup for each review request I get, and `review-notifier pending` to list them (`/prs`). When I ask which PRs wait on me, or about those popups, read its README first: `~/.claude/plugins/marketplaces/vlad-skills/plugins/review-notifier/README.md`.
+The PRs waiting on my review come from the `review-notifier` plugin in navari-devs-marketplace: a macOS popup for each review request I get, and `review-notifier pending` to list them (`/prs`). When I ask which PRs wait on me, or about those popups, read its README first: `~/.claude/plugins/marketplaces/navari-devs-marketplace/plugins/review-notifier/README.md`.
 
 ### Issue tracker
 
