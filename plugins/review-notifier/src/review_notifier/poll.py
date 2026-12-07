@@ -215,19 +215,22 @@ def parse_pr(id: str, node: dict, your_request_ids: frozenset[str]) -> PR:
 
 
 def notify(pr: PR) -> None:
-    """terminal-notifier parses option values as property lists, so a value starting with `[`, `(`,
-    `{` or `"` is misread, and a `-help` argument anywhere in argv prints the banner. The title goes
-    on stdin, which it reads as the message."""
+    """The subtitle is one line, cut off at the popup's width, while the message wraps, so the
+    subtitle carries only the author and the message the PR's repo, number and title.
+
+    terminal-notifier parses option values as property lists, so a value starting with `[`, `(`,
+    `{` or `"` is misread, and a `-help` argument anywhere in argv prints the banner: the author
+    follows "opened by", and the message goes on stdin, which it reads as the message."""
     command.run(
         [
             "terminal-notifier",
             "-title", "Review requested",
-            "-subtitle", f"{pr.repo}#{pr.number}, opened by {pr.author}",
+            "-subtitle", f"opened by {pr.author}",
             "-open", pr.url,
             "-group", f"review-notifier-{pr.url}",
             "-sound", "default",
         ],
-        input=pr.title,
+        input=f"{pr.repo}#{pr.number} · {pr.title}",
     )  # fmt: skip
 
 

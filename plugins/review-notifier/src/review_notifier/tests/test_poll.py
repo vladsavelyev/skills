@@ -427,7 +427,7 @@ def misread_values(argv: list[str]) -> list[str]:
 def test_a_title_never_reaches_terminal_notifiers_argv(notified, title):
     argv, stdin = notified(dataclasses.replace(POPUP_PR, title=title))
     assert not [value for value in argv if title in value]
-    assert stdin == title
+    assert stdin == f"o/r#1 · {title}"
     assert not misread_values(argv)
 
 
@@ -438,9 +438,12 @@ def test_an_author_never_starts_an_argv_value(notified, author):
     assert not misread_values(argv)
 
 
-def test_the_popup_names_the_prs_author(notified):
-    argv, _ = notified(poll.parse_pr("PR_7", pr_node(7, user(ME)), frozenset({"RR_7_0"})))
-    assert argv[argv.index("-subtitle") + 1] == "o/r#7, opened by Jane Doe"
+def test_the_popup_names_the_author_and_wraps_the_pr_below(notified):
+    """The subtitle is cut off at the popup's width, so it carries the author alone; the message,
+    which wraps, carries the rest."""
+    argv, stdin = notified(poll.parse_pr("PR_7", pr_node(7, user(ME)), frozenset({"RR_7_0"})))
+    assert argv[argv.index("-subtitle") + 1] == "opened by Jane Doe"
+    assert stdin == "o/r#7 · PR 7"
 
 
 def test_the_query_reads_the_name_of_every_kind_of_author_that_has_one():
