@@ -3,8 +3,8 @@
     <the author's description: the motivation and the evidence>
 
     <!-- ship -->
-    > <assess.render's content, among it the reference line:>
-    > **Tracking issue:** closes #39
+    > <assess.render's content, among it the line naming the feature:>
+    > **Tracked:** [F39](https://<tracker>/features/39)
     <!-- /ship -->
 
     🤖 <model> in <harness>
@@ -29,21 +29,11 @@ from .errors import Refusal
 
 _BEGIN = "<!-- ship -->"
 _END = "<!-- /ship -->"
-# Tags count only on a line of their own: the legacy reference line below ends in the same
-# `<!-- ship -->` text. A trailing `\r` is part of the line end: a body edited in GitHub's web UI
-# has `\r\n`. The block was `ship:assessment` before it held the reference too; PR bodies on GitHub
-# carry that name, so it is read as the block (and renamed on write) ON PURPOSE.
-_TAG_RE = re.compile(r"(?m)^<!-- (/?)ship(?::assessment)? -->[ \t]*(?=\r?$)")
+# Tags count only on a line of their own. A trailing `\r` is part of the line end: a body edited in GitHub's web UI
+# has `\r\n`.
+_TAG_RE = re.compile(r"(?m)^<!-- (/?)ship -->[ \t]*(?=\r?$)")
 _SIGNATURE_PREFIX = "🤖"
-
-
-# Before the block held it, the reference was a line of its own, marked so it could be told from
-# the author's own `Closes #…` lines; before that, the non-closing `Part of #<issue>`. Kept ON
-# PURPOSE, not cruft: PR bodies on GitHub carry these, and the first write under the current tags
-# drops them for this feature's issue, since the block now carries the reference. Lines naming
-# another issue are the author's (an example quoting ship's format) and stay.
-def _legacy_ref_re(issue: int) -> re.Pattern:
-    return re.compile(rf"(?m)\n*^(?:Closes #{issue} <!-- (?:ship|feature-workflow) -->|Part of #{issue})[ \t]*$")
+_TRACKED_RE = re.compile(r"(?m)^> \*\*Tracked:\*\* \[F(\d+)\]\(")
 
 
 def _blocks(body: str) -> list[tuple[int, int]]:
@@ -88,44 +78,10 @@ def _one_block(body: str, block: str) -> str:
     return body
 
 
-# The reference line in ship's block: `**Tracking issue:** closes #N` now, `Feature tracking issue:
-# closes #N` before. Both are read ON PURPOSE: PRs still open carry the old one until ship next
-# writes their block.
-_BLOCK_REF_RE = re.compile(r"(?:\*\*Tracking issue:\*\*|Feature tracking issue:) closes #(\d+)")
-_MARKED_REF_RE = re.compile(r"(?m)^Closes #(\d+) <!-- (?:ship|feature-workflow) -->[ \t]*\r?$")
-_PART_OF_RE = re.compile(r"(?m)^Part of #(\d+)[ \t]*\r?$")
-
-
-def tracking_issue(body: str) -> int | None:
-    """The feature issue ship's own text in a PR body names, or None for a PR ship hasn't linked: its
-    block's reference line, or, in a body ship wrote before the block carried it, the marked
-    reference line (`_legacy_ref_re`). Read from the PR alone, so it works on any machine, with or
-    without this clone's wiring. An older body's unmarked `Part of #N` could be the author's:
-    `part_of_references` lists those for the caller to check."""
-    for start, end in reversed(_blocks(body)):
-        if found := _BLOCK_REF_RE.search(body, start, end):
-            return int(found.group(1))
-    found = _MARKED_REF_RE.search(body)
-    return int(found.group(1)) if found else None
-
-
-def part_of_references(body: str) -> list[int]:
-    """The issues a body's `Part of #N` lines name: ship's first reference line, or the author's own."""
-    return [int(n) for n in _PART_OF_RE.findall(body)]
-
-
-def with_block(body: str, content: str, issue: int) -> str:
-    """`body` with ship's block set to `content`, rewriting only what is between its tags.
-
-    A body that has no block under the current tags yet is one ship wrote before: its old
-    reference lines for `issue` are dropped, since the block carries the reference now, and a
-    block under the old name is replaced. A body with several blocks (written before ship kept to
-    one, or edited by hand) keeps the last one's place and drops the others. After that nothing
-    outside the tags changes."""
+def with_block(body: str, content: str) -> str:
+    """`body` with ship's block set to `content`, rewriting only what is between its tags. A body with several blocks
+    (edited by hand) keeps the last one's place and drops the others. Nothing outside the tags changes."""
     blocks = _blocks(body)
-    if not blocks or not body.startswith(_BEGIN, blocks[-1][0]):
-        body = _legacy_ref_re(issue).sub("", body)
-        blocks = _blocks(body)
     block = _wrap(content)
     if not blocks:
         return _one_block(_place(body, block), block)
@@ -144,3 +100,18 @@ def with_description(text: str, content: str) -> str:
         text = _without(text, start, end)
     block = _wrap(content)
     return _one_block(_place(text, block), block)
+
+
+def carries_block(body: str) -> bool:
+    """Whether `body` carries ship's block, or any part of it: a tag on a line of its own, paired or not."""
+    return _TAG_RE.search(body) is not None
+
+
+def tracked_features(body: str) -> set[int] | None:
+    """The features on the ship tracker ship's block in `body` names, None for a body with no block: a PR ship doesn't
+    track. A block names one, as `assess.render` writes it; one written before the ship tracker, or edited by hand,
+    may name none or several."""
+    if not (blocks := _blocks(body)):
+        return None
+    start, end = blocks[-1]
+    return {int(n) for n in _TRACKED_RE.findall(body[start:end])}

@@ -10,8 +10,8 @@ Before the merge the gate has **four** outcomes:
   REDESIGN        — a kind of bug came back after its fix: the design keeps producing it, so the
                     run redesigns instead of patching, closes the problems the redesign fixes, and
                     reviews the result. No human is asked: the run makes the redesign it would
-                    otherwise recommend, unless it crosses a one-way door (a public API, stored
-                    data, a shared environment).
+                    otherwise recommend, unless it changes a public API, stored data or a shared
+                    environment.
   NEEDS_DECISION  — the loop is not converging on its own: the budget is spent, the trend says
                     another round won't help, or a redesign already ran and the kind came back
                     anyway. A human decides whether to buy another round, merge the fixes
@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from . import assess, budget, problems
-from .state import found, found_in, repeats
+from .state import found, found_in, is_round, repeats
 
 # What to do next, per verdict — the gate's most useful output for an agent driving the loop.
 _NEXT_OPEN = "Human merges the PR, then close it out with `Skill(ship:close)`."
@@ -47,13 +47,17 @@ _NEXT_MERGED = "Don't review: the PR has merged. Close the feature out with `Ski
 # The budget limits review rounds, not fixes. An older wording offered "ship the rest as debt", so
 # an agent at a spent budget left real problems open that it could have fixed in minutes. Nothing
 # ships as debt: every open problem is fixed, or closed as `wontfix` because it isn't relevant.
+_SPLIT = (
+    "split it (move parts to new PRs, then `feature split --pr <this PR#> --into <PR#>… --reason '<what went where>'` "
+    "on this PR's branch)"
+)
 _NEXT_DECISION = (
     "STOP reviewing, but still close every open problem (`Skill(ship:fix)`: it fixes each, or closes it "
     "as `wontfix` if it isn't relevant). The budget limits review rounds, not fixes, and nothing "
     "ships as debt. Then `feature escalate --repo <OWNER/NAME> --branch <b> --reason '<what you recommend>'`, "
     "and a human decides "
     "whether to review the fixes in another round (`feature budget --set <n>`), merge with them "
-    "unreviewed, or split/redesign the PR."
+    f"unreviewed, redesign the PR, or {_SPLIT}."
 )
 # Why the run redesigns without asking: docs/motivation.md #15.
 _NEXT_REDESIGN = (
@@ -62,7 +66,7 @@ _NEXT_REDESIGN = (
     "redesigns (`Skill(ship:fix)` with `redesign: <the cause the recurring bugs share>`): a few competing "
     "designs, each critiqued blind by a separate agent, then the one settled from the critiques, built. It "
     "closes each open problem the redesign fixes with the redesign's commits, and fixes the rest at the root. "
-    "Only a design that crosses a one-way door (a public API, stored data, a shared environment) comes back "
+    "Only a design that changes a public API, stored data or a shared environment comes back "
     "as a `Question:` before it is built, its problems left open for the user's call. "
     "Then `feature redesign --reason '<the cause, and the design settled on>'`, which buys the round that "
     "reviews it, and review again."
@@ -73,7 +77,7 @@ _NEXT_REDESIGN_FAILED = (
     "the redesign found the same kind of bug again, so its diagnosis of the cause missed. Then `feature "
     "escalate --repo <OWNER/NAME> --branch <b> --reason '<what the redesign missed, and what you recommend>'`. "
     "A human decides: redesign again, "
-    "review the fixes in another round (`feature budget --set <n>` buys the round either way), or split the PR."
+    f"review the fixes in another round (`feature budget --set <n>` buys the round either way), or {_SPLIT}."
 )
 
 
@@ -133,14 +137,14 @@ class GateDecision:
 def rounds_since_invalidation(history: list[dict]) -> list[dict]:
     """The review runs that still describe the current code, newest last.
 
-    `review_history` interleaves review entries (which have a `run`) with invalidation markers
-    written by `feature sync` when the base advances (which have an `event`). Everything before
+    `review_history` interleaves review rounds with invalidation markers written by `feature
+    sync` when the base advances (`state.is_round`). Everything before
     the newest marker reviewed code that has since changed underneath it, so neither the budget
     nor the convergence trend should count it — a base sync legitimately buys a fresh round.
     """
     runs: list[dict] = []
     for entry in reversed(history):
-        if "run" not in entry:
+        if not is_round(entry):
             break
         runs.append(entry)
     return list(reversed(runs))
@@ -184,7 +188,7 @@ def _regressed(entry: dict, serious: set[int], *, earlier: set[int]) -> list[int
     the rounds before it found (`earlier`).
 
     A round recorded before `regressed` existed kept only their count (`regressions`), and is read ON
-    PURPOSE, as such rounds are written into feature issues of PRs in flight: its regressions are the high/med
+    PURPOSE, as such rounds are in features imported from GitHub issues (`legacy`): its regressions are the high/med
     finds an earlier round found, which is what a regression is (its `--found` named them too). Aborts if
     those don't add up to the count, rather than drop or guess one.
     """
@@ -192,11 +196,10 @@ def _regressed(entry: dict, serious: set[int], *, earlier: set[int]) -> list[int
         return entry["regressed"]
     derived = sorted(serious & earlier)
     if len(derived) != entry["regressions"]:
-        named = ", ".join(f"#{n}" for n in derived) or "none"
+        named = ", ".join(f"P{n}" for n in derived) or "none"
         raise ValueError(
             f"Run {entry['run']} recorded {entry['regressions']} regression(s) without naming them, and the "
-            f"high/med finds an earlier round found are {named}. Name them in the feature issue's state block: "
-            f'add `"regressed": [<problem#>, …]` to run {entry["run"]} in `review_history` and `last_review`.'
+            f"high/med finds an earlier round found are {named}, so its regressions can't be told."
         )
     return derived
 
@@ -208,9 +211,9 @@ def _recurrence_reason(entry: dict, back: dict[int, int]) -> str:
     repeats = {problem: repeated for problem, repeated in back.items() if problem != repeated}
     said = []
     if regressed:
-        said.append(f"re-opened {len(regressed)} fixed high/med problem(s) ({', '.join(f'#{n}' for n in regressed)})")
+        said.append(f"re-opened {len(regressed)} fixed high/med problem(s) ({', '.join(f'P{n}' for n in regressed)})")
     if repeats:
-        pairs = ", ".join(f"#{problem} like #{repeated}" for problem, repeated in repeats.items())
+        pairs = ", ".join(f"P{problem} like P{repeated}" for problem, repeated in repeats.items())
         said.append(f"found {len(repeats)} new high/med problem(s) of a kind already fixed ({pairs})")
     cause = "the fixes patch instances, not the cause, so redesign rather than review again"
     return f"run {entry['run']} {' and '.join(said)}: {cause}"
@@ -281,10 +284,10 @@ def escalation_refusal(decision: GateDecision, *, open_problems: list[int], name
     if decision.verdict is Verdict.MERGED:
         return "the PR has merged: close the feature out with `Skill(ship:close)` instead."
     if stray := sorted(set(named) - set(open_problems)):
-        return f"{', '.join(f'#{n}' for n in stray)} is not an open problem of this feature."
+        return f"{', '.join(f'P{n}' for n in stray)} is not an open problem of this feature."
     if unnamed := sorted(set(open_problems) - set(named)):
         return (
-            f"{', '.join(f'#{n}' for n in unnamed)} still open. Fix each (`feature problem resolve <#> --commit "
+            f"{', '.join(f'P{n}' for n in unnamed)} still open. Fix each (`feature problem resolve <#> --commit "
             f"<sha>`) or close it as not relevant (`feature problem wontfix <#> --reason '<why>'`) first: the "
             f"budget limits reviews, not fixes. Name with `--problem` only a problem that needs the user's call."
         )
@@ -306,7 +309,7 @@ def redesign_refusal(decision: GateDecision, *, open_problems: list[int], commit
         return f"the gate is {decision.verdict}, not REDESIGN: no recurrence is waiting for a redesign."
     if open_problems:
         return (
-            f"{', '.join(f'#{n}' for n in sorted(open_problems))} still open. Close each the redesign fixes "
+            f"{', '.join(f'P{n}' for n in sorted(open_problems))} still open. Close each the redesign fixes "
             f"with its commits (`feature problem resolve <#> --commit <sha>…`), and fix or `wontfix` the rest."
         )
     if not commits:
@@ -336,7 +339,7 @@ def evaluate(
     """Decide the gate from the open problems and whether a review covers the current code.
 
     `blocking_open` counts every open problem of the feature, at every severity (see
-    `problems.is_blocking`): nothing ships as debt, so any open problem keeps the gate shut.
+    `problems.blocking`): nothing ships as debt, so any open problem keeps the gate shut.
 
     Note what the second condition is NOT. It used to be "the last review reported zero new blocking
     problems", which reads a *count* — and a count goes stale the moment a problem is closed without

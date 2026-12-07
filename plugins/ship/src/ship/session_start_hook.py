@@ -10,50 +10,54 @@ import io
 import subprocess
 from contextlib import redirect_stdout
 
-from . import account
-from .__main__ import cmd_status
-from .gitwiring import current_branch, feature_issue
-from .issuebody import UnreadableBody
+from . import account, feature
+from .errors import Refusal
+from .__main__ import print_status
+from .gitwiring import current_branch
+from .shell import CommandFailed
 from .state import StaleSchema
 
-
-class _Args:
-    branch = None
-    json = False
+# How long a session start waits on the tracker for the branch's feature: an unreachable tracker (a laptop off the VPN)
+# must not hold every session start for the CLI's minute.
+TRACKER_TIMEOUT_SECONDS = 5
 
 
 def main() -> None:
     # The only "expected absent" case is running outside a git repo: `git rev-parse` exits
     # non-zero. That's not an error for a hook that may fire anywhere, so we return quietly.
-    # ANY OTHER failure (broken wiring, gh unauthenticated) propagates and aborts loudly — per repo policy we never hide problems behind a blanket catch.
     try:
         branch = current_branch()
     except subprocess.CalledProcessError:
         return  # not inside a git repo; nothing to inject
 
-    if feature_issue(branch) is None:
+    if account.origin_repo() is None:
+        return  # no origin, or one off GitHub, so no feature of it is tracked; nothing to inject
+    try:
+        account.use_origin()
+        tracked = feature.of_branch(branch, timeout=TRACKER_TIMEOUT_SECONDS)
+    except StaleSchema as exc:
+        # A state this CLI doesn't understand fires on EVERY session start until the plugin is updated: its message
+        # (which says so) beats a traceback in the session-context hook. Caught before the `Refusal` it is, so the
+        # context says the branch IS tracked.
+        print("<feature-context>")
+        print(f"This branch is a TRACKED FEATURE, but its state could not be read: {exc}")
+        print("</feature-context>")
+        return
+    except (Refusal, CommandFailed) as exc:
+        print("<feature-context>")
+        print(f"ship can't tell whether branch '{branch}' is a tracked feature: {exc}")
+        print("</feature-context>")
+        return
+    if tracked is None:
         return  # not a tracked feature; nothing to inject
-    account.use_origin()
 
     buf = io.StringIO()
     try:
         with redirect_stdout(buf):
-            cmd_status(_Args())
-    except StaleSchema as exc:
-        # A state block this CLI doesn't understand is the one failure with a known, one-command fix,
-        # and it fires on EVERY session start until someone applies it. Surfacing the message (which
-        # names `feature migrate`) beats a traceback in the session-context hook. Caught by its own
-        # exception type, not by `ValueError`: `cmd_status` also makes several `gh` calls whose
-        # parsing raises plain ValueErrors, and reporting those as "run feature migrate" would be
-        # advice that cannot fix them.
+            print_status(branch, tracked, as_json=False)
+    except (Refusal, CommandFailed) as exc:
         print("<feature-context>")
-        print(f"This branch is a TRACKED FEATURE, but its state could not be read: {exc}")
-        print("Run `feature migrate` on this branch before using any other `feature` command.")
-        print("</feature-context>")
-        return
-    except UnreadableBody as exc:
-        print("<feature-context>")
-        print(f"This branch is a TRACKED FEATURE, but its issue body could not be read: {exc}")
+        print(f"This branch is a TRACKED FEATURE, {tracked.ref} {tracked.url}, but ship can't read its status: {exc}")
         print("</feature-context>")
         return
 
@@ -75,11 +79,11 @@ def main() -> None:
     )
     # A merged PR whose feature never closed out is the one state where reviewing is pointless, and
     # the branch you're on is the last place anyone will notice — after this session it gets deleted
-    # and the tracking issue is orphaned for good. The gate says MERGED there; route it to the
+    # and the feature is orphaned for good. The gate says MERGED there; route it to the
     # close-out skill, which never reviews, rather than to `ship`, which exists to review.
     print(
         "If the gate says MERGED, the PR is in: don't review it. Close the feature out with "
-        "`Skill(ship:close)`, which records what shipped and closes the tracking issue."
+        "`Skill(ship:close)`, which records what shipped and closes the feature out."
     )
     # Otherwise the gate line says what to do; make the stop condition explicit, because the failure
     # mode this replaced was an agent reviewing round after round chasing a clean sweep.

@@ -2,6 +2,12 @@
 
 import os
 import subprocess
+from collections.abc import Mapping
+from typing import NamedTuple
+
+# gh colours `--json` and `--jq` output too when CLICOLOR_FORCE is set, and ship parses that output. gh
+# 2.102 lets CLICOLOR_FORCE=1 win over NO_COLOR, so it takes CLICOLOR_FORCE=0 to turn the colour off.
+_GH_NO_COLOR = {"CLICOLOR_FORCE": "0", "NO_COLOR": "1"}
 
 
 class CommandFailed(subprocess.CalledProcessError):
@@ -25,6 +31,7 @@ def run(
     input_text: str | None = None,
     timeout: float | None = None,
     ok: tuple[int, ...] = (0,),
+    env: Mapping[str, str] | None = None,
 ) -> str:
     """Run a command, return stdout stripped. Raises CommandFailed on an exit code outside `ok`
     (`git merge-tree`, say, exits 1 on a conflict and still prints the tree it wrote).
@@ -33,6 +40,9 @@ def run(
     failed GraphQL call must crash loudly, not produce a misleading empty result. A `timeout`
     (seconds) guards against a hung child (e.g. `claude -p` stalling on a flaky API) — on
     expiry subprocess raises TimeoutExpired, which propagates rather than hanging forever.
+
+    Its input and output are text in UTF-8, with any byte that isn't UTF-8 (a path in an 8-bit locale) read as Python's
+    `os` functions read a path, so it names the same file when it goes back out.
     """
     result = subprocess.run(
         cmd,
@@ -40,30 +50,50 @@ def run(
         input=input_text,
         capture_output=True,
         text=True,
+        errors="surrogateescape",
         timeout=timeout,
+        env=env,
     )
     if result.returncode not in ok:
         raise CommandFailed(result.returncode, cmd, result.stdout, result.stderr)
     return result.stdout.strip()
 
 
+def run_gh(cmd: list[str], **kwargs) -> str:
+    """`run` for a `gh` command, in this process's environment (with the `GH_TOKEN` and `GH_REPO` `account` set) and
+    with colour off, so its output parses whatever the user's terminal settings."""
+    return run(cmd, env=os.environ | _GH_NO_COLOR, **kwargs)
+
+
+class Ran(NamedTuple):
+    code: int
+    stdout: bytes
+    stderr: str
+
+
 def run_raw(
     cmd: list[str], *, cwd: str | None = None, input_bytes: bytes | None = None, env: dict[str, str] | None = None
 ) -> bytes:
-    """Run a command, return stdout as the bytes it wrote. For NUL-delimited output (`git … -z`): `run`'s decoding
-    reads a CR in a path as a newline, and its stripping eats the leading space of a first path. Raises like `run`."""
-    return run_raw_with_stderr(cmd, cwd=cwd, input_bytes=input_bytes, env=env)[0]
+    """`run_bytes`'s stdout, for NUL-delimited output (`git … -z`): `run`'s decoding reads a CR in a path as a
+    newline, and its stripping eats the leading space of a first path."""
+    return run_bytes(cmd, cwd=cwd, input_bytes=input_bytes, env=env).stdout
 
 
-def run_raw_with_stderr(
-    cmd: list[str], *, cwd: str | None = None, input_bytes: bytes | None = None, env: dict[str, str] | None = None
-) -> tuple[bytes, str]:
-    """`run_raw`'s stdout, and what the command wrote to stderr though it succeeded: a warning."""
+def run_bytes(
+    cmd: list[str],
+    *,
+    cwd: str | None = None,
+    input_bytes: bytes | None = None,
+    env: dict[str, str] | None = None,
+    ok: tuple[int, ...] = (0,),
+) -> Ran:
+    """Run a command, raising CommandFailed on an exit code outside `ok`. Its stdout is the bytes it wrote, and its
+    stderr is decoded, whatever the code."""
     result = subprocess.run(cmd, cwd=cwd, input=input_bytes, env=env, capture_output=True)
     stderr = result.stderr.decode(errors="replace")
-    if result.returncode != 0:
+    if result.returncode not in ok:
         raise CommandFailed(result.returncode, cmd, result.stdout, stderr)
-    return result.stdout, stderr
+    return Ran(result.returncode, result.stdout, stderr)
 
 
 def nul_fields(out: bytes) -> list[str]:
@@ -79,7 +109,7 @@ def try_run(cmd: list[str], *, cwd: str | None = None) -> str | None:
 
     Any other non-zero exit still raises — we only tolerate the one documented "absent" case.
     """
-    result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors="surrogateescape")
     if result.returncode == 0:
         return result.stdout.strip()
     if result.returncode == 1:

@@ -13,7 +13,7 @@ or close it as `wontfix` if it isn't relevant. Then end with the **report** belo
 
 Your arguments name the feature worktree and the PR, and may name the problems to take (else every
 open one: `feature problem list --open`), a merge conflict `feature sync` stopped at, and what the
-caller knows that the code and the issues don't say: what the user asked of the change, a
+caller knows that the code and the problems don't say: what the user asked of the change, a
 constraint they set, a fix they turned down.
 
 **Never ship debt.** Every problem, at every severity including `low`, is fixed or, if it isn't
@@ -40,7 +40,7 @@ before you take any problem on its own.
 2. Have a separate agent critique each design blind: it sees the design, not who wrote it or the
    others. Ask what the design still lets through, of the cause and of every problem.
 3. Settle one design from the critiques, borrowing from the others where a critique says to. If it
-   crosses a one-way door (a public API, stored data, a shared environment), don't build it: leave
+   changes a public API, stored data or a shared environment, don't build it: leave
    the problems it would fix open, and report it as a `Question:` with the designs and your
    recommendation. Otherwise build it, with tests that fail on the old design, and commit and push
    it.
@@ -55,7 +55,7 @@ the critiques picked it>`.
 
 1. Fix it at its root cause, not the symptom. Prefer deleting or narrowing over new code. Show the
    fix works: the repro or a test that fails before it and passes after. Put its output before and
-   after in the fix's commit message, from which the PR's description takes its evidence.
+   after in the fix's commit message.
    Run tests as the user's rules on tests say: those that cover the fix, and the whole suite only
    where they allow it.
    Never run `sudo`, not even `sudo -n`: it stops for the user's approval. To make a file owned by
@@ -65,8 +65,13 @@ the critiques picked it>`.
 2. Commit the fix apart from other work (a commit that fixes only `low` problems needs no review),
    push, then `feature problem resolve <#> --commit <sha>…` with every commit of the fix.
 
-Not relevant (wrong, by design, out of this PR's scope): `feature problem wontfix <#> --reason
-"<evidence>"`, changing no code. A choice only the user can make, which neither the code nor their
+Problems live on the ship tracker, never in GitHub issues: `feature problem show <#>` prints one whole, what the
+review filed and its timeline.
+
+Not relevant (wrong, or by design): `feature problem wontfix <#> --reason "<evidence>"`, changing no code. Out of
+this PR's scope but worth doing later: file it as a GitHub issue, the only one the review leaves (`gh issue create
+--repo <OWNER/NAME>` with the problem's title and body, labelled and given a milestone as your instructions on issues
+say), then `feature problem wontfix <#> --issue <issue#> --reason "<why it's out of this PR's scope>"`. A choice only the user can make, which neither the code nor their
 request settles: leave it open, and put the question, its options and your recommendation in the
 report. So is a `wontfix` a reviewer disputed (the problem's last comment), when the evidence still
 says it isn't relevant: give both sides.

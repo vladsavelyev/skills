@@ -23,13 +23,15 @@ them, `unwatch_pull_request` if you watched the PR.
 - `HANDED OVER`: this thread's checkout can't hold the PR (it's another repo's, or the PR's
   worktree is outside it), so the run goes on in a thread this run started on one that can
   (**Handover**). What an earlier round of this session held is released, with the new thread's
-  link on the tracking issue; a run handed over at its first round held nothing, so nothing goes
+  link on the feature's timeline; a run handed over at its first round held nothing, so nothing goes
   on record.
 - `STOPPED`: a reviewer can't run, no T3 project's checkout can hold the PR, the user has to settle
-  which feature issue tracks the PR, the fix waits on something only the user has, or the user
+  which feature tracks the PR, the fix waits on something only the user has, or the user
   stopped the run; once a `feature round` of this run
   has held it, released on the record (`feature release --repo <OWNER/NAME> --branch <the PR's
-  head branch> --reason "…"`, from wherever you are).
+  head branch> --reason "…"`, from wherever you are). Stop a round of the run that still runs
+  first (`TaskStop` on its background task): the release frees the run for another session, and
+  a round left running would write to the worktree under it.
 
 The **run** is the PR's repository, `OWNER/NAME` from its URL, and its head branch: pass both as
 `--repo <OWNER/NAME> --branch <the PR's head branch>` to every `feature round`, `feature release`,
@@ -51,7 +53,8 @@ work to `delegate_task`: a child thread per round clutters the user's thread lis
 
 1. **Hold the run.** `feature round review` (or `fix`) `<the run> --inside <this thread's
    checkout>`. It prints the round's description. Exit 3: this thread's checkout can't hold the
-   PR, and it holds nothing: **Handover**.
+   PR, and it holds nothing: **Handover**. Refused because another live session holds the run:
+   start no round, and end `STOPPED` with its message.
 2. **Start it.** `Agent` with `run_in_background: true`, `description` exactly as printed, and
    `prompt: "Run Skill(ship:review) with args: <args>. Reply with only its report, verbatim."`
    (`ship:fix` for a fix round). The Stop hook knows the round runs by that description.
@@ -71,11 +74,12 @@ says. Don't ask them to start it.
 1. **Where.** Read `t3_project_list` page by page, passing each reply's `nextCursor` as the next
    `cursor` until a reply has none, and collect every page's `projects` into one JSON array. Pipe it
    to `feature handover <the run> --inside <this thread's checkout> --projects-file -`. It prints
-   the launch as JSON: `projectId`, `workspaceStrategy`, `clientRequestId` and `checkout`, a
+   the launch as JSON: `projectId`, `workspaceStrategy`, `clientRequestId`, `title` and `checkout`, a
    checkout `feature round` accepts that isn't this thread's, so the new thread can't hand over
-   again. A refusal: no project's checkout can hold it, so end `STOPPED` with its message.
-2. **Launch.** `t3_thread_launch` with `projectId`, `workspaceStrategy` and `clientRequestId` as
-   printed, `title` `ship <OWNER/NAME>#<PR#>`, and `message` `ship <the PR's URL>`, then what the
+   again. It marks what an earlier round of this session held as handed over, so the new thread's
+   first round can hold the run before step 3 releases it. A refusal (no project's checkout can hold it, or the branch has no open PR): end `STOPPED` with its message.
+2. **Launch.** `t3_thread_launch` with `projectId`, `workspaceStrategy`, `clientRequestId` and
+   `title` as printed, and `message` `ship <the PR's URL>`, then what the
    user asked of the run and what you know that the code and the PR don't say. On an error or no
    reply, call it again with the same arguments, which T3 makes one thread. If that fails too, end
    `STOPPED`, saying a thread with that `clientRequestId` may have started.
@@ -102,9 +106,9 @@ Under T3, `link_pull_request` the PR to this thread before the first round, unle
      --repo <OWNER/NAME> --base <parent>`), and
      review again.
    - `Blocked:` a reviewer unavailable or failed: end `STOPPED` with its error.
-   - `Blocked:` feature ownership: end `STOPPED` with adopt's message. Which feature issue tracks
-     the PR is the user's to pick; another round would only block again. Once they name it, run
-     `feature adopt --as <issue>` in the worktree, then review again.
+   - `Blocked:` feature ownership: end `STOPPED` with adopt's message. Which feature tracks the
+     PR is the user's to pick; another round would only block again. Once they name it, link the
+     other feature to another PR or close it out, as adopt's message says, then review again.
    - `Blocked:` this thread's checkout can't hold the PR: something moved since `feature round`
      checked it. **Handover**.
    - `Gate: MERGED`: end `MERGED`.
@@ -122,7 +126,7 @@ Under T3, `link_pull_request` the PR to this thread before the first round, unle
    its URL. `high`: data loss, a security hole, a crash or a silently wrong result on a realistic
    path; `med`: a real bug on a narrower path; `low`: anything else.
 3. **Fix.** When a problem is open or a conflict waits, a fix round, with `args` naming the
-   worktree, the PR, the conflict if any, and what you know that the code and the issues don't
+   worktree, the PR, the conflict if any, and what you know that the code and the problems don't
    say: what the user asked of the change, a constraint they set, a fix they turned down.
    - `Question:` a choice only the user can make: step 4 escalates it.
    - `Not done:`, or a `Conflict:` it couldn't resolve: start another with what stopped it, or end
@@ -130,8 +134,8 @@ Under T3, `link_pull_request` the PR to this thread before the first round, unle
 
    - At `Gate: REDESIGN`, a kind of bug came back after its fix, so the design keeps producing
      it: the round redesigns instead of patching. Don't ask the user first; the redesign is yours
-     to make, unless it crosses a one-way door (a public API, stored data, a shared environment),
-     which the round reports as a `Question:` before building it. Put `redesign: <the cause the
+     to make, unless it changes a public API, stored data or a shared environment, which the round
+     reports as a `Question:` before building it. Put `redesign: <the cause the
      recurring bugs share>` in its `args`. Once it reports the redesign built, `feature redesign
      --reason "<the cause, and the design it settled on>"`, which buys the round that reviews it.
 
@@ -146,11 +150,12 @@ Under T3, `link_pull_request` the PR to this thread before the first round, unle
    - `NEEDS_DECISION`: once step 3 has closed every open problem, follow its next step and end
      `NEEDS_DECISION`. After a redesign that didn't hold, say what it missed.
    - `OPEN`: step 5.
-5. **Babysit.** If the description shows no proof the change works and it can be run or seen, run
-   it and add the evidence "Prove the PR works" in your instructions asks for, with `feature
-   describe`: place each screencast or screenshot as `![](./<file>)` in the body and
-   pass `--attach ./<file>` for it, which uploads it to GitHub. If the user asked to ship it and
-   it's a draft, `gh pr ready <PR#> --repo <OWNER/NAME>`. The PR is **ready** when, at
+5. **Babysit.** If the change shows in a screenshot or a command's output and the description
+   lacks the evidence "Prove the PR works" in your instructions asks for of what the PR's head
+   does, make it and add it with `feature describe`: place each screenshot or screencast as
+   `![](./<file>)` in the body and pass `--attach ./<file>` for it, which uploads it to GitHub. The
+   rounds leave it to this step, so it's made once, for the head that ships. If the user asked to
+   ship it and it's a draft, `gh pr ready <PR#> --repo <OWNER/NAME>`. The PR is **ready** when, at
    its head:
    - the required checks pass, and the review bots the repo uses have reviewed it;
    - every review thread is resolved, and no requested review is pending: once you've answered a
@@ -166,10 +171,29 @@ Under T3, `link_pull_request` the PR to this thread before the first round, unle
 ## Rules
 
 - Never lower a severity, or the reviewers' grade, to buy a cheaper review.
-- Pre-existing bugs (ones the review lists, a check that fails on the base too) aren't this PR's
-  and don't hold its gate. Ask the user, for each, whether to fix it in a separate PR
-  (`Skill(ship:start)` off the base branch) or file an issue for it (`gh issue create --repo
-  <OWNER/NAME>`, with the failure scenario, `file:line` and the root-cause fix).
+- Pre-existing bugs (ones the review lists, a check that fails on the base too) aren't this PR's and
+  don't hold its gate. First look for the bug's issue (`gh issue list --repo <OWNER/NAME> --state
+  all --limit 1000 --search "<its file or symbol> in:title,body"`, the most GitHub's search returns:
+  when it lists 1000, narrow the search, as the bug's issue may be past them): one an earlier review
+  or run filed is the bug's issue, so reuse it, and don't record it again if it's recorded as
+  escaping already. Then find what brought it in: `git log -L` or `git blame` on its lines, then `gh
+  pr list --repo <OWNER/NAME> --state merged --search <commit>`. A squash-merged PR's commit on the
+  base is none of its own: blame the lines at its head instead (`git fetch origin
+  refs/pull/<PR>/head`, then `git blame FETCH_HEAD -- <file>`). If it has no issue yet, ask the user
+  whether to fix it in a separate PR (`Skill(ship:start)` off the base branch) or file an issue for
+  it (`gh issue create --repo <OWNER/NAME>`, with the failure scenario, `file:line` and the
+  root-cause fix). Only when a merged PR whose body holds ship's block (`<!-- ship -->`, so a ship
+  feature tracked its review) brought it in does the bug need an issue of its own whatever the user
+  chose, even when a fix PR's feature will close it (that feature is not the bug's issue): record
+  it on the PR's feature, `feature escaped <issue#> --pr <that PR> --commit <the
+  commit blame named> --sev <sev> --reason "<the lines, and what they do wrong>"`. The review stats
+  count it against that PR's review. When it refuses because no ship round reviewed the PR or the
+  commit (it predates ship, or landed after the last round), that is the answer, not an error:
+  record nothing, and say in the reply that the bug was brought in by #<PR>, which no ship round
+  reviewed.
+- At `NEEDS_DECISION`, splitting the PR is one of the user's options. If they choose it, move the
+  parts to new PRs (`Skill(ship:start)`, stacked where one needs another), then `feature split
+  --pr <this PR#> --into <PR#>… --reason "<what went where>"` on this PR's branch, which records it for the stats.
 - The CLI fails fast. Report its errors, don't work around them.
 
 ## Reply
@@ -186,4 +210,5 @@ each applies:
 - the pre-existing bugs, each with the choice the Rules give the user;
 - what the user does next.
 
-Link the PR. Leave out what the PR body and the tracking issue already show, like the grade.
+Link the PR and the feature's page on the tracker. Leave out what the PR body and the tracker already show, like the
+grade.

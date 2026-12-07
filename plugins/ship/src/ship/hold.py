@@ -19,6 +19,16 @@ branch, so parallel sessions on other features in the same repo never inherit ea
 kept outside the repo, so the Stop hook finds it from whatever directory the session ends in, with
 one file check when nothing is held.
 `bin/feature-stop-hook` reads the same directory before it starts Python.
+
+A run has one holder at a time. On PR #740 two sessions shipped it at once: one was mid-fix-round,
+writing to the worktree, when the other's `feature round review` held the run a second time. So
+`feature round` refuses a run another live session holds (`take`). A session is live while the Claude Code process
+that last held a run for it still runs, and is another than this command's: each round records it
+(`processes.Started`, beside the holds, under `sessions/`), a session's rounds run in that process, and a process runs
+one session at a time (`/clear` starts another in it). A session that isn't live writes nothing more, so the session
+taking the run takes it over: the other's hold of the run goes, and its record. A crashed or closed session resumed
+records its new process at its next round. A hold being handed to a thread this session started (`hand_over`)
+refuses that thread nothing: the session keeps it for the release that records the handover.
 """
 
 import fcntl
@@ -28,16 +38,20 @@ import shlex
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from .gitwiring import feature_issue, probe
+from .errors import Refusal
+from .gitwiring import probe
 from .placement import Repo, Run, checkout_repo, is_folder
+from .processes import Started
 from .statedir import ship_state_dir
 
 # The id Claude Code gives every Bash command of a session, subagents and forked skills included;
 # the Stop hook's input names the session the same way.
 SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
+# The pid of the Claude Code process running the session, which Claude Code gives its commands beside the session id.
+PROCESS_ENV = "CLAUDE_PID"
 
 ROUND_KINDS = ("review", "fix")
 
@@ -56,13 +70,53 @@ def _path(session: str) -> Path:
     return holds_dir() / f"{session}.json"
 
 
+def _process_path(session: str) -> Path:
+    return ship_state_dir() / "sessions" / f"{session}.json"
+
+
+def current_process() -> Started:
+    pid = os.environ.get(PROCESS_ENV)
+    if pid is None:
+        raise Refusal(
+            f"This command runs in Claude session {current_session()}, but without ${PROCESS_ENV}, the pid of its "
+            "Claude Code process, which tells another session whether this one still runs: update Claude Code."
+        )
+    process = Started.of(int(pid))
+    if process is None:
+        raise Refusal(f"${PROCESS_ENV} is {pid}, but no process {pid} runs.")
+    return process
+
+
+def _record(session: str, process: Started) -> None:
+    """By a caller that holds `_locked()`, as every reader and remover of the records does."""
+    path = _process_path(session)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"pid": process.pid, "started": process.at}) + "\n")
+    tmp.replace(path)
+
+
+def _recorded(path: Path) -> Started:
+    entry = json.loads(path.read_text())
+    if not (
+        isinstance(entry, dict)
+        and entry.keys() == {"pid", "started"}
+        and isinstance(entry["pid"], int)
+        and isinstance(entry["started"], str)
+    ):
+        raise ValueError(f"{path} holds {entry!r}, not a process: {{pid, started}}")
+    return Started(entry["pid"], entry["started"])
+
+
 @dataclass(frozen=True)
 class Hold:
     """A hold of `run`, by its repository's main checkout. The run is recorded, not worked out again from the
-    checkout, whose remotes can change under it."""
+    checkout, whose remotes can change under it. `handing_over`: the session is handing the run to a thread it started
+    (`hand_over`), which may take it before this hold is released."""
 
     run: Run
     checkout: str
+    handing_over: bool = False
 
     def round_description(self, kind: str) -> str:
         """The description of the background subagent running a `kind` round of this hold's ship run:
@@ -77,21 +131,28 @@ class Hold:
         rounds = {self.round_description(kind) for kind in ROUND_KINDS}
         return any(t["type"] == "subagent" and t["description"] in rounds for t in tasks)
 
-    def untracked(self) -> bool:
-        return feature_issue(self.run.branch, cwd=self.checkout) is None
+
+_HANDING_OVER = {"handing_over": True}
 
 
 def _encode(h: Hold) -> dict:
-    return {"repo": str(h.run.repo), "branch": h.run.branch, "checkout": h.checkout}
+    return {"repo": str(h.run.repo), "branch": h.run.branch, "checkout": h.checkout} | (
+        _HANDING_OVER if h.handing_over else {}
+    )
 
 
 _KEYS = {"repo", "branch", "checkout"}
 
 
 def _decode(entry: object, path: Path) -> Hold:
-    if not (isinstance(entry, dict) and entry.keys() == _KEYS and all(isinstance(v, str) for v in entry.values())):
-        raise ValueError(f"{path} holds {entry!r}, not a hold: {{repo, branch, checkout}}")
-    return Hold(Run(Repo.parse(entry["repo"]), entry["branch"]), entry["checkout"])
+    if not (
+        isinstance(entry, dict)
+        and entry.keys() - _HANDING_OVER.keys() == _KEYS
+        and all(isinstance(entry[key], str) for key in _KEYS)
+        and entry.get("handing_over", True) is True
+    ):
+        raise ValueError(f"{path} holds {entry!r}, not a hold: {{repo, branch, checkout[, handing_over: true]}}")
+    return Hold(Run(Repo.parse(entry["repo"]), entry["branch"]), entry["checkout"], "handing_over" in entry)
 
 
 def _load(path: Path) -> list:
@@ -138,7 +199,6 @@ def _legacy_checkout_repo(checkout: str) -> Repo | None:
 def _migrated(entries: list, path: Path) -> tuple[list[Hold], list[str]]:
     holds: list[Hold] = []
     dropped: list[str] = []
-    legacy: dict[Run, Hold] = {}
     for entry in entries:
         if not _is_legacy(entry):
             holds = _with(holds, _decode(entry, path))
@@ -154,13 +214,7 @@ def _migrated(entries: list, path: Path) -> tuple[list[Hold], list[str]]:
                 why = f"{checkout} isn't a checkout of a GitHub repository"
             dropped.append(f"ship: stopped holding `{branch}`: its checkout {why}.")
             continue
-        new = Hold(Run(repo, branch), checkout)
-        # Two clones of a repository holding one run: the later is kept, as `hold` would have, unless only the
-        # earlier tracks the branch, without which the Stop hook drops the run unjudged.
-        earlier = legacy.get(new.run)
-        if earlier is None or earlier.untracked() or not new.untracked():
-            legacy[new.run] = new
-            holds = _with(holds, new)
+        holds = _with(holds, Hold(Run(repo, branch), checkout))
     return holds, dropped
 
 
@@ -209,15 +263,94 @@ def _write(session: str, holds: list[Hold]) -> None:
     tmp.replace(path)
 
 
+def _hold(session: str, new: Hold) -> list[str]:
+    before, dropped = _held_and_dropped(session)
+    if new not in before:
+        _write(session, _with(before, new))
+    return dropped
+
+
 def hold(session: str, run: Run, checkout: str) -> Hold:
     """Hold `run` for `session` by `checkout`, its repository's main checkout, in place of the run's hold before."""
     new = Hold(run, checkout)
     with _locked():
-        before, dropped = _held_and_dropped(session)
-        if new not in before:
-            _write(session, _with(before, new))
+        dropped = _hold(session, new)
     _print_dropped(dropped)
     return new
+
+
+@dataclass(frozen=True)
+class Holder:
+    session: str
+    process: Started
+    hold: Hold
+
+
+class HeldElsewhere(Refusal):
+    """Another live session holds the run: two sessions working one run write over each other's worktree."""
+
+    def __init__(self, run: Run, holder: Holder):
+        flags = shlex.join(["--repo", str(run.repo), "--branch", run.branch])
+        super().__init__(
+            f"Refusing to hold {run}: Claude session {holder.session} holds it, by {holder.hold.checkout}, and its "
+            f"Claude Code process ({holder.process.pid}) still runs. Two sessions working one run write over each "
+            f"other's worktree, so start no round of it here. Let that session finish its run, or stop it there: in "
+            f"that session, stop its round if one runs (`TaskStop` on the round's background task), then `feature "
+            f"release {flags} --reason <…>`; or end the session. Then run this `feature round` again."
+        )
+        self.holder = holder
+
+
+def _holders(run: Run, *, besides: str, process: Started) -> tuple[list[Holder], list[str]]:
+    """The live sessions other than `besides`, which `process` runs, that hold `run`, but for a hold being handed
+    over, and what reading their holds dropped. Every other recorded session isn't live, and loses its hold of the run
+    and its record. A session with no recorded process (it last held a run before rounds recorded one) isn't live
+    either: its holds are never read. By a caller that holds `_locked()`."""
+    found: list[Holder] = []
+    dropped: list[str] = []
+    for path in sorted(_process_path(besides).parent.glob("*.json")):
+        session = path.stem
+        if session == besides:
+            continue
+        holds, gone = _held_and_dropped(session)
+        dropped += gone
+        recorded = _recorded(path)
+        if recorded != process and recorded.running():
+            found += [Holder(session, recorded, h) for h in holds if h.run == run and not h.handing_over]
+            continue
+        if (kept := [h for h in holds if h.run != run]) != holds:
+            _write(session, kept)
+        path.unlink()
+    return found, dropped
+
+
+def take(session: str, run: Run, checkout: str) -> Hold:
+    """`hold` `run` for `session`, which this command's Claude Code process runs, unless another live session holds
+    it (`HeldElsewhere`). Under the holds lock from the check to the hold, so two sessions taking it at once can't both
+    find it free, and no release of this session's lands between its record and its hold."""
+    process = current_process()
+    new = Hold(run, checkout)
+    with _locked():
+        found, dropped = _holders(run, besides=session, process=process)
+        if not found:
+            _record(session, process)
+            dropped += _hold(session, new)
+    _print_dropped(dropped)
+    if found:
+        raise HeldElsewhere(run, found[0])
+    return new
+
+
+def hand_over(session: str, run: Run) -> None:
+    """Mark `session`'s hold of `run`, if it has one, as being handed to a thread this session starts on a checkout
+    that can hold the PR. That thread's first round can come before this session's `feature release --handed-over`,
+    which records the handover and drops the hold: meanwhile the hold refuses it nothing."""
+    with _locked():
+        before, dropped = _held_and_dropped(session)
+        marked = [replace(h, handing_over=True) if h.run == run else h for h in before]
+        if marked != before:
+            _write(session, marked)
+    _print_dropped(dropped)
 
 
 def of_run(session: str, run: Run) -> Hold | None:
@@ -232,6 +365,8 @@ def release(session: str, run: Run) -> bool:
         kept = [h for h in before if h.run != run]
         if kept != before:
             _write(session, kept)
+        if not kept:
+            _process_path(session).unlink(missing_ok=True)
     _print_dropped(dropped)
     return kept != before
 

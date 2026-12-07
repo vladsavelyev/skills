@@ -1,5 +1,6 @@
 """This user's processes, read from the kernel: each one's names, parents, process group and arguments as they are
-listed, and its folder and environment when asked for.
+listed, and its folder and environment when asked for; and when a process started (`Started`), which tells it from
+another the system later gives its pid.
 
 They are listed from `/proc` on Linux and on macOS with `ps` and the kernel's `KERN_PROCARGS2`, and each one's folder
 and environment read from `/proc` again, or on macOS its folder with `proc_pidinfo`, its environment decoded from what
@@ -103,7 +104,7 @@ class _Linux:
         """`read`, None once what it reads of `/proc` is gone."""
         try:
             return read()
-        except (FileNotFoundError, ProcessLookupError):
+        except FileNotFoundError, ProcessLookupError:
             return None
 
     @classmethod
@@ -137,13 +138,23 @@ class _Linux:
         while task := next((task for task in cls._tasks(pid) if task not in tried), None):
             try:
                 return read(task)
-            except (FileNotFoundError, ProcessLookupError):
+            except FileNotFoundError, ProcessLookupError:
                 pass
             except PermissionError:
                 if cls._running(task):
                     raise
             tried.add(task)
         return None
+
+    @classmethod
+    def started(cls, pid: int) -> str | None:
+        """The kernel's start of process `pid` (`/proc/<pid>/stat`'s 22nd field, clock ticks since boot), with the
+        boot's id, since the count starts again at each, or None once it has ended or begun to."""
+        stat = cls._unless_gone(Path(f"/proc/{pid}/stat").read_bytes)
+        if stat is None or not cls._tasks(pid):
+            return None
+        ticks = stat[stat.rindex(b")") + 2 :].split()[19]
+        return f"{Path('/proc/sys/kernel/random/boot_id').read_text().strip()} {int(ticks)}"
 
     @staticmethod
     def _comm(pid: int) -> str:
@@ -264,6 +275,25 @@ class _MacOS:
         return state is None or state.startswith("Z")
 
     @staticmethod
+    def started(pid: int) -> str | None:
+        """The kernel's start of process `pid` (`proc_pidinfo`'s `PROC_PIDTBSDINFO`), in seconds and microseconds
+        since the epoch, or None once it has ended: gone (ESRCH), or a zombie, which XNU still describes."""
+        info = _BsdInfo()
+        written = _libc().proc_pidinfo(pid, _PROC_PIDTBSDINFO, 0, ctypes.byref(info), ctypes.sizeof(info))
+        if written <= 0:
+            if (failed := ctypes.get_errno()) == errno.ESRCH:
+                return None
+            raise OSError(failed, f"proc_pidinfo of process {pid}: {os.strerror(failed)}")
+        if written != ctypes.sizeof(info) or info.pbi_pid != pid:
+            raise RuntimeError(
+                f"proc_pidinfo gave no BSD info of process {pid} ({written} of {ctypes.sizeof(info)} bytes, "
+                f"of pid {info.pbi_pid})"
+            )
+        if info.pbi_status == _SZOMB:
+            return None
+        return f"{info.pbi_start_tvsec}.{info.pbi_start_tvusec:06d}"
+
+    @staticmethod
     def name(executable: str) -> str:
         versions = Path.home() / ".local" / "share" / "claude" / "versions"
         return "claude" if Path(executable).parent == versions else os.path.basename(executable)
@@ -335,8 +365,25 @@ class _MacOS:
 
 
 _CTL_KERN, _KERN_ARGMAX, _KERN_PROCARGS2 = 1, 8, 49
-_PROC_PIDVNODEPATHINFO = 9
+_PROC_PIDTBSDINFO, _PROC_PIDVNODEPATHINFO = 3, 9
+_SZOMB = 5  # XNU's `p_stat` of a process that has exited and waits for its parent to reap it
 _MAXPATHLEN = 1024
+
+
+class _BsdInfo(ctypes.Structure):
+    """XNU's `struct proc_bsdinfo`: a process's ids, names, state and start."""
+
+    _fields_ = [
+        *((name, ctypes.c_uint32) for name in ("pbi_flags", "pbi_status", "pbi_xstatus", "pbi_pid", "pbi_ppid")),
+        *((name, ctypes.c_uint32) for name in ("pbi_uid", "pbi_gid", "pbi_ruid", "pbi_rgid", "pbi_svuid", "pbi_svgid")),
+        ("rfu_1", ctypes.c_uint32),
+        ("pbi_comm", ctypes.c_char * 16),
+        ("pbi_name", ctypes.c_char * 32),
+        *((name, ctypes.c_uint32) for name in ("pbi_nfiles", "pbi_pgid", "pbi_pjobc", "e_tdev", "e_tpgid")),
+        ("pbi_nice", ctypes.c_int32),
+        ("pbi_start_tvsec", ctypes.c_uint64),
+        ("pbi_start_tvusec", ctypes.c_uint64),
+    ]
 
 
 class _VinfoStat(ctypes.Structure):
@@ -417,6 +464,24 @@ def _system() -> type[_Linux] | type[_MacOS]:
         case "darwin":
             return _MacOS
     raise NotImplementedError(f"reading the processes of {sys.platform}")
+
+
+@dataclass(frozen=True)
+class Started:
+    """A process, by its pid and when the kernel started it: no process the system starts after it ends has both, so
+    a pid given to another process since never reads as it."""
+
+    pid: int
+    at: str
+
+    @classmethod
+    def of(cls, pid: int) -> "Started | None":
+        """Process `pid`, or None unless it runs: one that exited and waits to be reaped (a zombie) has ended."""
+        at = _system().started(pid)
+        return None if at is None else cls(pid, at)
+
+    def running(self) -> bool:
+        return self.of(self.pid) == self
 
 
 @dataclass(frozen=True)
