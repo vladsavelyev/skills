@@ -1,8 +1,8 @@
 # review-notifier
 
 A macOS popup each time someone asks you to review a GitHub PR, or asks a team you're in. It
-shows the PR's repo, number, author (their name, else their login) and title, and clicking it
-opens the PR. Your own reviews and comments stay quiet, and so does whatever else
+shows the PR's author (their name, else their login), then its repo, number and title, and
+clicking it opens the PR. Your own reviews and comments stay quiet, and so does whatever else
 happens on the PR, until someone asks you again.
 
 ```sh
