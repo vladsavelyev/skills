@@ -12,7 +12,7 @@ import uuid
 from dataclasses import dataclass
 
 from .errors import Refusal
-from .gitwiring import feature_issue
+from .github import OpenPR
 from .placement import Here, NotACheckout, OtherRepo, Outside, Run, place
 
 
@@ -49,26 +49,33 @@ class Launch:
     worktree: bool
     client_request_id: str
 
-    def as_json(self) -> str:
+    def as_json(self, title: str) -> str:
+        """The arguments, the new thread titled `title` (`thread_title`)."""
         strategy = {"type": "existing_worktree", "worktreePath": self.checkout} if self.worktree else {"type": "root"}
         return json.dumps(
             {
                 "projectId": self.project_id,
                 "workspaceStrategy": strategy,
                 "clientRequestId": self.client_request_id,
+                "title": title,
                 "checkout": self.checkout,
             }
         )
 
 
+def thread_title(pr: OpenPR, branch: str) -> str:
+    """The title of the thread that ships `pr`, whose head is `branch`: its number with what the PR is, which the
+    number alone doesn't tell the user scanning T3's threads."""
+    return f'Ship #{pr.number} {branch}: "{pr.title}"'
+
+
 def plan(run: Run, inside: str, projects: list[Project]) -> Launch:
-    """The thread to hand `run` to, from this thread's checkout `inside`. Of the projects' checkouts that hold it, the
-    one whose repository tracks the branch first (its feature's record is there), its linked worktree before a root,
-    then by path, so planning again picks the same one."""
+    """The thread to hand `run` to, from this thread's checkout `inside`. Of the projects' checkouts that hold it, a
+    linked worktree before a root, then by path, so planning again picks the same one."""
     if isinstance(place(run, inside), Here):
         raise Refusal(f"This thread's checkout {inside} holds {run}: run the round here.")
     own = os.path.realpath(inside)
-    ranked: list[tuple[tuple[bool, bool, str], Launch]] = []
+    ranked: list[tuple[tuple[bool, str], Launch]] = []
     rejected: list[str] = []
     of_repo = False
     for project in projects:
@@ -92,9 +99,8 @@ def plan(run: Run, inside: str, projects: list[Project]) -> Launch:
         if os.path.realpath(checkout) == own:
             rejected.append(f"{checkout}: this thread's own checkout")
             continue
-        tracked = feature_issue(run.branch, cwd=project.root) is not None
         launch = Launch(project.id, checkout, worktree=linked, client_request_id=f"ship-{uuid.uuid4()}")
-        ranked.append(((not tracked, not linked, os.path.realpath(checkout)), launch))
+        ranked.append(((not linked, os.path.realpath(checkout)), launch))
     if not ranked:
         why = "".join(f"\n  {line}" for line in rejected)
         next_step = (

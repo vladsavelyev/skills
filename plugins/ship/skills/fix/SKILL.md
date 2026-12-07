@@ -13,7 +13,7 @@ or close it as `wontfix` if it isn't relevant. Then end with the **report** belo
 
 Your arguments name the feature worktree and the PR, and may name the problems to take (else every
 open one: `feature problem list --open`), a merge conflict `feature sync` stopped at, and what the
-caller knows that the code and the issues don't say: what the user asked of the change, a
+caller knows that the code and the problems don't say: what the user asked of the change, a
 constraint they set, a fix they turned down.
 
 **Never ship debt.** Every problem, at every severity including `low`, is fixed or, if it isn't
@@ -30,32 +30,29 @@ finishes the sync and pushes, and `feature sync` again: only it records the merg
 
 ## A redesign
 
-When your arguments say `redesign: <cause>`, a kind of bug came back after its fix: the design
-keeps producing it, so patching each problem would leave the next one. Replace the design instead,
-before you take any problem on its own.
+When your arguments say `redesign: <cause>`, a kind of bug came back after its fix, so patching
+each problem would leave the next one. Before you take any problem on its own:
 
-1. Have a few agents each propose a design that removes the cause, working apart from each other.
-   Give each the cause, the problems it produced (`feature problem list`, closed ones too) and the
-   code, not your own idea of the fix.
-2. Have a separate agent critique each design blind: it sees the design, not who wrote it or the
-   others. Ask what the design still lets through, of the cause and of every problem.
-3. Settle one design from the critiques, borrowing from the others where a critique says to. If it
-   crosses a one-way door (a public API, stored data, a shared environment), don't build it: leave
-   the problems it would fix open, and report it as a `Question:` with the designs and your
-   recommendation. Otherwise build it, with tests that fail on the old design, and commit and push
-   it.
-4. Resolve each open problem the redesign fixes with its commits (`feature problem resolve <#>
-   --commit <sha>…`), each shown fixed by a test or a repro. Take every problem it leaves as
-   **Each problem** says.
-
-The report's first line is then `Redesign: <the cause> — <sha>…: <the design settled on, and why
-the critiques picked it>`.
+1. First cut it: unless the PR's intent needs that kind of case, delete the code the PR added to
+   handle it, and say in the cut's commit message what the PR leaves out; the review puts it in
+   the description.
+2. Otherwise have a few agents, working apart, each propose a design that removes the cause,
+   given the cause, its problems (`feature problem list`, closed ones too) and the code, not your
+   idea of the fix. Have a separate agent critique each blind, seeing it alone: what does it
+   still let through, of the cause and of every problem? Settle one from the critiques.
+3. If the cut or the design changes a public API, stored data or a shared environment, don't make
+   it: leave its problems open and report a `Question:` with the options and your
+   recommendation. Otherwise it's your call, not the user's: commit and push it, a design with
+   tests that fail on the old one.
+4. Resolve each open problem the cut or design fixes with its commits (`feature problem resolve
+   <#> --commit <sha>…`, never `wontfix`: they were real), each shown fixed by a test or a repro.
+   Take every problem it leaves as **Each problem** says.
 
 ## Each problem
 
 1. Fix it at its root cause, not the symptom. Prefer deleting or narrowing over new code. Show the
    fix works: the repro or a test that fails before it and passes after. Put its output before and
-   after in the fix's commit message, from which the PR's description takes its evidence.
+   after in the fix's commit message.
    Run tests as the user's rules on tests say: those that cover the fix, and the whole suite only
    where they allow it.
    Never run `sudo`, not even `sudo -n`: it stops for the user's approval. To make a file owned by
@@ -65,8 +62,13 @@ the critiques picked it>`.
 2. Commit the fix apart from other work (a commit that fixes only `low` problems needs no review),
    push, then `feature problem resolve <#> --commit <sha>…` with every commit of the fix.
 
-Not relevant (wrong, by design, out of this PR's scope): `feature problem wontfix <#> --reason
-"<evidence>"`, changing no code. A choice only the user can make, which neither the code nor their
+Problems live on the ship tracker, never in GitHub issues: `feature problem show <#>` prints one whole, what the
+review filed and its timeline.
+
+Not relevant (wrong, or by design): `feature problem wontfix <#> --reason "<evidence>"`, changing no code. Out of
+this PR's scope but worth doing later: file it as a GitHub issue, the only one the review leaves (`gh issue create
+--repo <OWNER/NAME>` with the problem's title and body, labelled and given a milestone as your instructions on issues
+say), then `feature problem wontfix <#> --issue <issue#> --reason "<why it's out of this PR's scope>"`. A choice only the user can make, which neither the code nor their
 request settles: leave it open, and put the question, its options and your recommendation in the
 report. So is a `wontfix` a reviewer disputed (the problem's last comment), when the evidence still
 says it isn't relevant: give both sides.
@@ -87,7 +89,7 @@ End with only this block, one line per problem, each as short as it can be and s
 caller passes on to the user:
 
 ```
-Redesign: <cause> — <sha>…: <the design settled on>   (only when the caller asked for one)
+Redesign: <cause> — <sha>…: <the case cut, or the design settled on and why>   (only when asked)
 Fixed: #<n> <title> — <sha>…: <the root cause, and what shows the fix works>
 Won't fix: #<n> <title> — <why it isn't relevant>
 Question: #<n> <title> — <the question>; options: <…>; recommend: <…>

@@ -25,7 +25,9 @@ blocks. A worktree some repository registered, the feature's or any other, can't
 would leave that repository a registration to prune and a branch marked checked out, so git removes it.
 
 A checkout that is a live session's or a T3 thread's folder stays too, however clean: removing it takes the folder
-from under them, and T3 can't open such a thread's next turn (`roots.py`).
+from under them, and T3 can't open such a thread's next turn. So does one a process still runs from, or a Docker
+container's Compose project or bind mount is in: a server would go on serving from a deleted folder, and the
+project's containers, network and volumes would be left for no one to take down (`roots.py`, `rooted.py`).
 
 Every folder must also be one we can empty: a container that ran as root leaves root-owned files on a Linux host,
 and the removal would fail on them halfway. Those are found first, and nothing is removed while any remain, nor
@@ -40,7 +42,7 @@ what stayed. Git's `worktree remove` is given the checkout only once it is gone,
 exists, git deletes every ignored file in it, seen or not.
 
 Each feature is one decision (`judge`), whether `feature tidy --branch` asks for it or the sweep (`sweep`) for each
-worktree no one is rooted in: is it closed out, what keeps its checkout, then remove what nothing keeps. It returns an
+worktree no session, thread or this command is rooted in: is it closed out, what keeps its checkout, then remove what nothing keeps. It returns an
 outcome, never raises one; what it raises is what it couldn't judge by, which the sweep turns into that worktree's
 `Failed` and goes on, unless it is who is rooted where (`roots.Unknown`), which no worktree can be judged without.
 """
@@ -55,10 +57,10 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import account, feature, github, gitwiring, roots
+from . import account, feature, github, gitwiring, rooted, roots, tracker
 from .errors import Refusal
-from .gitwiring import ListedWorktree, feature_issue, fetch_tip, probe, status
-from .shell import nul_fields, run, run_raw, run_raw_with_stderr, try_run
+from .gitwiring import ListedWorktree, fetch_tip, probe, status
+from .shell import nul_fields, run, run_bytes, run_raw, try_run
 
 # Folder names whose contents any checkout rebuilds: environments, dependency trees, bytecode, tool caches.
 REBUILDABLE = frozenset(
@@ -115,8 +117,8 @@ class Check:
         lines = [line for line in (self.listing, self.switched, self.head_mismatch, self.no_marks) if line]
         for title, paths in (
             (
-                "the folder of a live session, a T3 thread or this command, which would lose it: it stays until they end, and "
-                "`feature tidy --merged` removes it then",
+                "the folder of a live session, a T3 thread, a process or a Docker container, or this command, which would "
+                "lose it: it stays until they end or are removed, and `feature tidy --merged` removes it then",
                 self.rooted,
             ),
             ("modified or untracked (commit and push them, or delete them)", self.changed),
@@ -286,7 +288,7 @@ def _check_attr(declared: dict[str, bytes], paths: list[str]) -> tuple[dict[str,
         )
         run_raw([*git, "update-index", "-z", "--add", "--index-info"], input_bytes=index, env=env)
         asked = b"".join(os.fsencode(path) + b"\0" for path in paths)
-        out, warned = run_raw_with_stderr(
+        _, out, warned = run_bytes(
             [*git, "check-attr", "--cached", "--stdin", "-z", RUN_ARTIFACT], input_bytes=asked, env=env
         )
     fields = nul_fields(out)
@@ -475,7 +477,7 @@ def check(tree: ListedWorktree, main: str, head: str, base: str, accepted: set[s
     ]
     found.worktrees = registered + [path for path in walk.worktrees if path not in registered]
     found.nested = [path for path in walk.nested if path not in found.worktrees and path not in accepted]
-    found.rooted = [str(root) for root in roots.rooted_in(checkout, roots.live())]
+    found.rooted = [str(root) for root in rooted.rooted_in(checkout, roots.live())]
     if (now := try_run(["git", "-C", checkout, "symbolic-ref", "-q", "HEAD"])) != f"refs/heads/{tree.branch}":
         on = f"the branch {now.removeprefix('refs/heads/')}" if now else "a detached HEAD"
         found.switched = f"it has {on} checked out now, not {tree.branch}"
@@ -607,7 +609,8 @@ class Open:
 
 @dataclass(frozen=True)
 class InUse:
-    """Someone the sweep read as rooted in the checkout before it asked GitHub about the feature."""
+    """A live session, a T3 thread or this command is rooted in the checkout, which the sweep passed over before it
+    asked GitHub about the feature: its PR is most often open, and it ends or is archived on its own."""
 
 
 @dataclass(frozen=True)
@@ -627,11 +630,12 @@ def judge(
     """The one decision on the feature of `target`: what keeps its checkout and branch, else remove them, telling
     `did` each removal as it is made, so one made before a failure is still told.
 
-    Only a closed-out feature is tidied: its PR merged and its state says `merged`. Deleting the branch deletes its
-    `feature-issue` wiring, so one merged but not closed out would lose its undecided problems and unwritten record.
+    Only a closed-out feature is tidied: its PR merged and its state says `merged`. One merged but not closed out still
+    has its open problems to decide and its record to write, which the close-out does from its checkout. Nor is one
+    whose branch an open PR proposes again: its name was cut again for new work, not yet tracked.
     """
     branch, tree = target.branch, target.tree
-    _, state = feature.load_state(branch)
+    feature_id, state = feature.last_state(branch)
     if not feature.pr_merged(state):
         return Open()
     where = f"{tree.path} and the branch {branch}" if tree is not None else f"the branch {branch}"
@@ -639,6 +643,11 @@ def judge(
         return Kept(
             f"Keeping {where}: its PR merged, but the feature isn't closed out yet. `Skill(ship:close)` for {branch} "
             "decides its open problems, records it and tidies it."
+        )
+    if (again := github.open_pr_for_branch(branch)) is not None:
+        return Kept(
+            f"Keeping {where}: F{feature_id}, which had the branch, closed out, but open PR #{again} proposes it "
+            "again: new work under its name."
         )
     head = github.pr_head_sha(state["pr"])
     if tree is None:
@@ -672,12 +681,16 @@ def judge(
 type Outcome = Tidied | Kept | Open | InUse | Failed
 
 
-def _swept(tree: ListedWorktree, main: str, did: Callable[[str], None], everyone: list[roots.Root]) -> Outcome | None:
-    """The sweep's outcome for `tree`, None for one of no tracked feature. One in use is passed over before GitHub is
-    asked about it."""
-    if tree.path == main or tree.branch is None or feature_issue(tree.branch, cwd=main) is None:
+def _swept(
+    tree: ListedWorktree, main: str, did: Callable[[str], None], everyone: roots.Everyone, tracked: frozenset[str]
+) -> Outcome | None:
+    """The sweep's outcome for `tree`, None for one of no tracked feature (none of the `tracked` branches). One a
+    session, a thread or this command is rooted in is passed over before GitHub is asked about it. One only a process
+    or a container holds is judged: its feature's PR may be open, and only a closed-out one's are leftovers the user is
+    told to stop."""
+    if tree.path == main or tree.branch is None or tree.branch not in tracked:
         return None
-    if roots.rooted_in(tree.path, everyone):
+    if any(isinstance(held, rooted.Passing) for held in rooted.rooted_in(tree.path, everyone)):
         return InUse()
     return judge(Target(tree.branch, tree), main, did)
 
@@ -690,9 +703,10 @@ def sweep(main: str, did: Callable[[str], None]) -> Iterator[tuple[ListedWorktre
     """
     everyone = roots.live()
     account.before_github()
+    tracked = frozenset(f.branch for f in tracker.summaries(feature.repository()))
     for tree in gitwiring.worktrees(cwd=main):
         try:
-            outcome = _swept(tree, main, did, everyone)
+            outcome = _swept(tree, main, did, everyone, tracked)
         except roots.Unknown:
             raise
         except Exception as error:

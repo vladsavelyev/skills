@@ -393,11 +393,50 @@ own thread anyway, to keep the work organized.
 Its pin went with it: bringing it back is the one line #23 added to `reviewer.py`, with the
 OpenCode provider, since Antigravity lists the model with no reasoning-effort option.
 
+**27. Every real finding filed → only what the PR should change.** #8 filed spec, design and comment
+findings `low` so a judgement call couldn't hold the gate; #11 then made every `low` hold it. Judged
+blind against each PR's stated goal, 14% of the 4,864 problems ship had filed by 5 Dec 2026 were
+scope creep: mostly smells on code that read fine, then contrived edge cases and comments explaining
+a fine name (#17). It grew from 8% of round 1's problems to 19% from round 5 on. The brief now drops
+the smell list and asks for a smell, or a flaw a comment covers, only with a concrete cost (a call
+site or input that goes wrong); the triage drops what isn't the PR's to change as `out-of-scope`,
+which the stats count against the reviewer. Replayed on 120 past problems, half of them creep, it
+dropped 37 and 42 of the 60 creep ones and filed 49 and 50 of the 60 real ones. Narrowing rounds 2+
+to high and med defects (#1192) dropped 55 but filed only 26 and 28: the lows those rounds find in
+fix code are real.
+
+**28. Problems as GitHub sub-issues → features and problems on the ship tracker.** Every review round filed a
+GitHub issue per finding, labelled `problem`, `sev:*` and `ship`, under a tracking issue per feature: navari had over
+two hundred feature issues and thousands of problem issues, which filled the repo's issue list and its notifications
+with ship's own bookkeeping, needed a `-label:ship` in every human's search, and needed rules telling triage to leave
+them alone. The user wanted a review to file no issue, unless a finding is out of the PR's scope and left for later.
+So the features and their problems moved to a service of their own, the ship tracker
+(`azu-oncology-rd/ship-tracker`), and GitHub keeps the PR alone. The user chose a standalone service, sharing a host
+with another product only for now, over a vertical of that product, so it can move; and GitHub tokens as identity,
+the ones `gh` already holds on every machine, over a sign-in it would need its own way to refresh, since the stakes
+are low and its users are trusted. It also lifted what GitHub issues made ship work around: the 65,536-character body
+(the record comments, #24's tables), the 100 sub-issues a parent takes (unlinking), the write with no version to check
+(re-reading the body to refuse a conflict), the per-machine `branch.<b>.feature-issue` wiring and the sweep of every
+feature issue to tell whose a PR is. A problem is P`n` of its feature; an imported one keeps its issue's number, so the
+rounds that name problems needed no rewriting. The one GitHub issue a problem gets is the one it is handed off to after
+the merge, or the one an out-of-scope finding is filed in for later (`problem wontfix --issue`), filed by the agent
+with the repo's own labels and milestone. Every feature from before was imported (`feature import`), its rounds,
+problems, fixes and timelines with their own dates and authors, so the review stats kept their whole history; the
+issues stay as they were.
+
+**29. A redesign that builds more → one that first cuts the case.** navari #10059, a changelog skill whose checker
+said which entries prod runs, went through five rounds and grew from 322 lines to 1,168. Its reviewers' findings were
+real: of its 42 problems, nearly all were defects, breaches of navari's rules (no arbitrary limits, never hide
+problems, unit tests pass on Windows) or false claims in its own code. But two redesigns (#15) answered patch
+releases that cherry-pick a fix by inferring cherry-picks, reverts and stacked PRs, a 295-line checker each round found
+new cases in. The user then cut it to main's history alone, 96 lines, which the intent never needed more than. So a
+redesign first cuts the recurring kind of case, unless the intent can't do without it, and the fix round decides that
+itself: the user wants no question a round can answer. The same run's thread also filed three findings the round's
+triage hadn't, from reviewer results T3 delivered to it directly; only the triage files now.
+
 ## Deliberately deferred
 
 - Mirroring problems to PR review threads (native resolved-thread UX).
-- Versioning state in git (an orphan `feature-state` branch) as a diffable backup — Issues +
-  their API history cover the current need.
 - Scoping middle review rounds to the fix commits instead of the whole PR, with a full-scope final
   round. Roughly halves the tokens of a 3-round feature. It is the pinned range (#22) with
   another base, `<last_review.sha>`, but that range also holds whatever a merge of the PR's base
