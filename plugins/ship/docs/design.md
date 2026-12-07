@@ -1026,7 +1026,7 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
       ─▶ that model's effort option (whatever the listing names it) set to high
       delegate_task(<reviewer>, <options>,
                     "<the brief> for PR #<n> on `git diff <fork sha>..<head sha>`, read only in <the worktree>")
-      ─▶ raw defects, spec gaps, design smells, flaws comments cover + the reviewer's grade of risk and complexity
+      ─▶ raw defects, spec gaps, broken rules and misstating names, flaws comments cover + the reviewer's grade of risk and complexity
          (the reviewer gets the recorded request as intent, never tracked state)
       delegate_task(<the /code-review reviewer>, <options>,
                     "cd <the PR's worktree>, check pwd held, then /code-review high <fork sha>..<head sha>
@@ -1039,7 +1039,7 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
        ├─ caused by THIS PR? no ─▶ not a problem: reported as pre-existing (dropped as that); the user picks a
        │                           separate fix PR or an issue for later
        ├─ the PR's to change? no ─▶ drop (a contrived case, work the finding asks for past the PR's intent,
-       │                           a smell or a comment's flaw with no concrete cost): out-of-scope; behaviour
+       │                           a smell, a comment explaining another surprise in our code): out-of-scope; behaviour
        │                           the diff adds unasked stays a spec finding
        └─ duplicate of a tracked problem? (judged by MEANING)
               ├─ matches an OPEN problem    ─▶ skip (already tracked): `matched=<#>`
@@ -1132,7 +1132,7 @@ it isn't passed from the thread that starts it when both are of one provider.
 default, the models of `reviewer.BRIEF` on ship's brief and Claude Code's `/code-review`
 (`reviewer.CODE_REVIEW`) in its own Claude thread beside them, and the fork merges what all found
 before it verifies and files anything. They differ in more than the model. The brief reviewers work
-from ship's brief, which asks for spec gaps, design smells, comments and
+from ship's brief, which asks for spec gaps, broken rules and misstating names, comments and
 the grade. `/code-review` runs its own finders and is maintained with Claude Code, so ship doesn't
 hand-roll a second review prompt (motivation.md #2). `/code-review` runs with `--max-findings all`: without
 it, `/code-review` reports only up to its level's limit, or up to the limit the user last typed in

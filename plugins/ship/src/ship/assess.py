@@ -118,7 +118,7 @@ _DROP_MEANINGS = {
     DropReason.PRE_EXISTING: "real, but not caused by the PR",
     DropReason.OUT_OF_SCOPE: (
         "real, but not the PR's to change: a contrived case, a change past what the PR's intent asked for, "
-        "a smell of no cost"
+        "a smell"
     ),
 }
 

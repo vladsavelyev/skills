@@ -3,7 +3,7 @@
 A CLI and hooks for running multiple Claude features in parallel. A feature starts as
 a branch, a worktree and a draft PR (the `start` skill); when it's shipped (the `ship` skill) it
 gets a record on the **ship tracker** and a review by its default reviewers, and any the user adds, through T3, at high reasoning
-effort: real defects, plus spec gaps, design smells and the flaws its new comments
+effort: real defects, plus spec gaps, broken rules, misstating names and the flaws its new comments
 cover, and the reviewers' grade of the PR's risk and complexity goes into the PR body. Features can be **stacked** on each
 other (via git-town). Review-found problems are the feature's problems on the tracker (P1, P2, …), and a **merge
 gate** blocks until every one is closed and a review covers the branch head. A new Claude
@@ -111,7 +111,7 @@ chmod +x ~/.local/bin/feature
 Every round runs **the default reviewers** (`feature reviewer` prints them), and any the user adds for the run, side by side through T3 Code, in
 the PR's own worktree, at high reasoning effort: each a T3 provider instance and a model id, pinned in
 `reviewer.py` because T3's short list of models lags what it can run. **The brief reviewers** work from
-ship's own brief (defects, spec gaps, design smells, comments, and the grade); the defaults are
+ship's own brief (defects, spec gaps, broken rules and misstating names, comments, and the grade); the defaults are
 `reviewer.BRIEF`, and the user names
 another in their place for one run: "ship it, review with
 Grok", which takes a pin in `reviewer.py` when it is one of that pin's names,

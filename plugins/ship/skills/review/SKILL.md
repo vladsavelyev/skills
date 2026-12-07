@@ -189,21 +189,16 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      it with the defects above.
    - Design: breaches of the repo's documented coding rules (AGENTS.md, CLAUDE.md,
      CONTRIBUTING.md and the like, and your own instructions), citing the file and the rule; and
-     smells in the PR's own code (a name that misstates what it holds, duplicated logic, an
-     abstraction nothing needs), each only with its concrete cost here: a call site or input in
-     this codebase that goes wrong because of it, and a cheaper fix within the PR. A smell's name,
-     "a reader may be confused" or "a change must edit two places" is no cost.
-     A documented rule wins over a smell. Skip what a linter or formatter enforces.
+     names in the PR's own code that misstate what they hold. Skip what a linter or formatter
+     enforces.
    - Comments: each comment, docstring and lint or type-checker suppression the diff adds or
      rewrites. A comment that explains our own code is usually covering for it, so read each one
      as a pointer to the code and sort it:
-     - Covers a flaw: it explains a surprise in our own code (a misleading name, an argument that
-       must be passed just so, an order that matters, a special case), or justifies a workaround
+     - Covers a flaw: it explains a name that misstates what it holds, or justifies a workaround
        ("fine for now", "too risky to change", "needed because X does Y"). The finding is the
-       code, named by its symbol, and the fix is the redesign that makes the comment unnecessary:
-       a rename, an extracted function, a type, the workaround removed at its cause. The comment
-       goes with it. A shorter comment is never the fix. Report it only with a concrete cost,
-       as a smell; where nothing goes wrong, the comment stays, with no finding.
+       code, named by its symbol, and the fix is the rename, or the workaround removed at its
+       cause. The comment goes with it. A shorter comment is never the fix. A comment explaining
+       any other surprise in our own code stays, with no finding.
      - Claims a constraint: "do not remove", "keep in sync with X", "must run before Y". Check the
        claim against the code. If it holds, the fix enforces it with a type, test, runtime check
        or lint, and deletes the comment; if it doesn't, the fix deletes the comment.
@@ -261,8 +256,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    else its reason: `unconfirmed` (stuck at cited, or it didn't
    hold up against the code: a citation that doesn't say what it claims, a spec gap whose quoted
    intent doesn't, a rule breach the cited rule doesn't cover, a comment the brief's keep list
-   covers), `pre-existing` (real, but this PR didn't cause it: a smell outside the PR's own code
-   and a comment the PR didn't add or rewrite among them) or `out-of-scope` (the bullet
+   covers), `pre-existing` (real, but this PR didn't cause it: a design finding outside the PR's own
+   code and a comment the PR didn't add or rewrite among them) or `out-of-scope` (the bullet
    below). A finding merged into a problem this
    round files or blocks is credited, not dropped, whoever else found it, and two findings of one
    reviewer that are the same defect are one finding of it.
@@ -275,8 +270,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      alpine chown -R <uid>:<gid> /d/<path>`), and hand it back the same way once done, so the
      scratch dir can be deleted.
    - Not this PR's to change → `out-of-scope`, decided before severity: a scenario or case the brief
-     says to skip, a smell or a flaw a comment covers with no concrete cost, a restructuring of code
-     the PR barely touches. A breach of a documented rule in its own code, and a claim of its own
+     says to skip, a design finding that is neither a broken rule nor a misstating name, a
+     restructuring of code the PR barely touches. A breach of a documented rule in its own code, and a claim of its own
      (description, test, comment, name) its code doesn't bear out, are always its own.
    - A defect of its own off the PR's intent that normal use still reaches (another path, a rare
      case, a small perf cost) → `low`.
@@ -310,14 +305,14 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      constraint or the runtime read it claims. Title
      them `Spec: …`, `Design: …` or `Comments: …`. A comment that covers a flaw is a design
      finding: file it as `Design: …` on the code it names, with the comment quoted in the body, and
-     merge it with any smell or rule finding on the same code. If the reviewer proposed only deleting a
-     comment that explains our own code or justifies a workaround, file the flaw it covers
-     instead, with its redesign, or drop it as `out-of-scope` when the flaw has no concrete cost. A constraint to enforce is a `Comments: …` problem of its own.
+     merge it with any design finding on the same code. If the reviewer proposed only deleting a
+     comment that explains a misstating name or justifies a workaround, file the flaw it covers
+     instead, with its fix; one explaining any other surprise in our own code is `out-of-scope`. A constraint to enforce is a `Comments: …` problem of its own.
      The comments that only need deleting go in one `Comments: …` problem, listing each
      `file:line`.
 6. **File new ones**: `feature problem add --title "…" --sev … [--repeats <#>] --body-file - <<'EOF' … EOF`, with
    the repro, its evidence (traced or ran, with the script if ran; for a spec gap, the quoted
-   intent; for a design finding, the rule or smell and the code; for a comment, the comment, which kind
+   intent; for a design finding, the rule or name and the code; for a comment, the comment, which kind
    it is and why no keep clause covers it), `file:line` and the suggested
    root-cause fix.
 7. **Record**: `feature review record --pr <the PR feature reviewer printed> --sha <the head it
