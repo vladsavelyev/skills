@@ -3,14 +3,14 @@ from dataclasses import replace
 import pytest
 
 from ship import report
-from ship.assess import Credit, Door, DropReason, Drops, Level, Reviewer, SizeCeiling
+from ship.assess import Credit, DropReason, Drops, Level, Reviewer, SizeCeiling
 from ship.report import Mean, Median, Share
 from ship.gate import Verdict
 from ship.github import PullRequest
 from ship.measure import Base, Measured, RoundSize, Size, Unmeasured
 from ship.stats import Credited, Escape, Feature, Find, Grade, Problem, Redesign, Repo, Roster, Round, Split
 
-RISKY = Grade(Level.HIGH, Level.LOW, "w", Door.TWO_WAY, "b")
+RISKY = Grade(Level.HIGH, Level.LOW, "w", "b")
 
 SOL, OPUS, GEMINI = Reviewer("sol", False), Reviewer("opus", True), Reviewer("gemini", False)
 CLOSED_AT = "2026-11-20T00:00:00Z"
@@ -278,21 +278,19 @@ def test_a_feature_with_a_round_that_kept_no_finds_has_no_density():
 
 
 def test_by_grade_groups_features_by_their_last_rounds_grade():
-    grade = Grade(Level.HIGH, Level.LOW, "…", door=None, blast_radius=None)
+    grade = Grade(Level.HIGH, Level.LOW, "…", blast_radius=None)
     feature = _feature(
         [_round_and_problems(1, [], grade=replace(grade, risk=Level.LOW)), _round_and_problems(2, [], grade=grade)]
     )
     assert [row[0] for row in _table([feature], "By risk").rows] == [Level.HIGH]
-    assert _table([feature], "By door").rows == []
 
 
 def test_by_grade_lists_the_values_in_their_own_order():
-    def graded(risk: Level, door: Door) -> Feature:
-        return _feature([_round_and_problems(1, [], grade=Grade(risk, Level.LOW, "…", door=door, blast_radius="…"))])
+    def graded(risk: Level) -> Feature:
+        return _feature([_round_and_problems(1, [], grade=Grade(risk, Level.LOW, "…", blast_radius="…"))])
 
-    features = [graded(Level.HIGH, Door.TWO_WAY), graded(Level.LOW, Door.ONE_WAY), graded(Level.MED, Door.TWO_WAY)]
+    features = [graded(Level.HIGH), graded(Level.LOW), graded(Level.MED)]
     assert [row[0] for row in _table(features, "By risk").rows] == [Level.LOW, Level.MED, Level.HIGH]
-    assert [row[0] for row in _table(features, "By door").rows] == [Door.ONE_WAY, Door.TWO_WAY]
 
 
 def test_the_page_escapes_what_it_shows_and_draws_each_share_as_a_bar():

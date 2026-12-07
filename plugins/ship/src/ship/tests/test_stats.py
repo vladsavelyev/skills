@@ -9,7 +9,7 @@ import pytest
 
 from ship import __main__ as cli
 from ship import github, newfile, report, stats, tracker
-from ship.assess import Credit, Door, DropReason, Drops, Level, Reviewer
+from ship.assess import Credit, DropReason, Drops, Level, Reviewer
 from ship.errors import Refusal
 from ship.gate import Verdict
 from ship.measure import Base, Measured, RoundSize, Size
@@ -27,7 +27,7 @@ PR = github.PullRequest(
     merged_at="2026-11-02T10:00:00Z",
     closed_at="2026-11-02T10:00:00Z",
 )
-GRADE = {"risk": "low", "door": "two-way", "blast_radius": "ship's PR bodies", "complexity": "med", "why": "…"}
+GRADE = {"risk": "low", "blast_radius": "ship's PR bodies", "complexity": "med", "why": "…"}
 
 
 def _round(run: int, **extra) -> dict:
@@ -110,7 +110,7 @@ def test_a_find_carries_its_severity_and_every_reviewer_credited_with_it_and_its
     )
     assert (round_.attribution, round_.grade) == (
         Credited((Credit(SOL, frozenset({20, 21}), None), Credit(OPUS, frozenset({20}), None))),
-        Grade(Level.LOW, Level.MED, "…", door=Door.TWO_WAY, blast_radius="ship's PR bodies"),
+        Grade(Level.LOW, Level.MED, "…", blast_radius="ship's PR bodies"),
     )
     assert [round_.attribution.found_by(f.number) for f in round_.finds] == [(SOL, OPUS), (SOL,), ()]
     assert round_.attribution.reviewers == (SOL, OPUS)
@@ -180,10 +180,10 @@ def test_a_round_with_its_two_models_only_names_its_reviewers_but_credits_nobody
     assert round_.attribution == Roster((SOL, OPUS))
 
 
-def test_a_round_from_before_finds_credits_and_the_split_risk_has_none_of_them():
+def test_a_round_from_before_finds_credits_and_the_blast_radius_has_none_of_them():
     grade = {"risk": "high", "complexity": "low", "why": "…"}
     (round_,) = _record([_round(1, grade=grade)]).rounds
-    old_grade = Grade(Level.HIGH, Level.LOW, "…", door=None, blast_radius=None)
+    old_grade = Grade(Level.HIGH, Level.LOW, "…", blast_radius=None)
     assert (round_.finds, round_.attribution, round_.grade) == (None, Roster(()), old_grade)
 
 
@@ -777,9 +777,9 @@ def test_export_aborts_on_a_grade_it_doesnt_know_naming_its_feature(monkeypatch,
 def test_an_export_whose_grade_this_cli_does_not_know_is_refused_naming_its_line(tmp_path):
     export = tmp_path / "o-r.jsonl"
     graded = _record([_round(1, grade=GRADE)])
-    unknown = stats.dumps(replace(graded, id=8)).replace('"two-way"', '"x"')
+    unknown = stats.dumps(replace(graded, id=8)).replace('"risk": "low"', '"risk": "x"')
     export.write_text(f"{stats.dumps(graded)}\n{unknown}\n")
-    with pytest.raises(ValueError, match="'x' is not a valid Door") as exc:
+    with pytest.raises(ValueError, match="'x' is not a valid Level") as exc:
         stats.read([str(export)])
     assert f"in {export}, line 2" in exc.value.__notes__
 

@@ -71,7 +71,7 @@ def _fixed(*numbers: int) -> dict[int, str]:
     return dict.fromkeys(numbers, "fixed")
 
 
-def test_render_keeps_a_grade_recorded_before_the_door_and_blast_radius():
+def test_render_keeps_a_grade_recorded_before_the_blast_radius():
     grade = {"risk": "med", "complexity": "low", "why": "refine answers 429"}
     out = assess.render(tracked=_tracked(39), review=_review(grade, [{"run": 1, "found": {}, "new_blocking": 0}], {}))
     assert out.splitlines()[:3] == [
@@ -79,6 +79,12 @@ def test_render_keeps_a_grade_recorded_before_the_door_and_blast_radius():
         "> **Complexity:** low, size M (8 files, 412 lines)",
         "> **Tracked:** [F39](https://tracker.test/ship/features/39)",
     ]
+
+
+def test_render_leaves_out_the_door_a_grade_recorded_with_one_still_carries():
+    grade = {"risk": "high", "door": "one-way", "blast_radius": "this repo", "complexity": "low", "why": "a parser"}
+    out = assess.render(tracked=_tracked(39), review=_review(grade, [{"run": 1, "found": {}, "new_blocking": 0}], {}))
+    assert out.splitlines()[:2] == ["> **Risk: high**: a parser", "> **Blast radius:** this repo"]
 
 
 def test_render_before_any_review_is_the_link_to_the_feature_alone():
@@ -100,7 +106,6 @@ def _reviewer(model: str, *found: int, code_review: bool = False) -> dict:
 def test_render_quotes_the_grade_the_reference_and_a_table_of_the_rounds():
     grade = {
         "risk": "high",
-        "door": "one-way",
         "blast_radius": " every open PR's body ",
         "complexity": "med",
         "why": " whole-body rewrites can corrupt the ref ",
@@ -113,7 +118,7 @@ def test_render_quotes_the_grade_the_reference_and_a_table_of_the_rounds():
         {"run": 3, "depth": "max", "found": {}, "new_blocking": 0, "regressions": 0},
     ]
     assert assess.render(tracked=_tracked(39), review=_review(grade, history, _fixed(40, 41, 42, 44))) == (
-        "> **Risk: high**, one-way door: whole-body rewrites can corrupt the ref\n"
+        "> **Risk: high**: whole-body rewrites can corrupt the ref\n"
         "> **Blast radius:** every open PR's body\n"
         "> **Complexity:** medium, size M (8 files, 412 lines)\n"
         "> **Tracked:** [F39](https://tracker.test/ship/features/39)\n"
@@ -291,7 +296,7 @@ def test_a_pipe_in_a_models_name_stays_inside_its_cell():
     )
 
 
-_GRADE = {"risk": "high", "door": "two-way", "blast_radius": "this repo", "complexity": "med", "why": "a parser"}
+_GRADE = {"risk": "high", "blast_radius": "this repo", "complexity": "med", "why": "a parser"}
 # navari-stack #23: round 1's finds are fixed, round 2 filed #36 (med) and #38 (low).
 _ROUNDS = [
     {"run": 1, "found": {"med": [30]}, "new_blocking": 1, "regressions": 0},
