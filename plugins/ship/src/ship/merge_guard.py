@@ -566,7 +566,7 @@ def main() -> None:
         try:
             calls = [t3_merge_call(tool_input, payload["cwd"])]
         except ValueError as exc:
-            _answer([f"ship refuses this merge: {exc}."], [])
+            _answer([Refused(f"ship refuses this merge: {exc}.")])
             return
     elif tool == "Bash":
         command = tool_input["command"]
@@ -574,42 +574,33 @@ def main() -> None:
             calls = merge_calls(command, payload["cwd"])
         except ValueError as exc:
             if _MENTIONS_MERGE.search(command):
-                _answer(
-                    [
-                        f"ship can't read this command ({exc}), and it may run `gh pr merge`: run the merge as a "
-                        f"plain command."
-                    ],
-                    [],
-                )
+                why = f"ship can't read this command ({exc}), and it may run `gh pr merge`: "
+                _answer([Refused(f"{why}run the merge as a plain command.")])
             return
     else:
         return
-    refusals: list[str] = []
-    notices: list[str] = []
-    for call in calls:
-        try:
-            ruling = check(call)
-        except Exception as exc:  # fail closed: an unchecked merge is the very failure this hook stops
-            ruling = Refused(f"ship couldn't check the merge gate, so it refuses the merge: {exc}")
-        match ruling:
-            case Refused(why=why):
-                refusals.append(why)
-            case Allowed(notice=str(notice)):
-                notices.append(notice)
-    _answer(refusals, notices)
+    _answer([_ruling(call) for call in calls])
 
 
-def _answer(refusals: list[str], notices: list[str]) -> None:
-    """Tell Claude Code what the hook found: the merges it refuses, which deny the command, and what the user should
-    hear of those it lets through, which a denial carries too."""
-    out: dict = {}
-    if refusals:
+def _ruling(call: MergeCall) -> Ruling:
+    try:
+        return check(call)
+    except Exception as exc:  # fail closed: an unchecked merge is the very failure this hook stops
+        return Refused(f"ship couldn't check the merge gate, so it refuses the merge: {exc}")
+
+
+def _answer(rulings: list[Ruling]) -> None:
+    """Tell Claude Code what the hook found of the tool call's merges, `rulings`, decided as one, since the call runs
+    whole or not at all: denied with every refusal when it refuses any merge, so of the others, which don't run either,
+    the user hears nothing; else let through with what the user should hear of its merges."""
+    if refusals := [r.why for r in rulings if isinstance(r, Refused)]:
         decision = {"hookEventName": "PreToolUse", "permissionDecision": "deny"}
-        out["hookSpecificOutput"] = decision | {"permissionDecisionReason": "\n\n".join(refusals)}
-    if notices:
-        out["systemMessage"] = "\n\n".join(notices)
-    if out:
-        print(json.dumps(out))
+        out: dict = {"hookSpecificOutput": decision | {"permissionDecisionReason": "\n\n".join(refusals)}}
+    elif notices := [r.notice for r in rulings if isinstance(r, Allowed) and r.notice is not None]:
+        out = {"systemMessage": "\n\n".join(notices)}
+    else:
+        return
+    print(json.dumps(out))
 
 
 if __name__ == "__main__":

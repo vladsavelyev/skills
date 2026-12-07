@@ -698,6 +698,34 @@ def test_an_error_checking_a_merge_denies_it(monkeypatch, capsys):
     assert out["permissionDecision"] == "deny" and "HTTP 503" in out["permissionDecisionReason"]
 
 
+def test_a_command_the_hook_denies_says_nothing_of_the_merges_in_it_it_would_let_through(monkeypatch, capsys):
+    rulings = {
+        "1": merge_guard.Allowed("ship let the merge of PR #1 through without the ship tracker's word"),
+        "2": merge_guard.Refused("ship refuses to merge PR #2: its body has lost the ship block it once had"),
+        "3": merge_guard.Refused("ship refuses to merge PR #3: its gate (feature F3) is REVIEW_AGAIN"),
+    }
+    monkeypatch.setattr(merge_guard, "check", lambda call: rulings[call.target])
+    out = json.loads(_run_hook(monkeypatch, capsys, "gh pr merge 1 && gh pr merge 2 && gh pr merge 3"))
+    assert out == {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": f"{rulings['2'].why}\n\n{rulings['3'].why}",
+        }
+    }
+
+
+def test_a_command_the_hook_lets_through_carries_the_word_of_each_merge_in_it(monkeypatch, capsys):
+    rulings = {
+        "1": merge_guard.Allowed("PR #1 let through"),
+        "2": merge_guard.Allowed(),
+        "3": merge_guard.Allowed("PR #3 too"),
+    }
+    monkeypatch.setattr(merge_guard, "check", lambda call: rulings[call.target])
+    out = json.loads(_run_hook(monkeypatch, capsys, "gh pr merge 1 && gh pr merge 2 && gh pr merge 3"))
+    assert out == {"systemMessage": "PR #1 let through\n\nPR #3 too"}
+
+
 def test_other_commands_pass_without_a_word(monkeypatch, capsys):
     monkeypatch.setattr(merge_guard, "check", lambda call: pytest.fail("checked a non-merge"))
     assert _run_hook(monkeypatch, capsys, "git merge origin/main") == ""
