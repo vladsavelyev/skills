@@ -386,9 +386,10 @@ design is wrong.
   fixed problem (a regression), or filed a new one as repeating a fixed one (`problem add
   --repeats`: a fix at the root of that one's cause would have prevented it too). The fix patched an
   instance and the design still produces the bug, so another round of review would likely find
-  the next one. The verdict is `REDESIGN`, and the run makes it without asking: a fix round in
-  which a few competing designs are each critiqued blind by a separate agent, and the one settled
-  from the critiques is built. Only a design that changes a public API, stored data or a shared
+  the next one. The verdict is `REDESIGN`, and the run makes it without asking: a fix round that
+  first cuts that kind of case from the PR, unless its intent can't do without it, closing the
+  problems only that case raised as `wontfix`; failing that, a few competing designs are each
+  critiqued blind by a separate agent, and the one settled from the critiques is built. Only a design that changes a public API, stored data or a shared
   environment comes back as a question before it is built. It closes the problems the redesign fixes and fixes the rest, then
   `feature redesign` records it and pins the budget at one round more than used, so a round
   reviews it. The gate stays at `REDESIGN` until `feature redesign` records it, even once every
