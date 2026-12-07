@@ -386,12 +386,15 @@ design is wrong.
   fixed problem (a regression), or filed a new one as repeating a fixed one (`problem add
   --repeats`: a fix at the root of that one's cause would have prevented it too). The fix patched an
   instance and the design still produces the bug, so another round of review would likely find
-  the next one. The verdict is `REDESIGN`, and the run makes it without asking: a fix round in
-  which a few competing designs are each critiqued blind by a separate agent, and the one settled
-  from the critiques is built. Only a design that changes a public API, stored data or a shared
-  environment comes back as a question before it is built. It closes the problems the redesign fixes and fixes the rest, then
-  `feature redesign` records it and pins the budget at one round more than used, so a round
-  reviews it. The gate stays at `REDESIGN` until `feature redesign` records it, even once every
+  the next one. The verdict is `REDESIGN`, and the run makes it without asking: a fix round that
+  first cuts that kind of case, deleting the code the PR added for it, unless its intent needs
+  it; failing that, a few competing designs are each critiqued blind by a separate agent, and the
+  one settled from the critiques is built. Only a cut or design that changes a public API, stored
+  data or a shared environment comes back as a question before it is made. It resolves the
+  problems the cut or design fixes with its commits, never as `wontfix` (a cut removes real bugs,
+  and a `wontfix` would drop the recurrence and count them as the reviewers' false positives),
+  and fixes the rest, then `feature redesign` records it and pins the budget at one round more
+  than used, so a round reviews it. The gate stays at `REDESIGN` until `feature redesign` records it, even once every
   problem is closed and nothing waits for `needs_review` (a redesign may be all docs), and the round
   that reviews it is due whatever it touched. A recurrence closed without a fix (`wontfix`, or by hand as not planned or a duplicate) is none. If a later
   round brings back a kind the redesign covered (a find whose chain of `--repeats` links leads to
@@ -793,8 +796,8 @@ Skill(ship:ship), in the caller's session
   │ │ each filed comment answered in its thread, the thread resolved
   │ │ ┌▶ `feature gate`
   │ │ │  MERGED ─▶ Skill(ship:close)
-  │ ├─┼─ REDESIGN ─▶ the fix round redesigns (competing designs, critiqued blind, one built),
-  │ │ │    closing the problems it fixes ─▶ `feature redesign --reason`
+  │ ├─┼─ REDESIGN ─▶ the fix round cuts that kind of case, or else redesigns (competing designs,
+  │ │ │    critiqued blind, one built), resolving the problems it fixes ─▶ `feature redesign --reason`
   └─┼─┼─ REVIEW_AGAIN
     │ │  OPEN ─▶ evidence in the description, `gh pr ready` if asked to ship; then babysit:
     │ │    ready (checks green, threads resolved, no review pending, base current) ─▶ READY,

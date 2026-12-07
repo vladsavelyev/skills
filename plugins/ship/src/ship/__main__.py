@@ -2197,7 +2197,9 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser(
         "redesign", help="Record the redesign a recurring bug asked for, and buy the round that reviews it"
     )
-    c.add_argument("--reason", required=True, help="The cause the recurring bugs share, and the design settled on")
+    c.add_argument(
+        "--reason", required=True, help="The cause the recurring bugs share, and the case cut or the design settled on"
+    )
     c.add_argument("--branch")
     c.set_defaults(func=cmd_redesign)
 

@@ -424,6 +424,16 @@ with the repo's own labels and milestone. Every feature from before was imported
 problems, fixes and timelines with their own dates and authors, so the review stats kept their whole history; the
 issues stay as they were.
 
+**29. A redesign that builds more → one that first cuts the case.** navari #10059, a changelog skill whose checker
+said which entries prod runs, went through five rounds and grew from 322 lines to 1,168. Its reviewers' findings were
+real: of its 42 problems, nearly all were defects, breaches of navari's rules (no arbitrary limits, never hide
+problems, unit tests pass on Windows) or false claims in its own code. But two redesigns (#15) answered patch
+releases that cherry-pick a fix by inferring cherry-picks, reverts and stacked PRs, a 295-line checker each round found
+new cases in. The user then cut it to main's history alone, 96 lines, which the intent never needed more than. So a
+redesign first cuts the recurring kind of case, unless the intent can't do without it, and the fix round decides that
+itself: the user wants no question a round can answer. The same run's thread also filed three findings the round's
+triage hadn't, from reviewer results T3 delivered to it directly; only the triage files now.
+
 ## Deliberately deferred
 
 - Mirroring problems to PR review threads (native resolved-thread UX).

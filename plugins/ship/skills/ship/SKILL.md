@@ -9,8 +9,7 @@ One call of this skill is a whole ship run: it takes the PR to ready to merge. I
 fixes every problem the review files and reviews again until the gate settles, then babysits the
 PR through CI, its reviewers and its base. You drive the run; every review round is
 `Skill(ship:review)` and every batch of fixes `Skill(ship:fix)`, each in a background subagent
-(**Rounds** below), so this thread reviews and fixes nothing itself and the user can talk to you
-while a round runs.
+(**Rounds** below), so this thread reviews and fixes nothing itself.
 
 The run ends at one of these **end states**, and your reply names which. Before you end at any of
 them, `unwatch_pull_request` if you watched the PR.
@@ -60,7 +59,8 @@ work to `delegate_task`: a child thread per round clutters the user's thread lis
    (`ship:fix` for a fix round). The Stop hook knows the round runs by that description.
 3. **End your turn.** The round's completion notification hands you its report: go on from the
    step that started the round. Until then, answer whatever the user sends and do what they ask.
-   Don't poll the round or read its output file.
+   Don't poll the round or read its output file. A reviewer's result that reaches this thread
+   first is the round's to triage: never file it, nor what the round dropped.
 
 A round that ends without a report wakes you too: start it again, or end `STOPPED` if it fails
 the same way twice.
@@ -132,12 +132,11 @@ Under T3, `link_pull_request` the PR to this thread before the first round, unle
    - `Not done:`, or a `Conflict:` it couldn't resolve: start another with what stopped it, or end
      `STOPPED` if only the user can unblock it.
 
-   - At `Gate: REDESIGN`, a kind of bug came back after its fix, so the design keeps producing
-     it: the round redesigns instead of patching. Don't ask the user first; the redesign is yours
-     to make, unless it changes a public API, stored data or a shared environment, which the round
-     reports as a `Question:` before building it. Put `redesign: <the cause the
-     recurring bugs share>` in its `args`. Once it reports the redesign built, `feature redesign
-     --reason "<the cause, and the design it settled on>"`, which buys the round that reviews it.
+   - At `Gate: REDESIGN`, a kind of bug came back after its fix: the round cuts that kind of case
+     or redesigns, instead of patching, without asking the user, unless it changes a public API,
+     stored data or a shared environment, which it reports as a `Question:`. Put `redesign: <the
+     cause the recurring bugs share>` in its `args`. Once it reports it built, `feature redesign
+     --reason "<the cause, and its cut or design>"`, which buys the round that reviews it.
 
    Then answer each comment you filed or matched, once its problem is closed, and resolve the
    thread. Done when every open problem is resolved, `wontfix`, or has its question.
@@ -205,8 +204,8 @@ each applies:
 - what the run fixed or closed as won't-fix: each problem's number and title, with its commit or
   the reason;
 - at `YOUR CALL`, each question with its options and your recommendation;
-- after a redesign, the cause it answered (which problems came back after their fix), the design
-  it settled on, and the problems it closed;
+- after a redesign, the cause it answered (which problems came back after their fix), its cut or
+  design, and the problems it closed;
 - the pre-existing bugs, each with the choice the Rules give the user;
 - what the user does next.
 

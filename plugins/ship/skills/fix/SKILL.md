@@ -30,26 +30,23 @@ finishes the sync and pushes, and `feature sync` again: only it records the merg
 
 ## A redesign
 
-When your arguments say `redesign: <cause>`, a kind of bug came back after its fix: the design
-keeps producing it, so patching each problem would leave the next one. Replace the design instead,
-before you take any problem on its own.
+When your arguments say `redesign: <cause>`, a kind of bug came back after its fix, so patching
+each problem would leave the next one. Before you take any problem on its own:
 
-1. Have a few agents each propose a design that removes the cause, working apart from each other.
-   Give each the cause, the problems it produced (`feature problem list`, closed ones too) and the
-   code, not your own idea of the fix.
-2. Have a separate agent critique each design blind: it sees the design, not who wrote it or the
-   others. Ask what the design still lets through, of the cause and of every problem.
-3. Settle one design from the critiques, borrowing from the others where a critique says to. If it
-   changes a public API, stored data or a shared environment, don't build it: leave
-   the problems it would fix open, and report it as a `Question:` with the designs and your
-   recommendation. Otherwise build it, with tests that fail on the old design, and commit and push
-   it.
-4. Resolve each open problem the redesign fixes with its commits (`feature problem resolve <#>
-   --commit <sha>…`), each shown fixed by a test or a repro. Take every problem it leaves as
-   **Each problem** says.
-
-The report's first line is then `Redesign: <the cause> — <sha>…: <the design settled on, and why
-the critiques picked it>`.
+1. First cut it: unless the PR's intent needs that kind of case, delete the code the PR added to
+   handle it, and say in the cut's commit message what the PR leaves out; the review puts it in
+   the description.
+2. Otherwise have a few agents, working apart, each propose a design that removes the cause,
+   given the cause, its problems (`feature problem list`, closed ones too) and the code, not your
+   idea of the fix. Have a separate agent critique each blind, seeing it alone: what does it
+   still let through, of the cause and of every problem? Settle one from the critiques.
+3. If the cut or the design changes a public API, stored data or a shared environment, don't make
+   it: leave its problems open and report a `Question:` with the options and your
+   recommendation. Otherwise it's your call, not the user's: commit and push it, a design with
+   tests that fail on the old one.
+4. Resolve each open problem the cut or design fixes with its commits (`feature problem resolve
+   <#> --commit <sha>…`, never `wontfix`: they were real), each shown fixed by a test or a repro.
+   Take every problem it leaves as **Each problem** says.
 
 ## Each problem
 
@@ -92,7 +89,7 @@ End with only this block, one line per problem, each as short as it can be and s
 caller passes on to the user:
 
 ```
-Redesign: <cause> — <sha>…: <the design settled on>   (only when the caller asked for one)
+Redesign: <cause> — <sha>…: <the case cut, or the design settled on and why>   (only when asked)
 Fixed: #<n> <title> — <sha>…: <the root cause, and what shows the fix works>
 Won't fix: #<n> <title> — <why it isn't relevant>
 Question: #<n> <title> — <the question>; options: <…>; recommend: <…>
