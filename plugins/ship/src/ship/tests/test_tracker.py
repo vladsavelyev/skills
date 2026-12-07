@@ -1,7 +1,9 @@
 import json
 import socket
+import ssl
 import threading
 import time
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -16,10 +18,50 @@ _SEND = tracker._send
 _TOKEN = tracker._token
 
 
-def test_the_tracker_is_reached_over_https_only(monkeypatch):
-    monkeypatch.setenv(tracker.URL_ENV, "http://tracker.test/ship")
-    with pytest.raises(tracker.TrackerError, match="over https only"):
+@pytest.mark.parametrize(
+    ("url", "says"),
+    [("http://tracker.test/ship", "over https only"), ("https:///ship", "names no host")],
+    ids=["not-https", "no-host"],
+)
+def test_the_tracker_is_reached_over_https_at_a_host_only(monkeypatch, url, says):
+    monkeypatch.setenv(tracker.URL_ENV, url)
+    with pytest.raises(tracker.TrackerError, match=says) as refused:
         tracker.root()
+    assert type(refused.value) is tracker.TrackerError
+
+
+@pytest.mark.parametrize(
+    ("ca", "says"),
+    [
+        ("/nonexistent/ca.pem", "No such file or directory"),
+        ("-----BEGIN CERTIFICATE-----\nnope\n-----END CERTIFICATE-----\n", "cadata does not contain a certificate"),
+    ],
+    ids=["missing-file", "malformed-pem"],
+)
+def test_a_ca_ship_cant_read_refuses_the_call_before_it_is_sent(monkeypatch, ca, says):
+    monkeypatch.setenv(tracker.CA_ENV, ca)
+    monkeypatch.setattr(tracker, "_tls", tracker._tls.__wrapped__)
+    monkeypatch.setattr(tracker, "_opener", tracker._opener.__wrapped__)
+    monkeypatch.setattr(tracker, "_send", _SEND)
+    with pytest.raises(tracker.TrackerError, match=f"SHIP_TRACKER_CA gives no CA ship can read .*{says}") as refused:
+        tracker._call("GET", "/features/1")
+    assert type(refused.value) is tracker.TrackerError
+
+
+def test_a_certificate_ship_doesnt_trust_refuses_the_call_rather_than_being_an_outage(monkeypatch):
+    class Untrusting:
+        def open(self, request, timeout):
+            failure = ssl.SSLCertVerificationError(1, "certificate verify failed")
+            failure.verify_message = "self-signed certificate"
+            raise urllib.error.URLError(failure)
+
+    monkeypatch.setattr(tracker, "_opener", Untrusting)
+    monkeypatch.setattr(tracker, "_send", _SEND)
+    with pytest.raises(
+        tracker.TrackerError, match=r"doesn't trust the certificate .*\(self-signed certificate\)"
+    ) as refused:
+        tracker._call("GET", "/features/1")
+    assert type(refused.value) is tracker.TrackerError
 
 
 def test_a_redirect_is_refused_rather_than_followed_with_the_token(monkeypatch):
@@ -117,7 +159,6 @@ def _head_then_stall(code: int):
         (_not_json, "answered GET /features/1 with no JSON", tracker.TrackerError),
         (_cut_short(200), "IncompleteRead", tracker.Unreachable),
         (_cut_short(502), "IncompleteRead", tracker.Unreachable),
-        (_cut_short(404), "IncompleteRead", tracker.Unreachable),
         (_head_then_stall(200), "didn't answer GET /features/1 within 0.5 s", tracker.Unreachable),
         (_head_then_stall(500), "didn't answer GET /features/1 within 0.5 s", tracker.Unreachable),
     ],
@@ -127,21 +168,45 @@ def _head_then_stall(code: int):
         "not-json",
         "200-cut-short",
         "502-cut-short",
-        "404-cut-short",
         "200-stalled",
         "500-stalled",
     ],
 )
 def test_a_failed_exchange_is_a_tracker_error_not_a_traceback(served, answer, failed, kind):
-    """A tracker that drops the connection, answers too slowly, cuts its answer short, success or error alike, or
-    answers with no JSON (a login page in front of it) fails the call as `TrackerError`, which every command and hook
-    words, not as the raw exception urllib raises past `URLError` once the request is sent. P30: an error answer cut
-    short escaped as `IncompleteRead`, read in a handler outside the boundary P16 drew around the success answer. An
-    answer that never came whole is `Unreachable`; one with no JSON came, so it isn't."""
+    """A tracker that drops the connection, answers too slowly, cuts a success or a 5xx short, or answers with no JSON
+    (a login page in front of it) fails the call as `TrackerError`, which every command and hook words, not as the raw
+    exception urllib raises past `URLError` once the request is sent. An answer that never came whole is `Unreachable`;
+    one with no JSON came, so it isn't."""
     served(answer)
     with pytest.raises(kind, match=f"ship tracker at http://127.0.0.1:\\d+/ship.*{failed}") as failure:
         tracker._call("GET", "/features/1", timeout=0.5)
     assert type(failure.value) is kind
+
+
+@pytest.mark.parametrize(
+    ("answer", "kind", "says"),
+    [
+        (
+            _cut_short(404),
+            tracker.NotFound,
+            r"refused GET /features/1 \(HTTP 404\): X, its answer cut short: .*Incomplete",
+        ),
+        (
+            _cut_short(403),
+            tracker.Forbidden,
+            r"refused GET /features/1 \(HTTP 403\): X, its answer cut short: .*Incomplete",
+        ),
+        (_cut_short(401), tracker.TrackerError, r"\(HTTP 401\): X, its answer cut short: .*IncompleteRead"),
+        (_head_then_stall(404), tracker.NotFound, r"\(HTTP 404\): X, its answer cut short: it didn't answer .* 0.5 s"),
+        (_cut_short(302), tracker.TrackerError, r"with a redirect \(HTTP 302\)"),
+    ],
+    ids=["404-cut-short", "403-cut-short", "401-cut-short", "404-stalled", "302-cut-short"],
+)
+def test_an_answer_is_of_its_status_once_its_status_line_is_in_however_its_body_ends(served, answer, kind, says):
+    served(answer)
+    with pytest.raises(kind, match=says) as refused:
+        tracker._call("GET", "/features/1", timeout=0.5)
+    assert type(refused.value) is kind
 
 
 def test_a_call_waits_on_the_tracker_no_longer_than_its_own_deadline(served):

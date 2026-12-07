@@ -948,8 +948,9 @@ view of the feature–PR link the tracker keeps, so a PR whose body has none (de
 pr edit --body-file` that bypassed `feature describe`, #1201) is looked up on the tracker by its repo and number: if a
 live feature links it, that feature's gate is judged as below, and the merge is refused even at `OPEN` until `feature
 reconcile --branch <branch>` writes the block back. A PR no live feature links isn't ship's and merges, from a checkout
-of any repo. While the tracker can't answer (it can't be reached, doesn't answer in time, or fails with a 5xx:
-`tracker.Unreachable`; a refusal or a misconfigured `SHIP_TRACKER_URL` refuses the merge like any other error), the
+of any repo. While the tracker can't answer (asked, it can't be reached, doesn't answer in time, fails with a 5xx, or
+cuts a success short: `tracker.Unreachable`; a refusal, even one cut short past its status line, a misconfigured
+`SHIP_TRACKER_URL` or `SHIP_TRACKER_CA`, or a certificate ship doesn't trust refuses the merge like any other error), the
 guard reads GitHub's edit history of the PR's body (`userContentEdits`): a body none of whose versions had a block
 isn't ship's, so a repo that never used ship merges through an outage, and `SHIP_TRACKER_URL`, set on every machine of
 the fleet, doesn't stop every merge anywhere; the hook says so to the user (`systemMessage`), so a merge let through

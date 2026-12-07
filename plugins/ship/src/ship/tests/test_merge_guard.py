@@ -245,19 +245,28 @@ def _refusing(code: int):
 
 
 @pytest.mark.parametrize(
-    ("tracker_url", "code", "says"),
-    [(None, 403, "(HTTP 403)"), (None, 401, "(HTTP 401)"), ("http://tracker.test/ship", None, "over https only")],
-    ids=["forbidden", "token-refused", "not-https"],
+    ("env", "code", "says"),
+    [
+        ({}, 403, "(HTTP 403)"),
+        ({}, 401, "(HTTP 401)"),
+        ({"SHIP_TRACKER_URL": "http://tracker.test/ship"}, None, "over https only"),
+        ({"SHIP_TRACKER_URL": "https:///ship"}, None, "names no host"),
+        ({"SHIP_TRACKER_CA": "/nonexistent/ca.pem"}, None, "SHIP_TRACKER_CA gives no CA ship can read"),
+    ],
+    ids=["forbidden", "token-refused", "not-https", "no-host", "unreadable-ca"],
 )
 def test_a_pr_without_a_block_is_refused_when_the_tracker_refuses_rather_than_cant_answer(
-    monkeypatch, capsys, tracker_url, code, says
+    monkeypatch, capsys, env, code, says
 ):
     """P19: a refusal or a misconfigured tracker took the outage path, so a PR a live feature links merged with its
     gate shut, its body's history showing no block."""
     tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN, tracked=False)
     tracker.add(repo="org/app", state=new_state(branch="fix-it", base="main", updated="t0") | {"pr": 5355})
-    if tracker_url is not None:
-        monkeypatch.setenv(merge_guard.tracker.URL_ENV, tracker_url)
+    if code is None:
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setattr(merge_guard.tracker, "_tls", merge_guard.tracker._tls.__wrapped__)
+        monkeypatch.setattr(merge_guard.tracker, "_opener", merge_guard.tracker._opener.__wrapped__)
         monkeypatch.setattr(merge_guard.tracker, "_send", _REAL_SEND)
     else:
         monkeypatch.setattr(merge_guard.tracker, "_send", _refusing(code))
