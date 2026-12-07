@@ -954,7 +954,9 @@ cuts a success short: `tracker.Unreachable`; a refusal, even one cut short past 
 guard reads GitHub's edit history of the PR's body (`userContentEdits`): a body none of whose versions had a block
 isn't ship's, so a repo that never used ship merges through an outage, and `SHIP_TRACKER_URL`, set on every machine of
 the fleet, doesn't stop every merge anywhere; the hook says so to the user (`systemMessage`), so a merge let through
-without the tracker's word is never silent. A version's `diff` is null both for a version deleted from the history
+without the tracker's word is never silent. The guard gives the tracker 5 s at each step of a call, and its hook a
+`timeout` of 120 s, so a stalled tracker is an outage the guard rules on, never a hook timeout, which Claude Code would
+let the merge past. A version's `diff` is null both for a version deleted from the history
 and for an empty body (a PR opened with no description); only `deletedAt` tells them apart. A body that once had a
 block keeps the merge refused, and so does a history that can't tell: a version deleted from it, which may have had
 one, or a history at GitHub's cap of 100 versions, past which it keeps only the original and the newest 99. Then

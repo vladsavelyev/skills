@@ -54,10 +54,10 @@ def of_branch(branch: str, *, timeout: float = tracker.TIMEOUT_SECONDS) -> track
     return next(iter(tracker.features(repository(), branch=branch, live=True, timeout=timeout)), None)
 
 
-def of_pr(repo: tracker.Repo, pr: int) -> tracker.Feature | None:
+def of_pr(repo: tracker.Repo, pr: int, *, timeout: float = tracker.TIMEOUT_SECONDS) -> tracker.Feature | None:
     """The live feature of `repo` linking PR `pr`, whole and of one read, else None: the tracker lets one live feature
-    of a repo link a PR."""
-    return next(iter(tracker.features(repo, pr=pr, live=True)), None)
+    of a repo link a PR. The tracker has `timeout` seconds to answer."""
+    return next(iter(tracker.features(repo, pr=pr, live=True, timeout=timeout)), None)
 
 
 def last_of_branch(branch: str) -> tracker.Feature | None:

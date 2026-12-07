@@ -36,7 +36,7 @@ from .state import require_schema
 URL_ENV = "SHIP_TRACKER_URL"
 CA_ENV = "SHIP_TRACKER_CA"
 # How long a call waits on the tracker, at each step of its exchange, unless its caller gives it a shorter deadline (a
-# hook, which must not hold a session start).
+# hook, which must not hold a session start or outlast its own timeout).
 TIMEOUT_SECONDS = 60
 _PEM = "-----BEGIN CERTIFICATE-----"
 
@@ -387,9 +387,9 @@ def _whole(change: dict) -> dict:
     return {"title": change["title"], "branch": state["branch"], "status": state["status"], "pr": state["pr"]} | change
 
 
-def feature(feature_id: int) -> Feature:
-    """Feature `feature_id`, its problems and timeline with it."""
-    return Feature.of(_call("GET", f"/features/{feature_id}"))
+def feature(feature_id: int, *, timeout: float = TIMEOUT_SECONDS) -> Feature:
+    """Feature `feature_id`, its problems and timeline with it, the tracker given `timeout` seconds to answer."""
+    return Feature.of(_call("GET", f"/features/{feature_id}", timeout=timeout))
 
 
 def _listed(
@@ -452,9 +452,10 @@ def save(
     return Feature.of(_call("PUT", f"/features/{feature_id}", body))
 
 
-def note(feature_id: int, text: str) -> None:
-    """Add `text` to feature `feature_id`'s timeline, changing nothing else."""
-    _call("POST", f"/features/{feature_id}/events", {"note": text})
+def note(feature_id: int, text: str, *, timeout: float = TIMEOUT_SECONDS) -> None:
+    """Add `text` to feature `feature_id`'s timeline, changing nothing else, the tracker given `timeout` seconds to
+    answer."""
+    _call("POST", f"/features/{feature_id}/events", {"note": text}, timeout=timeout)
 
 
 def add_problem(feature_id: int, *, title: str, severity: str, body: str, repeats: int | None) -> int:

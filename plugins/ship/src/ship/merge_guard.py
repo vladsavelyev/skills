@@ -43,6 +43,9 @@ from .gitwiring import fetch_pr_head, has_object
 from .state import TERMINAL_STATUS
 
 OVERRIDE = "SHIP_PAST_GATE"
+# How long the guard gives the tracker at each step of a call: a stalled tracker must be an `Unreachable` it rules on
+# well within the hook's `timeout` in hooks.json, since Claude Code lets a tool call through when its hook times out.
+TRACKER_TIMEOUT_SECONDS = 5
 T3_MERGE = "mcp__t3-code__pull_request_merge"
 # The flags `gh pr merge` takes (with `gh pr`'s `--repo`) by long name: those that take a value, and
 # each short name. gh's flag parser reads a boolean's `=value` the way Go's `strconv.ParseBool` does.
@@ -365,7 +368,7 @@ def _holder(named: tracker.Feature, pr: dict, repo: github.Repository) -> tracke
     linking the PR at once, or a close-out left behind."""
     if named.repo.id != repo.id or (named.state["pr"] == pr["number"] and named.state["status"] not in TERMINAL_STATUS):
         return named
-    return feature.of_pr(feature.repo_of(repo), pr["number"]) or named
+    return feature.of_pr(feature.repo_of(repo), pr["number"], timeout=TRACKER_TIMEOUT_SECONDS) or named
 
 
 def _unowned(named: set[int]) -> str:
@@ -383,7 +386,7 @@ def _linked(pr: dict, repo: github.Repository) -> Ownership:
     tracker can't answer, a PR whose body never had a block isn't ship's, so a repo that never used ship merges
     through an outage. A tracker that answers with a refusal was asked, so the merge is refused with it."""
     try:
-        found = feature.of_pr(feature.repo_of(repo), pr["number"])
+        found = feature.of_pr(feature.repo_of(repo), pr["number"], timeout=TRACKER_TIMEOUT_SECONDS)
     except tracker.Unreachable as exc:
         unknown = f"ship can't tell from the ship tracker whether a feature links it: {exc}"
         match _block_history(pr):
@@ -437,7 +440,7 @@ def _named(named: set[int], pr: dict, repo: github.Repository) -> Ownership:
         return Unjudged(_unowned(named))
     (number,) = named
     try:
-        found = _holder(tracker.feature(number), pr, repo)
+        found = _holder(tracker.feature(number, timeout=TRACKER_TIMEOUT_SECONDS), pr, repo)
     except tracker.TrackerError as exc:
         return Unjudged(f"ship can't read feature F{number}, which its ship block names: {exc}")
     if (why := _unjudged(found, pr, repo)) is not None:
@@ -457,7 +460,7 @@ def _past_unjudged(call: MergeCall, pr: dict, unjudged: Unjudged) -> str | None:
         f"Gate: not judged: {unjudged.why}."
     )
     if unjudged.owner:
-        tracker.note(unjudged.owner.id, record)
+        tracker.note(unjudged.owner.id, record, timeout=TRACKER_TIMEOUT_SECONDS)
     else:
         github.comment(pr["number"], record)
     return None
@@ -498,6 +501,7 @@ def _judged(call: MergeCall, pr: dict, held: Held) -> str | None:
         f"⚠️ **Merging PR #{pr['number']}{how} past the gate**, at the user's request: {call.override}\n\n"
         f"Gate: {decision}\n\n"
         f"Open problems, every one blocking: {len(blocking)} — {problems.refs(blocking)}{missing}",
+        timeout=TRACKER_TIMEOUT_SECONDS,
     )
     return None
 

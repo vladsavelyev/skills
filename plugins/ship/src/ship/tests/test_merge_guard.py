@@ -1000,6 +1000,29 @@ def test_an_admin_merge_skips_the_queue_so_merges_at_an_open_gate(monkeypatch):
     assert _check(call) is None
 
 
+@pytest.mark.parametrize("ownership", ["named", "named-elsewhere", "linked"])
+def test_every_call_the_guard_makes_gives_the_tracker_its_short_deadline(monkeypatch, ownership):
+    if ownership == "linked":
+        tracker = _block_removed(monkeypatch, Verdict.REVIEW_AGAIN)
+    else:
+        tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN)
+    if ownership == "named-elsewhere":
+        tracker.add(repo="org/app", state=new_state(branch="other", base="main", updated="t0"))
+        pr = github.pr_view(None, repo=None) | {"body": _body(2)}
+        monkeypatch.setattr(github, "pr_view", lambda target, repo: pr)
+    assert _check(_call(override="user ok")) is None
+    assert tracker.timeouts[-1][:2] == ("POST", "/features/1/events")
+    assert {timeout for _, _, timeout in tracker.timeouts} == {merge_guard.TRACKER_TIMEOUT_SECONDS}
+
+
+def test_the_hook_outlasts_what_the_guard_waits_on_a_stalled_tracker_for_a_merge():
+    """Claude Code lets a tool call through when its hook times out. A merge asks the tracker at most three times (the
+    feature its block names, the one linking the PR, a note), each failing at the first step the tracker stalls."""
+    hooks = json.loads((Path(merge_guard.__file__).parents[2] / "hooks" / "hooks.json").read_text())["hooks"]
+    [guard] = [h for entry in hooks["PreToolUse"] for h in entry["hooks"] if "feature-merge-guard" in h["command"]]
+    assert guard["timeout"] > 3 * merge_guard.TRACKER_TIMEOUT_SECONDS
+
+
 def test_the_hook_runs_on_bash_and_t3s_merge_tool():
     """#194: a rename of the tool on either side would stop the hook firing for T3 merges."""
     hooks = json.loads((Path(merge_guard.__file__).parents[2] / "hooks" / "hooks.json").read_text())["hooks"]
