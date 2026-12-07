@@ -28,6 +28,8 @@ from typing import Self
 from . import NotifierError, command, gh
 
 SEARCH_QUERY = "is:pr is:open archived:false review-requested:@me"
+MISREAD_START = tuple("[({\"<'-")
+"""What terminal-notifier may misread an argv value starting with: a property list, or an option."""
 STATE_DIR = Path.home() / "Library/Application Support/review-notifier"
 log = logging.getLogger(__name__)
 PULL_REQUESTS_QUERY = """
@@ -207,11 +209,18 @@ def parse_pr(id: str, node: dict, your_request_ids: frozenset[str]) -> PR:
         repo=node["repository"]["nameWithOwner"],
         number=node["number"],
         title=node["title"],
-        author=gh.parse_author(node["author"]),
+        author=popup_author(node["author"]),
         state=node["state"],
         archived=node["repository"]["isArchived"],
         your_request_ids=your_request_ids,
     )
+
+
+def popup_author(author: dict | None) -> str:
+    """The popup's subtitle is the author, so a name terminal-notifier would misread there shows as
+    their login, which starts with a letter or a digit."""
+    name = gh.parse_author(author)
+    return author["login"] if name.startswith(MISREAD_START) else name
 
 
 def notify(pr: PR) -> None:
@@ -219,13 +228,14 @@ def notify(pr: PR) -> None:
     subtitle carries only the author and the message the PR's repo, number and title.
 
     terminal-notifier parses option values as property lists, so a value starting with `[`, `(`,
-    `{` or `"` is misread, and a `-help` argument anywhere in argv prints the banner: the author
-    follows "opened by", and the message goes on stdin, which it reads as the message."""
+    `{` or `"` is misread, and a `-help` argument anywhere in argv prints the banner. The author
+    can't start that way (`popup_author`), and the message goes on stdin, which it reads as the
+    message."""
     command.run(
         [
             "terminal-notifier",
             "-title", "Review requested",
-            "-subtitle", f"opened by {pr.author}",
+            "-subtitle", pr.author,
             "-open", pr.url,
             "-group", f"review-notifier-{pr.url}",
             "-sound", "default",

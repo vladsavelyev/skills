@@ -431,10 +431,11 @@ def test_a_title_never_reaches_terminal_notifiers_argv(notified, title):
     assert not misread_values(argv)
 
 
-@pytest.mark.parametrize("author", MISREAD_TEXT)
-def test_an_author_never_starts_an_argv_value(notified, author):
-    argv, _ = notified(dataclasses.replace(POPUP_PR, author=author))
-    assert not [value for value in argv if value.startswith(author)]
+@pytest.mark.parametrize("name", MISREAD_TEXT)
+def test_a_name_terminal_notifier_would_misread_shows_as_the_login(notified, name):
+    node = {**pr_node(7, user(ME)), "author": {"login": "jdoe", "name": name}}
+    argv, _ = notified(poll.parse_pr("PR_7", node, frozenset({"RR_7_0"})))
+    assert argv[argv.index("-subtitle") + 1] == "jdoe"
     assert not misread_values(argv)
 
 
@@ -442,7 +443,7 @@ def test_the_popup_names_the_author_and_wraps_the_pr_below(notified):
     """The subtitle is cut off at the popup's width, so it carries the author alone; the message,
     which wraps, carries the rest."""
     argv, stdin = notified(poll.parse_pr("PR_7", pr_node(7, user(ME)), frozenset({"RR_7_0"})))
-    assert argv[argv.index("-subtitle") + 1] == "opened by Jane Doe"
+    assert argv[argv.index("-subtitle") + 1] == "Jane Doe"
     assert stdin == "o/r#7 · PR 7"
 
 
