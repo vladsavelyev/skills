@@ -458,9 +458,6 @@ def _edits(*nodes: dict, total: int | None = None) -> str:
 
 
 def test_pr_body_history_reads_each_version_as_github_gives_it(monkeypatch):
-    """P16: GitHub gives the original of a body opened empty as `diff: null`, as it does a deleted version, which only
-    `deletedAt` tells apart (llvm/llvm-project#249474). P18: a version holding U+0085, which gh writes raw, was split
-    mid-string by `splitlines` and failed to parse."""
     nodes = (
         {"diff": "Why.\u0085\n\n<!-- ship -->\n<!-- /ship -->\n", "deletedAt": None},
         {"diff": None, "deletedAt": "2026-12-01T10:00:00Z"},
@@ -480,7 +477,6 @@ def test_pr_body_history_reads_each_version_as_github_gives_it(monkeypatch):
 
 
 def test_a_pr_body_history_at_githubs_cap_is_not_whole(monkeypatch):
-    """P17: GitHub keeps a body's original and newest 99 versions, so one at its cap may have dropped some."""
     monkeypatch.setattr(github, "run_gh", lambda cmd: _edits({"diff": "Why.", "deletedAt": None}, total=100))
     assert not github.pr_body_history(7, "org/app").whole
     monkeypatch.setattr(github, "run_gh", lambda cmd: _edits({"diff": "Why.", "deletedAt": None}, total=99))

@@ -311,9 +311,10 @@ def _blockless_refusal(pr: dict, found: tracker.Feature, decision, past_gate: st
 
 @dataclass(frozen=True)
 class Untracked:
-    """No feature holds the PR, so it isn't ship's: its body has no ship block, and no live feature links it, this
-    machine has no tracker set up, or the tracker can't answer and the body never had one. `notice`: what the user
-    should hear of a merge let through without the tracker's word, None for one that had it or needed none."""
+    """The PR merges as no feature's: its body has no ship block, and no live feature links it or this machine has no
+    tracker set up; or the tracker can't answer whether a feature links it and the body never had a block, which lets
+    it through unasked. `notice`: what the user should hear of a merge let through without the tracker's word, None for
+    one that had it or needed none."""
 
     notice: str | None = None
 
@@ -383,7 +384,7 @@ def _unowned(named: set[int]) -> str:
 
 def _linked(pr: dict, repo: github.Repository) -> Ownership:
     """Who holds PR `pr` of `repo`, whose body has no ship block: the live feature the tracker has linking it. While the
-    tracker can't answer, a PR whose body never had a block isn't ship's, so a repo that never used ship merges
+    tracker can't answer, a PR whose body never had a block is let through, so a repo that never used ship merges
     through an outage. A tracker that answers with a refusal was asked, so the merge is refused with it."""
     try:
         found = feature.of_pr(feature.repo_of(repo), pr["number"], timeout=TRACKER_TIMEOUT_SECONDS)
@@ -404,7 +405,7 @@ def _linked(pr: dict, repo: github.Repository) -> Ownership:
 
 @dataclass(frozen=True)
 class NeverHadBlock:
-    """No version of the PR's body in GitHub's whole edit history of it has a ship block: the PR was never ship's."""
+    """No version of the PR's body in GitHub's whole edit history of it has a ship block."""
 
 
 @dataclass(frozen=True)
@@ -524,9 +525,9 @@ type Ruling = Refused | Allowed
 
 
 def check(call: MergeCall) -> Ruling:
-    """Whether `call` may run: it may if its PR isn't ship's, its gate is OPEN and its block in place, or the user's
-    reason for merging past it is now on the record. The PR is read as the account of the repo the merge names,
-    then judged and recorded as the account of the PR's repo, which a rename may have changed.
+    """Whether `call` may run: it may if its PR is `Untracked`, its gate is OPEN and its block in place, or the user's
+    reason for merging past it is now on the record. The PR is read as the account of the repo the merge names, then
+    judged and recorded as the account of the PR's repo, which a rename may have changed.
 
     Who holds the PR is asked by its own repo, so a PR no feature holds merges from a checkout of any repo, and so does
     one whose body has no block merged past a tracker that can't answer. A gate to judge needs a checkout of the PR's

@@ -951,8 +951,9 @@ reconcile --branch <branch>` writes the block back. A PR no live feature links i
 of any repo. While the tracker can't answer (asked, it can't be reached, doesn't answer in time, fails with a 5xx, or
 cuts a success short: `tracker.Unreachable`; a refusal, even one cut short past its status line, a misconfigured
 `SHIP_TRACKER_URL` or `SHIP_TRACKER_CA`, or a certificate ship doesn't trust refuses the merge like any other error), the
-guard reads GitHub's edit history of the PR's body (`userContentEdits`): a body none of whose versions had a block
-isn't ship's, so a repo that never used ship merges through an outage, and `SHIP_TRACKER_URL`, set on every machine of
+guard reads GitHub's edit history of the PR's body (`userContentEdits`): a PR none of whose body's versions had a
+block merges, so a repo that never used ship merges through an outage (as would a PR a feature links whose block was
+never published, by an adopt whose publish failed: the history can't tell them apart), and `SHIP_TRACKER_URL`, set on every machine of
 the fleet, doesn't stop every merge anywhere; the hook says so to the user (`systemMessage`), so a merge let through
 without the tracker's word is never silent. The guard gives the tracker 5 s at each step of a call, and its hook a
 `timeout` of 120 s, so a stalled tracker is an outage the guard rules on, never a hook timeout, which Claude Code would

@@ -225,8 +225,6 @@ def test_a_pr_whose_body_never_had_a_block_merges_while_the_tracker_cant_answer(
 def test_a_pr_without_a_block_is_refused_while_the_tracker_cant_answer_when_its_body_may_have_had_one(
     monkeypatch, versions, says
 ):
-    """P16: a body opened empty read as one with a version deleted. P17: a block in a version GitHub dropped past its
-    cap of 100 read as a body that never had one."""
     tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN, tracked=False)
     monkeypatch.setattr(merge_guard.tracker, "_send", tracker.failing("GET"))
     _history(monkeypatch, *versions)
@@ -258,8 +256,6 @@ def _refusing(code: int):
 def test_a_pr_without_a_block_is_refused_when_the_tracker_refuses_rather_than_cant_answer(
     monkeypatch, capsys, env, code, says
 ):
-    """P19: a refusal or a misconfigured tracker took the outage path, so a PR a live feature links merged with its
-    gate shut, its body's history showing no block."""
     tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN, tracked=False)
     tracker.add(repo="org/app", state=new_state(branch="fix-it", base="main", updated="t0") | {"pr": 5355})
     if code is None:
@@ -613,8 +609,6 @@ def test_a_tracked_pr_of_a_repo_the_merge_names_is_refused_from_a_checkout_of_an
 def test_a_gate_is_judged_and_recorded_as_the_prs_repos_account_from_a_checkout_of_its_old_name(
     monkeypatch, fake_tracker
 ):
-    """P21: reading the checkout's repo pointed every later call at it, as its account, so a PR whose repo moved from
-    the personal account to work-org was judged and recorded as the personal account."""
     monkeypatch.setattr(merge_guard.os, "chdir", lambda path: None)
     _accounts(monkeypatch, origin="me/svc")
     state = new_state(branch="b", base="main", updated="t0") | {"pr": 1, "status": "in-review"}
@@ -658,8 +652,6 @@ def test_a_tracked_pr_of_another_repo_than_the_checkout_is_refused(monkeypatch):
 
 @pytest.mark.parametrize("override", [None, "tracker down, user ok"])
 def test_a_tracked_pr_whose_gate_cant_be_judged_is_refused_from_a_checkout_of_another_repo(monkeypatch, override):
-    """P20: with the tracker unable to read the feature its block names, a PR with its block in place was taken past
-    its gate from a checkout of another repo, which only a PR with no block may be."""
     tracker = _stub_pr(monkeypatch, verdict=Verdict.OPEN)
     monkeypatch.setattr(merge_guard.tracker, "_send", tracker.failing("GET"))
     monkeypatch.setattr(account, "origin_repo", lambda: "org/other")
