@@ -74,12 +74,12 @@ says. Don't ask them to start it.
 1. **Where.** Read `t3_project_list` page by page, passing each reply's `nextCursor` as the next
    `cursor` until a reply has none, and collect every page's `projects` into one JSON array. Pipe it
    to `feature handover <the run> --inside <this thread's checkout> --projects-file -`. It prints
-   the launch as JSON: `projectId`, `workspaceStrategy`, `clientRequestId` and `checkout`, a
+   the launch as JSON: `projectId`, `workspaceStrategy`, `clientRequestId`, `title` and `checkout`, a
    checkout `feature round` accepts that isn't this thread's, so the new thread can't hand over
    again. It marks what an earlier round of this session held as handed over, so the new thread's
-   first round can hold the run before step 3 releases it. A refusal: no project's checkout can hold it, so end `STOPPED` with its message.
-2. **Launch.** `t3_thread_launch` with `projectId`, `workspaceStrategy` and `clientRequestId` as
-   printed, `title` `ship <OWNER/NAME>#<PR#>`, and `message` `ship <the PR's URL>`, then what the
+   first round can hold the run before step 3 releases it. A refusal (no project's checkout can hold it, or the branch has no open PR): end `STOPPED` with its message.
+2. **Launch.** `t3_thread_launch` with `projectId`, `workspaceStrategy`, `clientRequestId` and
+   `title` as printed, and `message` `ship <the PR's URL>`, then what the
    user asked of the run and what you know that the code and the PR don't say. On an error or no
    reply, call it again with the same arguments, which T3 makes one thread. If that fails too, end
    `STOPPED`, saying a thread with that `clientRequestId` may have started.

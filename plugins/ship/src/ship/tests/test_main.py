@@ -1997,20 +1997,8 @@ def test_the_thread_a_handover_launches_holds_the_run_before_the_handover_is_rel
     _in_real_session(monkeypatch, tmp_path)
     monkeypatch.setenv(hold.PROCESS_ENV, str(spawn().pid))
     cli.main(_round_args("review", branch="pr", inside=str(project)))
-    monkeypatch.setattr("sys.stdin", io.StringIO(_project_list(project)))
-    cli.main(
-        [
-            "handover",
-            "--repo",
-            "vladsavelyev/skills",
-            "--branch",
-            "pr",
-            "--inside",
-            str(_navari(tmp_path)),
-            "--projects-file",
-            "-",
-        ]
-    )
+    _open_prs(monkeypatch, [_open_pr(42, "pr")])
+    _cli_handover(monkeypatch, _navari(tmp_path), _project_list(project))
     monkeypatch.setenv(hold.SESSION_ENV, "s2")
     monkeypatch.setenv(hold.PROCESS_ENV, str(os.getpid()))
     cli.main(_round_args("review", branch="pr", inside=str(project)))
@@ -2039,7 +2027,73 @@ def _project_list(*roots) -> str:
 
 
 def _handover(inside, projects: str, branch: str = "pr") -> dict:
-    return json.loads(handover.plan(Run(SKILLS, branch), str(inside), handover.projects_from(projects)).as_json())
+    launch = handover.plan(Run(SKILLS, branch), str(inside), handover.projects_from(projects))
+    return json.loads(launch.as_json("t"))
+
+
+def _open_pr(number: int, branch: str, title: str = "t") -> dict:
+    """An open pull of vladsavelyev/skills from its own `branch`, as GitHub's pulls API lists it."""
+    skills = {"full_name": "vladsavelyev/skills"}
+    return {"number": number, "title": title, "head": {"ref": branch, "repo": skills}, "base": {"repo": skills}}
+
+
+def _open_prs(monkeypatch, prs: list[dict]) -> list[str | None]:
+    """GitHub with `prs` open in vladsavelyev/skills, each listed for its own head branch. Returns the repository each
+    `gh` call was pointed at (`GH_REPO`) as it went out."""
+    pointed_at: list[str | None] = []
+    monkeypatch.setenv("GH_REPO", "before/handover")
+    monkeypatch.setattr(
+        account, "use_repo", lambda repo: os.environ.update(GH_REPO=repo) if repo else os.environ.pop("GH_REPO")
+    )
+
+    def gh(cmd, **kwargs):
+        pointed_at.append(os.environ.get("GH_REPO"))
+        if cmd[:3] == ["gh", "api", "repos/vladsavelyev/skills"]:
+            return "R_skills\tvladsavelyev\tskills"
+        assert cmd[:4] == ["gh", "api", "--paginate", "--slurp"], cmd
+        head = re.search(r"head=vladsavelyev%3A([^&]+)", cmd[4])[1]
+        return json.dumps([[pr for pr in prs if pr["head"]["ref"] == head]])
+
+    monkeypatch.setattr(github, "run_gh", gh)
+    return pointed_at
+
+
+def _cli_handover(monkeypatch, inside, projects: str, branch: str = "pr") -> None:
+    monkeypatch.setattr("sys.stdin", io.StringIO(projects))
+    cli.main(
+        [
+            "handover",
+            "--repo",
+            "vladsavelyev/skills",
+            "--branch",
+            branch,
+            "--inside",
+            str(inside),
+            "--projects-file",
+            "-",
+        ]
+    )
+
+
+def test_a_handover_titles_the_thread_with_the_prs_number_branch_and_title(project, tmp_path, monkeypatch, capsys):
+    """The thread was titled `ship OWNER/NAME#PR`, which says nothing of the PR to the user scanning T3's threads.
+    The thread it hands over from is of another repo, so the PR is read from the run's repo, not that checkout's."""
+    navari = _navari(tmp_path)
+    monkeypatch.chdir(navari)
+    pointed_at = _open_prs(monkeypatch, [_open_pr(9766, "pr", title="Token counts end each turn")])
+    monkeypatch.setattr(account, "use_origin", lambda: account.use_repo(account.origin_repo()))
+    _cli_handover(monkeypatch, navari, _project_list(project))
+    assert json.loads(capsys.readouterr().out)["title"] == 'Ship #9766 pr: "Token counts end each turn"'
+    assert set(pointed_at) == {"vladsavelyev/skills"} and os.environ["GH_REPO"] == "before/handover"
+
+
+def test_a_handover_of_a_branch_with_no_open_pr_refuses_and_hands_nothing_over(project, tmp_path, monkeypatch):
+    _in_real_session(monkeypatch, tmp_path)
+    cli.main(_round_args("review", branch="pr", inside=str(project)))
+    _open_prs(monkeypatch, [_open_pr(41, "other")])
+    with pytest.raises(SystemExit, match="No open PR of vladsavelyev/skills has 'pr' as its head"):
+        _cli_handover(monkeypatch, _navari(tmp_path), _project_list(project))
+    assert hold.held("s1") == [hold.Hold(Run(SKILLS, "pr"), str(project))]
 
 
 def test_a_handover_from_another_repos_thread_launches_on_the_prs_project_root(project, tmp_path):

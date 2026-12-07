@@ -47,12 +47,25 @@ def repository(full_name: str) -> Repository:
 
 def open_pr_for_branch(branch: str) -> int | None:
     """The number of the newest open PR whose head is this repo's `branch`, or None if there is none."""
-    return next(iter(open_prs_for_branch(current_repository(), branch)), None)
+    pr = newest_open_pr(current_repository(), branch)
+    return pr and pr.number
 
 
 def open_prs_for_branch(repo: Repository, branch: str) -> list[int]:
     """The numbers of every open PR whose head is `repo`'s `branch`, newest first: one per base it's proposed to."""
     return [pr["number"] for pr in _prs_for_branch(repo, branch, "open")]
+
+
+@dataclass(frozen=True)
+class OpenPR:
+    number: int
+    title: str
+
+
+def newest_open_pr(repo: Repository, branch: str) -> OpenPR | None:
+    """The newest open PR whose head is `repo`'s `branch`, the one `open_pr_for_branch` names, or None if there is
+    none."""
+    return next((OpenPR(pr["number"], pr["title"]) for pr in _prs_for_branch(repo, branch, "open")), None)
 
 
 def merged_pr_for_branch(branch: str) -> int | None:

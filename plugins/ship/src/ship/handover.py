@@ -12,6 +12,7 @@ import uuid
 from dataclasses import dataclass
 
 from .errors import Refusal
+from .github import OpenPR
 from .placement import Here, NotACheckout, OtherRepo, Outside, Run, place
 
 
@@ -48,16 +49,24 @@ class Launch:
     worktree: bool
     client_request_id: str
 
-    def as_json(self) -> str:
+    def as_json(self, title: str) -> str:
+        """The arguments, the new thread titled `title` (`thread_title`)."""
         strategy = {"type": "existing_worktree", "worktreePath": self.checkout} if self.worktree else {"type": "root"}
         return json.dumps(
             {
                 "projectId": self.project_id,
                 "workspaceStrategy": strategy,
                 "clientRequestId": self.client_request_id,
+                "title": title,
                 "checkout": self.checkout,
             }
         )
+
+
+def thread_title(pr: OpenPR, branch: str) -> str:
+    """The title of the thread that ships `pr`, whose head is `branch`: its number with what the PR is, which the
+    number alone doesn't tell the user scanning T3's threads."""
+    return f'Ship #{pr.number} {branch}: "{pr.title}"'
 
 
 def plan(run: Run, inside: str, projects: list[Project]) -> Launch:
