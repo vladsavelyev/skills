@@ -25,14 +25,6 @@ class Level(StrEnum):
     HIGH = "high"
 
 
-class Door(StrEnum):
-    """Whether reverting the PR undoes what a bug in it did: a two-way door can be walked back through, a one-way
-    door can't (stored data rewritten, data sent out, a cutover others now depend on)."""
-
-    ONE_WAY = "one-way"
-    TWO_WAY = "two-way"
-
-
 class SizeCeiling(NamedTuple):
     name: str
     max_files: int
@@ -375,10 +367,10 @@ class Review:
     closes: Mapping[int, str | None]
 
 
-def door(grade: dict) -> str | None:
-    """The door `grade` says the PR is (`Door`). A grade recorded before the door and blast radius existed carries
-    neither, and has None: kept ON PURPOSE, as those are in features imported from GitHub issues (`legacy`)."""
-    return grade.get("door")
+def blast_radius(grade: dict) -> str | None:
+    """Who or what a bug in the PR would reach, as `grade` says. A grade recorded before the blast radius existed
+    has none, and None: kept ON PURPOSE, as those are in features imported from GitHub issues (`legacy`)."""
+    return grade.get("blast_radius")
 
 
 def _grade_lines(review: Review) -> list[str]:
@@ -388,13 +380,9 @@ def _grade_lines(review: Review) -> list[str]:
         f"**Complexity:** {_SPELLED[grade['complexity']]}, size {review.size} "
         f"({review.changed_files} files, {review.changed_lines} lines)"
     )
-    if door(grade) is None:
+    if (radius := blast_radius(grade)) is None:
         return [f"**Risk: {risk}**: {why}", complexity]
-    return [
-        f"**Risk: {risk}**, {door(grade)} door: {why}",
-        f"**Blast radius:** {grade['blast_radius'].strip()}",
-        complexity,
-    ]
+    return [f"**Risk: {risk}**: {why}", f"**Blast radius:** {radius.strip()}", complexity]
 
 
 def _shown(review: Review) -> list[dict]:

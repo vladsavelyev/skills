@@ -5,7 +5,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from . import assess, outcomes, problems
-from .assess import Credit, Door, Level, Reviewer
+from .assess import Credit, Level, Reviewer
 from .errors import Refusal
 from .github import Issue, PullRequest
 from .measure import Measured
@@ -43,21 +43,13 @@ class Grade:
     risk: Level
     complexity: Level
     why: str
-    # Both None for a grade recorded before the door and blast radius existed (`assess.door`). Kept ON PURPOSE:
-    # those grades are in features imported from GitHub issues (`legacy`).
-    door: Door | None
+    # None for a grade recorded before the blast radius existed (`assess.blast_radius`). Kept ON PURPOSE: those
+    # grades are in features imported from GitHub issues (`legacy`).
     blast_radius: str | None
 
     @classmethod
     def parse(cls, stored: dict) -> "Grade":
-        door = assess.door(stored)
-        return cls(
-            Level(stored["risk"]),
-            Level(stored["complexity"]),
-            stored["why"],
-            None if door is None else Door(door),
-            None if door is None else stored["blast_radius"],
-        )
+        return cls(Level(stored["risk"]), Level(stored["complexity"]), stored["why"], assess.blast_radius(stored))
 
 
 @dataclass(frozen=True)

@@ -953,7 +953,7 @@ def test_a_round_after_one_that_kept_nothing_to_measure_from_says_so_and_isnt_a_
 def _recorded(sha: str, base: str):
     return cli.build_parser().parse_args(
         ["review", "record", "--pr", "9", "--sha", sha, "--base", base, "--found", "--summary", "s", "--risk", "low"]
-        + ["--door", "two-way", "--blast-radius", "b", "--complexity", "low", "--why", "w"]
+        + ["--blast-radius", "b", "--complexity", "low", "--why", "w"]
         + ["--reviewer", "sol", "--code-review", "opus"]
     )
 

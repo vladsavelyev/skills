@@ -39,7 +39,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 | Rewrite the PR description | `feature describe [--title "<t>"] [--attach <file>]… --body-file - <<'EOF' … EOF` |
 | Find the PR's worktree, refusing one outside this thread's checkout or a checkout of another repo | `feature worktree --repo <OWNER/NAME> --branch <branch> --inside <checkout>` |
 | Pin the round: the default reviewers, the worktree they read, the PR, head and base to record, the range they review | `feature reviewer --branch <branch>` |
-| Record a review | `feature review record --pr <PR#> --sha <sha> --base <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --door <one-way\|two-way> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer "<model>" [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...] [--reviewer …] --code-review "<model>" [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...]` |
+| Record a review | `feature review record --pr <PR#> --sha <sha> --base <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer "<model>" [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...] [--reviewer …] --code-review "<model>" [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...]` |
 | Problems | `feature problem list [--open]`, `show <#>`, `add [--repeats <fixed #>]`, `block <#> --reason "…"` |
 | Merge check | `feature gate`: exit 0 OPEN, 10 REVIEW_AGAIN, 20 NEEDS_DECISION, 30 MERGED, 40 REDESIGN; 1/2 mean the command failed |
 
@@ -218,10 +218,10 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      behaviour. A suppression stays only when its rule is wrong here or style-only; one that
      silences a correctness or safety rule covers a flaw, fixed in the code it silences.
 
-   Then grade the PR as a whole: risk and complexity each low/med/high, the door and the blast
-   radius, plus one or two sentences on what drives the risk and complexity:
+   Then grade the PR as a whole: risk and complexity each low/med/high, the blast radius, plus
+   one or two sentences on what drives the risk and complexity:
    - risk, what a bug left in this change would cost: who it would reach (the blast radius) and
-     how hard it would be to undo (the door). Judge the stakes from the repo (its README, what it ships and to whom): the same
+     how hard it would be to undo. Judge the stakes from the repo (its README, what it ships and to whom): the same
      bug costs far less in a personal tooling repo than in a service with users. high: lasting
      harm to others that is hard to undo, like data lost or corrupted beyond easy restore,
      security or auth, money, migrations of stored data, shared infra or deploys. med: wrong
@@ -230,9 +230,6 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      internal refactors with good coverage, and text written to GitHub (PR bodies, issues,
      comments), which keeps every edit. Risk is the cost of a bug, not how likely one is (that
      is complexity) or how serious the subject sounds.
-   - door, one-way or two-way: whether reverting the PR undoes what a bug in it did. one-way:
-     stored data rewritten or migrated, data or messages sent out, a deploy cutover or interface
-     others come to depend on. two-way: a revert puts everything back.
    - blast radius, in a few words: who or what a bug would reach, e.g. "every vertical's page",
      "refine and chat titles", "only this repo's own tooling".
    - complexity, how hard the change is to get right. high: subtle state, ordering, caching, new
@@ -332,13 +329,13 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    counted, not numbered), which shows once they're all closed; the tracker's page of the feature numbers them all. Write
    `--summary` as a real sentence about what was reviewed and found, never a bare "clean pass";
    name any spec, design and comment findings in it. Pass the brief reviewers' grade as `--risk`,
-   `--door`, `--blast-radius`, `--complexity` and `--why`, never lowered. Raise complexity when
-   the findings show the change was harder to get right than the reviewers graded. Raise risk only
-   when a finding shows a bug costs more than they graded: it reaches further (widen the blast
-   radius) or is harder to undo (the door turns one-way). Many findings in a low-risk change still
-   mean low risk. When several reviewers ran the brief, combine their grades field by field: the
-   highest risk and the highest complexity, `one-way` if any of them says so, the widest blast
-   radius, and as `--why` the sentences of the reviewers whose grades these are. The CLI
+   `--blast-radius`, `--complexity` and `--why`, never lowered. Raise complexity when the findings
+   show the change was harder to get right than the reviewers graded. Raise risk only when a
+   finding shows a bug costs more than they graded: it reaches further (widen the blast radius) or
+   is harder to undo. Many findings in a low-risk change still mean low risk. When several
+   reviewers ran the brief, combine their grades field by field: the highest risk and the highest
+   complexity, the widest blast radius, and as `--why` the sentences of the reviewers whose grades
+   these are. The CLI
    writes the grade into the PR body for the human. Then every reviewer, each with what step 5
    credited to it, which the PR body's rounds table shows in a column per reviewer, with those no other reviewer found
    counted apart, for the user to compare the reviewers by: `--reviewer "<model>" <#> …` for each that ran the brief, and
@@ -371,7 +368,7 @@ End with only this, filled in:
 ```
 Feature: <name>  Branch: <branch>  PR: <url or none>  Worktree: <abs path>
 Did: <one line>
-Review: <provider> <model> for each reviewer, the /code-review one marked; graded risk <…> (<door> door, blast radius <…>), complexity <…>   (or not run: <why>, with the failing reviewer's error verbatim if it failed)
+Review: <provider> <model> for each reviewer, the /code-review one marked; graded risk <…> (blast radius <…>), complexity <…>   (or not run: <why>, with the failing reviewer's error verbatim if it failed)
 Gate: <the gate line from `feature review record` or `feature gate`, its reasons included, or not run>
 Open: P<n> [sev] <title> — <file:line>, fix: <root-cause fix>   (every open problem, low included, one per line; or none)
 Pre-existing: [sev] <title> — <file:line>, <failure scenario>, fix: <root-cause fix>, brought in by: <PR#, or unknown>   (bugs this PR didn't cause, one per line; or none)

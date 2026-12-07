@@ -7,7 +7,7 @@ from enum import StrEnum
 from itertools import combinations
 
 from . import assess, problems, stats
-from .assess import Credit, Door, DropReason, Level, Reviewer
+from .assess import Credit, DropReason, Level, Reviewer
 from .gate import Verdict
 from .github import PullRequest
 from .measure import Size, Unmeasured
@@ -627,30 +627,28 @@ def _sized_row(label: str, rounds: list[_Sized]) -> tuple:
 
 
 @dataclass(frozen=True)
-class _GradeDimension[T: (Level, Door)]:
+class _GradeDimension:
     name: str
-    read: Callable[[stats.Grade], T | None]
-    levels: type[T]
+    read: Callable[[stats.Grade], Level]
 
 
 _GRADE_DIMENSIONS = (
-    _GradeDimension("risk", lambda grade: grade.risk, Level),
-    _GradeDimension("complexity", lambda grade: grade.complexity, Level),
-    _GradeDimension("door", lambda grade: grade.door, Door),
+    _GradeDimension("risk", lambda grade: grade.risk),
+    _GradeDimension("complexity", lambda grade: grade.complexity),
 )
 
 
-def _by_grade[T: (Level, Door)](features: list[_Judged], dimension: _GradeDimension[T]) -> Table:
-    groups: dict[T, list[_Judged]] = defaultdict(list)
+def _by_grade(features: list[_Judged], dimension: _GradeDimension) -> Table:
+    groups: dict[Level, list[_Judged]] = defaultdict(list)
     for f in features:
         grades = [r.grade for r in _recorded(f.feature.rounds) if r.grade is not None]
-        if grades and (value := dimension.read(grades[-1])) is not None:
-            groups[value].append(f)
+        if grades:
+            groups[dimension.read(grades[-1])].append(f)
     return Table(
         f"By {dimension.name}",
         f"Graded features by the {dimension.name} their last round graded.",
         (dimension.name.capitalize(), *_OUTCOME_COLUMNS),
-        [_outcome_row(value, groups[value]) for value in dimension.levels if groups[value]],
+        [_outcome_row(value, groups[value]) for value in Level if groups[value]],
     )
 
 
@@ -670,11 +668,11 @@ def _by_reviewed_pr(reviewed: list[_ReviewedPR]) -> Table:
     for p in reviewed:
         groups[f"Size {_size(p.pr)}"].append(p)
         for dimension in _GRADE_DIMENSIONS:
-            if p.grade is not None and (value := dimension.read(p.grade)) is not None:
-                groups[f"{dimension.name.capitalize()} {value}"].append(p)
+            if p.grade is not None:
+                groups[f"{dimension.name.capitalize()} {dimension.read(p.grade)}"].append(p)
     labels = [
         *(f"Size {size}" for size in assess.SIZES),
-        *(f"{dimension.name.capitalize()} {value}" for dimension in _GRADE_DIMENSIONS for value in dimension.levels),
+        *(f"{dimension.name.capitalize()} {value}" for dimension in _GRADE_DIMENSIONS for value in Level),
     ]
     return Table(
         "By reviewed PR",

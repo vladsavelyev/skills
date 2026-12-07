@@ -134,8 +134,8 @@ Under T3, `link_pull_request` the PR to this thread before the first round, unle
 
    - At `Gate: REDESIGN`, a kind of bug came back after its fix, so the design keeps producing
      it: the round redesigns instead of patching. Don't ask the user first; the redesign is yours
-     to make, unless it crosses a one-way door (a public API, stored data, a shared environment),
-     which the round reports as a `Question:` before building it. Put `redesign: <the cause the
+     to make, unless it changes a public API, stored data or a shared environment, which the round
+     reports as a `Question:` before building it. Put `redesign: <the cause the
      recurring bugs share>` in its `args`. Once it reports the redesign built, `feature redesign
      --reason "<the cause, and the design it settled on>"`, which buys the round that reviews it.
 

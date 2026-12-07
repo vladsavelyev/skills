@@ -539,7 +539,6 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     base = measure.Base(pr_base, args.base)
     grade = {
         "risk": args.risk,
-        "door": args.door,
         "blast_radius": args.blast_radius,
         "complexity": args.complexity,
         "why": args.why,
@@ -2036,9 +2035,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     r.add_argument("--summary", required=True)
     r.add_argument("--risk", required=True, choices=tuple(assess.Level), help="The reviewers' grade of the PR's risk")
-    r.add_argument(
-        "--door", required=True, choices=tuple(assess.Door), help="Whether reverting the PR undoes a bug in it"
-    )
     r.add_argument("--blast-radius", required=True, help="A few words: who or what a bug in the PR would reach")
     r.add_argument(
         "--complexity", required=True, choices=tuple(assess.Level), help="The reviewers' grade of its complexity"

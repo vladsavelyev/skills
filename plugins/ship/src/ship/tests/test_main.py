@@ -1062,7 +1062,7 @@ def _recording(found: tuple[str, ...], *reviewers: tuple[str, ...]) -> list[str]
     return [
         *("review record --pr 123 --sha abc --base f00 --found".split()),
         *found,
-        *("--summary s --risk low --door two-way --blast-radius b --complexity low --why w --branch add-oauth").split(),
+        *("--summary s --risk low --blast-radius b --complexity low --why w --branch add-oauth").split(),
         *(arg for reviewer in reviewers for arg in reviewer),
     ]
 
@@ -2594,7 +2594,7 @@ _ROUND_2 = f"| 2 | 1 med ({_P36}), "
 
 def _graded_state() -> dict:
     state = _merged_state()
-    grade = {"risk": "med", "door": "two-way", "blast_radius": "b", "complexity": "med", "why": "w"}
+    grade = {"risk": "med", "blast_radius": "b", "complexity": "med", "why": "w"}
     state["review_history"] = [
         {"run": 1, "sha": "a1", "found": {"med": [30]}, "new_blocking": 1, "regressions": 0},
         {"run": 2, "sha": "b2", "found": {"med": [36], "low": [38]}, "new_blocking": 1},
