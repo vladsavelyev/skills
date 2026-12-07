@@ -199,9 +199,11 @@ def test_a_new_bug_of_a_kind_already_fixed_asks_for_a_redesign_not_another_round
     assert d.next_step == _NEXT_REDESIGN
 
 
-def test_the_redesign_step_points_to_an_arena_and_does_not_stop_to_ask():
-    """A redesign the run believes in is its to make."""
-    assert "competing designs" in _NEXT_REDESIGN and "critiqued blind" in _NEXT_REDESIGN
+def test_the_redesign_step_cuts_first_and_does_not_stop_to_ask():
+    """A redesign the run believes in is its to make: first a cut of the recurring kind of case, and only
+    failing that competing designs (docs/motivation.md #29)."""
+    assert _NEXT_REDESIGN.index("cuts that kind of case") < _NEXT_REDESIGN.index("competing designs")
+    assert "critiqued blind" in _NEXT_REDESIGN and "never `wontfix`" in _NEXT_REDESIGN
     assert "feature escalate" not in _NEXT_REDESIGN and "human" not in _NEXT_REDESIGN
     assert _NEXT_REDESIGN.index("Skill(ship:fix)") < _NEXT_REDESIGN.index("feature redesign")
     assert "changes a public API" in _NEXT_REDESIGN and "`Question:`" in _NEXT_REDESIGN

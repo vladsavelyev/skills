@@ -59,17 +59,18 @@ _NEXT_DECISION = (
     "whether to review the fixes in another round (`feature budget --set <n>`), merge with them "
     f"unreviewed, redesign the PR, or {_SPLIT}."
 )
-# Why the run redesigns without asking: docs/motivation.md #15.
+# Why the run redesigns without asking: docs/motivation.md #15; why it first cuts the case: #29.
 _NEXT_REDESIGN = (
     "Redesign, don't patch, and don't stop to ask: the same kind of bug came back after its fix, so the design "
     "keeps producing it, and another round of fixes and review would likely find the next one. A fix round that "
-    "redesigns (`Skill(ship:fix)` with `redesign: <the cause the recurring bugs share>`): a few competing "
-    "designs, each critiqued blind by a separate agent, then the one settled from the critiques, built. It "
-    "closes each open problem the redesign fixes with the redesign's commits, and fixes the rest at the root. "
-    "Only a design that changes a public API, stored data or a shared environment comes back "
-    "as a `Question:` before it is built, its problems left open for the user's call. "
-    "Then `feature redesign --reason '<the cause, and the design settled on>'`, which buys the round that "
-    "reviews it, and review again."
+    "redesigns (`Skill(ship:fix)` with `redesign: <the cause the recurring bugs share>`): it first cuts that kind "
+    "of case, deleting the code the PR added for it, unless the PR's intent needs it; failing that, a few "
+    "competing designs, each critiqued blind by a separate agent, then the one settled from the critiques, "
+    "built. It closes each open problem the cut or design fixes with its commits (never `wontfix`: they were "
+    "real bugs), and fixes the rest at the root. Only a cut or design that changes a public API, stored data or "
+    "a shared environment comes back as a `Question:` before it is made, its problems left open for the user's "
+    "call. Then `feature redesign --reason '<the cause, and the case cut or the design settled on>'`, which buys "
+    "the round that reviews it, and review again."
 )
 _NEXT_REDESIGN_FAILED = (
     "STOP reviewing, but first close every open problem (`Skill(ship:fix)`: it fixes each at its root cause, "

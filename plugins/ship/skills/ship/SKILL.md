@@ -136,7 +136,7 @@ Under T3, `link_pull_request` the PR to this thread before the first round, unle
      or redesigns, instead of patching, without asking the user, unless it changes a public API,
      stored data or a shared environment, which it reports as a `Question:`. Put `redesign: <the
      cause the recurring bugs share>` in its `args`. Once it reports it built, `feature redesign
-     --reason "<the cause, and the design it settled on>"`, which buys the round that reviews it.
+     --reason "<the cause, and its cut or design>"`, which buys the round that reviews it.
 
    Then answer each comment you filed or matched, once its problem is closed, and resolve the
    thread. Done when every open problem is resolved, `wontfix`, or has its question.
@@ -204,8 +204,8 @@ each applies:
 - what the run fixed or closed as won't-fix: each problem's number and title, with its commit or
   the reason;
 - at `YOUR CALL`, each question with its options and your recommendation;
-- after a redesign, the cause it answered (which problems came back after their fix), the design
-  it settled on, and the problems it closed;
+- after a redesign, the cause it answered (which problems came back after their fix), its cut or
+  design, and the problems it closed;
 - the pre-existing bugs, each with the choice the Rules give the user;
 - what the user does next.
 
