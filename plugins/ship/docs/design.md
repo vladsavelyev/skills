@@ -943,9 +943,30 @@ expands a substitution. The guard walks the tree, into `sh -c` scripts and `eval
 takes the `cd`s of its own scope, and reads the words after `gh` the way gh's flag parser does
 (a value flag's value is never a PR or a flag, `--auto=false` is no auto-merge): the PR it names
 (number, URL, branch, or the current branch's), `--repo` before or after `merge`, `--auto`,
-`--admin` and `--match-head-commit`. `--disable-auto` and `--help` aren't merges. A PR whose body has no ship
-block isn't ship's and merges without the tracker being asked, so a repo that never used ship merges with the
-tracker down or `SHIP_TRACKER_URL` unset. A PR with one is judged by the feature the block names (`**Tracked:**
+`--admin` and `--match-head-commit`. `--disable-auto` and `--help` aren't merges. The block is only the PR's
+view of the feature–PR link the tracker keeps, so a PR whose body has none (deleted by hand, or overwritten by a `gh
+pr edit --body-file` that bypassed `feature describe`, #1201) is looked up on the tracker by its repo and number: if a
+live feature links it, that feature's gate is judged as below, and the merge is refused even at `OPEN` until `feature
+reconcile --branch <branch>` writes the block back. A PR no live feature links isn't ship's and merges, from a checkout
+of any repo. While the tracker can't answer (asked, it can't be reached, doesn't answer in time, fails with a 5xx, or
+cuts a success short: `tracker.Unreachable`; a refusal, even one cut short past its status line, a misconfigured
+`SHIP_TRACKER_URL` or `SHIP_TRACKER_CA`, or a certificate ship doesn't trust refuses the merge like any other error), the
+guard reads GitHub's edit history of the PR's body (`userContentEdits`): a PR none of whose body's versions had a
+block merges, so a repo that never used ship merges through an outage (as would a PR a feature links whose block was
+never published, by an adopt whose publish failed: the history can't tell them apart), and `SHIP_TRACKER_URL`, set on every machine of
+the fleet, doesn't stop every merge anywhere; the hook says so to the user (`systemMessage`), so a merge let through
+without the tracker's word is never silent. The guard gives the tracker 5 s at each step of a call, and its hook a
+`timeout` of 120 s, so a stalled tracker is an outage the guard rules on, never a hook timeout, which Claude Code would
+let the merge past. A version's `diff` is null both for a version deleted from the history
+and for an empty body (a PR opened with no description); only `deletedAt` tells them apart. A body that once had a
+block keeps the merge refused, and so does a history that can't tell: a version deleted from it, which may have had
+one, or a history at GitHub's cap of 100 versions, past which it keeps only the original and the newest 99. Then
+`SHIP_PAST_GATE` takes it past with the reason in a comment on the PR, so that comment lands only on a PR that may
+have been ship's; a failure reading the history refuses the merge, like any other error. Either way a checkout of any
+repo will do. A gate that is judged needs a checkout of the PR's repo, to fetch the head it is judged at, and so does
+every merge of a PR whose block is in place, past its gate or not. A feature at a schema this ship doesn't speak
+refuses the merge even past the gate, until the ship plugin is updated. On a machine with `SHIP_TRACKER_URL` unset, which never used ship, a PR with no
+block merges unasked. A PR with a block is judged by the feature the block names (`**Tracked:**
 [F<n>](…)`, read by its id, so a renamed repo keeps its gate), at the commit the merge would land: the head it pins
 (`--match-head-commit`, T3's `expectedHeadSha`), else the PR's head. It is refused unless the gate is `OPEN`, with
 the open problems listed; and refused too, as no gate holds it, when the block names no one feature, or one of

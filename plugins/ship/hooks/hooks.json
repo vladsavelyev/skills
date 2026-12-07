@@ -26,7 +26,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/feature-merge-guard\""
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/feature-merge-guard\"",
+            "timeout": 120
           }
         ]
       }

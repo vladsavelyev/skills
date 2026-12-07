@@ -36,7 +36,12 @@ class Repository:
 def current_repository() -> Repository:
     """The repo the current directory is a checkout of, all of one read."""
     # Not `gh repo view`, which ignores `GH_REPO` and picks a remote itself.
-    out = _gh(["gh", "api", "repos/{owner}/{repo}", "--jq", "[.node_id, .owner.login, .name] | @tsv"])
+    return repository("{owner}/{repo}")
+
+
+def repository(full_name: str) -> Repository:
+    """The repo named `full_name` (`OWNER/NAME`, or gh's `{owner}/{repo}` for the checkout's), all of one read."""
+    out = _gh(["gh", "api", f"repos/{full_name}", "--jq", "[.node_id, .owner.login, .name] | @tsv"])
     return Repository(*out.split("\t"))
 
 
@@ -244,6 +249,48 @@ def pr_view(target: str | None, *, repo: str | None) -> dict:
     )
     owner, name = re.fullmatch(r"https://[^/]+/([^/]+)/([^/]+)/pull/\d+", pr["url"]).groups()
     return {**pr, "repo": f"{owner}/{name}"}
+
+
+@dataclass(frozen=True)
+class DeletedVersion:
+    """A version of a body someone deleted from GitHub's edit history of it: its text is gone."""
+
+
+# GitHub keeps at most this many versions of a body: the original and the newest 99 ("Tracking changes in a comment",
+# GitHub Docs), dropping those between.
+EDIT_HISTORY_CAP = 100
+
+
+@dataclass(frozen=True)
+class BodyHistory:
+    """GitHub's edit history of a PR's body: `versions`, newest first, the original among them once it has been edited,
+    each its text (`""` for an empty body) or a `DeletedVersion`; and `count`, how many versions GitHub counts."""
+
+    versions: tuple[str | DeletedVersion, ...]
+    count: int
+
+    @property
+    def whole(self) -> bool:
+        """Whether `versions` are every version the body had: below GitHub's cap, it has dropped none."""
+        return self.count < EDIT_HISTORY_CAP
+
+
+def pr_body_history(number: int, repo: str) -> BodyHistory:
+    """GitHub's edit history of PR `number`'s body of `repo` (`OWNER/NAME`). One page holds every version of a history
+    below GitHub's cap, and no page holds those it dropped above it."""
+    owner, name = repo.split("/")
+    q = (
+        "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n)"
+        f"{{userContentEdits(first:{EDIT_HISTORY_CAP}){{totalCount nodes{{diff deletedAt}}}}}}}}}}"
+    )
+    query = ["-f", f"query={q}", "-f", f"o={owner}", "-f", f"r={name}", "-F", f"n={number}"]
+    edits = json.loads(_gh(["gh", "api", "graphql", *query, "--jq", ".data.repository.pullRequest.userContentEdits"]))
+    # GitHub gives a deleted version and an empty one alike as `diff: null`; only the deleted one has `deletedAt`.
+    versions = tuple(
+        DeletedVersion() if node["deletedAt"] is not None else "" if node["diff"] is None else node["diff"]
+        for node in edits["nodes"]
+    )
+    return BodyHistory(versions, edits["totalCount"])
 
 
 def merge_queue_enabled(number: int, repo: str) -> bool:

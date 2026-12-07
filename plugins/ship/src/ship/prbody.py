@@ -102,6 +102,11 @@ def with_description(text: str, content: str) -> str:
     return _one_block(_place(text, block), block)
 
 
+def carries_block(body: str) -> bool:
+    """Whether `body` carries ship's block, or any part of it: a tag on a line of its own, paired or not."""
+    return _TAG_RE.search(body) is not None
+
+
 def tracked_features(body: str) -> set[int] | None:
     """The features on the ship tracker ship's block in `body` names, None for a body with no block: a PR ship doesn't
     track. A block names one, as `assess.render` writes it; one written before the ship tracker, or edited by hand,

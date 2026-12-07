@@ -7,12 +7,13 @@ signed it or the path of a file holding it. Every call, read or write, goes out 
 ship uses for the repo (`account`), which the tracker asks GitHub about: whether it may read the repo, for a read, and
 who is writing, for a write.
 
-Every call fails loudly: an unreachable tracker, an answer that isn't JSON, a refusal (`refusal`). A 409 is `Conflict`
-(the feature moved on since the command read it, a problem isn't in the state the change needs, another live feature
-has the branch or the PR, the feature ended or would end with a problem undecided), a 404 `NotFound` (no such feature
-or problem, or one of a repo the account ship calls as may not read) and a 403 `Forbidden` (that account may not push
-to the repo), each a `Refusal` worded by the tracker for the person who hit it, with what to do where only ship knows
-it; so is a 401, a token GitHub refuses.
+Every call fails loudly: a tracker that can't answer (`Unreachable`: unreachable, silent, failing with a 5xx, or
+cutting a success short), a configuration ship can't call it with (`root`, `_tls`), an answer that isn't JSON, a
+refusal (`refusal`). A 409 is `Conflict` (the feature moved on since the command read it, a
+problem isn't in the state the change needs, another live feature has the branch or the PR, the feature ended or would
+end with a problem undecided), a 404 `NotFound` (no such feature or problem, or one of a repo the account ship calls as
+may not read) and a 403 `Forbidden` (that account may not push to the repo), each a `Refusal` worded by the tracker for
+the person who hit it, with what to do where only ship knows it; so is a 401, a token GitHub refuses.
 """
 
 import http.client
@@ -35,13 +36,19 @@ from .state import require_schema
 URL_ENV = "SHIP_TRACKER_URL"
 CA_ENV = "SHIP_TRACKER_CA"
 # How long a call waits on the tracker, at each step of its exchange, unless its caller gives it a shorter deadline (a
-# hook, which must not hold a session start).
+# hook, which must not hold a session start or outlast its own timeout).
 TIMEOUT_SECONDS = 60
 _PEM = "-----BEGIN CERTIFICATE-----"
 
 
 class TrackerError(Refusal):
     """The tracker refused a call, or couldn't be reached."""
+
+
+class Unreachable(TrackerError):
+    """The tracker, asked, couldn't answer: it couldn't be reached, didn't answer in time, failed (HTTP 5xx), or cut
+    short a success. Unlike a refusal or a configuration ship can't call it with, it says nothing of whether the call
+    was allowed."""
 
 
 class Conflict(TrackerError):
@@ -86,7 +93,7 @@ _ADVICE = {
 def refusal(method: str, path: str, code: int, error: str | None, *, raw: str = "") -> TrackerError:
     """The tracker's refusal of `method path` with HTTP `code`, as ship raises it. `error` is the tracker's own words
     (its JSON answer's `error`), None when something before it answered (a proxy), whose `raw` body is all there is."""
-    kind = {403: Forbidden, 404: NotFound, 409: Conflict}.get(code, TrackerError)
+    kind = Unreachable if code >= 500 else {403: Forbidden, 404: NotFound, 409: Conflict}.get(code, TrackerError)
     said = f"The ship tracker refused {method} {path} (HTTP {code}): {raw if error is None else error}"
     if error is not None and (advice := _ADVICE.get(code)) is not None:
         said += f" {advice}"
@@ -196,8 +203,14 @@ class Feature:
         return stats.Source(self.id, f"feature {self.ref}", self.title, self.state, self.problems)
 
 
+def configured() -> bool:
+    """Whether `SHIP_TRACKER_URL` is set, so ship has a tracker to ask: unset on a machine that never used ship."""
+    return bool(os.environ.get(URL_ENV, "").strip())
+
+
 def root() -> str:
-    """The tracker's root URL, from `SHIP_TRACKER_URL`: `https://` only, since every call carries a GitHub token."""
+    """The tracker's root URL, from `SHIP_TRACKER_URL`: `https://` only, since every call carries a GitHub token, and
+    naming a host."""
     if not (url := os.environ.get(URL_ENV, "").strip()):
         raise TrackerError(
             f"{URL_ENV} is unset, so ship can't reach the ship tracker, where features and their problems live. Set it "
@@ -207,6 +220,10 @@ def root() -> str:
         raise TrackerError(
             f"{URL_ENV} is {url}, but ship sends the tracker a GitHub token with every call, so it talks to it over "
             f"https only. Set it to the tracker's https root (`https://<host>/ship`)."
+        )
+    if not urllib.parse.urlsplit(url).hostname:
+        raise TrackerError(
+            f"{URL_ENV} is {url}, which names no host. Set it to the tracker's root (`https://<host>/ship`)."
         )
     return url.rstrip("/")
 
@@ -218,11 +235,18 @@ def page(feature_id: int) -> str:
 
 @cache
 def _tls() -> ssl.SSLContext:
+    """What a call trusts the tracker's certificate by: the system's CAs, else the one `SHIP_TRACKER_CA` gives."""
     if not (ca := os.environ.get(CA_ENV, "").strip()):
         return ssl.create_default_context()
-    if ca.startswith(_PEM):
-        return ssl.create_default_context(cadata=ca)
-    return ssl.create_default_context(cafile=ca)
+    try:
+        if ca.startswith(_PEM):
+            return ssl.create_default_context(cadata=ca)
+        return ssl.create_default_context(cafile=ca)
+    except OSError as exc:  # a file that can't be read, or a PEM that doesn't parse (`ssl.SSLError`)
+        raise TrackerError(
+            f"{CA_ENV} gives no CA ship can read ({exc}). Set it to the PEM of the CA that signed the tracker's "
+            f"certificate, or the path of a file holding it."
+        ) from None
 
 
 class _EveryAnswer(urllib.request.HTTPErrorProcessor):
@@ -251,41 +275,60 @@ def _token() -> str:
 
 @dataclass(frozen=True)
 class _Answer:
-    """The tracker's whole answer to one request: its status, the redirect it points to, and its body to the last
-    byte."""
+    """The tracker's answer to one request: its status, the redirect it points to, and its body to the last byte, or
+    none, with `cut` saying why it didn't come whole."""
 
     status: int
     reason: str
     location: str | None
     body: bytes
+    cut: str | None = None
 
 
 def _exchange(method: str, path: str, request: urllib.request.Request, *, timeout: float) -> _Answer:
     """Send `request` and read its answer whole, whatever its status, waiting at most `timeout` seconds at each step:
-    the one place a failed exchange becomes `TrackerError`, from the send to the last byte of the answer. urllib raises
-    a failed send as `URLError`, and a connection dropped, stalled or cut short after it as another `OSError`
+    the one place a failed exchange becomes `Unreachable`, from the send to the last byte of the answer, and only an
+    exchange with the tracker really asked. What ship calls it with (the URL, the opener and the CA it trusts) is the
+    configuration's, refused before the send (`root`, `_tls`), and so is a certificate ship doesn't trust. Once the
+    status line is in, the answer is of that status: a redirect or a refusal whose body is then cut short is still
+    that redirect or refusal (`_answered`); only a success or a 5xx that never came whole is `Unreachable`. urllib
+    raises a failed send as `URLError`, and a connection dropped, stalled or cut short after it as another `OSError`
     (`RemoteDisconnected`, `TimeoutError`) or an `HTTPException` (`IncompleteRead`)."""
+    opener = _opener()
     try:
-        with _opener().open(request, timeout=timeout) as response:
-            return _Answer(response.status, response.reason, response.headers.get("Location"), response.read())
+        response = opener.open(request, timeout=timeout)
     except urllib.error.URLError as exc:
-        if isinstance(exc.reason, TimeoutError):
-            raise _silent(method, path, timeout) from None
-        raise TrackerError(f"Can't reach the ship tracker at {root()}: {exc.reason}") from None
-    except TimeoutError:
-        raise _silent(method, path, timeout) from None
+        if isinstance(exc.reason, ssl.SSLCertVerificationError):
+            raise TrackerError(
+                f"ship doesn't trust the certificate of the ship tracker at {root()} ({exc.reason.verify_message}). "
+                f"If the system doesn't trust the CA that signed it, set {CA_ENV} to that CA's PEM, or the path of a "
+                f"file holding it."
+            ) from None
+        raise _unreachable(method, path, timeout, exc.reason) from None
     except (OSError, http.client.HTTPException) as exc:
-        raise TrackerError(f"Can't reach the ship tracker at {root()}: {method} {path} failed: {exc}") from None
+        raise _unreachable(method, path, timeout, exc) from None
+    with response:
+        status, reason, location = response.status, response.reason, response.headers.get("Location")
+        try:
+            return _Answer(status, reason, location, response.read())
+        except (OSError, http.client.HTTPException) as exc:
+            if 200 <= status < 300 or status >= 500:
+                raise _unreachable(method, path, timeout, exc) from None
+            return _Answer(status, reason, location, b"", cut=_failure(method, path, timeout, exc))
 
 
-def _silent(method: str, path: str, timeout: float) -> TrackerError:
-    return TrackerError(
-        f"Can't reach the ship tracker at {root()}: it didn't answer {method} {path} within {timeout:g} s"
-    )
+def _unreachable(method: str, path: str, timeout: float, exc: object) -> Unreachable:
+    return Unreachable(f"Can't reach the ship tracker at {root()}: {_failure(method, path, timeout, exc)}")
+
+
+def _failure(method: str, path: str, timeout: float, exc: object) -> str:
+    if isinstance(exc, TimeoutError):
+        return f"it didn't answer {method} {path} within {timeout:g} s"
+    return f"{method} {path} failed: {exc}"
 
 
 def _answered(method: str, path: str, answer: _Answer) -> dict:
-    """What the tracker answered `method path` with, read whole (`_exchange`): its JSON, or the refusal it is."""
+    """What the tracker answered `method path` with (`_exchange`): its JSON, or the redirect or refusal it is."""
     text = answer.body.decode(errors="replace")
     if 300 <= answer.status < 400:
         raise TrackerError(
@@ -294,6 +337,8 @@ def _answered(method: str, path: str, answer: _Answer) -> dict:
             f"{URL_ENV} to the URL the tracker serves at."
         )
     if not 200 <= answer.status < 300:
+        if answer.cut is not None:
+            raise refusal(method, path, answer.status, None, raw=f"{answer.reason}, its answer cut short: {answer.cut}")
         try:
             error = json.loads(text)["error"]
         except ValueError, KeyError, TypeError:
@@ -342,9 +387,9 @@ def _whole(change: dict) -> dict:
     return {"title": change["title"], "branch": state["branch"], "status": state["status"], "pr": state["pr"]} | change
 
 
-def feature(feature_id: int) -> Feature:
-    """Feature `feature_id`, its problems and timeline with it."""
-    return Feature.of(_call("GET", f"/features/{feature_id}"))
+def feature(feature_id: int, *, timeout: float = TIMEOUT_SECONDS) -> Feature:
+    """Feature `feature_id`, its problems and timeline with it, the tracker given `timeout` seconds to answer."""
+    return Feature.of(_call("GET", f"/features/{feature_id}", timeout=timeout))
 
 
 def _listed(
@@ -367,12 +412,17 @@ def summaries(repo: Repo, *, branch: str | None = None, pr: int | None = None, l
 
 
 def features(
-    repo: Repo, *, branch: str | None = None, live: bool = False, timeout: float = TIMEOUT_SECONDS
+    repo: Repo,
+    *,
+    branch: str | None = None,
+    pr: int | None = None,
+    live: bool = False,
+    timeout: float = TIMEOUT_SECONDS,
 ) -> list[Feature]:
-    """The features of `repo` that match, newest first, whole, with their problems and timelines: on `branch`, `live`
-    (not merged or abandoned), the tracker given `timeout` seconds to answer. Refused (`StaleSchema`) when one is of a
-    schema this CLI doesn't speak."""
-    return [Feature.of(f) for f in _listed(repo, branch=branch, pr=None, live=live, whole=True, timeout=timeout)]
+    """The features of `repo` that match, newest first, whole, with their problems and timelines: on `branch`, linking
+    `pr`, `live` (not merged or abandoned), the tracker given `timeout` seconds to answer. Refused (`StaleSchema`) when
+    one is of a schema this CLI doesn't speak."""
+    return [Feature.of(f) for f in _listed(repo, branch=branch, pr=pr, live=live, whole=True, timeout=timeout)]
 
 
 def create(repo: Repo, *, title: str, state: dict, note: str | None = None) -> Feature:
@@ -402,9 +452,10 @@ def save(
     return Feature.of(_call("PUT", f"/features/{feature_id}", body))
 
 
-def note(feature_id: int, text: str) -> None:
-    """Add `text` to feature `feature_id`'s timeline, changing nothing else."""
-    _call("POST", f"/features/{feature_id}/events", {"note": text})
+def note(feature_id: int, text: str, *, timeout: float = TIMEOUT_SECONDS) -> None:
+    """Add `text` to feature `feature_id`'s timeline, changing nothing else, the tracker given `timeout` seconds to
+    answer."""
+    _call("POST", f"/features/{feature_id}/events", {"note": text}, timeout=timeout)
 
 
 def add_problem(feature_id: int, *, title: str, severity: str, body: str, repeats: int | None) -> int:
