@@ -211,19 +211,29 @@ def diff_against(base: str, cwd: str | None = None) -> str:
     return run(["git", "diff", f"{merge_base}...HEAD"], cwd=cwd)
 
 
-def git_town_sync(stack: bool = False, cwd: str | None = None) -> str:
-    """Sync the current branch via git-town: recursively pull ancestor branches, merge the
-    parent down, and push. `stack=True` syncs the whole stack the branch belongs to.
+def sync_with_base(stack: bool = False, cwd: str | None = None) -> None:
+    """Sync the current branch with its base: `git town sync` (recursively pull ancestor branches, merge the parent
+    down, and push; `stack=True` for the whole stack the branch belongs to), then merge origin's base in if git-town
+    left it out, and push.
 
-    We delegate entirely to git-town (the maintained stacked-branch tool) rather than
-    reimplement recursive restacking. Runs with a clean, non-interactive flag set; a merge
-    CONFLICT makes git-town exit non-zero, which propagates loudly — we do NOT auto-resolve,
+    git-town updates a local branch only by checking it out, so it leaves one another worktree has checked out (main,
+    in the main checkout) where that checkout last pulled it, and merges that stale copy (git-town/git-town#6084).
+    Merging `origin/<base>` closes the gap without touching the other checkout. Each ship branch has a worktree of its
+    own, so git-town skips the stack's other branches the same way, and the branch checked out here is the only one
+    to mend. A merge CONFLICT, git-town's or this one, exits non-zero and propagates loudly: we do NOT auto-resolve,
     leaving the user to fix it in the worktree (fail-fast, per repo policy).
     """
     cmd = ["git", "town", "sync", "--no-detached"]
     if stack:
         cmd.append("--stack")
-    return _remote(cmd, cwd=cwd)
+    _remote(cmd, cwd=cwd)
+    branch = current_branch(cwd=cwd)
+    # Read after git-town, which moves a branch whose parent shipped onto that parent's own base.
+    base = parent_branch(branch, cwd=cwd)
+    if base is None or (tip := fetched_tip(base, cwd=cwd)) is None or is_ancestor(tip, "HEAD", cwd=cwd):
+        return
+    run(["git", "merge", "--no-edit", f"origin/{base}"], cwd=cwd)
+    _remote(["git", "push", "origin", branch], cwd=cwd)
 
 
 def parent_branch(branch: str, cwd: str | None = None) -> str | None:

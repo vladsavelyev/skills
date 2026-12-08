@@ -31,7 +31,8 @@ across a stack. Per-branch wiring (base branch, issue number) lives in git confi
 `git-town-branch.<name>.parent`, which is exactly the "base branch" a session bootstrap needs.
 We verified the interop empirically: our `start`/`adopt` write that key, and `git town
 config get-parent` / `git town branch` read it back and render the full stack. `feature sync`
-is likewise a thin wrapper over `git town sync` (recursive ancestor sync); we do **not**
+is likewise a thin wrapper over `git town sync` (recursive ancestor sync), which then merges
+`origin/<base>` where git-town merged a stale local base held by another worktree; we do **not**
 implement restacking ourselves.
 
 **The merge gate is a pure function** of the blocking-problem count and the last review. The

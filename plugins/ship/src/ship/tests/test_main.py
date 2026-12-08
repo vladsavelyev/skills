@@ -3459,7 +3459,7 @@ def test_a_dry_run_reconcile_says_what_it_would_do_and_writes_nothing(
 def test_sync_refuses_a_state_of_another_schema_before_it_syncs(monkeypatch, fake_tracker):
     synced: list[bool] = []
     _seed(fake_tracker, _merged_state() | {"schema": 3})
-    monkeypatch.setattr(cli, "git_town_sync", lambda stack: synced.append(stack))
+    monkeypatch.setattr(cli, "sync_with_base", lambda stack: synced.append(stack))
     with pytest.raises(SystemExit, match="F7's state is schema 3, but this CLI speaks schema 4"):
         cli.main(["sync", "--branch", "add-oauth"])
     assert synced == [] and fake_tracker.writes() == []

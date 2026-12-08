@@ -309,7 +309,7 @@ def test_nothing_is_picked_outside_a_command(monkeypatch):
     [
         lambda: gitwiring.fetch_pr_head(5),
         lambda: gitwiring.fetch_with_history("main"),
-        lambda: gitwiring.git_town_sync(),
+        lambda: gitwiring.sync_with_base(),
         lambda: gitwiring.remote_tip("main"),
         lambda: gitwiring.remote_ref("main"),
         lambda: gitwiring.start_commit_and_push("b", "/w"),

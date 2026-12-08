@@ -25,8 +25,9 @@ worktree.
 
 ## A merge conflict
 
-Resolve it first, keeping what each side meant, then `git add` the files, `git town continue`, which
-finishes the sync and pushes, and `feature sync` again: only it records the merge for the review.
+Resolve it first, keeping what each side meant, then `git add` the files, `git town continue` (or
+`git commit --no-edit` when git-town had finished), and `feature sync` again: it pushes, and only it records the
+merge for the review.
 
 ## A redesign
 
