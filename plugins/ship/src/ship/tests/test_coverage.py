@@ -174,7 +174,7 @@ def sync(repo, monkeypatch, fake_tracker):
     fid = fake_tracker.add(state=repo | {"status": "in-review"})
 
     def run(git_town):
-        monkeypatch.setattr(cli, "git_town_sync", lambda stack: git_town())
+        monkeypatch.setattr(cli, "sync_with_base", lambda stack: git_town())
         cli.cmd_sync(Namespace(branch="feat", stack=False))
         return fake_tracker.features[fid]["state"]
 

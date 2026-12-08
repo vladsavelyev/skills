@@ -10,6 +10,7 @@ import pytest
 
 from fleet import sync as fleet
 from fleet.codex import Codex, Target, Unusable, skill_target
+from fleet.imports import expand
 from fleet.machine import Dir, File, Link, Locked, Machine, Missing, Unreachable
 from fleet.tests.conftest import SKIP_AS_ROOT, Host
 
@@ -91,7 +92,7 @@ def test_machine_section_on_the_source_names_it_and_its_hosts():
     assert "`laptop` (Darwin arm64), the fleet's source of truth" in section
     assert "- `laptop` (Darwin arm64): source of truth ← this one" in section
     assert "- `ip-10-0-0-1` (Linux x86_64): `ssh ubuntu@ec2.example`\n" in section
-    assert "none of it is synced" in section
+    assert "memory" not in section.lower()
 
 
 def test_machine_section_on_a_host_says_where_to_make_shared_changes():
@@ -231,9 +232,76 @@ def test_agents_md_replaces_a_codex_symlink_and_leaves_its_target(tmp_path, monk
     assert _sync(apply=False).unresolved == 0
 
 
-def test_agents_md_flags_a_missing_import_or_file(tmp_path, monkeypatch):
+def test_agents_md_flags_a_missing_import_and_leaves_a_missing_file_to_the_import_check(tmp_path, monkeypatch, capsys):
     _home(tmp_path, monkeypatch, imports=False, rules=False)
-    assert _sync(apply=True).unresolved == 2
+    assert _sync(apply=True).unresolved == 1
+    assert "doesn't import it" in capsys.readouterr().out
+
+
+def test_check_imports_flags_each_missing_import_at_any_depth_claude_code_follows(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch)
+    (home / "notes").mkdir()
+    (home / "notes" / "here.md").write_text("mine\n@~/notes/nested.md\n@~/notes/gone.md\n")
+    (home / "notes" / "nested.md").write_text("nested\n")
+    report = fleet.Report()
+    fleet.check_imports(Machine(None), f"@~/{AGENTS}\n{fleet.MARKER}\n@~/notes/here.md\n@~/notes/absent.md\n", report)
+    assert report.unresolved == 2
+    out = capsys.readouterr().out
+    assert "~/.claude/CLAUDE.md imports ~/notes/absent.md, which isn't there" in out
+    assert "~/notes/here.md imports ~/notes/gone.md, which isn't there" in out
+
+
+def test_claude_md_sync_checks_the_imports_of_both_parts(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch)
+    (home / fleet.CLAUDE_MD).write_text(f"@~/{AGENTS}\n@~/shared/absent.md\n{fleet.MARKER}\n@~/own/absent.md\n")
+    report = fleet.Report()
+    fleet.sync_claude_md([Machine(None)], True, report)
+    assert report.unresolved == 2
+    out = capsys.readouterr().out
+    assert "imports ~/shared/absent.md, which isn't there" in out
+    assert "imports ~/own/absent.md, which isn't there" in out
+
+
+def test_check_imports_ignores_an_at_path_that_isnt_a_line_of_its_own(tmp_path, monkeypatch):
+    _home(tmp_path, monkeypatch)
+    report = fleet.Report()
+    fleet.check_imports(Machine(None), "see @~/notes/absent.md\n`@~/x` \n@./relative.md\n", report)
+    assert report.unresolved == 0
+
+
+def test_check_imports_flags_an_import_deeper_than_claude_code_follows(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch)
+    (home / "loop.md").write_text("@~/loop.md\n")
+    report = fleet.Report()
+    fleet.check_imports(Machine(None), "@~/loop.md\n", report)
+    assert report.unresolved == 1
+    assert "~/loop.md imports ~/loop.md, which is more than 5 imports deep" in capsys.readouterr().out
+
+
+def test_expand_inlines_each_import_line_and_the_imports_it_reaches(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    (home / "a.md").write_text("a\n@~/b.md\n")
+    (home / "b.md").write_text("b")
+    assert expand(Machine(None), "top\n@~/a.md\nend\n", fleet.CLAUDE_MD) == ("top\na\nb\nend\n", [])
+
+
+def test_agents_md_inlines_the_machine_parts_imports_for_codex(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    (home / ".codex").mkdir()
+    (home / "notes").mkdir()
+    (home / "notes" / "this-machine.md").write_text("### Serving files\n\nfrom here\n")
+    (home / fleet.CLAUDE_MD).write_text(f"@~/{AGENTS}\n{fleet.MARKER}\nmine\n@~/notes/this-machine.md\n")
+    assert _sync(apply=True).unresolved == 0
+    assert _codex(home).endswith("\n\nrules\n\nmine\n### Serving files\n\nfrom here\n")
+
+
+def test_agents_md_with_a_missing_import_in_the_machine_part_generates_no_codex_rules(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch)
+    (home / ".codex").mkdir()
+    (home / fleet.CLAUDE_MD).write_text(f"@~/{AGENTS}\n{fleet.MARKER}\n@~/notes/absent.md\n")
+    _sync(apply=True)
+    assert "Codex's instructions aren't generated while its own part's imports are missing" in capsys.readouterr().out
+    assert not (home / CODEX_AGENTS_MD).exists()
 
 
 def test_agents_md_fast_forwards_a_clone_behind_before_generating_codex_rules(tmp_path, monkeypatch):

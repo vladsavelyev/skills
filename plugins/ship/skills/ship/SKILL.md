@@ -120,8 +120,8 @@ Under T3, `link_pull_request` the PR to this thread before the first round, unle
    round takes the defaults. Then, by its report:
    - `Blocked:` no PR, or its base isn't the tracked parent: open a draft against the parent (`gh
      pr create --repo <OWNER/NAME> --draft --base <parent>`) or retarget it (`gh pr edit <PR#>
-     --repo <OWNER/NAME> --base <parent>`), and
-     review again.
+     --repo <OWNER/NAME> --base <parent>`, then push, an empty commit if there's nothing else: a
+     base change starts no CI), and review again.
    - `Blocked:` a reviewer unavailable or failed: end `STOPPED` with its error.
    - `Blocked:` feature ownership: end `STOPPED` with adopt's message. Which feature tracks the
      PR is the user's to pick; another round would only block again. Once they name it, link the
@@ -195,13 +195,11 @@ Under T3, `link_pull_request` the PR to this thread before the first round, unle
   escaping already. Then find what brought it in: `git log -L` or `git blame` on its lines, then `gh
   pr list --repo <OWNER/NAME> --state merged --search <commit>`. A squash-merged PR's commit on the
   base is none of its own: blame the lines at its head instead (`git fetch origin
-  refs/pull/<PR>/head`, then `git blame FETCH_HEAD -- <file>`). If it has no issue yet, ask the user
-  whether to fix it in a separate PR (`Skill(ship:start)` off the base branch) or file an issue for
-  it (`gh issue create --repo <OWNER/NAME>`, with the failure scenario, `file:line` and the
-  root-cause fix). Only when a merged PR whose body holds ship's block (`<!-- ship -->`, so a ship
-  feature tracked its review) brought it in does the bug need an issue of its own whatever the user
-  chose, even when a fix PR's feature will close it (that feature is not the bug's issue): record
-  it on the PR's feature, `feature escaped <issue#> --pr <that PR> --commit <the
+  refs/pull/<PR>/head`, then `git blame FETCH_HEAD -- <file>`). If it has no issue yet, file one without
+  asking (`gh issue create --repo <OWNER/NAME>`, with the failure scenario, `file:line` and the
+  root-cause fix), on the milestone its importance earns. When a merged PR whose body holds ship's
+  block (`<!-- ship -->`, so a ship feature tracked its review) brought it in, record it on the
+  PR's feature, `feature escaped <issue#> --pr <that PR> --commit <the
   commit blame named> --sev <sev> --reason "<the lines, and what they do wrong>"`. The review stats
   count it against that PR's review. When it refuses because no ship round reviewed the PR or the
   commit (it predates ship, or landed after the last round), that is the answer, not an error:
@@ -223,7 +221,7 @@ each applies:
 - at `YOUR CALL`, each question with its options and your recommendation;
 - after a redesign, the cause it answered (which problems came back after their fix), its cut or
   design, and the problems it closed;
-- the pre-existing bugs, each with the choice the Rules give the user;
+- the pre-existing bugs, each with its issue;
 - what the user does next.
 
 Link the PR and the feature's page on the tracker. Leave out what the PR body and the tracker already show, like the

@@ -54,7 +54,6 @@ from .gitwiring import (
     fetch_with_history,
     fetched_tip,
     full_sha,
-    git_town_sync,
     has_object,
     is_ancestor,
     is_shallow,
@@ -67,6 +66,7 @@ from .gitwiring import (
     set_parent_branch,
     start_commit_and_push,
     status,
+    sync_with_base,
     worktree_for_branch,
 )
 from .problems import Problem
@@ -1805,14 +1805,14 @@ def _prs(numbers: list[int]) -> str:
 
 
 def cmd_sync(args: argparse.Namespace) -> None:
-    """Sync the branch with its base (recursively, via git-town). If a merge of the base since the
-    last review resolved code by hand, invalidate that review, so the next round starts a fresh
-    budget. Delegates the actual sync to git-town; does not auto-resolve conflicts."""
+    """Sync the branch with its base (recursively, via git-town, then origin's base: `sync_with_base`). If a merge of
+    the base since the last review resolved code by hand, invalidate that review, so the next round starts a fresh
+    budget. Does not auto-resolve conflicts."""
     branch = args.branch or current_branch()
     # Refuse an unreadable state before the sync, which can't be taken back; it's read again under the lock once done.
     feature.load_state(branch)
-    print(f"Syncing {branch} via git-town{' (stack)' if args.stack else ''}…")
-    git_town_sync(stack=args.stack)
+    print(f"Syncing {branch} with its base{' (stack)' if args.stack else ''}…")
+    sync_with_base(stack=args.stack)
     after = run_head_sha()
     with feature.changing(branch) as change:
         _record_sync(change, after)

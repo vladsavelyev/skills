@@ -8,6 +8,9 @@ README.md for the layout.
   Codex doesn't get with ``(Claude Code only: <why>)``. To give Codex a skill, add it to `codex_skills` in
   fleet's config and to the sample config in `plugins/fleet/README.md`: fleet reads only the config, and a
   fleet test checks the rules agree with that sample.
+- A change to agent instructions (a `SKILL.md`, `agents/AGENTS.md`, a brief) leaves them shorter: give
+  the PR's word delta against main (`wc -w`). To stop a behaviour, cut or narrow the line that causes
+  it; a "don't" is only for a harness default nothing of ours asks for.
 - This repo has no CI, so nothing runs a suite on a PR: as the rules on tests in `agents/AGENTS.md`
   say, run the tests that cover your change while you work, and the whole suite of each plugin you changed
   once, as the last step before you call the work done.

@@ -31,7 +31,8 @@ across a stack. Per-branch wiring (base branch, issue number) lives in git confi
 `git-town-branch.<name>.parent`, which is exactly the "base branch" a session bootstrap needs.
 We verified the interop empirically: our `start`/`adopt` write that key, and `git town
 config get-parent` / `git town branch` read it back and render the full stack. `feature sync`
-is likewise a thin wrapper over `git town sync` (recursive ancestor sync); we do **not**
+is likewise a thin wrapper over `git town sync` (recursive ancestor sync), which then merges
+`origin/<base>` where git-town merged a stale local base held by another worktree; we do **not**
 implement restacking ourselves.
 
 **The merge gate is a pure function** of the blocking-problem count and the last review. The
@@ -403,7 +404,11 @@ site or input that goes wrong); the triage drops what isn't the PR's to change a
 which the stats count against the reviewer. Replayed on 120 past problems, half of them creep, it
 dropped 37 and 42 of the 60 creep ones and filed 49 and 50 of the 60 real ones. Narrowing rounds 2+
 to high and med defects (#1192) dropped 55 but filed only 26 and 28: the lows those rounds find in
-fix code are real.
+fix code are real. Rewording the brief again (#1211, 7 Dec 2026) didn't help: none of three rewrites, replayed
+the same way, beat it. Most of the creep it still files enforces the user's own written rules (dataclasses over dicts,
+enums, proving the PR works), which a classifier judging by the goal alone calls taste; the rest is a cost the reviewer
+argues, which real rounds accept more often than the replay does. What's left to change is contrived edge cases and how
+the triage weighs an argued cost.
 
 **28. Problems as GitHub sub-issues → features and problems on the ship tracker.** Every review round filed a
 GitHub issue per finding, labelled `problem`, `sev:*` and `ship`, under a tracking issue per feature: navari had over
