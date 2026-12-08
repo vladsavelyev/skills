@@ -16,6 +16,20 @@ for the profile.
 
 Needs Node 20.19+ and Chrome on the machine.
 
+## When another session holds the browser
+
+The rules say how to take a screenshot then. For a screencast, drive the system Chrome with
+Playwright: `uv run --with playwright==<version> python script.py`, with
+`p.chromium.launch(executable_path=<chrome>, args=["--no-sandbox"])` and
+`new_context(record_video_dir=…, record_video_size=…)`. Pick the Playwright release whose ffmpeg
+build is in `~/.cache/ms-playwright/` (1.53 for `ffmpeg-1011`): a newer one wants its own Chromium and
+ffmpeg downloads. The video is .webm, which GitHub plays once it's uploaded. To drive pages over many
+tool calls, start Chrome headless with `--remote-debugging-port=9333 --user-data-dir=$(mktemp -d)` as a
+background command; each step then connects with `connect_over_cdp("http://127.0.0.1:9333")`, finds
+its page by URL and calls `bring_to_front()` first (a background tab's screenshot times out). Tabs
+keep their state between steps. cdt is often free again later in the session: try it for the PR's
+video.
+
 ## annotate
 
 `Skill(cdt:annotate)` marks what changed on a PR screenshot: a red outline around each changed
