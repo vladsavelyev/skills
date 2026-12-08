@@ -439,6 +439,25 @@ redesign first cuts the recurring kind of case, unless the intent can't do witho
 itself: the user wants no question a round can answer. The same run's thread also filed three findings the round's
 triage hadn't, from reviewer results T3 delivered to it directly; only the triage files now.
 
+**30. Sol on the brief, Claude on `/code-review`, every finding every round → one brief, and serious rounds after
+the full one.** The user found review expensive and asked what it cost. Priced from the transcripts on one machine
+(4 Oct–8 Dec 2026, 259 PRs, $25.9k at the providers' list prices), creating the PRs took 49%, fixing their problems
+25%, reviewing 19% and the ship thread 7%. A reviewer's own run was the small part of its cost: charged with the
+triage of what it reported and the fix of each problem it found, Sol cost about $7.6 a round and `/code-review` about
+$6.8, against $0.9 and $3.0 for their runs alone. Of the fix cost credited to them on 86 navari PRs, rounds after the
+first took four fifths, and lows found there three fifths. The two reviewers didn't do the same job: Sol's brief also
+asked for spec, design and comment findings, half its fix cost, all `low`; `/code-review`'s recipe asks for none of
+them, but asks for recall over precision, verifies nothing and targets at least five findings, so 47% of its fix cost
+went on low defects (on a docs-only PR it reported exactly five nits). Their columns in the rounds table compared
+prompts, not models. So every reviewer now runs ship's brief, which took `/code-review`'s three angles (each changed
+line and its function, each deleted line's guard, each changed function's callers and callees), and only the first, the
+checks reviewer, runs the spec, design and comment checks. A round is full on the PR's first round and the one that
+reviews a redesign, and when the user or the ship run asks (new work landed); every other round is serious: high and
+med defects only, a low finding dropped as `low` unchecked (`feature review record --scope`). This revisits #27,
+which kept every severity in rounds 2+ because a replay filed only 26 and 28 of 60 real problems under that rule: those
+lows are real, but they are also most of the fix spend, and the one that settled it there, a corrupt manifest read as
+"no snapshot", is a silently wrong result, which the brief's scale calls high.
+
 ## Deliberately deferred
 
 - Mirroring problems to PR review threads (native resolved-thread UX).

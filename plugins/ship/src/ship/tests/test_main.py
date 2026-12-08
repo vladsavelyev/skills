@@ -1062,13 +1062,13 @@ def _recording(found: tuple[str, ...], *reviewers: tuple[str, ...]) -> list[str]
     return [
         *("review record --pr 123 --sha abc --base f00 --found".split()),
         *found,
-        *("--summary s --risk low --blast-radius b --complexity low --why w --branch add-oauth").split(),
+        *("--summary s --risk low --blast-radius b --complexity low --why w --scope full --branch add-oauth").split(),
         *(arg for reviewer in reviewers for arg in reviewer),
     ]
 
 
 def _finding(*numbers: str) -> list[str]:
-    return _recording(numbers, ("--reviewer", "Gemini 4 Neon", *numbers), ("--code-review", "Claude Opus 5.5"))
+    return _recording(numbers, ("--reviewer", "Gemini 4 Neon", *numbers), ("--reviewer", "Claude Opus 5.5"))
 
 
 _RECORD = _finding("8")
@@ -1220,7 +1220,7 @@ def test_recording_a_review_holds_nobody(monkeypatch, fake_tracker, tmp_path):
     assert _runs(fake_tracker) == 1 and hold.held("s1") == []
 
 
-_SOL, _GEMINI, _OPUS = ("--reviewer", "Sol 6.1"), ("--reviewer", "Gemini 4 Neon"), ("--code-review", "Claude Opus 5.5")
+_SOL, _GEMINI, _OPUS = ("--reviewer", "Sol 6.1"), ("--reviewer", "Gemini 4 Neon"), ("--reviewer", "Claude Opus 5.5")
 
 
 def _reviewers(fake: fakes.FakeTracker) -> list[dict]:
@@ -1230,11 +1230,11 @@ def _reviewers(fake: fakes.FakeTracker) -> list[dict]:
 def test_review_record_stores_each_reviewer_with_the_problems_its_findings_went_into(monkeypatch, fake_tracker):
     _stub_review_record(monkeypatch, fake_tracker, found=[fakes.problem(8, "med"), fakes.problem(9, "low")])
     cli.main(_recording(("8", "9"), (*_SOL, "8", "9"), (*_GEMINI, "8"), (*_OPUS, "9")))
-    none = {"matched": [], "unconfirmed": 0, "pre-existing": 0, "out-of-scope": 0}
+    none = {"matched": [], "unconfirmed": 0, "pre-existing": 0, "out-of-scope": 0, "low": 0}
     assert _reviewers(fake_tracker) == [
         {"model": "Sol 6.1", "code_review": False, "found": [8, 9], "dropped": none},
         {"model": "Gemini 4 Neon", "code_review": False, "found": [8], "dropped": none},
-        {"model": "Claude Opus 5.5", "code_review": True, "found": [9], "dropped": none},
+        {"model": "Claude Opus 5.5", "code_review": False, "found": [9], "dropped": none},
     ]
 
 
@@ -1246,8 +1246,8 @@ def test_review_record_stores_each_reviewers_dropped_findings_the_problems_they_
     gemini = (*_GEMINI, "unconfirmed=2", "8", "pre-existing=1", "matched=6", "out-of-scope=3")
     cli.main(_recording(("8",), gemini, (*_OPUS, "8", "matched=5", "matched=6", "matched=5")))
     assert [r["dropped"] for r in _reviewers(fake_tracker)] == [
-        {"matched": [6], "unconfirmed": 2, "pre-existing": 1, "out-of-scope": 3},
-        {"matched": [5, 6], "unconfirmed": 0, "pre-existing": 0, "out-of-scope": 0},
+        {"matched": [6], "unconfirmed": 2, "pre-existing": 1, "out-of-scope": 3, "low": 0},
+        {"matched": [5, 6], "unconfirmed": 0, "pre-existing": 0, "out-of-scope": 0, "low": 0},
     ]
 
 
@@ -1348,23 +1348,20 @@ def test_review_record_stores_what_it_measured_of_the_round_and_the_gates_verdic
     assert state["last_review"] == state["review_history"][-1] | {"summary": "s"}
 
 
-@pytest.mark.parametrize("flag", ["--reviewer", "--code-review"])
-def test_review_record_requires_a_reviewer_and_the_code_review_one(monkeypatch, fake_tracker, capsys, flag):
+def test_review_record_requires_a_reviewer(monkeypatch, fake_tracker, capsys):
     did = _stub_review_record(monkeypatch, fake_tracker)
-    reviewers = [r for r in [(*_GEMINI, "8"), (*_OPUS, "8")] if r[0] != flag]
     with pytest.raises(SystemExit):
-        cli.main(_recording(("8",), *reviewers))
-    assert f"the following arguments are required: {flag}" in capsys.readouterr().err
+        cli.main(_recording(("8",)))
+    assert "the following arguments are required: --reviewer" in capsys.readouterr().err
     assert did == []
 
 
 @pytest.mark.parametrize(
     ("reviewers", "refusal"),
     [
-        ([(*_GEMINI, "8"), (*_OPUS, "9")], "Claude Opus 5.5 /code-review is credited with P9, which is not in --found"),
+        ([(*_GEMINI, "8"), (*_OPUS, "9")], "Claude Opus 5.5 is credited with P9, which is not in --found"),
         ([_GEMINI, _OPUS], "no reviewer found P8 in --found"),
         ([(*_GEMINI, "8"), _GEMINI, _OPUS], "Gemini 4 Neon is given as more than one reviewer"),
-        ([(*_GEMINI, "8"), _OPUS, ("--code-review", "Claude Opus 5.6")], "--code-review is given 2 times"),
     ],
 )
 def test_review_record_refuses_reviewers_that_dont_add_up_to_the_round(monkeypatch, fake_tracker, reviewers, refusal):
@@ -1374,7 +1371,7 @@ def test_review_record_refuses_reviewers_that_dont_add_up_to_the_round(monkeypat
     assert did == [] and _runs(fake_tracker) == 0
 
 
-@pytest.mark.parametrize("flag", ["--reviewer", "--code-review"])
+@pytest.mark.parametrize("flag", ["--reviewer"])
 def test_review_record_refuses_a_model_named_as_a_code_review_heading(monkeypatch, fake_tracker, capsys, flag):
     did = _stub_review_record(monkeypatch, fake_tracker)
     reviewers = [(flag, "X /code-review ", "8") if r[0] == flag else (*r, "8") for r in [_GEMINI, _OPUS]]
@@ -1390,7 +1387,7 @@ def test_review_record_credits_a_problem_both_reviewers_found_to_each(monkeypatc
     assert [r["found"] for r in _reviewers(fake_tracker)] == [[8], [8]]
 
 
-@pytest.mark.parametrize("flag", ["--reviewer", "--code-review"])
+@pytest.mark.parametrize("flag", ["--reviewer"])
 @pytest.mark.parametrize("value", ["", "   ", "Claude Opus 5.5\nx", "Claude Opus 5.5\rx"])
 def test_review_record_refuses_a_blank_or_multi_line_model(monkeypatch, fake_tracker, capsys, flag, value):
     did = _stub_review_record(monkeypatch, fake_tracker)
@@ -1414,6 +1411,50 @@ def test_review_record_strips_a_model_name(monkeypatch, fake_tracker):
     _stub_review_record(monkeypatch, fake_tracker)
     cli.main(_recording(("8",), ("--reviewer", "  Gemini 4 Neon ", "8"), _OPUS))
     assert _reviewers(fake_tracker)[0]["model"] == "Gemini 4 Neon"
+
+
+def _scoped(scope: str, found: tuple[str, ...], *reviewers: tuple[str, ...]) -> list[str]:
+    args = _recording(found, *reviewers)
+    args[args.index("--scope") + 1] = scope
+    return args
+
+
+def _after_a_round() -> dict:
+    return _merged_state() | {"review_runs": 1, "review_history": [_FOUND_8]}
+
+
+def test_review_record_refuses_a_serious_scope_for_a_round_that_is_full(monkeypatch, fake_tracker):
+    did = _stub_review_record(monkeypatch, fake_tracker)
+    with pytest.raises(SystemExit, match=re.escape("--scope serious, but this round is full, as the PR's first round")):
+        cli.main(_scoped("serious", ("8",), (*_GEMINI, "8")))
+    assert did == [] and _runs(fake_tracker) == 0
+
+
+def test_a_serious_round_files_no_new_low_problem(monkeypatch, fake_tracker):
+    found = [fakes.problem(8, "med"), fakes.problem(9, "low")]
+    did = _stub_review_record(monkeypatch, fake_tracker, _after_a_round(), found)
+    with pytest.raises(SystemExit, match=re.escape("a serious round files no new low problem, but --found has P9")):
+        cli.main(_scoped("serious", ("9",), (*_GEMINI, "9")))
+    assert did == [] and _runs(fake_tracker) == 1
+
+
+def test_a_serious_round_blocks_a_low_problem_an_earlier_round_found(monkeypatch, fake_tracker):
+    _stub_review_record(monkeypatch, fake_tracker, _after_a_round(), [fakes.problem(8, "low")])
+    cli.main(_scoped("serious", ("8",), (*_GEMINI, "8")))
+    assert _runs(fake_tracker) == 2
+
+
+def test_a_serious_round_counts_the_low_findings_it_dropped(monkeypatch, fake_tracker):
+    _stub_review_record(monkeypatch, fake_tracker, _after_a_round())
+    cli.main(_scoped("serious", (), (*_GEMINI, "low=2"), _OPUS))
+    assert [r["dropped"]["low"] for r in _reviewers(fake_tracker)] == [2, 0]
+
+
+def test_a_full_round_files_its_low_findings_rather_than_drop_them(monkeypatch, fake_tracker):
+    did = _stub_review_record(monkeypatch, fake_tracker, _after_a_round())
+    with pytest.raises(SystemExit, match=re.escape("a full round files its low findings, but Gemini 4 Neon drops")):
+        cli.main(_scoped("full", ("8",), (*_GEMINI, "8", "low=1")))
+    assert did == [] and _runs(fake_tracker) == 1
 
 
 def _add(*more: str) -> None:
@@ -2267,14 +2308,13 @@ def test_reviewer_pins_the_prs_head_and_base_for_every_reviewer_in_its_worktree(
     # Fixture pins, so a release changes reviewer.py alone.
     brief = (Reviewer("prov-a", "model-a", ("A",)), Reviewer("prov-b", "model-b", ("B Neon", "B")))
     monkeypatch.setattr(reviewer, "BRIEF", brief)
-    monkeypatch.setattr(reviewer, "CODE_REVIEW", Reviewer("prov-c", "model-c", ("C",)))
     cli.main(["reviewer", "--branch", "add-oauth"])
     head, base = pr_repo.shas["add-oauth"], pr_repo.shas["main"]
     assert capsys.readouterr().out == (
-        "Default reviewer: provider prov-a, model model-a, named A\n"
+        "Default reviewer: provider prov-a, model model-a, named A, and the spec, design and comment checks in a "
+        "full round\n"
         "Default reviewer: provider prov-b, model model-b, named B Neon or B\n"
-        "/code-review reviewer: provider prov-c, model model-c, named C, "
-        f"runs `/code-review high {base}..{head} --max-findings all`\n"
+        "Scope: full, as the PR's first round\n"
         f"All read code only in PR #9's worktree {pr_repo.clone}\n"
         "PR: #9, the round's to record\n"
         f"PR #9's head: {head}, the round's to record\n"
@@ -2283,8 +2323,15 @@ def test_reviewer_pins_the_prs_head_and_base_for_every_reviewer_in_its_worktree(
     )
 
 
+def test_reviewer_scopes_a_round_after_the_full_one_to_serious_defects(pr_repo, capsys, fake_tracker):
+    _state(fake_tracker)["review_history"] = [_FOUND_8]
+    cli.main(["reviewer", "--branch", "add-oauth"])
+    line = "Scope: serious, as the PR had its full round, and run 2 reviews what changed since, mostly fixes\n"
+    assert line in capsys.readouterr().out
+
+
 def test_a_name_takes_one_pin_at_most():
-    names = [n.casefold() for pin in (*reviewer.BRIEF, reviewer.CODE_REVIEW) for n in pin.names]
+    names = [n.casefold() for pin in reviewer.BRIEF for n in pin.names]
     assert names and len(names) == len(set(names))
 
 
@@ -2312,7 +2359,6 @@ def test_the_range_from_the_bases_tip_is_the_prs_own_diff_stacked_or_not(pr_repo
     cli.main(["reviewer", "--branch", "add-oauth"])
     out = capsys.readouterr().out
     diff_range = f"{pr_repo.shas[base]}..{pr_repo.shas['add-oauth']}"
-    assert f"runs `/code-review high {diff_range} --max-findings all`\n" in out
     assert _printed_range(out) == diff_range
     expected = {"main": ["add-oauth.txt", "stack-parent.txt"], "stack-parent": ["add-oauth.txt"]}[base]
     assert _git(pr_repo.clone, "diff", "--name-only", diff_range).split() == expected

@@ -16,8 +16,12 @@ gate, another reviewer).
 
 **Never ship debt.** Every problem a review files, at every severity including `low`, is closed
 before the PR ships: fixed, or closed as `wontfix` because it isn't relevant. The gate stays shut
-while any problem is open, so file every real finding that is the PR's to change: the caller
-fixes them all.
+while any problem is open, so file every real finding that is the PR's to change and in the
+round's scope: the caller fixes them all. A **full** round files findings of every severity, and
+its checks reviewer also checks spec, design and comments. A **serious** round files only high
+and med defects: the PR had its full round, and what is new since is mostly the fixes of its
+problems, where lows took most of the fix work and few were worth it. `feature reviewer`
+prints the round's scope; a round your arguments ask to be full is full.
 
 The `feature` CLI keeps every feature on the ship tracker, a service beside GitHub: a tracked feature
 is a branch, its worktree, its PR and its record on the tracker, and review findings are its problems
@@ -38,8 +42,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 | Link the PR | `feature pr <number>` |
 | Rewrite the PR description | `feature describe [--title "<t>"] [--attach <file>]… --body-file - <<'EOF' … EOF` |
 | Find the PR's worktree, refusing one outside this thread's checkout or a checkout of another repo | `feature worktree --repo <OWNER/NAME> --branch <branch> --inside <checkout>` |
-| Pin the round: the default reviewers, the worktree they read, the PR, head and base to record, the range they review | `feature reviewer --branch <branch>` |
-| Record a review | `feature review record --pr <PR#> --sha <sha> --base <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer "<model>" [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...] [--reviewer …] --code-review "<model>" [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...]` |
+| Pin the round: the default reviewers, its scope, the worktree they read, the PR, head and base to record, the range they review | `feature reviewer --branch <branch>` |
+| Record a review | `feature review record --pr <PR#> --sha <sha> --base <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --blast-radius "<words>" --complexity <c> --why "<sentence>" --scope <full or serious> --reviewer "<model>" [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...] [--reviewer …]` |
 | Problems | `feature problem list [--open]`, `show <#>`, `add [--repeats <fixed #>]`, `block <#> --reason "…"` |
 | Merge check | `feature gate`: exit 0 OPEN, 10 REVIEW_AGAIN, 20 NEEDS_DECISION, 30 MERGED, 40 REDESIGN; 1/2 mean the command failed |
 
@@ -90,26 +94,27 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    line if your harness asks for one. `feature describe` takes the text with or without ship's
    block (editing the fetched body is fine) and writes exactly one, above that signature. The
    reviewers and step 5 read this description to know the PR's intent, so it comes first.
-3. **Have the reviewers find, blind, side by side.** Every round runs each default brief
-   reviewer `feature reviewer` prints and the `/code-review` reviewer; a reviewer the user names
-   replaces every brief default for the run, never `/code-review`. `feature reviewer
-   --branch <branch>` pins what they review: the PR's head and base as one `gh pr view` saw them,
+3. **Have the reviewers find, blind, side by side.** Every round runs each default reviewer
+   `feature reviewer` prints, all with the brief below; a reviewer the user names replaces every
+   default for the run. `feature reviewer --branch <branch>` pins what they review: the PR's head and base as one `gh pr view` saw them,
    the base fetched. It refuses, changing nothing, unless the PR's worktree is at that head with no
    changes to tracked files. When GitHub hasn't yet moved the PR's head to a push, it waits for it,
    for up to five minutes, so run it with a ten-minute timeout. It prints a T3 provider instance
-   and a model id for each default reviewer, the worktree all read, the head, which step 7 records,
-   and the range `<fork sha>..<head sha>` all review, the diff GitHub shows of the PR, stacked or
-   not, whatever its size:
-   - **the brief reviewers**, with the brief below: the ones your arguments name ("review with
-     Grok"), which replace every default brief reviewer for the run, else each default reviewer
-     `feature reviewer` printed. A name replaces only the brief ones: the `/code-review` reviewer
-     runs every round, so naming Claude makes every reviewer Claude;
-   - **the `/code-review` reviewer**, running the `/code-review` command `feature reviewer`
-     printed, with the task after the brief;
-   - **each reviewer your arguments add** ("also review with Grok"), beside those, with the
-     brief. One the arguments add runs every round of the run, and gets a column of its own in
-     the PR body's rounds table. An added model that already runs the brief this round (adding
-     one `feature reviewer` printed as a default) is that reviewer: start it once, and record it once in step 7.
+   and a model id for each default reviewer, the round's **scope** (`full` or `serious`, with
+   why), the worktree all read, the head, which step 7 records, and the range `<fork sha>..<head
+   sha>` all review, the diff GitHub shows of the PR, stacked or not, whatever its size:
+   - **the reviewers**: the ones your arguments name ("review with Grok"), which replace every
+     default reviewer for the run, else each default reviewer `feature reviewer` printed;
+   - **each reviewer your arguments add** ("also review with Grok"), beside those. One the
+     arguments add runs every round of the run, and gets a column of its own in the PR body's
+     rounds table. An added model that already runs this round (adding one `feature reviewer`
+     printed as a default) is that reviewer: start it once, and record it once in step 7.
+
+   The **checks reviewer** is the first of them: the default `feature reviewer` marks as running
+   the checks, or the first one your arguments name. In a full round its brief keeps the spec,
+   design and comment checks; every other reviewer's brief, and every brief in a serious round,
+   leaves them out. Fill the brief's scope from the scope `feature reviewer` printed, or `full`
+   when your arguments ask for a full review.
 
    Those are the round's reviewers: look up and check only them, never a default it doesn't run.
    Call `orchestrator_capabilities` once, for all of them.
@@ -126,8 +131,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    `reasoningEffort`, Claude `effort`, Gemini `variant`; take the name the listing gives, never one
    from memory). Pass that option alone: an option you don't pass isn't reset to the model's
    default, a child of this thread's provider inherits it from this thread. Start them all in one
-   message, a `delegate_task` each, with the brief below or, for the `/code-review` reviewer, the
-   task after it, and `title: "Review PR #<n> (<the reviewer's name>)"`, `mode: "wait"`, `role:
+   message, a `delegate_task` each, with the brief below, and `title: "Review PR #<n> (<the reviewer's name>)"`, `mode: "wait"`, `role:
    "review"`, `timeoutMs: 45000` (the most the tool takes; a timeout doesn't cancel the child) and
    `target: {providerInstanceId: "<provider>", model: <model>, options: {"<that option's id>":
    "high"}}`.
@@ -145,19 +149,23 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    and you stop, when `feature reviewer` refuses the PR, the id or named family of a reviewer the
    round runs isn't listed even by its search, none of its options is a reasoning effort that
    lists `high`, more than one of them could be its reasoning effort, any reviewer comes back
-   failed (an auth or gateway error, a crash, or the `/code-review` reviewer's "review failed"),
+   failed (an auth or gateway error, a crash),
    or any waits on a question or an approval: nobody here answers it. Then `task_cancel` each
    reviewer still running, record no review, put the failing reviewer's error or question
    verbatim in the report, and don't substitute another reviewer or record the round on some
    reviewers' findings. Leave the PR's worktree as it is until all have finished: the reviewers
    read its code.
 
-   The reviewer's brief:
+   The brief is three parts, in this order: the defects, every reviewer's; the checks, only the
+   checks reviewer's and only in a full round; the grade, every reviewer's. The defects:
    ```
    Review PR #<n> in <owner/repo> at its head <the head feature reviewer printed>, which <the
    worktree feature reviewer printed> has checked out. `gh pr view <n> --repo <owner/repo>` for its description, and
    its diff as `git diff <the range feature reviewer printed>` in that worktree; read code only
-   there, never another checkout. Read-only: no edits, commits, pushes or GitHub comments.
+   there, never another checkout: prefix every shell command with `cd <the worktree> &&`, and
+   give file tools absolute paths under it. Where the worktree's own AGENTS.md, CLAUDE.md or the
+   like differ from the instructions you started with, the worktree's are the PR's rules.
+   Read-only: no edits, commits, pushes or GitHub comments. This is a <full or serious> round.
 
    Find real defects this PR introduces: wrong results, crashes, data loss, security holes,
    broken edge cases on realistic paths, races, missing error handling, and breakage outside
@@ -167,15 +175,25 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    the change leans on. Check each against the code before reporting it. Skip style and taste.
    Skip a scenario no user, operator or deploy of this repo reaches in normal use (several
    unlikely events at once, a timing window nobody hits, a caller or configuration nothing has),
-   unless the PR is about exactly that.
+   unless the PR is about exactly that. Work through the diff from each of these angles in turn:
+   - every changed line, and the function around it: what input, state, timing or platform makes
+     it wrong? A bug in an unchanged line of a touched function counts when the PR re-exposes it.
+   - every line the diff deletes or replaces: the behaviour or guard it kept, and where the new
+     code keeps it. Nowhere is a finding.
+   - every function the diff changes: its callers (a new precondition, return shape, exception or
+     ordering) and its callees (a parallel change that makes the call unsafe).
 
    For each finding give: a title; severity (high = data loss, security hole, crash or silently
    wrong result on a realistic path; med = a real bug on a narrower path; low = anything else);
    file:line; a concrete failure scenario (inputs or state → wrong outcome); the evidence, as
    far up this ladder as is cheap: cited (you read the line), traced (you walked the failure
    step by step and it gets there), ran (a script or test calling the real code fails as
-   described; include it); the root-cause fix. If you find nothing, say so plainly.
-
+   described; include it); the root-cause fix. If you find nothing, say so plainly. In a serious
+   round, report only high and med defects and leave out every low one: the PR had its full
+   review, and what is new since is mostly fixes of its problems.
+   ```
+   The checks:
+   ```
    Then, separately from the defects, three more checks, each under its own heading. Give each
    finding a title, file:line where there is one, and the root-cause fix; no severity.
    Each blocks the merge, so report only what this PR should change: not what main already does,
@@ -217,7 +235,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      Report a comment when you're unsure a keep clause covers it, unless cutting it could change
      behaviour. A suppression stays only when its rule is wrong here or style-only; one that
      silences a correctness or safety rule covers a flaw, fixed in the code it silences.
-
+   ```
+   The grade:
+   ```
    Then grade the PR as a whole: risk and complexity each low/med/high, the blast radius, plus
    one or two sentences on what drives the risk and complexity:
    - risk, what a bug left in this change would cost: who it would reach (the blast radius) and
@@ -235,24 +255,6 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    - complexity, how hard the change is to get right. high: subtle state, ordering, caching, new
      invariants, many interacting parts. med: real logic in a few places. low: mechanical or local.
    ```
-   The `/code-review` reviewer's task. `/code-review` reviews the range, so it never asks GitHub
-   for the PR's diff, which GitHub refuses past 300 files or 20,000 lines, and it reads the code
-   from the folder its shell is in, adding that checkout's uncommitted changes to what it reviews:
-   hence the PR's worktree, at the head with no tracked changes. The child starts in this
-   thread's checkout, so it moves into the worktree first and checks the move held.
-   ```
-   First, as two separate shell calls: `cd <the worktree feature reviewer printed>`, then `pwd -P`.
-   If the second doesn't print that path's `realpath`, stop and report the review failed, quoting
-   both outputs. Then run `<the /code-review command feature reviewer printed>`, exactly as
-   written, from there: PR #<n>'s worktree in <owner/repo>. The project instructions you started
-   with are those of the checkout you started in: where the worktree's own AGENTS.md, CLAUDE.md or
-   the like differ, the worktree's are the PR's rules. If it fails, stop and report the
-   review failed, quoting its error. Read-only otherwise: no edits, commits, pushes or GitHub
-   comments, and don't pass --comment or --fix. When /code-review finishes, write every finding
-   it reported in your final message as plain text, one per finding: title, severity, file:line,
-   failure scenario, evidence and fix. If it reported none, say so. If it says nothing was
-   reviewed, report the review failed, quoting its sentence.
-   ```
 4. **Now load state**: `feature problem list --open`, plus closed problems for regression checks.
 5. **Verify and dedup each finding** of every reviewer against the real code. Keep which reviewer
    each finding came from, so each problem steps 5–6 file or block is credited to every reviewer
@@ -262,12 +264,17 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    hold up against the code: a citation that doesn't say what it claims, a spec gap whose quoted
    intent doesn't, a rule breach the cited rule doesn't cover, a comment the brief's keep list
    covers), `pre-existing` (real, but this PR didn't cause it: a smell outside the PR's own code
-   and a comment the PR didn't add or rewrite among them) or `out-of-scope` (the bullet
-   below). A finding merged into a problem this
+   and a comment the PR didn't add or rewrite among them), `out-of-scope` (the bullet
+   below) or `low` (the bullet on a serious round). A finding merged into a problem this
    round files or blocks is credited, not dropped, whoever else found it, and two findings of one
    reviewer that are the same defect are one finding of it.
    - The same defect from several reviewers is one finding: merge them, keeping the better
      evidence and failure scenario, and credit its problem to each of them.
+   - In a serious round, a finding you'd judge low (a reviewer's low, a spec, design or comment
+     finding, or one whose failure needs a path the brief's high and med don't reach) is dropped
+     as `low` without taking it further: checking it would cost what the scope saves. A finding
+     that repeats a problem of the feature is still matched or blocked as the bullet on a
+     repeated problem says, a low one too: its fix exists already.
    - Take its evidence at least to traced, and to ran when a script or test against the real
      code is cheap. Stuck at cited → drop it as `unconfirmed`.
    - Never run `sudo`, not even `sudo -n`: it stops for the user's approval. To make a file owned by
@@ -305,7 +312,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      review.
    - Re-judge severity yourself on the brief's scale, whatever a reviewer said. Always pass `--sev`. Severity orders the work and feeds the churn trend; it
      doesn't decide what blocks. Every filed problem blocks until it's closed.
-   - Spec, design and comment findings (the `/code-review` reviewer's broken-rule and cleanup findings are design findings) go through the same dedup, then `--sev low`, always.
+   - Spec, design and comment findings go through the same dedup, then `--sev low`, always.
      Their evidence is a citation, not a trace; for a keep clause, read the code for the external
      constraint or the runtime read it claims. Title
      them `Spec: …`, `Design: …` or `Comments: …`. A comment that covers a flaw is a design
@@ -321,29 +328,28 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    it is and why no keep clause covers it), `file:line` and the suggested
    root-cause fix.
 7. **Record**: `feature review record --pr <the PR feature reviewer printed> --sha <the head it
-   printed> --base <the base sha it printed> --found <#> … …`, never the worktree's `git rev-parse HEAD`: a commit that lands
+   printed> --base <the base sha it printed> --scope <the round's scope> --found <#> … …`, never the worktree's `git rev-parse HEAD`: a commit that lands
    there mid-round was reviewed by no reviewer, and recording the printed head leaves it to the next
    round. The base sizes the round as the diff the reviewers read, though the base moved since. Pass
    `--found` listing every problem steps 5–6 filed or blocked this round (bare `--found` if none);
    the CLI counts them by severity and lists them in the round's row of the rounds table in the PR body (low ones
    counted, not numbered), which shows once they're all closed; the tracker's page of the feature numbers them all. Write
    `--summary` as a real sentence about what was reviewed and found, never a bare "clean pass";
-   name any spec, design and comment findings in it. Pass the brief reviewers' grade as `--risk`,
+   name any spec, design and comment findings in it. Pass the reviewers' grade as `--risk`,
    `--blast-radius`, `--complexity` and `--why`, never lowered. Raise complexity when the findings
    show the change was harder to get right than the reviewers graded. Raise risk only when a
    finding shows a bug costs more than they graded: it reaches further (widen the blast radius) or
    is harder to undo. Many findings in a low-risk change still mean low risk. When several
-   reviewers ran the brief, combine their grades field by field: the highest risk and the highest
+   reviewers graded it, combine their grades field by field: the highest risk and the highest
    complexity, the widest blast radius, and as `--why` the sentences of the reviewers whose grades
    these are. The CLI
    writes the grade into the PR body for the human. Then every reviewer, each with what step 5
    credited to it, which the PR body's rounds table shows in a column per reviewer, with those no other reviewer found
-   counted apart, for the user to compare the reviewers by: `--reviewer "<model>" <#> …` for each that ran the brief, and
-   `--code-review "<model>" <#> …` for the `/code-review` one. The model is as
+   counted apart, for the user to compare the reviewers by: `--reviewer "<model>" <#> …` for each. The model is as
    `orchestrator_capabilities` listed it in step 3: its `label`, else its `id`. The numbers are the
    problems of `--found` its findings went into, none if it had none, then the findings step 5
    dropped: each problem one repeated as `matched=<#>`, once however many of its findings did, and
-   the others as `<reason>=<count>` (`matched=41 unconfirmed=2 out-of-scope=2`), leaving out a reason
+   the others as `<reason>=<count>` (`matched=41 unconfirmed=2 out-of-scope=2 low=3`), leaving out a reason
    with none. A problem several reviewers found goes after each of them, and every problem of
    `--found` after at least one: the CLI refuses a problem no reviewer found, and a `matched` one
    that is in `--found`, isn't the feature's or closed as fixed by a fix the round's head holds (a
@@ -368,7 +374,7 @@ End with only this, filled in:
 ```
 Feature: <name>  Branch: <branch>  PR: <url or none>  Worktree: <abs path>
 Did: <one line>
-Review: <provider> <model> for each reviewer, the /code-review one marked; graded risk <…> (blast radius <…>), complexity <…>   (or not run: <why>, with the failing reviewer's error verbatim if it failed)
+Review: <full or serious> round; <provider> <model> for each reviewer, the checks one marked; graded risk <…> (blast radius <…>), complexity <…>   (or not run: <why>, with the failing reviewer's error verbatim if it failed)
 Gate: <the gate line from `feature review record` or `feature gate`, its reasons included, or not run>
 Open: P<n> [sev] <title> — <file:line>, fix: <root-cause fix>   (every open problem, low included, one per line; or none)
 Pre-existing: [sev] <title> — <file:line>, <failure scenario>, fix: <root-cause fix>, brought in by: <PR#, or unknown>   (bugs this PR didn't cause, one per line; or none)

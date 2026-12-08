@@ -221,7 +221,7 @@ the last line of the paragraph above. A body without the block gets it above the
 paragraph starting with `🤖`, the attribution line an agent harness asks for), or at the end. The grade is the latest round's, its brief reviewers' grades combined field by field, with its blast radius
 (who or what a bug reaches) beside the risk. The rounds table has a
 row per round: the problems it found (recorded with the round from `--found`), then a column per
-reviewer model, the `/code-review` ones marked as such and last, with the problems its findings went into
+reviewer model, the `/code-review` ones (rounds from before every reviewer ran ship's brief, motivation.md #30) marked as such and last, with the problems its findings went into
 and, in italics after it (`; *unique: …*`), those of them no other reviewer of the round found (in a round with several reviewers,
 for a reviewer that found any), and last, under `Found by ≥2`, the problems at least two of the round's reviewers found. A model's cell in a round it didn't run in
 is a dash: the user named other reviewers for one run ("review with Grok"), or added one beside
@@ -636,7 +636,7 @@ All commands are `feature <cmd>` (or the `feature` console script).
 | `feature pr <number>` | Link an existing PR number to the current branch's feature: record it in the state (moving the link off another through `state.link`), move status to `in-review` and write the PR's ship block. Refuses a PR another live feature links. (Open the PR yourself with `gh`/`git town propose`; `adopt` auto-links an already-open PR.) |
 | `feature status [--branch <b>] [--json]` | Print reconstructed state for a branch (used by the SessionStart hook). |
 | `feature prompt <text>` | Record the latest prompt into the state. |
-| `feature review record --pr <n> --sha <sha> --base <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary <text> --risk <r> --blast-radius <text> --complexity <c> --why <text> --reviewer <model> [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...] [--reviewer …] --code-review <model> [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...]` | Record a review run with the brief reviewers' combined grade (written into the PR body) and each reviewer: its model as T3 lists it, the problems of `--found` credited to it (shown in the round's row in the PR body; see "The PR body") and the findings the round dropped: the problems of the feature they repeated (`matched`), and how many of the others, by reason (`unconfirmed`, `pre-existing`, `out-of-scope`): append to `review_history` with what it measured of the round (`measured`): the PR's size at `--sha`, its diff from where it left `--base` (the head and base `feature reviewer` pinned, so the diff the reviewers read), what was written since the round before, and the resulting gate verdict; set `last_review`, post a timeline comment, and print that verdict + next step. Refuses if no PR is linked, if it isn't `--pr` (the PR `feature reviewer` pinned, which `feature pr` moved the link off while the reviewers ran), or the PR's base branch ≠ the feature's tracked parent (each means a wrongly-scoped review), if `--sha` or `--base` names no single commit of this clone, if `--sha` has no commit in common with `--base`, if a `matched` problem is in `--found` (credit it there), isn't the feature's, or closed as fixed by a fix `--sha` holds (one of its fix commits, or any fix when none is recorded: a regression, to block), if `--base` isn't on origin's base branch or holds `--sha`, or if git is older than 2.43. `--sha` is stored as the full sha it names (the round's `sha`); `--base` is resolved to the commit the PR's diff is measured from: the round stores that diff's start, `measured.fork`, where the PR left `--base`, which `--base` has moved past whenever the base did, and `--base` itself with the PR's base branch, `measured.base`, so a later round knows where that base was. See "The in-session review". |
+| `feature review record --pr <n> --sha <sha> --base <sha> --scope <full\|serious> --found [<problem#> ...] [--regressions <problem#> ...] --summary <text> --risk <r> --blast-radius <text> --complexity <c> --why <text> --reviewer <model> [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...] [--reviewer …]` | Record a review run at its scope (see "Why a round's scope") with the reviewers' combined grade (written into the PR body) and each reviewer: its model as T3 lists it, the problems of `--found` credited to it (shown in the round's row in the PR body; see "The PR body") and the findings the round dropped: the problems of the feature they repeated (`matched`), and how many of the others, by reason (`unconfirmed`, `pre-existing`, `out-of-scope`, `low`): append to `review_history` with what it measured of the round (`measured`): the PR's size at `--sha`, its diff from where it left `--base` (the head and base `feature reviewer` pinned, so the diff the reviewers read), what was written since the round before, and the resulting gate verdict; set `last_review`, post a timeline comment, and print that verdict + next step. Refuses if no PR is linked, if it isn't `--pr` (the PR `feature reviewer` pinned, which `feature pr` moved the link off while the reviewers ran), or the PR's base branch ≠ the feature's tracked parent (each means a wrongly-scoped review), if `--sha` or `--base` names no single commit of this clone, if `--sha` has no commit in common with `--base`, if a `matched` problem is in `--found` (credit it there), isn't the feature's, or closed as fixed by a fix `--sha` holds (one of its fix commits, or any fix when none is recorded: a regression, to block), if `--base` isn't on origin's base branch or holds `--sha`, or if git is older than 2.43. `--sha` is stored as the full sha it names (the round's `sha`); `--base` is resolved to the commit the PR's diff is measured from: the round stores that diff's start, `measured.fork`, where the PR left `--base`, which `--base` has moved past whenever the base did, and `--base` itself with the PR's base branch, `measured.base`, so a later round knows where that base was. See "The in-session review". |
 | `feature problem add --title <t> --sev <high\|med\|low> [--body <b> \| --body-file <path\|->] [--repeats <number>]` | File a problem on the tracker, the feature's next P`n`. It blocks the gate until closed, at any severity. `--body-file -` reads the detail from stdin (multi-line failure scenarios with code snippets survive intact); mutually exclusive with `--body`. `--repeats` names a fixed problem the new one is the same kind of bug as (a root-cause fix of it would have prevented this one), kept on the problem; refuses one that is open or closed without a fix. |
 | `feature problem resolve <number> [--commit <sha> …]` | Close a problem as fixed, with its fix commits (full shas) on the close, which the gate reads: a commit that fixed only low problems needs no review. Run on a problem closed as fixed already, it closes nothing more; on one closed another way, it refuses, naming `block` to reopen it. If a review round found it, rewrite the PR's ship block, which shows that round's row once its last problem closes. |
 | `feature problem wontfix <number> --reason <why> [--issue <issue#> \| --never-landed]` | Not relevant (false positive, by design, out of this PR's scope): close it as `wontfix`, with the reason. A finding out of the PR's scope that is still worth doing names the open GitHub issue it was filed in (`--issue`), kept on the close. `--never-landed` is the close-out of a feature whose PR closed unmerged: closes it as `never-landed`, which the review stats read as unjudged; it refuses unless the PR closed unmerged, the feature isn't recorded merged, and no open PR no other live feature links proposes the branch again. Like `resolve`, rewrites the PR's block for a round's problem, and refuses one closed another way. |
@@ -1018,29 +1018,29 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
       takes the PR's base as the parent), `feature pr` if tracked but unlinked; stop if the
       PR's base isn't the tracked parent
    2. `feature describe` ─▶ title + description from the motivation and commit messages
-   3. the brief reviewers and the `/code-review` one, and any the user adds for the run with the brief, started together; `feature reviewer --branch` pins the round's snapshot: the
+   3. the reviewers, and any the user adds for the run, started together, all with ship's brief; `feature reviewer --branch` pins the round's snapshot: the
       PR's head and base branch from one `gh pr view`, refuses, changing nothing, unless the PR's
       worktree is at the head with no tracked changes, then the base's tip fetched (a shallow clone
-      deepened first), and prints the provider, model id and names of each default, that worktree, the head to
-      record and the range `<fork sha>..<head sha>` all review
-      (the brief reviewers: the ones the user named, else the defaults, `reviewer.BRIEF`; the
-      `/code-review` reviewer: Claude)
+      deepened first), and prints the provider, model id and names of each default, the round's scope
+      (`reviewer.round_scope`: full or serious), that worktree, the head to record and the range
+      `<fork sha>..<head sha>` all review
+      (the reviewers: the ones the user named, else the defaults, `reviewer.BRIEF`; the first is the
+      checks reviewer)
       orchestrator_capabilities ─▶ each one's model, by its id (a named one: the pin it is a name of, else its family's newest), and that model's options
       ─▶ that model's effort option (whatever the listing names it) set to high
       delegate_task(<reviewer>, <options>,
-                    "<the brief> for PR #<n> on `git diff <fork sha>..<head sha>`, read only in <the worktree>")
-      ─▶ raw defects, spec gaps, design smells, flaws comments cover + the reviewer's grade of risk and complexity
+                    "<the brief at the round's scope> for PR #<n> on `git diff <fork sha>..<head sha>`,
+                     read only in <the worktree>")
+      ─▶ raw defects (a serious round: high and med only) + the reviewer's grade of risk and complexity;
+         the checks reviewer's, in a full round, also spec gaps, design smells and flaws comments cover
          (the reviewer gets the recorded request as intent, never tracked state)
-      delegate_task(<the /code-review reviewer>, <options>,
-                    "cd <the PR's worktree>, check pwd held, then /code-review high <fork sha>..<head sha>
-                     --max-findings all, read only, findings as text")
-      ─▶ raw defects from /code-review's own finders
       every reviewer's final message read to the end from its child thread
    4. NOW load tracked state, merge the reviewers' findings (the same defect from several is one),
       and for each finding decide (real code + problems):
        ├─ traced or ran?     no ─▶ drop (only cited: a false positive until shown): unconfirmed
        ├─ caused by THIS PR? no ─▶ not a problem: reported as pre-existing (dropped as that); the user picks a
        │                           separate fix PR or an issue for later
+       ├─ low in a serious round? ─▶ drop, unchecked: low (a repeat of a tracked problem still matched or blocked)
        ├─ the PR's to change? no ─▶ drop (a contrived case, work the finding asks for past the PR's intent,
        │                           a smell or a comment's flaw with no concrete cost): out-of-scope; behaviour
        │                           the diff adds unasked stays a spec finding
@@ -1055,13 +1055,13 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
                                                     (spec, design and comment findings: always low)
    5. `feature review record --pr <the PR feature reviewer printed>
                              --sha <the head it printed> --base <the base sha it printed>
+                             --scope <the round's scope>
                              --found <problems filed & regressed>
                              --regressions <high/med reopened #s> --risk --blast-radius --complexity --why
-                             --reviewer <model> <#s> [matched=<#> …] [<reason>=<count> …] …
-                             --code-review <model> <#s> [matched=<#> …] [<reason>=<count> …]`
+                             --reviewer <model> <#s> [matched=<#> …] [<reason>=<count> …] …`
                              (each finding dropped: the problem it repeated as matched=<#>, else
-                             unconfirmed (only cited, or it didn't hold up), pre-existing, or
-                             out-of-scope (real, but not the PR's to change))
+                             unconfirmed (only cited, or it didn't hold up), pre-existing,
+                             out-of-scope (real, but not the PR's to change), or low (a serious round's))
                              (refuses if no PR linked, or if it isn't --pr: `feature pr` moved the link
                              while the reviewers ran; it writes state last, so a failed call records
                              nothing and a retry records once)
@@ -1111,7 +1111,7 @@ mindset that misses bugs the fixes themselves introduced. Each round delegates t
 thread that is handed only the PR number and worktree path, so run 1 and run 5 find with equal
 rigor. The defaults are a constant
 (`reviewer.BRIEF`); the user replaces them for one run by naming a reviewer when they ask to ship,
-so that run's rounds run the named one and `/code-review`, and the ship skill passes that name to
+so that run's rounds run the named one alone, and the ship skill passes that name to
 every round of the run. Each default is pinned to a T3 model
 id, not a family whose newest model the round would take: T3's short list of a provider's models
 lags its catalog, and kept offering gpt-6.1-sol, alone, once gpt-6.2-sol was in it, while a search
@@ -1131,23 +1131,28 @@ rather than guesses: it fails when none of the model's options is an effort that
 when more than one could be, and it passes that option alone, since a child inherits the options
 it isn't passed from the thread that starts it when both are of one provider.
 
-**Why several reviewers.** One reviewer finds what one model finds. So every round runs, by
-default, the models of `reviewer.BRIEF` on ship's brief and Claude Code's `/code-review`
-(`reviewer.CODE_REVIEW`) in its own Claude thread beside them, and the fork merges what all found
-before it verifies and files anything. They differ in more than the model. The brief reviewers work
-from ship's brief, which asks for spec gaps, design smells, comments and
-the grade. `/code-review` runs its own finders and is maintained with Claude Code, so ship doesn't
-hand-roll a second review prompt (motivation.md #2). `/code-review` runs with `--max-findings all`: without
-it, `/code-review` reports only up to its level's limit, or up to the limit the user last typed in
-their own sessions, so a round would drop findings past it. A Claude child returns the findings as text: run
-on PR #264, it ran read-only and listed its three findings, each with file, failure scenario and fix.
-A round needs them all: if any reviewer fails, the round records no review, because a round
-recorded on some of its finders would read as the full sweep. Each round costs a review per
-reviewer, which was the trade chosen. A reviewer the user names replaces every brief default,
-never `/code-review`: which one of several it would replace is no rule, so a run with a named
-reviewer runs the named one and `/code-review`. The user can add more reviewers for a run
-("also review with Grok"): each runs ship's brief beside the defaults, every round of the run, and
+**Why several reviewers, on one brief.** One reviewer finds what one model finds. So every round runs, by
+default, the models of `reviewer.BRIEF`, Sol and Claude, and the fork merges what all found before it verifies and
+files anything. They all run ship's brief, so the rounds table and the stats compare models, not prompts: Claude used
+to run Claude Code's `/code-review high` instead (motivation.md #2, #21), whose recipe asks for recall, verifies
+nothing and targets at least five findings, while Sol alone checked spec, design and comments, so neither column said
+what its model found that the other's missed (#30). The brief carries `/code-review`'s three angles instead. Only the
+first reviewer, the checks reviewer, runs the spec, design and comment checks: two reviewers finding the same smell
+cost a triage each and file one problem. A round needs every reviewer: if any fails, the round records no review,
+because a round recorded on some of its finders would read as the full sweep. Each round costs a review per
+reviewer, which was the trade chosen. A reviewer the user names replaces every default. The user can add more
+reviewers for a run ("also review with Grok"): each runs the brief beside the defaults, every round of the run, and
 is needed like them, so the rounds table can compare what each model finds.
+
+**Why a round's scope.** Most of review's cost is the fix work its problems bring, and four fifths of that went on
+rounds after the first, three fifths on their lows (motivation.md #30). A PR's code gets one full round: its first,
+and the one that reviews a redesign, which rewrote it, files findings of every severity and runs the checks. Every
+other round is serious: its brief asks for high and med defects only, the triage drops a low finding as `low` without
+checking it, and `feature review record --scope serious` refuses a new low problem in `--found`, so the scope holds
+whatever the triage does. A low the round matches to a tracked problem is still matched or blocked: its fix exists
+already. Whether a round's commits are fixes or new work, the history doesn't say, so the ship run asks for a full
+round when new work lands, and the user can ask for one; `--scope full` is taken on any round, `--scope serious` only
+where `round_scope` says so.
 
 **Why every reviewer reviews one pinned snapshot, in the PR's worktree.** A round used to
 predict or carry parts of what it reviewed: which head, whether GitHub serves the PR's diff (it
@@ -1186,16 +1191,16 @@ diff endpoint is never asked, so there is nothing about it to predict. The round
 printed head, never `git rev-parse HEAD`: a commit after it shows at the gate as unreviewed.
 
 Every reviewer reads the code around the diff from the PR's worktree, which ship already keeps.
-`/code-review` also adds its checkout's uncommitted changes to its target (run on a range from a
-checkout with an uncommitted edit, it reported a finding in the edited file), so `feature reviewer`
-refuses, changing nothing, unless the worktree's `HEAD` is the pinned head and `git status
+A reviewer reads the files on disk, and `/code-review`, which ran as one until #30, added its checkout's
+uncommitted changes to its target (run on a range from a checkout with an uncommitted edit, it reported a
+finding in the edited file), so `feature reviewer` refuses, changing nothing, unless the worktree's `HEAD` is the pinned head and `git status
 --porcelain --untracked-files=no` is empty. Untracked files aren't refused: a worktree in use always
 has some (a `.venv`, caches), and `git diff <range>` holds none of them. The reviewer is a
-`delegate_task` whose brief names the worktree to read in, the `/code-review` reviewer too. Its
-first phase reads the folder its shell is in, and a `delegate_task` child starts in this thread's
-checkout (`isolation: "shared"`), with no say in where: from a thread on the project root, that is
-the base branch. So its task `cd`s into the worktree, and a second shell call checks with `pwd` that
-the move held. Claude Code keeps a `cd` only inside the folder the session started in, and snaps
+`delegate_task` whose brief names the worktree to read in. A `delegate_task` child starts in this
+thread's checkout (`isolation: "shared"`), with no say in where: from a thread on the project root,
+that is the base branch. So the brief has it prefix every shell command with `cd <the worktree> &&`
+and give file tools absolute paths under it; the `/code-review` reviewer, whose recipe reads the
+folder its shell is in, `cd`'d into the worktree and checked with `pwd` that the move held. Claude Code keeps a `cd` only inside the folder the session started in, and snaps
 the shell back from anywhere else: a child that `cd`s into `/tmp` or `~/.t3/worktrees/…` from a
 thread on `~/skills` is back in `~/skills` at its next call, and `/code-review` would then review
 the base branch's checkout and find nothing wrong. Inside it the `cd` holds, and `/code-review`
@@ -1283,8 +1288,7 @@ review never finished. Verified empirically: no jetsam (OOM) events fired, and s
 calls succeed; only the long review child was killed, and only when spawned as a grandchild of a
 managed session. A subagent is a sub-task *inside the already-alive session process* — there is
 no second `claude` to reap — so it keeps the reaping fix while restoring reviewer independence.
-The reviewers are not grandchildren of the session either: T3 Code runs each reviewer, the
-`/code-review` one included, as a thread of its own, outside the session's process tree.
+The reviewers are not grandchildren of the session either: T3 Code runs each reviewer as a thread of its own, outside the session's process tree.
 
 **Dedup is semantic, not string-based.** An even earlier design fingerprinted `sha1(file +
 title)`, but two reviews word the same bug differently every time, so a title fingerprint almost

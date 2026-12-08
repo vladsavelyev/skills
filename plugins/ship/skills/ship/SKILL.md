@@ -117,7 +117,10 @@ Under T3, `link_pull_request` the PR to this thread before the first round, unle
    review (a fresh one past an `OPEN` gate). If the user named a reviewer ("ship
    it, review with Grok") or added one ("also review with Grok"), say so in every round's `args`
    for the whole run; otherwise the
-   round takes the defaults. Then, by its report:
+   round takes the defaults. Ask for a full round (`full`) when the user asks for one, and in the
+   round after commits that aren't the fix round's own landed on the branch (the user's or
+   another agent's new work): the round's own scope reviews only the first round and a
+   redesign in full. Then, by its report:
    - `Blocked:` no PR, or its base isn't the tracked parent: open a draft against the parent (`gh
      pr create --repo <OWNER/NAME> --draft --base <parent>`) or retarget it (`gh pr edit <PR#>
      --repo <OWNER/NAME> --base <parent>`, then push, an empty commit if there's nothing else: a

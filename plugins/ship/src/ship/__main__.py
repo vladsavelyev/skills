@@ -308,11 +308,10 @@ def cmd_handover(args: argparse.Namespace) -> None:
 def cmd_reviewer(args: argparse.Namespace) -> None:
     measure.require_git()
     pinned = _pin_round(args.branch or current_branch())
-    for brief in reviewer.BRIEF:
-        print(f"Default reviewer: {_pin(brief)}")
-    print(
-        f"/code-review reviewer: {_pin(reviewer.CODE_REVIEW)}, runs `{reviewer.code_review_command(str(pinned.diff_range))}`"
-    )
+    for i, brief in enumerate(reviewer.BRIEF):
+        checks = ", and the spec, design and comment checks in a full round" if i == 0 else ""
+        print(f"Default reviewer: {_pin(brief)}{checks}")
+    print(f"Scope: {pinned.scope.scope}, as {pinned.scope.why}")
     print(f"All read code only in PR #{pinned.pr}'s worktree {pinned.worktree}")
     print(f"PR: #{pinned.pr}, the round's to record")
     print(f"PR #{pinned.pr}'s head: {pinned.diff_range.head}, the round's to record")
@@ -331,6 +330,7 @@ class PinnedRound:
     base_branch: str
     base: str
     diff_range: CommitRange
+    scope: reviewer.RoundScope
 
 
 def _pin_round(branch: str) -> PinnedRound:
@@ -361,6 +361,7 @@ def _pin_round(branch: str) -> PinnedRound:
         base_branch=base,
         base=base_sha,
         diff_range=CommitRange(fork=fork, head=head),
+        scope=reviewer.round_scope(state),
     )
 
 
@@ -449,8 +450,6 @@ def _checked_reviewers(
     ref: str, credits: list[assess.Credit], found: list[int], filed: tuple[Problem, ...], head: str
 ) -> list[assess.Credit]:
     refuse = f"Refusing to record a review for {ref}:"
-    if (runs := sum(c.reviewer.code_review for c in credits)) != 1:
-        sys.exit(f"{refuse} a round runs /code-review once, but --code-review is given {runs} times.")
     keys = [c.reviewer for c in credits]
     if twice := sorted({k.heading for k in keys if keys.count(k) > 1}):
         sys.exit(f"{refuse} {', '.join(twice)} is given as more than one reviewer; name each reviewer once.")
@@ -493,6 +492,33 @@ def _checked_reviewers(
     return credits
 
 
+def _check_scope(
+    ref: str,
+    scope: reviewer.Scope,
+    default: reviewer.RoundScope,
+    found: dict[str, list[int]],
+    earlier: set[int],
+    credits: list[assess.Credit],
+) -> None:
+    """Refuse a round recorded at a narrower scope than its default, a serious round that files a new low problem,
+    and a full round that drops a finding as low instead of filing it."""
+    refuse = f"Refusing to record a review for {ref}:"
+    if scope is reviewer.Scope.SERIOUS and default.scope is reviewer.Scope.FULL:
+        sys.exit(f"{refuse} --scope {scope}, but this round is {default.scope}, as {default.why}.")
+    if scope is reviewer.Scope.SERIOUS and (new_low := sorted(set(found.get(problems.LOW, [])) - earlier)):
+        sys.exit(
+            f"{refuse} a {scope} round files no new low problem, but --found has {_numbered(new_low)}: close it as "
+            f"wontfix (`feature problem wontfix <#> --reason 'low, found in a {scope} round'`) and count the finding "
+            f"as {assess.DropReason.LOW}=<count> after its reviewer."
+        )
+    if scope is reviewer.Scope.FULL and (
+        dropping := [c.reviewer.heading for c in credits if c.dropped.counts[assess.DropReason.LOW]]
+    ):
+        sys.exit(
+            f"{refuse} a {scope} round files its low findings, but {', '.join(dropping)} drops some as {assess.DropReason.LOW}."
+        )
+
+
 def cmd_review_record(args: argparse.Namespace) -> None:
     branch = args.branch or current_branch()
     with feature.changing(branch) as change:
@@ -533,6 +559,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     filed = change.snapshot().problems
     found, new_serious, new_low = _round_finds(ref, filed, args.found)
     reviewers = _checked_reviewers(ref, args.reviewers, args.found, filed, args.sha)
+    _check_scope(ref, args.scope, reviewer.round_scope(state), found, found_in(state["review_history"]), reviewers)
     serious = problems.serious(found)
     regressed = sorted(set(args.regressions))
     if stray := [n for n in regressed if n not in serious]:
@@ -1864,10 +1891,6 @@ _DROP_REASONS_HELP = "; ".join(f"{r} ({r.meaning})" for r in assess.DropReason)
 
 
 class _AppendCredit(argparse.Action):
-    def __init__(self, *args, code_review: bool, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.code_review = code_review
-
     def __call__(self, parser, namespace, values, option_string=None):
         model, *rest = values
         try:
@@ -1891,7 +1914,7 @@ class _AppendCredit(argparse.Action):
                     f"{', '.join(assess.DropReason)}: not {key}={value}",
                 )
         credit = assess.Credit(
-            assess.Reviewer(name, self.code_review),
+            assess.Reviewer(name, code_review=False),
             frozenset(int(n) for n in numbers),
             assess.Drops(frozenset(matched), counts),
         )
@@ -1975,8 +1998,8 @@ def build_parser() -> argparse.ArgumentParser:
         "reviewer",
         help="Pin a round of the branch's PR (which it needs): take its head and base as one `gh pr view` "
         "saw them, refuse unless the PR's worktree is at that head with no tracked changes, fetch the base, and "
-        "print the T3 provider, model and names of each default reviewer and of Claude's /code-review, the worktree "
-        "all read, the head to record, the base, and the range `<fork sha>..<head sha>` all review. Exits 75 when GitHub "
+        "print the T3 provider, model and names of each default reviewer, the round's scope (full or serious), the "
+        "worktree all read, the head to record, the base, and the range `<fork sha>..<head sha>` all review. Exits 75 when GitHub "
         "hasn't caught up with a push yet: run it again",
     )
     c.add_argument("--branch", help="The branch whose PR is reviewed (default: current)")
@@ -2044,24 +2067,27 @@ def build_parser() -> argparse.ArgumentParser:
         "--complexity", required=True, choices=tuple(assess.Level), help="The reviewers' grade of its complexity"
     )
     r.add_argument("--why", required=True, help="One or two sentences: what drives that risk and complexity")
-    for flag, code_review, who in (
-        ("--reviewer", False, "A reviewer with ship's brief (repeatable)"),
-        ("--code-review", True, "The reviewer that ran /code-review"),
-    ):
-        r.add_argument(
-            flag,
-            dest="reviewers",
-            action=_AppendCredit,
-            code_review=code_review,
-            nargs="+",
-            required=True,
-            metavar=("MODEL", "PROBLEM|matched=PROBLEM|REASON=COUNT"),
-            help=f"{who}: the model it ran, as T3 lists it (its label, else its id), which names its column in "
-            f"the PR body's rounds table, then the problems of --found its findings went into, and its findings "
-            f"the round dropped instead of filing: each problem of the feature one repeated, open or closed as not "
-            f"relevant, as {assess.MATCHED}=<problem>, and how many of the others it dropped, as <reason>=<count> "
-            f"with the reason one of {_DROP_REASONS_HELP}",
-        )
+    r.add_argument(
+        "--scope",
+        required=True,
+        type=reviewer.Scope,
+        choices=tuple(reviewer.Scope),
+        help="The round's scope, as `feature reviewer` printed it, or full when the user asked for a full review: "
+        "full files findings of every severity; serious files no new low problem",
+    )
+    r.add_argument(
+        "--reviewer",
+        dest="reviewers",
+        action=_AppendCredit,
+        nargs="+",
+        required=True,
+        metavar=("MODEL", "PROBLEM|matched=PROBLEM|REASON=COUNT"),
+        help="A reviewer of the round (repeatable): the model it ran, as T3 lists it (its label, else its id), which "
+        "names its column in the PR body's rounds table, then the problems of --found its findings went into, and its "
+        "findings the round dropped instead of filing: each problem of the feature one repeated, open or closed as "
+        f"not relevant, as {assess.MATCHED}=<problem>, and how many of the others it dropped, as <reason>=<count> "
+        f"with the reason one of {_DROP_REASONS_HELP}",
+    )
     r.add_argument("--branch")
     r.set_defaults(func=cmd_review_record)
 

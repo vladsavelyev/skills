@@ -91,7 +91,8 @@ CODE_REVIEW_MARK = " /code-review"
 @dataclass(frozen=True)
 class Reviewer:
     """A reviewer of a round: the model it ran, and whether it ran Claude Code's `/code-review` rather
-    than ship's brief. Each one has its own column in the rounds table."""
+    than ship's brief. Each one has its own column in the rounds table. Every reviewer runs the brief now; a
+    `/code-review` one is kept ON PURPOSE, as the tracker's rounds from before motivation.md #30 hold them."""
 
     model: str
     code_review: bool
@@ -107,6 +108,7 @@ class DropReason(StrEnum):
     UNCONFIRMED = "unconfirmed"
     PRE_EXISTING = "pre-existing"
     OUT_OF_SCOPE = "out-of-scope"
+    LOW = "low"
 
     @property
     def meaning(self) -> str:
@@ -120,6 +122,7 @@ _DROP_MEANINGS = {
         "real, but not the PR's to change: a contrived case, a change past what the PR's intent asked for, "
         "a smell of no cost"
     ),
+    DropReason.LOW: "low, in a serious round, which files only high and med, so left unchecked",
 }
 
 MATCHED = "matched"
@@ -135,10 +138,10 @@ class Drops:
 
     @classmethod
     def parse(cls, stored: dict) -> "Drops":
-        # A round recorded before out-of-scope existed stores no count of it, and dropped none as it. Kept ON
+        # A round recorded before out-of-scope or low existed stores no count of it, and dropped none as it. Kept ON
         # PURPOSE, as the tracker holds those rounds, some imported from the GitHub feature issues (`legacy`). Every
         # other reason was stored from the start, so a round missing one fails to load.
-        counts = {DropReason.OUT_OF_SCOPE: 0} | {
+        counts = {DropReason.OUT_OF_SCOPE: 0, DropReason.LOW: 0} | {
             DropReason(reason): count for reason, count in stored.items() if reason != MATCHED
         }
         return cls(frozenset(stored[MATCHED]), {reason: counts[reason] for reason in DropReason})
