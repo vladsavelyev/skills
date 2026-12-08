@@ -158,7 +158,9 @@ def set_pr_description(pr: int, text: str, title: str | None, content: str, atta
     """Replace the PR's description with `text` (and its title with `title`), with ship's block
     set to `content` below it. `text` may carry the block already (the body fetched and edited): the
     PR still ends up with exactly one (`prbody.with_description`). Each `attach` file (a screencast
-    or screenshot) is uploaded to GitHub, which rewrites a `![](./<file>)` in `text` to the asset."""
+    or screenshot) is uploaded to GitHub, which rewrites a `![](./<file>)` in `text` to the asset. Refused, before the
+    PR is touched, when `text` drops an issue the current description closes (`prbody.refuse_dropped_closes`)."""
+    prbody.refuse_dropped_closes(_gh(["gh", "pr", "view", str(pr), "--json", "body", "--jq", ".body"]), text)
     cmd = ["gh", "pr", "edit", str(pr), "--body-file", "-"]
     if title:
         cmd += ["--title", title]

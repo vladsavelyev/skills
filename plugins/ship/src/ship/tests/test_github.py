@@ -496,6 +496,16 @@ def test_set_pr_description_uploads_each_attachment(monkeypatch):
     calls: list[tuple[list[str], str]] = []
     monkeypatch.setattr(github, "run_gh", lambda cmd, *, input_text=None: calls.append((cmd, input_text)) or "")
     github.set_pr_description(7, "Why.\n\n**After**: ![](./demo.mp4)", None, QUOTE, ["./before.png", "./demo.mp4"])
-    [(cmd, body)] = calls
+    [_view, (cmd, body)] = calls
     assert cmd == ["gh", "pr", "edit", "7", "--body-file", "-", "--attach", "./before.png", "--attach", "./demo.mp4"]
     assert body.startswith("Why.\n\n**After**: ![](./demo.mp4)")
+
+
+def test_set_pr_description_refuses_to_drop_an_issue_the_pr_closes(monkeypatch):
+    # A rewrite that loses `Closes #12` would leave the issue open after the merge.
+    captured = _fake_pr_body_editor(monkeypatch, f"Why.\n\nCloses #12\n\n{BLOCK}\n")
+    with pytest.raises(Refusal, match="#12"):
+        github.set_pr_description(7, "Why, said better.", None, QUOTE, [])
+    assert "body" not in captured
+    github.set_pr_description(7, "Why, said better.\n\nFixes #12", None, QUOTE, [])
+    assert captured["body"].startswith("Why, said better.\n\nFixes #12")

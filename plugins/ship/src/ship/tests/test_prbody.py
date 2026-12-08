@@ -110,3 +110,15 @@ def test_a_block_linking_its_problems_reads_back_its_feature_alone_and_round_tri
     assert prbody.tracked_features(body) == {39}
     assert prbody.with_block(body, content) == body
     assert prbody.with_description(body, content) == body
+
+
+def test_closed_issues_reads_githubs_closing_keywords_outside_the_block():
+    body = f"Closes #12, fixes: org/app#3 and Resolved #4. See #5.\n\n{_block('> closes #99')}\n\n{SIG}"
+    assert prbody.closed_issues(body) == {"#12", "org/app#3", "#4"}
+
+
+def test_a_description_dropping_a_closed_issue_is_refused():
+    prbody.refuse_dropped_closes("Why.\n\nCloses #12", "Why, said better.\n\nfixes #12")
+    prbody.refuse_dropped_closes("Why.", "Why.\n\nCloses #12")
+    with pytest.raises(Refusal, match="#12"):
+        prbody.refuse_dropped_closes("Why.\n\nCloses #12\nCloses #13", "Why.\n\nCloses #13")
