@@ -7,7 +7,7 @@ listed model isn't its newest released one.
 from dataclasses import dataclass
 from enum import StrEnum
 
-from .state import redesigns, review_rounds
+from .state import redesigns, review_rounds, reviewed
 
 
 @dataclass(frozen=True)
@@ -45,9 +45,10 @@ class RoundScope:
 def round_scope(state: dict) -> RoundScope:
     """The scope the next round of a feature takes by default: full for the PR's first round and for the one that
     reviews a redesign, which rewrote the code; serious otherwise. Four fifths of the fix spend went on later rounds,
-    most of it on their lows (motivation.md #30). A review the user asks to be full is full whatever this says."""
+    most of it on their lows (motivation.md #30). A review the user asks to be full is full whatever this says. The
+    first round is of the PR the feature links now: a PR it moved its link to starts at full."""
     rounds = review_rounds(state["review_history"])
-    if not rounds:
+    if not any(reviewed(r, state) == state["pr"] for r in rounds):
         return RoundScope(Scope.FULL, "the PR's first round")
     last = rounds[-1]["run"]
     if last in {r["run"] for r in redesigns(state)}:
