@@ -17,11 +17,8 @@ gate, another reviewer).
 **Never ship debt.** Every problem a review files, at every severity including `low`, is closed
 before the PR ships: fixed, or closed as `wontfix` because it isn't relevant. The gate stays shut
 while any problem is open, so file every real finding that is the PR's to change and in the
-round's scope: the caller fixes them all. A **full** round files findings of every severity, and
-its checks reviewer also checks spec, design and comments. A **serious** round files only high
-and med defects: the PR had its full round, and what is new since is mostly the fixes of its
-problems, where lows took most of the fix work and few were worth it. `feature reviewer`
-prints the round's scope; a round your arguments ask to be full is full.
+round's scope: the caller fixes them all. A **full** round files every severity; a **serious**
+one, high and med defects only (step 3).
 
 The `feature` CLI keeps every feature on the ship tracker, a service beside GitHub: a tracked feature
 is a branch, its worktree, its PR and its record on the tracker, and review findings are its problems
@@ -94,9 +91,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    line if your harness asks for one. `feature describe` takes the text with or without ship's
    block (editing the fetched body is fine) and writes exactly one, above that signature. The
    reviewers and step 5 read this description to know the PR's intent, so it comes first.
-3. **Have the reviewers find, blind, side by side.** Every round runs each default reviewer
-   `feature reviewer` prints, all with the brief below; a reviewer the user names replaces every
-   default for the run. `feature reviewer --branch <branch>` pins what they review: the PR's head and base as one `gh pr view` saw them,
+3. **Have the reviewers find, blind, side by side**, all with the brief below. `feature reviewer --branch <branch>` pins what they review: the PR's head and base as one `gh pr view` saw them,
    the base fetched. It refuses, changing nothing, unless the PR's worktree is at that head with no
    changes to tracked files. When GitHub hasn't yet moved the PR's head to a push, it waits for it,
    for up to five minutes, so run it with a ten-minute timeout. It prints a T3 provider instance
@@ -111,10 +106,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      printed as a default) is that reviewer: start it once, and record it once in step 7.
 
    The **checks reviewer** is the first of them: the default `feature reviewer` marks as running
-   the checks, or the first one your arguments name. In a full round its brief keeps the spec,
-   design and comment checks; every other reviewer's brief, and every brief in a serious round,
-   leaves them out. Fill the brief's scope from the scope `feature reviewer` printed, or `full`
-   when your arguments ask for a full review.
+   the checks, or the first one your arguments name. The round's scope is the one `feature
+   reviewer` printed, or `full` when your arguments ask for a full review.
 
    Those are the round's reviewers: look up and check only them, never a default it doesn't run.
    Call `orchestrator_capabilities` once, for all of them.
@@ -189,8 +182,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    far up this ladder as is cheap: cited (you read the line), traced (you walked the failure
    step by step and it gets there), ran (a script or test calling the real code fails as
    described; include it); the root-cause fix. If you find nothing, say so plainly. In a serious
-   round, report only high and med defects and leave out every low one: the PR had its full
-   review, and what is new since is mostly fixes of its problems.
+   round, report high and med defects only: the PR had its full review.
    ```
    The checks:
    ```
@@ -270,11 +262,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    reviewer that are the same defect are one finding of it.
    - The same defect from several reviewers is one finding: merge them, keeping the better
      evidence and failure scenario, and credit its problem to each of them.
-   - In a serious round, a finding you'd judge low (a reviewer's low, a spec, design or comment
-     finding, or one whose failure needs a path the brief's high and med don't reach) is dropped
-     as `low` without taking it further: checking it would cost what the scope saves. A finding
-     that repeats a problem of the feature is still matched or blocked as the bullet on a
-     repeated problem says, a low one too: its fix exists already.
+   - In a serious round, drop a finding you'd judge low as `low`, unchecked: checking it would
+     cost what the scope saves. One that repeats a problem of the feature is still matched or
+     blocked, a low one too (the bullet on a repeated problem).
    - Take its evidence at least to traced, and to ran when a script or test against the real
      code is cheap. Stuck at cited → drop it as `unconfirmed`.
    - Never run `sudo`, not even `sudo -n`: it stops for the user's approval. To make a file owned by
@@ -332,8 +322,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    there mid-round was reviewed by no reviewer, and recording the printed head leaves it to the next
    round. The base sizes the round as the diff the reviewers read, though the base moved since. Pass
    `--found` listing every problem steps 5–6 filed or blocked this round (bare `--found` if none);
-   the CLI counts them by severity and lists them in the round's row of the rounds table in the PR body (low ones
-   counted, not numbered), which shows once they're all closed; the tracker's page of the feature numbers them all. Write
+   the CLI lists them in the round's row of the PR body's rounds table. Write
    `--summary` as a real sentence about what was reviewed and found, never a bare "clean pass";
    name any spec, design and comment findings in it. Pass the reviewers' grade as `--risk`,
    `--blast-radius`, `--complexity` and `--why`, never lowered. Raise complexity when the findings
