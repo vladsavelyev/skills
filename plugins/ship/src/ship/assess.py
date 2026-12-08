@@ -138,9 +138,9 @@ class Drops:
 
     @classmethod
     def parse(cls, stored: dict) -> "Drops":
-        # A round recorded before out-of-scope or low existed stores no count of it, and dropped none as it. Kept ON
-        # PURPOSE, as the tracker holds those rounds, some imported from the GitHub feature issues (`legacy`). Every
-        # other reason was stored from the start, so a round missing one fails to load.
+        # A round recorded before out-of-scope or low existed (low: schema 4) stores no count of it, and dropped none
+        # as it. Kept ON PURPOSE, as the tracker holds those rounds, some imported from the GitHub feature issues
+        # (`legacy`). Every other reason was stored from the start, so a round missing one fails to load.
         counts = {DropReason.OUT_OF_SCOPE: 0, DropReason.LOW: 0} | {
             DropReason(reason): count for reason, count in stored.items() if reason != MATCHED
         }

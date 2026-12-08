@@ -464,7 +464,7 @@ def _imported(issue: int) -> importer.Imported:
         "title": f"#{issue}",
         "status": "merged",
         "pr": 12,
-        "state": importer._schema_4(state | {"branch": f"b{issue}"}),
+        "state": importer._tracker_schema(state | {"branch": f"b{issue}"}),
         "legacy_issue": issue,
         "created_at": "2026-01-01T00:00:00Z",
         "created_by": "a",

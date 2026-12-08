@@ -3509,7 +3509,7 @@ def test_sync_refuses_a_state_of_another_schema_before_it_syncs(monkeypatch, fak
     synced: list[bool] = []
     _seed(fake_tracker, _merged_state() | {"schema": 3})
     monkeypatch.setattr(cli, "sync_with_base", lambda stack: synced.append(stack))
-    with pytest.raises(SystemExit, match="F7's state is schema 3, but this CLI speaks schema 4"):
+    with pytest.raises(SystemExit, match=f"F7's state is schema 3, but this CLI speaks schema {SCHEMA}"):
         cli.main(["sync", "--branch", "add-oauth"])
     assert synced == [] and fake_tracker.writes() == []
 
@@ -3654,8 +3654,8 @@ def test_status_json_is_json_for_a_branch_whose_feature_closed_out_and_one_never
 
 
 def test_status_refuses_a_state_of_another_schema_rather_than_judge_it(monkeypatch, fake_tracker, capsys):
-    _seed(fake_tracker, _merged_state() | {"schema": 5})
-    with pytest.raises(SystemExit, match="F7's state is schema 5, but this CLI speaks schema 4"):
+    _seed(fake_tracker, _merged_state() | {"schema": SCHEMA + 1})
+    with pytest.raises(SystemExit, match=f"F7's state is schema {SCHEMA + 1}, but this CLI speaks schema {SCHEMA}"):
         cli.main(["status", "--branch", "add-oauth"])
     assert capsys.readouterr().out == ""
 
