@@ -33,6 +33,11 @@
       "source": "./plugins/cdt"
     },
     {
+      "name": "resmon",
+      "description": "What is using a Linux machine's CPU, memory and swap, by kind of process (claude, codex, pytest, node tests, docker, browser, ...) and by owner (each T3 agent thread, container, service), now and over the past week: a sampling service with a dashboard and JSON API, and a CLI agents check before heavy work.",
+      "source": "./plugins/resmon"
+    },
+    {
       "name": "pstack",
       "description": "Skills from pstack: /how explains a subsystem, /why traces why code is shaped the way it is, /arena races parallel candidates and grafts the best, /blast-radius proves what a change could break, /bro restates the last message plainly, /no-comments deletes comments and fixes the code they excused, /architect sketches a shape before code, /create-verification-skill and /create-formal-verification-skill generate a project skill that drives the app or formally verifies a property (with maintain-* passes to keep each true to the code), /statechart checks a TLA+ model and draws it as a Mermaid statechart with the shortest path to each broken rule, unslop cuts AI tells from writing.",
       "source": "./plugins/pstack"
