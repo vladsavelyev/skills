@@ -34,6 +34,8 @@ _END = "<!-- /ship -->"
 _TAG_RE = re.compile(r"(?m)^<!-- (/?)ship -->[ \t]*(?=\r?$)")
 _SIGNATURE_PREFIX = "🤖"
 _TRACKED_RE = re.compile(r"(?m)^> \*\*Tracked:\*\* \[F(\d+)\]\(")
+# GitHub's closing keywords and the issue each closes: `Closes #12`, `Fixes: org/app#3`.
+_CLOSES_RE = re.compile(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+((?:[\w.-]+/[\w.-]+)?#\d+)\b")
 
 
 def _blocks(body: str) -> list[tuple[int, int]]:
@@ -100,6 +102,24 @@ def with_description(text: str, content: str) -> str:
         text = _without(text, start, end)
     block = _wrap(content)
     return _one_block(_place(text, block), block)
+
+
+def closed_issues(body: str) -> set[str]:
+    """The issues `body` closes on merge, as GitHub reads its closing keywords (`Closes #12`, `fixes: org/app#3`),
+    each as `#12` or `org/app#3`. Ship's block is passed over: what it links is ship's, not the author's."""
+    for start, end in reversed(_blocks(body)):
+        body = _without(body, start, end)
+    return {ref.lower() for ref in _CLOSES_RE.findall(body)}
+
+
+def refuse_dropped_closes(old: str, new: str) -> None:
+    """Refuse `new` as the description replacing `old` when it no longer closes an issue `old` closes: the PR would
+    stop closing it on merge, and a repo that checks for the link only notices on its next push."""
+    if dropped := sorted(closed_issues(old) - closed_issues(new)):
+        raise Refusal(
+            f"Refusing a description that drops the issues the PR closes: {', '.join(dropped)}. Keep a closing line "
+            "for each (`Closes #N`), or, if the PR no longer closes one, remove its line from the PR by hand first."
+        )
 
 
 def carries_block(body: str) -> bool:
