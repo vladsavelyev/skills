@@ -24,6 +24,8 @@ TOOLS_ON_PATH = [
     "realpath",
     "dirname",
     "pwd",
+    "hostname",
+    "uname",
 ]
 
 SKIP_AS_ROOT = pytest.mark.skipif(os.geteuid() == 0, reason="root reads and enters a folder whatever its mode")

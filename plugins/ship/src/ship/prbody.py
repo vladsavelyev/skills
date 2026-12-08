@@ -3,8 +3,8 @@
     <the author's description: the motivation and the evidence>
 
     <!-- ship -->
-    > <assess.render's content, among it the reference line:>
-    > **Tracking issue:** closes #39
+    > <assess.render's content, among it the line naming the feature:>
+    > **Tracked:** [F39](https://<tracker>/features/39)
     <!-- /ship -->
 
     🤖 <model> in <harness>
@@ -25,23 +25,17 @@ never guessed at.
 
 import re
 
+from .errors import Refusal
+
 _BEGIN = "<!-- ship -->"
 _END = "<!-- /ship -->"
-# Tags count only on a line of their own: the legacy reference line below ends in the same
-# `<!-- ship -->` text. A trailing `\r` is part of the line end: a body edited in GitHub's web UI
-# has `\r\n`. The block was `ship:assessment` before it held the reference too; PR bodies on GitHub
-# carry that name, so it is read as the block (and renamed on write) ON PURPOSE.
-_TAG_RE = re.compile(r"(?m)^<!-- (/?)ship(?::assessment)? -->[ \t]*(?=\r?$)")
+# Tags count only on a line of their own. A trailing `\r` is part of the line end: a body edited in GitHub's web UI
+# has `\r\n`.
+_TAG_RE = re.compile(r"(?m)^<!-- (/?)ship -->[ \t]*(?=\r?$)")
 _SIGNATURE_PREFIX = "🤖"
-
-
-# Before the block held it, the reference was a line of its own, marked so it could be told from
-# the author's own `Closes #…` lines; before that, the non-closing `Part of #<issue>`. Kept ON
-# PURPOSE, not cruft: PR bodies on GitHub carry these, and the first write under the current tags
-# drops them for this feature's issue, since the block now carries the reference. Lines naming
-# another issue are the author's (an example quoting ship's format) and stay.
-def _legacy_ref_re(issue: int) -> re.Pattern:
-    return re.compile(rf"(?m)\n*^(?:Closes #{issue} <!-- (?:ship|feature-workflow) -->|Part of #{issue})[ \t]*$")
+_TRACKED_RE = re.compile(r"(?m)^> \*\*Tracked:\*\* \[F(\d+)\]\(")
+# GitHub's closing keywords and the issue each closes: `Closes #12`, `Fixes: org/app#3`.
+_CLOSES_RE = re.compile(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+((?:[\w.-]+/[\w.-]+)?#\d+)\b")
 
 
 def _blocks(body: str) -> list[tuple[int, int]]:
@@ -50,7 +44,7 @@ def _blocks(body: str) -> list[tuple[int, int]]:
     example) leaves no way to tell where ship's block is, and guessing would cut the author's text."""
     tags = list(_TAG_RE.finditer(body))
     if [t.group(1) for t in tags] != ["", "/"] * (len(tags) // 2):
-        raise ValueError(
+        raise Refusal(
             f"Refusing to rewrite a PR body whose ship tags don't pair up: every {_BEGIN} line needs a "
             f"{_END} line after it, before the next {_BEGIN}. Fix the tags in the PR body by hand."
         )
@@ -86,44 +80,10 @@ def _one_block(body: str, block: str) -> str:
     return body
 
 
-# The reference line in ship's block: `**Tracking issue:** closes #N` now, `Feature tracking issue:
-# closes #N` before. Both are read ON PURPOSE: PRs still open carry the old one until ship next
-# writes their block.
-_BLOCK_REF_RE = re.compile(r"(?:\*\*Tracking issue:\*\*|Feature tracking issue:) closes #(\d+)")
-_MARKED_REF_RE = re.compile(r"(?m)^Closes #(\d+) <!-- (?:ship|feature-workflow) -->[ \t]*\r?$")
-_PART_OF_RE = re.compile(r"(?m)^Part of #(\d+)[ \t]*\r?$")
-
-
-def tracking_issue(body: str) -> int | None:
-    """The feature issue ship's own text in a PR body names, or None for a PR ship hasn't linked: its
-    block's reference line, or, in a body ship wrote before the block carried it, the marked
-    reference line (`_legacy_ref_re`). Read from the PR alone, so it works on any machine, with or
-    without this clone's wiring. An older body's unmarked `Part of #N` could be the author's:
-    `part_of_references` lists those for the caller to check."""
-    for start, end in reversed(_blocks(body)):
-        if found := _BLOCK_REF_RE.search(body, start, end):
-            return int(found.group(1))
-    found = _MARKED_REF_RE.search(body)
-    return int(found.group(1)) if found else None
-
-
-def part_of_references(body: str) -> list[int]:
-    """The issues a body's `Part of #N` lines name: ship's first reference line, or the author's own."""
-    return [int(n) for n in _PART_OF_RE.findall(body)]
-
-
-def with_block(body: str, content: str, issue: int) -> str:
-    """`body` with ship's block set to `content`, rewriting only what is between its tags.
-
-    A body that has no block under the current tags yet is one ship wrote before: its old
-    reference lines for `issue` are dropped, since the block carries the reference now, and a
-    block under the old name is replaced. A body with several blocks (written before ship kept to
-    one, or edited by hand) keeps the last one's place and drops the others. After that nothing
-    outside the tags changes."""
+def with_block(body: str, content: str) -> str:
+    """`body` with ship's block set to `content`, rewriting only what is between its tags. A body with several blocks
+    (edited by hand) keeps the last one's place and drops the others. Nothing outside the tags changes."""
     blocks = _blocks(body)
-    if not blocks or not body.startswith(_BEGIN, blocks[-1][0]):
-        body = _legacy_ref_re(issue).sub("", body)
-        blocks = _blocks(body)
     block = _wrap(content)
     if not blocks:
         return _one_block(_place(body, block), block)
@@ -142,3 +102,36 @@ def with_description(text: str, content: str) -> str:
         text = _without(text, start, end)
     block = _wrap(content)
     return _one_block(_place(text, block), block)
+
+
+def closed_issues(body: str) -> set[str]:
+    """The issues `body` closes on merge, as GitHub reads its closing keywords (`Closes #12`, `fixes: org/app#3`),
+    each as `#12` or `org/app#3`. Ship's block is passed over: what it links is ship's, not the author's."""
+    for start, end in reversed(_blocks(body)):
+        body = _without(body, start, end)
+    return {ref.lower() for ref in _CLOSES_RE.findall(body)}
+
+
+def refuse_dropped_closes(old: str, new: str) -> None:
+    """Refuse `new` as the description replacing `old` when it no longer closes an issue `old` closes: the PR would
+    stop closing it on merge, and a repo that checks for the link only notices on its next push."""
+    if dropped := sorted(closed_issues(old) - closed_issues(new)):
+        raise Refusal(
+            f"Refusing a description that drops the issues the PR closes: {', '.join(dropped)}. Keep a closing line "
+            "for each (`Closes #N`), or, if the PR no longer closes one, remove its line from the PR by hand first."
+        )
+
+
+def carries_block(body: str) -> bool:
+    """Whether `body` carries ship's block, or any part of it: a tag on a line of its own, paired or not."""
+    return _TAG_RE.search(body) is not None
+
+
+def tracked_features(body: str) -> set[int] | None:
+    """The features on the ship tracker ship's block in `body` names, None for a body with no block: a PR ship doesn't
+    track. A block names one, as `assess.render` writes it; one written before the ship tracker, or edited by hand,
+    may name none or several."""
+    if not (blocks := _blocks(body)):
+        return None
+    start, end = blocks[-1]
+    return {int(n) for n in _TRACKED_RE.findall(body[start:end])}

@@ -1,17 +1,17 @@
-"""Git/git-town wiring: branches, worktrees, parent pointers, and the branch->issue link.
+"""Git/git-town wiring: branches, worktrees and parent pointers.
 
-All per-branch wiring lives in git config so a fresh session reconstructs it exactly:
-  git-town-branch.<branch>.parent   -> base branch (owned by git-town)
-  branch.<branch>.feature-issue     -> feature issue number (owned by us)
+The one per-branch wiring ship reads lives in git config, owned by git-town, so a fresh session reconstructs it:
+  git-town-branch.<branch>.parent   -> base branch
+The feature a branch is tracked as is the ship tracker's to say (`feature.of_branch`).
 """
 
 import os
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import account
-from .shell import CommandFailed, run, try_run
+from .shell import CommandFailed, nul_fields, run, run_raw, try_run
 
 WORKTREE_ROOT = ".claude/worktrees"
 
@@ -34,7 +34,9 @@ def probe(cmd: list[str], cwd: str | None = None) -> str | None:
     """Run a git command where there may be no repository: its output, or None when git says there is none (a folder
     outside any repository, or a `.git` file pointing nowhere). Any other failure raises. In the C locale, since git
     words that answer in the user's language."""
-    result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=os.environ | {"LC_ALL": "C"})
+    result = subprocess.run(
+        cmd, cwd=cwd, capture_output=True, text=True, errors="surrogateescape", env=os.environ | {"LC_ALL": "C"}
+    )
     if result.returncode == 0:
         return result.stdout.strip()
     if result.returncode == 128 and ("not a git repository" in result.stderr or "invalid gitfile" in result.stderr):
@@ -73,13 +75,23 @@ def full_sha(rev: str, cwd: str | None = None) -> str:
     return run(["git", "rev-parse", "--verify", f"{rev}^{{commit}}"], cwd=cwd)
 
 
+def commit_of(rev: str, cwd: str | None = None) -> str | None:
+    """The full sha of the commit `rev` names, or None when this clone has no commit it names."""
+    return try_run(["git", "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"], cwd=cwd)
+
+
+def is_shallow(cwd: str | None = None) -> bool:
+    return run(["git", "rev-parse", "--is-shallow-repository"], cwd=cwd) == "true"
+
+
 def has_object(full_sha: str, cwd: str | None = None) -> bool:
     """Whether this clone has the object a full sha names (`cat-file -e` exits 1 when it doesn't)."""
     return try_run(["git", "cat-file", "-e", full_sha], cwd=cwd) is not None
 
 
 def fetch_pr_head(number: int, cwd: str | None = None) -> None:
-    """Fetch a PR's head commits. GitHub keeps `refs/pull/<n>/head` after the merge and the branch."""
+    """Fetch a PR's head commits. GitHub keeps `refs/pull/<n>/head`, the PR's last head, after the merge and the
+    branch: a head force-pushed away before it is gone."""
     _remote(["git", "fetch", "--quiet", "origin", f"refs/pull/{number}/head"], cwd=cwd)
 
 
@@ -92,19 +104,15 @@ def commits_since(since: str, head: str, cwd: str | None = None) -> list[tuple[s
 
 @dataclass(frozen=True)
 class CommitRange:
-    """The three-dot range `<base>...<head>`: what `head` changed since its merge base with
-    `base`, the diff GitHub shows of a PR."""
+    """The range `<fork>..<head>`: what `head` changed since `fork`, where it left its base, the diff GitHub shows of
+    a PR. `git diff` reads it as the diff of the two commits alone, never their history, so no replace ref of the
+    clone moves its start, as one would a three-dot range's merge base."""
 
-    base: str
+    fork: str
     head: str
 
     def __str__(self) -> str:
-        return f"{self.base}...{self.head}"
-
-
-def merge_base(a: str, b: str, cwd: str | None = None) -> str | None:
-    """The best common ancestor of two commits, or None when the checkout has none of theirs."""
-    return try_run(["git", "merge-base", a, b], cwd=cwd)
+        return f"{self.fork}..{self.head}"
 
 
 def fetch_with_history(*branches: str, cwd: str | None = None) -> dict[str, str]:
@@ -113,7 +121,7 @@ def fetch_with_history(*branches: str, cwd: str | None = None) -> dict[str, str]
     configured one may not cover a branch (a single-branch clone's), or may name one origin has since
     deleted, which fails the fetch. The shas are read from the refs written, by their full names: git
     resolves the short `origin/<branch>` to a local branch or tag of that name first."""
-    shallow = run(["git", "rev-parse", "--is-shallow-repository"], cwd=cwd) == "true"
+    shallow = is_shallow(cwd)
     refs = {branch: f"refs/remotes/origin/{branch}" for branch in branches}
     refspecs = [f"+refs/heads/{branch}:{ref}" for branch, ref in refs.items()]
     _remote(["git", "fetch", "--quiet", *(["--unshallow"] if shallow else []), "origin", *refspecs], cwd=cwd)
@@ -135,32 +143,52 @@ def changed_paths(old: str, new: str, cwd: str | None = None) -> list[str]:
     return out.splitlines() if out else []
 
 
+@dataclass(frozen=True)
+class ListedWorktree:
+    """A worktree as `git worktree list` lists it: its absolute path, the branch it has checked out (None for a
+    detached HEAD), and, when git marks it so, why it is locked or prunable (`""` when no reason is given). Git
+    can't follow a prunable one's registration: its folder is gone, or the folder's `.git` link is broken."""
+
+    path: str
+    branch: str | None = None
+    locked: str | None = None
+    prunable: str | None = None
+
+
+def worktrees(cwd: str | None = None) -> list[ListedWorktree]:
+    """Every worktree of the repository, the main checkout first. `git worktree list --porcelain` emits
+    `worktree <path>`, then `branch refs/heads/<name>` or `detached`, and `locked [<reason>]` and
+    `prunable [<reason>]` when they apply, per entry."""
+    out = run(["git", "worktree", "list", "--porcelain"], cwd=cwd)
+    found: list[ListedWorktree] = []
+    for line in out.splitlines():
+        key, _, value = line.partition(" ")
+        if key == "worktree":
+            found.append(ListedWorktree(value))
+        elif key == "branch":
+            found[-1] = replace(found[-1], branch=value.removeprefix("refs/heads/"))
+        elif key in ("locked", "prunable"):
+            found[-1] = replace(found[-1], **{key: value})
+    return found
+
+
 def worktree_for_branch(branch: str, cwd: str | None = None) -> str | None:
     """Absolute path of the worktree that has `branch` checked out, or None if none does.
 
     A reviewer must read the branch's code from ITS worktree — the feature worktree lives under
     the main checkout (`.claude/worktrees/<name>`), so the main checkout's path is a prefix of it
     and holds the SAME files on a DIFFERENT branch. Reading from the wrong one reviews the wrong
-    code. `git worktree list --porcelain` emits `worktree <path>` then `branch refs/heads/<name>`
-    per entry."""
-    out = run(["git", "worktree", "list", "--porcelain"], cwd=cwd)
-    path: str | None = None
-    for line in out.splitlines():
-        if line.startswith("worktree "):
-            path = line[len("worktree ") :]
-        elif line == f"branch refs/heads/{branch}":
-            return path
-    return None
+    code."""
+    return next((tree.path for tree in worktrees(cwd=cwd) if tree.branch == branch), None)
 
 
 def status(checkout: str, *flags: str) -> list[tuple[str, str]]:
     """`git status` entries as (kind, path), kind one of changed, untracked, ignored.
 
-    Porcelain v2 with NUL separators: no path is quoted or split, and no record starts with a space for the stripped
-    output to eat (v1's " M" would lose it).
+    Porcelain v2 with NUL separators, read as bytes: no path is quoted, split or rewritten.
     """
-    out = run(["git", "-C", checkout, "status", "--porcelain=v2", "-z", *flags])
-    entries, records = [], iter(out.split("\0"))
+    out = run_raw(["git", "-C", checkout, "status", "--porcelain=v2", "-z", *flags])
+    entries, records = [], iter(nul_fields(out))
     for record in records:
         match record[:1]:
             case "1":
@@ -183,19 +211,29 @@ def diff_against(base: str, cwd: str | None = None) -> str:
     return run(["git", "diff", f"{merge_base}...HEAD"], cwd=cwd)
 
 
-def git_town_sync(stack: bool = False, cwd: str | None = None) -> str:
-    """Sync the current branch via git-town: recursively pull ancestor branches, merge the
-    parent down, and push. `stack=True` syncs the whole stack the branch belongs to.
+def sync_with_base(stack: bool = False, cwd: str | None = None) -> None:
+    """Sync the current branch with its base: `git town sync` (recursively pull ancestor branches, merge the parent
+    down, and push; `stack=True` for the whole stack the branch belongs to), then merge origin's base in if git-town
+    left it out, and push.
 
-    We delegate entirely to git-town (the maintained stacked-branch tool) rather than
-    reimplement recursive restacking. Runs with a clean, non-interactive flag set; a merge
-    CONFLICT makes git-town exit non-zero, which propagates loudly — we do NOT auto-resolve,
+    git-town updates a local branch only by checking it out, so it leaves one another worktree has checked out (main,
+    in the main checkout) where that checkout last pulled it, and merges that stale copy (git-town/git-town#6084).
+    Merging `origin/<base>` closes the gap without touching the other checkout. Each ship branch has a worktree of its
+    own, so git-town skips the stack's other branches the same way, and the branch checked out here is the only one
+    to mend. A merge CONFLICT, git-town's or this one, exits non-zero and propagates loudly: we do NOT auto-resolve,
     leaving the user to fix it in the worktree (fail-fast, per repo policy).
     """
     cmd = ["git", "town", "sync", "--no-detached"]
     if stack:
         cmd.append("--stack")
-    return _remote(cmd, cwd=cwd)
+    _remote(cmd, cwd=cwd)
+    branch = current_branch(cwd=cwd)
+    # Read after git-town, which moves a branch whose parent shipped onto that parent's own base.
+    base = parent_branch(branch, cwd=cwd)
+    if base is None or (tip := fetched_tip(base, cwd=cwd)) is None or is_ancestor(tip, "HEAD", cwd=cwd):
+        return
+    run(["git", "merge", "--no-edit", f"origin/{base}"], cwd=cwd)
+    _remote(["git", "push", "origin", branch], cwd=cwd)
 
 
 def parent_branch(branch: str, cwd: str | None = None) -> str | None:
@@ -206,15 +244,6 @@ def parent_branch(branch: str, cwd: str | None = None) -> str | None:
 def set_parent_branch(branch: str, base: str, cwd: str | None = None) -> None:
     """Record the git-town parent pointer for a branch (the base a session bootstraps from)."""
     run(["git", "config", f"git-town-branch.{branch}.parent", base], cwd=cwd)
-
-
-def feature_issue(branch: str, cwd: str | None = None) -> int | None:
-    raw = try_run(["git", "config", f"branch.{branch}.feature-issue"], cwd=cwd)
-    return int(raw) if raw else None
-
-
-def set_feature_issue(branch: str, issue: int, cwd: str | None = None) -> None:
-    run(["git", "config", f"branch.{branch}.feature-issue", str(issue)], cwd=cwd)
 
 
 def local_only_commits(base: str, remote: str, cwd: str | None = None) -> list[str]:
@@ -231,6 +260,12 @@ def local_only_commits(base: str, remote: str, cwd: str | None = None) -> list[s
     return out.splitlines() if out else []
 
 
+def fetched_tip(branch: str, cwd: str | None = None) -> str | None:
+    """The full sha the clone last fetched origin's `branch` at, asking origin nothing, or None if the clone has no
+    `origin/<branch>`."""
+    return try_run(["git", "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}^{{commit}}"], cwd=cwd)
+
+
 def remote_tip(branch: str, cwd: str | None = None) -> str | None:
     """The full sha origin's `branch` is at, asked of origin without fetching anything, or None if
     origin has no such branch. `ls-remote` matches a pattern's tail, so `foo/<branch>` comes back
@@ -240,16 +275,23 @@ def remote_tip(branch: str, cwd: str | None = None) -> str | None:
     return next((sha for sha, name in (line.split("\t") for line in out.splitlines()) if name == ref), None)
 
 
+def fetch_tip(branch: str, cwd: str | None = None) -> str | None:
+    """Fetch `branch` from origin into `origin/<branch>` and return the full sha it was fetched at, or None if origin
+    doesn't have it. A shallow clone stays shallow. The refspec names the destination explicitly: a plain `git fetch
+    origin <branch>` only updates `origin/<branch>` when the configured fetch refspec covers it, which a
+    single-branch clone's doesn't."""
+    if remote_tip(branch, cwd=cwd) is None:
+        return None
+    ref = f"refs/remotes/origin/{branch}"
+    _remote(["git", "fetch", "--quiet", "origin", f"+refs/heads/{branch}:{ref}"], cwd=cwd)
+    return full_sha(ref, cwd=cwd)
+
+
 def remote_ref(branch: str, cwd: str | None = None) -> str | None:
     """Fetch `branch` from origin and return `origin/<branch>`, or None if origin doesn't have it.
     Branching off the fetched ref means a stale local base can't put an old starting point under
-    the new branch, and the main checkout isn't touched. The refspec names the destination
-    explicitly: a plain `git fetch origin <branch>` only updates `origin/<branch>` when the
-    configured fetch refspec covers it, which a single-branch clone's doesn't."""
-    if remote_tip(branch, cwd=cwd) is None:
-        return None
-    _remote(["git", "fetch", "--quiet", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"], cwd=cwd)
-    return f"origin/{branch}"
+    the new branch, and the main checkout isn't touched."""
+    return None if fetch_tip(branch, cwd=cwd) is None else f"origin/{branch}"
 
 
 def start_commit_and_push(name: str, worktree: str) -> None:

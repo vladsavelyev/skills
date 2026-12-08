@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from urllib.parse import urlsplit
 
 from .errors import Refusal
-from .shell import CommandFailed, run
+from .shell import CommandFailed, run, run_gh
 
 # `ssh.github.com` is GitHub's SSH over port 443, for networks that block port 22.
 _GITHUB_HOSTS = {"github.com", "www.github.com", "ssh.github.com"}
@@ -23,10 +23,13 @@ _SCP_LIKE_RE = re.compile(r"^(?:[^@/]+@)?(?P<host>[^:/]+):(?P<path>.+)$")
 
 def remote_repo(url: str, *, ssh_hostname: Callable[[str], str] | None = None) -> str | None:
     """`OWNER/NAME` of a GitHub remote URL, a scheme URL whatever its port or git's scp-like
-    `user@host:path`, or None for a remote on another host. `ssh_hostname` gives the host an SSH
+    `user@host:path`, or None for a remote on another host or a URL that isn't one. `ssh_hostname` gives the host an SSH
     remote's host stands for (a `Host` alias in `~/.ssh/config`)."""
     if "://" in url:
-        parts = urlsplit(url)
+        try:
+            parts = urlsplit(url)
+        except ValueError:  # git takes as a remote a URL that isn't one, such as `https://[github.com/o/n`
+            return None
         host, path, ssh = parts.hostname, parts.path, parts.scheme in {"ssh", "git+ssh"}
     elif m := _SCP_LIKE_RE.match(url):
         host, path, ssh = m["host"].lower(), m["path"], True
@@ -49,14 +52,16 @@ def _ssh_hostname(host: str) -> str:
     resolve, or a machine without ssh, leaves it as it is: git can't reach GitHub through it either."""
     try:
         config = run(["ssh", "-G", "--", host]).splitlines()
-    except (CommandFailed, FileNotFoundError):
+    except CommandFailed, FileNotFoundError:
         return host
     return next(line.split(" ", 1)[1] for line in config if line.startswith("hostname "))
 
 
 def origin_repo(cwd: str | None = None) -> str | None:
-    """`OWNER/NAME` of the GitHub repository the checkout's `origin` points at, or None for a remote on another
-    host."""
+    """`OWNER/NAME` of the GitHub repository the checkout's `origin` points at, or None for a checkout with no
+    `origin` or one on another host."""
+    if "origin" not in run(["git", "remote"], cwd=cwd).split():
+        return None
     return remote_repo(run(["git", "remote", "get-url", "origin"], cwd=cwd), ssh_hostname=_ssh_hostname)
 
 
@@ -79,34 +84,68 @@ def personal_account(accounts: list[dict]) -> str:
 
 
 def use_origin() -> None:
-    """Point every `gh` and `git` call this process makes at origin's repository, as the right one of two gh accounts.
+    """Point every `gh` and `git` call this process makes at origin's repository (`use_repo`): git fetches and pushes
+    origin, but gh picks its own repository among the checkout's remotes (an `upstream` before `origin`)."""
+    use_repo(origin_repo())
 
-    git fetches and pushes origin, but gh picks its own repository among the checkout's remotes (an `upstream` before
-    `origin`), so `GH_REPO` names origin's for gh, over any the environment had.
 
-    The active account is the work one, and repos owned by it or one of its orgs use it. Every other
-    repo uses the personal account, the other logged-in one. Switching accounts is out, since the
-    active account is machine-wide and other sessions rely on it; an exported `GH_TOKEN` reaches both
-    `gh` and `git push` (through gh's credential helper) for this process only. An explicit
-    `GH_TOKEN` already in the environment wins.
+# The token `use_repo` exported, so a later pick for another repo can tell it from one the environment gave.
+_picked_token: str | None = None
+# Whether a command's pick (`picked_on_first_call`) waits for its first call to GitHub.
+_unpicked = False
+
+
+def use_repo(repo: str | None) -> None:
+    """Point every `gh` and `git` call this process makes at `repo` (`OWNER/NAME`), as the right one of two gh
+    accounts; None for no GitHub repository, which leaves gh to the environment's.
+
+    `GH_REPO` names it for gh, over any the environment had. The active account is the work one, and repos owned by
+    it or one of its orgs use it. Every other repo uses the personal account, the other logged-in one. Switching
+    accounts is out, since the active account is machine-wide and other sessions rely on it; an exported `GH_TOKEN`
+    reaches both `gh` and `git push` (through gh's credential helper) for this process only. A `GH_TOKEN` the
+    environment gave wins; one an earlier pick exported gives way to the one this repo needs, so a process can turn
+    from one repo to another (`as_repo`).
     """
-    repo = origin_repo()
+    global _picked_token
     if repo is None:
         os.environ.pop("GH_REPO", None)
         return
     os.environ["GH_REPO"] = repo
-    if "GH_TOKEN" in os.environ:
+    if (given := os.environ.get("GH_TOKEN")) is not None and given != _picked_token:
         return
+    os.environ.pop("GH_TOKEN", None)
+    _picked_token = None
     owner = repo.split("/")[0]
-    accounts = json.loads(run(["gh", "auth", "status", "--json", "hosts"]))["hosts"]["github.com"]
+    accounts = json.loads(run_gh(["gh", "auth", "status", "--json", "hosts"]))["hosts"]["github.com"]
     active_login = next(a["login"] for a in accounts if a["active"])
     if owner.lower() != active_login.lower():
-        active_orgs = run(["gh", "api", "user/orgs", "--paginate", "--jq", ".[].login"]).splitlines()
+        active_orgs = run_gh(["gh", "api", "user/orgs", "--paginate", "--jq", ".[].login"]).splitlines()
         if not is_work_repo(owner, active_login, active_orgs):
-            os.environ["GH_TOKEN"] = run(["gh", "auth", "token", "--user", personal_account(accounts)])
+            _picked_token = os.environ["GH_TOKEN"] = run_gh(
+                ["gh", "auth", "token", "--user", personal_account(accounts)]
+            )
 
 
-_unpicked = False
+@contextmanager
+def as_repo(repo: str | None) -> Iterator[None]:
+    """Point the `gh` and `git` calls made inside at `repo` (`use_repo`), and back at whatever they went to before on
+    the way out: for a process whose calls go to more than one repo (the merge guard reads the PR of the repo a merge
+    names, then judges it as the PR's repo, and reads the checkout's as its own)."""
+    global _picked_token, _unpicked
+    before = {name: os.environ.get(name) for name in ("GH_REPO", "GH_TOKEN")}, _picked_token, _unpicked
+    use_repo(repo)
+    # This is the pick for the calls inside: a command's pick still to come (`picked_on_first_call`) would point them
+    # back at origin's repository, so it waits until the way out.
+    _unpicked = False
+    try:
+        yield
+    finally:
+        env, _picked_token, _unpicked = before
+        for name, value in env.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 @contextmanager

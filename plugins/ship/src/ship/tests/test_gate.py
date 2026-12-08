@@ -58,7 +58,7 @@ def gate(
     unreviewed=(),
     budget_run=None,
     redesigns=None,
-    dismissed=(),
+    closed_unfixed=(),
     merged=False,
 ):
     return evaluate(
@@ -69,7 +69,7 @@ def gate(
         unreviewed=list(unreviewed),
         budget_answers=budget_run,
         redesigns=[{"run": n, "chains": chains, "reason": "r"} for n, chains in (redesigns or {}).items()],
-        dismissed=frozenset(dismissed),
+        closed_unfixed=frozenset(closed_unfixed),
         pr_merged=merged,
     )
 
@@ -186,7 +186,7 @@ def test_a_regression_is_a_fix_that_didnt_hold_so_it_asks_for_a_redesign():
     history = [run(1, blocking=2), run(2, blocking=1, regressed=[7])]
     d = gate(blocking_open=1, last_review=history[-1], history=history, budget=4)
     assert d.verdict is Verdict.REDESIGN
-    assert any("re-opened 1 fixed high/med problem(s) (#7)" in r for r in d.reasons)
+    assert any("re-opened 1 fixed high/med problem(s) (P7)" in r for r in d.reasons)
     assert d.next_step == _NEXT_REDESIGN
 
 
@@ -195,16 +195,18 @@ def test_a_new_bug_of_a_kind_already_fixed_asks_for_a_redesign_not_another_round
     history = [run(1, blocking=1), run(2, blocking=1, med_repeats={"12": 10})]
     d = gate(blocking_open=1, last_review=history[-1], history=history, budget=4)
     assert d.verdict is Verdict.REDESIGN
-    assert any("#12 like #10" in r and "redesign" in r for r in d.reasons)
+    assert any("P12 like P10" in r and "redesign" in r for r in d.reasons)
     assert d.next_step == _NEXT_REDESIGN
 
 
-def test_the_redesign_step_points_to_an_arena_and_does_not_stop_to_ask():
-    """A redesign the run believes in is its to make."""
-    assert "competing designs" in _NEXT_REDESIGN and "critiqued blind" in _NEXT_REDESIGN
+def test_the_redesign_step_cuts_first_and_does_not_stop_to_ask():
+    """A redesign the run believes in is its to make: first a cut of the recurring kind of case, and only
+    failing that competing designs (docs/motivation.md #29)."""
+    assert _NEXT_REDESIGN.index("cuts that kind of case") < _NEXT_REDESIGN.index("competing designs")
+    assert "critiqued blind" in _NEXT_REDESIGN and "never `wontfix`" in _NEXT_REDESIGN
     assert "feature escalate" not in _NEXT_REDESIGN and "human" not in _NEXT_REDESIGN
     assert _NEXT_REDESIGN.index("Skill(ship:fix)") < _NEXT_REDESIGN.index("feature redesign")
-    assert "one-way door" in _NEXT_REDESIGN and "`Question:`" in _NEXT_REDESIGN
+    assert "changes a public API" in _NEXT_REDESIGN and "`Question:`" in _NEXT_REDESIGN
 
 
 def test_a_redesign_answers_its_recurrence_and_its_review_round_follows():
@@ -245,7 +247,7 @@ def test_the_kind_back_after_a_redesign_goes_to_a_human():
     d = gate(blocking_open=1, last_review=history[-1], history=history, budget=3, budget_run=2, redesigns={2: [10]})
     assert d.verdict is Verdict.NEEDS_DECISION
     assert d.next_step == _NEXT_REDESIGN_FAILED
-    assert any("#20 like #12" in r and "already redesigned for that kind after run 2" in r for r in d.reasons)
+    assert any("P20 like P12" in r and "already redesigned for that kind after run 2" in r for r in d.reasons)
 
 
 def test_a_problem_of_the_redesigned_chain_back_again_goes_to_a_human():
@@ -270,7 +272,7 @@ def test_the_kind_back_after_a_redesign_through_a_low_find_goes_to_a_human():
 def test_a_low_find_repeating_a_fixed_one_is_no_recurrence():
     """A nit back again is not evidence the design is wrong, though its link stays in the chain."""
     history = [run(1, blocking=1), run(2, low=1, low_repeats={"12": 10})]
-    assert recurrences(history, dismissed=frozenset()) == {}
+    assert recurrences(history, closed_unfixed=frozenset()) == {}
     assert gate(blocking_open=1, last_review=history[-1], history=history, budget=4).verdict is Verdict.REVIEW_AGAIN
 
 
@@ -283,7 +285,7 @@ def test_an_unrelated_kind_back_after_a_redesign_gets_its_own_redesign():
     ]
     d = gate(blocking_open=1, last_review=history[-1], history=history, budget=4, budget_run=2, redesigns={2: [10]})
     assert d.verdict is Verdict.REDESIGN
-    assert redesign_chains(history, dismissed=frozenset()) == [30]
+    assert redesign_chains(history, closed_unfixed=frozenset()) == [30]
     assert _NEXT_REDESIGN_FAILED.index("Skill(ship:fix)") < _NEXT_REDESIGN_FAILED.index("feature escalate")
 
 
@@ -306,9 +308,9 @@ def test_a_human_who_buys_a_round_after_a_failed_redesign_answers_it():
 
 
 def test_a_round_whose_finds_repeat_nothing_is_not_a_recurrence():
-    assert recurrences([run(1, blocking=1), run(2, blocking=2, med_repeats={})], dismissed=frozenset()) == {}
+    assert recurrences([run(1, blocking=1), run(2, blocking=2, med_repeats={})], closed_unfixed=frozenset()) == {}
     # Rounds recorded before `repeats` existed have no links, so nothing recurs in them.
-    assert recurrences([run(1, blocking=1), run(2, blocking=2)], dismissed=frozenset()) == {}
+    assert recurrences([run(1, blocking=1), run(2, blocking=2)], closed_unfixed=frozenset()) == {}
 
 
 def _old_cli_round(n: int, *, found: dict, regressions: int) -> dict:
@@ -332,10 +334,10 @@ def test_a_regression_the_old_cli_counted_without_naming_it_still_asks_for_a_red
         _old_cli_round(1, found={"med": [7]}, regressions=0),
         _old_cli_round(2, found={"med": [7, 9]}, regressions=1),
     ]
-    assert recurrences(history, dismissed=frozenset()) == {7: 7}
+    assert recurrences(history, closed_unfixed=frozenset()) == {7: 7}
     d = gate(blocking_open=0, last_review=history[-1], history=history, unreviewed=["c3"])
     assert d.verdict is Verdict.REDESIGN
-    assert any("re-opened 1 fixed high/med problem(s) (#7)" in r for r in d.reasons)
+    assert any("re-opened 1 fixed high/med problem(s) (P7)" in r for r in d.reasons)
 
 
 def test_an_old_cli_regression_count_the_finds_dont_account_for_aborts():
@@ -354,8 +356,8 @@ def test_a_recurrence_chain_starts_at_the_first_problem_of_its_kind():
         run(2, blocking=1, med_repeats={"12": 10}),
         run(3, blocking=1, med_repeats={"20": 12}),
     ]
-    assert redesign_chains(history, dismissed=frozenset()) == [10]
-    assert redesign_chains(history, dismissed=frozenset({20})) == []
+    assert redesign_chains(history, closed_unfixed=frozenset()) == [10]
+    assert redesign_chains(history, closed_unfixed=frozenset({20})) == []
 
 
 def test_only_the_last_round_decides_a_recurrence():
@@ -388,7 +390,7 @@ def test_a_round_after_the_bought_one_is_judged_on_its_own():
     ]
     d = gate(blocking_open=1, last_review=history[-1], history=history, budget=5, budget_run=2)
     assert d.next_step == _NEXT_REDESIGN
-    assert any("#20 like #12" in r for r in d.reasons)
+    assert any("P20 like P12" in r for r in d.reasons)
 
 
 def test_a_budget_pinned_before_any_round_answers_no_recurrence():
@@ -400,7 +402,7 @@ def test_a_budget_pinned_before_any_round_answers_no_recurrence():
 def test_a_recurrence_closed_as_not_relevant_opens_the_gate():
     """The recurring finds were closed as `wontfix`: they weren't bugs, so nothing is left to redesign."""
     history = [run(1, blocking=1), run(2, blocking=1, med_repeats={"12": 10})]
-    assert gate(blocking_open=0, last_review=history[-1], history=history, dismissed=[12]).verdict is Verdict.OPEN
+    assert gate(blocking_open=0, last_review=history[-1], history=history, closed_unfixed=[12]).verdict is Verdict.OPEN
 
 
 # navari #5176 ("checked or not"), rounds 1 and 2 as recorded, with the links the dedup step would have
@@ -423,7 +425,7 @@ def test_navari_5176_asks_for_a_redesign_at_round_2():
     d = gate(blocking_open=5, last_review=NAVARI_5176[-1], history=NAVARI_5176, budget=3)
     assert d.verdict is Verdict.REDESIGN
     assert d.next_step == _NEXT_REDESIGN
-    assert any("#5214 like #5201, #5215 like #5201, #5216 like #5202, #5217 like #5203" in r for r in d.reasons)
+    assert any("P5214 like P5201, P5215 like P5201, P5216 like P5202, P5217 like P5203" in r for r in d.reasons)
     # Rising too (3 then 4), but the recurrence is the specific diagnosis, so it's the one named.
     assert not any("rising" in r for r in d.reasons)
 
@@ -544,13 +546,13 @@ def _refusal(verdict, open_problems, named):
 
 
 def test_escalation_waits_until_every_problem_nobody_asked_about_is_closed():
-    assert "#7 still open" in _refusal(Verdict.NEEDS_DECISION, [7, 8], [8])
+    assert "P7 still open" in _refusal(Verdict.NEEDS_DECISION, [7, 8], [8])
     assert _refusal(Verdict.NEEDS_DECISION, [7, 8], [7, 8]) is None
     assert _refusal(Verdict.NEEDS_DECISION, [], []) is None
 
 
 def test_escalation_refuses_a_number_that_is_not_an_open_problem():
-    assert "#9 is not an open problem" in _refusal(Verdict.NEEDS_DECISION, [7], [7, 9])
+    assert "P9 is not an open problem" in _refusal(Verdict.NEEDS_DECISION, [7], [7, 9])
 
 
 def test_escalation_with_budget_left_is_only_for_a_problem_that_needs_the_user():
@@ -566,7 +568,7 @@ def test_there_is_nothing_to_escalate_once_the_gate_is_open_or_the_pr_merged():
 def test_a_redesign_is_not_escalated_but_made():
     history = [run(1, blocking=1), run(2, blocking=1, med_repeats={"12": 10})]
     d = gate(blocking_open=1, last_review=history[-1], history=history)
-    assert "#12 still open" in escalation_refusal(d, open_problems=[12], named=[])
+    assert "P12 still open" in escalation_refusal(d, open_problems=[12], named=[])
     fixed = gate(blocking_open=0, last_review=history[-1], history=history, unreviewed=["redesign"])
     assert fixed.verdict is Verdict.REDESIGN
     assert "yours to make" in escalation_refusal(fixed, open_problems=[], named=[])
@@ -576,7 +578,7 @@ def test_a_redesign_is_not_escalated_but_made():
 def test_a_redesign_is_recorded_once_its_problems_are_closed():
     history = [run(1, blocking=1), run(2, blocking=1, med_repeats={"12": 10})]
     d = gate(blocking_open=1, last_review=history[-1], history=history, unreviewed=["redesign"])
-    assert "#12 still open" in redesign_refusal(d, open_problems=[12], commits=["c3"])
+    assert "P12 still open" in redesign_refusal(d, open_problems=[12], commits=["c3"])
     assert redesign_refusal(d, open_problems=[], commits=["c3"]) is None
     assert "nothing was redesigned" in redesign_refusal(d, open_problems=[], commits=[])
     reviewing = gate(

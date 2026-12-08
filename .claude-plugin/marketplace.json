@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "ship",
-      "description": "Start features (branch, worktree, draft PR); ship them with three reviewers at high effort, problems fixed until the merge gate opens, then babysit them through CI, reviewers and their base, with a guard on the merge; close them out after the merge.",
+      "description": "Start features (branch, worktree, draft PR); ship them with parallel reviews at high effort, problems fixed until the merge gate opens, then babysit them through CI, reviewers and their base, with a guard on the merge; close them out after the merge.",
       "source": "./plugins/ship"
     },
     {
@@ -31,11 +31,6 @@
       "name": "cdt",
       "description": "The cdt MCP (chrome-devtools-mcp) in every project: an agent's own Chrome with console, network and performance tools; annotate marks what changed on a PR screenshot.",
       "source": "./plugins/cdt"
-    },
-    {
-      "name": "review-notifier",
-      "description": "A macOS popup each time someone asks you to review a GitHub PR, and none for PRs you've already reviewed.",
-      "source": "./plugins/review-notifier"
     },
     {
       "name": "resmon",

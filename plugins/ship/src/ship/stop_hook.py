@@ -18,12 +18,12 @@ from . import account, feature, hold, problems
 from .placement import Run
 
 
-def _why(run: Run, issue: int, state: dict, blocking: list[dict], decision) -> str:
+def _why(run: Run, feat: feature.Snapshot, blocking: list[problems.Problem], decision) -> str:
     # Short: it lands in the agent's context each time the hook fires. The gate and its reasons, the
     # open problems, and the way back to the run: the ship skill's loop says what each gate asks for.
-    listed = "\n".join(f"  #{s['number']} [{problems.severity(s)}] {s['title']}" for s in blocking) or "  none"
+    listed = "\n".join(f"  {p.ref} [{p.severity}] {p.title}" for p in blocking) or "  none"
     return (
-        f"ship: this session is shipping `{run.branch}` of {run.repo} (PR #{state['pr']}, feature #{issue}), no "
+        f"ship: this session is shipping `{run.branch}` of {run.repo} (PR #{feat.state['pr']}, feature {feat.ref}), no "
         f"round of it is running, and its gate is {decision}. Don't end the turn here.\n"
         f"Open problems:\n{listed}\n"
         f"{hold.work(run)}"
@@ -33,9 +33,8 @@ def _why(run: Run, issue: int, state: dict, blocking: list[dict], decision) -> s
 def main() -> None:
     payload = json.load(sys.stdin)
     session = payload["session_id"]
-    holds = hold.held(session)
+    holds, gone = hold.held_and_dropped(session)
     blocks: list[str] = []
-    gone: list[str] = []
     failed: list[str] = []
     own_token = "GH_TOKEN" in os.environ
     for held in holds:
@@ -57,20 +56,23 @@ def main() -> None:
         if not own_token:
             # Holds may be in repos of different accounts; each picks its own (`use_origin`).
             os.environ.pop("GH_TOKEN", None)
-        if held.untracked():
+        try:
+            account.use_origin()
+            feat, blocking, decision = feature.gate_for(branch)
+        except feature.ClosedOut:
+            hold.release(session, held.run)  # settled: the run ended with its feature's close-out
+            continue
+        except feature.Untracked:
             hold.release(session, held.run)
             gone.append(f"ship: stopped holding `{branch}`: it isn't a tracked feature in {checkout}.")
             continue
-        try:
-            account.use_origin()
-            issue, state, blocking, decision = feature.gate_for(branch)
         except Exception as exc:  # one hold that can't be judged must not keep the others from being checked
             failed.append(f"ship couldn't judge the gate of `{branch}`, which this session holds: {exc}")
             continue
         if decision.settled:
             hold.release(session, held.run)
             continue
-        blocks.append(_why(held.run, issue, state, blocking, decision))
+        blocks.append(_why(held.run, feat, blocking, decision))
     # A gate that can't be judged (GitHub down, or no list of the session's tasks) holds the stop once,
     # so the agent retries; the next stop in a row goes through, with the error shown, so an outage
     # can't trap the session. The hold stays: once the gate can be judged again, it holds as before.

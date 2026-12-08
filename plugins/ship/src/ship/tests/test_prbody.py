@@ -2,10 +2,11 @@
 
 import pytest
 
-from ship import prbody
+from ship import assess, prbody
+from ship.errors import Refusal
 
 SIG = "🤖 Claude Opus 5.5 in Claude Code (T3 Code)"
-CONTENT = "> Feature tracking issue: closes #7"
+CONTENT = "> **Tracked:** [F7](https://tracker.test/ship/features/7)"
 
 
 def _block(content: str = CONTENT) -> str:
@@ -13,9 +14,9 @@ def _block(content: str = CONTENT) -> str:
 
 
 def test_the_block_goes_above_the_signature_or_at_the_end():
-    assert prbody.with_block(f"Why.\n\n{SIG}\n", CONTENT, 7) == f"Why.\n\n{_block()}\n\n{SIG}\n"
-    assert prbody.with_block("Why.", CONTENT, 7) == f"Why.\n\n{_block()}\n"
-    assert prbody.with_block("", CONTENT, 7) == f"{_block()}\n"
+    assert prbody.with_block(f"Why.\n\n{SIG}\n", CONTENT) == f"Why.\n\n{_block()}\n\n{SIG}\n"
+    assert prbody.with_block("Why.", CONTENT) == f"Why.\n\n{_block()}\n"
+    assert prbody.with_block("", CONTENT) == f"{_block()}\n"
 
 
 def test_only_the_block_is_rewritten():
@@ -23,12 +24,12 @@ def test_only_the_block_is_rewritten():
     above = "Why.\n\n```\nCloses #7 <!-- ship -->\n```\n\nPart of #7\n\nCloses #42\n\n"
     below = f"\n\nA note added later.\n\n{SIG}"
     body = f"{above}{_block('> old')}{below}"
-    assert prbody.with_block(body, CONTENT, 7) == f"{above}{_block()}{below}"
+    assert prbody.with_block(body, CONTENT) == f"{above}{_block()}{below}"
 
 
 def test_writing_the_same_block_changes_nothing():
     body = f"Why.\n\n{_block()}\n\n{SIG}\n"
-    assert prbody.with_block(body, CONTENT, 7) == body
+    assert prbody.with_block(body, CONTENT) == body
 
 
 def test_description_gets_the_block_below_it():
@@ -46,23 +47,20 @@ def test_a_description_passed_back_with_its_block_keeps_one():
     assert prbody.with_description(f"Why.\n\n{_block('> old')}\n\nMore.", CONTENT) == f"Why.\n\nMore.\n\n{_block()}\n"
     twice = f"{_block('> a')}\n\nWhy.\n\n{_block('> b')}\n\n{SIG}"
     assert prbody.with_description(twice, CONTENT) == f"Why.\n\n{_block()}\n\n{SIG}\n"
-    # Under the legacy name too.
-    legacy = "Why.\n\n<!-- ship:assessment -->\n> old\n<!-- /ship:assessment -->\n"
-    assert prbody.with_description(legacy, CONTENT) == f"Why.\n\n{_block()}\n"
 
 
 def test_several_blocks_merge_into_one_at_the_last_ones_place():
     body = f"{_block('> a')}\n\nWhy.\n\n{_block('> b')}\n\nMore.\n\n{_block('> c')}\n\nNote.\n\n{SIG}\n"
-    assert prbody.with_block(body, CONTENT, 7) == f"Why.\n\nMore.\n\n{_block()}\n\nNote.\n\n{SIG}\n"
+    assert prbody.with_block(body, CONTENT) == f"Why.\n\nMore.\n\n{_block()}\n\nNote.\n\n{SIG}\n"
     # Merging changes the body even when the last block already holds `content`, so
     # `set_pr_block` writes it (`feature reconcile` heals such PRs).
     dup = f"Why.\n\n{_block()}\n\n{_block()}\n\n{SIG}\n"
-    assert prbody.with_block(dup, CONTENT, 7) == f"Why.\n\n{_block()}\n\n{SIG}\n"
+    assert prbody.with_block(dup, CONTENT) == f"Why.\n\n{_block()}\n\n{SIG}\n"
 
 
 def test_a_body_edited_on_the_web_with_crlf_line_ends_keeps_its_block():
     body = f"Why.\r\n\r\n<!-- ship -->\r\n> old\r\n<!-- /ship -->\r\n\r\n{SIG}"
-    assert prbody.with_block(body, CONTENT, 7) == f"Why.\r\n\r\n{_block()}\r\n\r\n{SIG}"
+    assert prbody.with_block(body, CONTENT) == f"Why.\r\n\r\n{_block()}\r\n\r\n{SIG}"
 
 
 def test_tags_that_dont_pair_up_are_refused():
@@ -70,10 +68,10 @@ def test_tags_that_dont_pair_up_are_refused():
     # text in between, so the body is refused instead. In either direction, through either writer.
     stray = f"Why.\n\n<!-- ship -->\nhalf an example\n\nMore.\n\n{_block('> old')}\n\n{SIG}"
     for text in (stray, "Why.\n\n<!-- ship -->\nhalf an example", f"Why.\n\n<!-- /ship -->\n\n{_block()}"):
-        with pytest.raises(ValueError, match="don't pair up"):
+        with pytest.raises(Refusal, match="don't pair up"):
             prbody.with_description(text, CONTENT)
-        with pytest.raises(ValueError, match="don't pair up"):
-            prbody.with_block(text, CONTENT, 7)
+        with pytest.raises(Refusal, match="don't pair up"):
+            prbody.with_block(text, CONTENT)
 
 
 def test_a_written_body_without_exactly_one_block_is_refused():
@@ -87,55 +85,40 @@ def test_a_code_block_ending_in_a_robot_line_is_not_a_signature():
     assert prbody.with_description(text, CONTENT) == f"{text}\n\n{_block()}\n"
 
 
-def test_a_body_from_before_the_block_held_the_reference_is_migrated_once():
-    # Old layout: an old-named assessment block, then a marked reference line, often after the
-    # signature. The first write drops the old reference lines and replaces the block.
-    old = (
-        f"Why.\n\n{SIG}\n\n<!-- ship:assessment -->\n**Risk high** · …\n<!-- /ship:assessment -->"
-        "\n\nCloses #7 <!-- ship -->\n"
+_F39 = assess.Tracked("F39", "https://tracker.test/ship/features/39")
+
+
+def test_the_feature_a_rendered_block_names_is_read_back():
+    content = assess.render(tracked=_F39, review=None)
+    assert prbody.tracked_features(prbody.with_block("Why.\n\n🤖 Claude", content)) == {39}
+    assert prbody.tracked_features("Why.\n\n🤖 Claude") is None
+
+
+def test_a_block_linking_its_problems_reads_back_its_feature_alone_and_round_trips():
+    review = assess.Review(
+        grade={"risk": "low", "complexity": "low", "why": "docs"},
+        size="S",
+        changed_files=1,
+        changed_lines=2,
+        history=[{"run": 1, "found": {"high": [41], "med": [42]}, "regressions": 0}],
+        closes={41: "fixed", 42: "wontfix"},
     )
-    assert prbody.with_block(old, CONTENT, 7) == f"Why.\n\n{SIG}\n\n{_block()}\n"
-    for line in ("Closes #7 <!-- feature-workflow -->", "Part of #7"):
-        assert prbody.with_block(f"Why.\n\n{line}\n", CONTENT, 7) == f"Why.\n\n{_block()}\n"
-    # Someone else's issue is the author's text.
-    assert prbody.with_block("Why.\n\nPart of #42\n", CONTENT, 7) == f"Why.\n\nPart of #42\n\n{_block()}\n"
-    example = "Why.\n\n```\nCloses #42 <!-- ship -->\n```"
-    assert prbody.with_block(f"{example}\n\nCloses #7 <!-- ship -->\n", CONTENT, 7) == f"{example}\n\n{_block()}\n"
+    content = assess.render(tracked=_F39, review=review)
+    assert "[`P41`](https://tracker.test/ship/features/39#P41)" in content
+    assert "> **Tracked:** [F39](https://tracker.test/ship/features/39)\n" in content
+    body = prbody.with_block("Why.\n\n🤖 Claude", content)
+    assert prbody.tracked_features(body) == {39}
+    assert prbody.with_block(body, content) == body
+    assert prbody.with_description(body, content) == body
 
 
-def test_the_legacy_inline_marker_is_not_an_opening_tag():
-    # `Closes #7 <!-- ship -->` ends in the same text as the opening tag; only a tag on its own
-    # line opens the block.
-    old = "Why.\n\nCloses #7 <!-- ship -->\n\n<!-- ship:assessment -->\n> old\n<!-- /ship:assessment -->\n"
-    assert prbody.with_block(old, CONTENT, 7) == f"Why.\n\n{_block()}\n"
+def test_closed_issues_reads_githubs_closing_keywords_outside_the_block():
+    body = f"Closes #12, fixes: org/app#3 and Resolved #4. See #5.\n\n{_block('> closes #99')}\n\n{SIG}"
+    assert prbody.closed_issues(body) == {"#12", "org/app#3", "#4"}
 
 
-def test_tracking_issue_is_read_from_ships_block():
-    tracking_issue, with_description = prbody.tracking_issue, prbody.with_description
-    body = with_description("Why.\n\n🤖 sig", "> **Tracking issue:** closes #39\n> **Review round 1** (low).")
-    assert tracking_issue(body) == 39
-
-
-def test_a_pr_without_ships_block_is_not_tracked():
-    tracking_issue = prbody.tracking_issue
-    # An author's own `Closes #…` line is theirs, not ship's link to a feature issue.
-    assert tracking_issue("Why.\n\nCloses #12") is None
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        "Why.\n\n<!-- ship -->\n> Feature tracking issue: closes #39\n<!-- /ship -->\n",
-        "Why.\n\nCloses #39 <!-- ship -->\n\n<!-- ship:assessment -->\n> reviewed\n<!-- /ship:assessment -->\n",
-        "Why.\n\nCloses #39 <!-- feature-workflow -->\n",
-    ],
-)
-def test_tracking_issue_reads_the_formats_open_prs_still_carry(body):
-    """#139: an in-flight PR whose body ship wrote before the current block was taken for untracked."""
-    assert prbody.tracking_issue(body) == 39
-
-
-def test_an_unmarked_part_of_line_is_left_to_the_caller_to_check():
-    body = "Why.\n\nPart of #39\nCloses #12\n"
-    assert prbody.tracking_issue(body) is None
-    assert prbody.part_of_references(body) == [39]
+def test_a_description_dropping_a_closed_issue_is_refused():
+    prbody.refuse_dropped_closes("Why.\n\nCloses #12", "Why, said better.\n\nfixes #12")
+    prbody.refuse_dropped_closes("Why.", "Why.\n\nCloses #12")
+    with pytest.raises(Refusal, match="#12"):
+        prbody.refuse_dropped_closes("Why.\n\nCloses #12\nCloses #13", "Why.\n\nCloses #13")

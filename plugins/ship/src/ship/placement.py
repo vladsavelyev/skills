@@ -15,7 +15,7 @@ from pathlib import Path
 from . import account
 from .errors import Refusal
 from .gitwiring import main_checkout_root, new_worktree_path, probe, worktree_for_branch
-from .shell import run
+from .paths import within
 
 # An enterprise-managed user's login has an underscore (`kbww511_AZU`).
 _REPO_RE = re.compile(r"(?P<owner>[A-Za-z0-9][A-Za-z0-9_-]*)/(?P<name>[A-Za-z0-9._-]+)")
@@ -50,13 +50,24 @@ class Run:
         return f"'{self.branch}' of {self.repo}"
 
 
+def thread_checkout(text: str) -> str:
+    """A thread's checkout, as `--inside` names it. An empty path names none, though `Path("")` and `realpath("")`
+    are `.`: refuse it here, so no consumer of the checkout has to remember that."""
+    if text == "":
+        raise argparse.ArgumentTypeError("an empty path names no checkout: pass this thread's own")
+    return text
+
+
+def is_folder(path: str) -> bool:
+    """Whether `path` names a folder. An empty path names none, though `Path("")` is `.`."""
+    return path != "" and Path(path).is_dir()
+
+
 def _is_checkout(path: str) -> bool:
-    return Path(path).is_dir() and probe(["git", "rev-parse", "--is-inside-work-tree"], cwd=path) == "true"
+    return is_folder(path) and probe(["git", "rev-parse", "--is-inside-work-tree"], cwd=path) == "true"
 
 
 def _origin(path: str) -> Repo | None:
-    if "origin" not in run(["git", "remote"], cwd=path).split():
-        return None
     repo = account.origin_repo(cwd=path)
     return Repo(*repo.lower().split("/")) if repo else None
 
@@ -65,10 +76,6 @@ def checkout_repo(path: str) -> Repo | None:
     """The GitHub repository the checkout at `path` is of, its origin's, or None when `path` is no git checkout or
     its origin isn't on GitHub."""
     return _origin(path) if _is_checkout(path) else None
-
-
-def _within(path: str, folder: str) -> bool:
-    return Path(os.path.realpath(path)).is_relative_to(os.path.realpath(folder))
 
 
 @dataclass(frozen=True)
@@ -93,10 +100,10 @@ class Here:
 class NotACheckout:
     inside: str
     run: Run
-    on_disk: bool
+    is_folder: bool
 
     def __str__(self) -> str:
-        what = "a git checkout" if self.on_disk else "on disk"
+        what = "a git checkout" if self.is_folder else "a folder"
         return (
             f"This thread's checkout {self.inside} isn't {what}, so it can't hold a PR of {self.run.repo}. "
             f"Ship the PR from a thread on a checkout of {self.run.repo}."
@@ -145,7 +152,7 @@ class Outside:
         if self.worktree.exists:
             where = f"Ship it from a thread on {'its worktree' if self.worktree.linked else 'the project root'} "
             where += f"{self.worktree.path}."
-        elif _within(on_disk, self.root):
+        elif within(on_disk, self.root):
             where = f"Ship it from a thread on the project root {self.root}."
         else:
             where = (
@@ -176,7 +183,7 @@ def place(run: Run, inside: str) -> Placement:
     """Whether the checkout `inside`, a thread's, holds `run`, and where its worktree is: the one that has its branch
     checked out, else the one to make, where `feature start` puts them."""
     if not _is_checkout(inside):
-        return NotACheckout(inside, run, on_disk=Path(inside).is_dir())
+        return NotACheckout(inside, run, is_folder=is_folder(inside))
     if (origin := _origin(inside)) != run.repo:
         return OtherRepo(inside, run, origin)
     root = main_checkout_root(cwd=inside)
@@ -187,7 +194,7 @@ def place(run: Run, inside: str) -> Placement:
         return Stale(inside, run, root, existing)
     else:
         worktree = Worktree(existing, exists=True, linked=os.path.realpath(existing) != os.path.realpath(root))
-    if _within(worktree.path, inside):
+    if within(worktree.path, inside):
         return Here(root, worktree)
     return Outside(inside, run, root, worktree)
 
