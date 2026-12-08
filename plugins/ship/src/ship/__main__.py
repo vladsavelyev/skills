@@ -500,8 +500,6 @@ def _check_scope(
     filed: tuple[Problem, ...],
     credits: list[assess.Credit],
 ) -> None:
-    """Refuse a round recorded at a narrower scope than its default, a serious round that files a new low problem,
-    and a full round that drops a finding as low instead of filing it."""
     refuse = f"Refusing to record a review for {ref}:"
     if scope is reviewer.Scope.SERIOUS and default.scope is reviewer.Scope.FULL:
         sys.exit(f"{refuse} --scope {scope}, but this round is {default.scope}, as {default.why}.")
