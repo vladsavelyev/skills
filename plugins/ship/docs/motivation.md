@@ -456,7 +456,10 @@ reviews a redesign, and when the user or the ship run asks (new work landed); ev
 med defects only, a low finding dropped as `low` unchecked (`feature review record --scope`). This revisits #27,
 which kept every severity in rounds 2+ because a replay filed only 26 and 28 of 60 real problems under that rule: those
 lows are real, but they are also most of the fix spend, and the one that settled it there, a corrupt manifest read as
-"no snapshot", is a silently wrong result, which the brief's scale calls high.
+"no snapshot", is a silently wrong result, which the brief's scale calls high. A reviewer the user names now replaces
+every default, so "review with Grok" runs Grok alone, where it used to run beside `/code-review`: with every default
+on one brief, a name that replaced only some would need a rule for which, and for naming a default, that nothing
+asked for. "Also review with Grok" keeps the defaults beside it, which is #21's second set of finders.
 
 ## Deliberately deferred
 
