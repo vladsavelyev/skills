@@ -1438,9 +1438,12 @@ def test_a_serious_round_files_no_new_low_problem(monkeypatch, fake_tracker):
     assert did == [] and _runs(fake_tracker) == 1
 
 
-def test_a_serious_round_blocks_a_low_problem_an_earlier_round_found(monkeypatch, fake_tracker):
-    _stub_review_record(monkeypatch, fake_tracker, _after_a_round(), [fakes.problem(8, "low")])
-    cli.main(_scoped("serious", ("8",), (*_GEMINI, "8")))
+def test_a_serious_round_blocks_a_low_problem_it_brought_back(monkeypatch, fake_tracker):
+    """P1 of F355: P9, filed from a PR comment and so in no round's --found, came back after its fix; refused as a new
+    low problem, its regression would have been closed as wontfix."""
+    found = [fakes.problem(8, "med"), fakes.problem(9, "low", reopened=True)]
+    _stub_review_record(monkeypatch, fake_tracker, _after_a_round(), found)
+    cli.main(_scoped("serious", ("9",), (*_GEMINI, "9")))
     assert _runs(fake_tracker) == 2
 
 

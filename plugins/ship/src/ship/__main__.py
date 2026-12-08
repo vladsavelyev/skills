@@ -497,7 +497,7 @@ def _check_scope(
     scope: reviewer.Scope,
     default: reviewer.RoundScope,
     found: dict[str, list[int]],
-    earlier: set[int],
+    filed: tuple[Problem, ...],
     credits: list[assess.Credit],
 ) -> None:
     """Refuse a round recorded at a narrower scope than its default, a serious round that files a new low problem,
@@ -505,11 +505,14 @@ def _check_scope(
     refuse = f"Refusing to record a review for {ref}:"
     if scope is reviewer.Scope.SERIOUS and default.scope is reviewer.Scope.FULL:
         sys.exit(f"{refuse} --scope {scope}, but this round is {default.scope}, as {default.why}.")
-    if scope is reviewer.Scope.SERIOUS and (new_low := sorted(set(found.get(problems.LOW, [])) - earlier)):
+    # A problem of --found the round didn't file it brought back (`problem block`), and a low one too blocks again.
+    brought_back = {p.number for p in filed if p.reopened}
+    if scope is reviewer.Scope.SERIOUS and (new_low := sorted(set(found.get(problems.LOW, [])) - brought_back)):
         sys.exit(
-            f"{refuse} a {scope} round files no new low problem, but --found has {_numbered(new_low)}: close it as "
-            f"wontfix (`feature problem wontfix <#> --reason 'low, found in a {scope} round'`) and count the finding "
-            f"as {assess.DropReason.LOW}=<count> after its reviewer."
+            f"{refuse} a {scope} round files no new low problem, but --found has {_numbered(new_low)}, which it "
+            f"filed: a {scope} round leaves a low finding out of its scope, so close it as wontfix (`feature problem "
+            f"wontfix <#> --reason 'low, out of a {scope} round's scope'`) and count the finding as "
+            f"{assess.DropReason.LOW}=<count> after its reviewer."
         )
     if scope is reviewer.Scope.FULL and (
         dropping := [c.reviewer.heading for c in credits if c.dropped.counts[assess.DropReason.LOW]]
@@ -559,7 +562,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     filed = change.snapshot().problems
     found, new_serious, new_low = _round_finds(ref, filed, args.found)
     reviewers = _checked_reviewers(ref, args.reviewers, args.found, filed, args.sha)
-    _check_scope(ref, args.scope, reviewer.round_scope(state), found, found_in(state["review_history"]), reviewers)
+    _check_scope(ref, args.scope, reviewer.round_scope(state), found, filed, reviewers)
     serious = problems.serious(found)
     regressed = sorted(set(args.regressions))
     if stray := [n for n in regressed if n not in serious]:
