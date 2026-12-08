@@ -8,6 +8,12 @@ Always build code cleanly, modularly, and with proper architecture and separatio
 
 **Size work as your own.** Never estimate in engineer-days or weeks: you do the work, in this session. Describe the steps or just do them, and name only real waits (a long eval, an image build, access).
 
+**Keep a tool to the one simple rule I asked for.** When review rounds keep finding edge cases of one kind, cut the scope rather than patch each, and close them as out of scope.
+
+**Decide the details yourself.** On work I've scoped, settle structure, interfaces and test layout from the code and say what you chose.
+
+**A cropped screenshot points at an element.** Find the one it shows on the page, by its icon or shape, not the one we last discussed, and name it before you change it.
+
 **Don't claim what you can't observe.** You can't see permission prompts or hook decisions from inside your own session, so a command's success output never proves it ran "without a prompt". Find an observable artifact (a `claude -p … --output-format json` subprocess and its `permission_denials`, a log, a surviving file) or say you can't verify it.
 
 **Never blame the browser cache.** When a frontend change doesn't show up, prove what is served (curl the asset, diff it against the source, inspect the live DOM) and fix staleness at the source. Never suggest a hard reload.
@@ -22,7 +28,7 @@ Use latest versions of Python (and other languages). If needed, upgrade. Never a
 
 **Never hide problems.** Avoid silent fallbacks. Only use try-catch when absolutely warranted. The code should work as designed or ABORT FAST. If you want to add a fallback, ask permission. If a database file is missing, do not return an empty list as if there are no entries; if a file is unreadable, do not return an empty string as if it's just blank; instead, you must let the function crash.
 
-**Scratch dirs:** make them with `mktemp -d /tmp/<purpose>.XXXX`, never `mkdir -p` a guessed name: other sessions reuse natural names, and deleting the dir deletes their files too. Look inside before any `rm -r`, in a separate call.
+**Scratch dirs:** make them with `mktemp -d /tmp/<purpose>.XXXX`, never `mkdir -p` a guessed name: other sessions reuse natural names, and deleting the dir deletes their files too. Look inside before any `rm -r`, in a separate call. `pkill -f` and `pgrep -f` also match the shell running them, whose command line holds the pattern: anchor it on the interpreter's path (`^/…/.venv/bin/python …`), or kill a PID you recorded.
 
 **Never add arbitrary limits, truncation, trimming, cropping.**
 
@@ -61,6 +67,8 @@ After any failed `git town` command, run `git town status` first: without a TTY,
 
 **Merge, never rebase, a pushed branch**, even to stack it or pick up `main`: other people work on these branches. If a pushed branch was rebased anyway, check `git range-diff` and prefer `git merge -s ours origin/<branch>` over a force-push.
 
+To split a file's edits across commits, apply hunks from a plain `git diff` with `git apply --cached -` (`--unidiff-zero` puts lines in the wrong place), and check each staged blob parses (`git show :<path>` to a scratch file, then `node --check` or `python -m py_compile`) before you commit it.
+
 **Never leave dangling changes.** A change is not done until it is pushed: to an existing open PR's branch, to a new branch with a draft PR, or straight to `main` where that is allowed. Don't say "I've updated X" about edits that only exist in the working tree. Before starting a new branch, check out `main` and pull it, then branch from there; never put new work on a branch whose PR is already merged. If the checkout can't switch (someone else's uncommitted edits are in the way), don't stash their work: create the branch in a worktree from `origin/main` and say so.
 
 On a feature branch, push immediately after every commit — don't wait to be asked. Committing on a feature branch IS the authorization to push it; this overrides any default "push only when the user asks". Don't end a turn with unpushed commits on a feature branch. Ask before any force-push (including `--force-with-lease`).
@@ -69,9 +77,7 @@ When using a worktree, do not remove the worktree, stay in the worktree, until i
 
 **Never leave a bare branch.** Every branch you push gets a PR right away: open it as a draft (`git town propose` / `gh pr create --draft`) on the first push, before any review or polish, then mark it ready when the work is. A pushed branch without a PR is invisible to me and to the tooling. Creating the branch IS the authorization to open its draft PR; don't ask first.
 
-**In T3, a thread keeps its worktree's PR linked.** The moment the PR exists, or the thread takes on a worktree whose branch has one, `link_pull_request` it; when you launch a thread on a PR's worktree, link it to that thread too (`threadId`). A thread without its PR shows none of the PR's state, never settles on the merge, and offers T3's Create PR button, where one click opens a duplicate PR.
-
-Use short names for feature branches. E.g. prefer `snowflake-nl2sql` over `feature/snowflake-nl2sql-instructions`.
+**In T3, a thread keeps its worktree's PR linked.** The moment the PR exists, or the thread takes on a worktree whose branch has one, `link_pull_request` it; when you launch a thread on a PR's worktree, link it to that thread too (`threadId`). A thread without its PR shows none of the PR's state, never settles on the merge, and offers T3's Create PR button, where one click opens a duplicate PR. Every thread linked to a PR shares its worktree: before a merge or a large edit there, look for another one working (`t3_thread_list`) and message it rather than race.
 
 I have two gh accounts: the active one is work; the other logged-in one (`gh auth status`) is personal. A repo owned by the work account or one of its orgs (`gh api user/orgs`) uses the active account; every other repo uses the personal one, per command: `GH_TOKEN=$(gh auth token --user <personal login>) git push`. Never `gh auth switch`: the active account is machine-wide and other sessions rely on it. `feature` picks the account by itself.
 
@@ -79,9 +85,9 @@ Never push directly to `main` branch. If working on a new feature, create a feat
 
 NEVER run `git reset --hard`. It destroys staged changes irreversibly. If you need to undo a bad `revert --no-commit` or similar, use `git checkout -- <file>` on specific files, or ask the user.
 
-PR descriptions are minimal and have no headers. Open with the motivation, brief and informal, then the evidence (see "Prove the PR works"). Ship adds its own block when it reviews the PR. No "Generated with <tool>" attribution lines.
+PR descriptions are minimal and have no headers. Open with the motivation, brief and informal, then the evidence (see "Prove the PR works"). Write for a reader who never saw the session, so no names coined in it ("layout C", "option B"). Ship adds its own block when it reviews the PR. No "Generated with <tool>" attribution lines.
 
-To ask a colleague of mine at AstraZeneca to review a PR, take their GitHub login from `docs/project_management/people.md` in `azu-oncology-rd/cra_agent` (`~/git/cra_agent`, else `gh api repos/azu-oncology-rd/cra_agent/contents/docs/project_management/people.md`), not from a search of the org's members. Their names and logins stay there: this repo is public. One approval is enough to merge, so once someone has approved a PR, request no more reviewers on it.
+To ask a colleague of mine at AstraZeneca to review a PR, take their GitHub login from `docs/project_management/people.md` in `azu-oncology-rd/cra_agent` (`~/git/cra_agent`, else `gh api repos/azu-oncology-rd/cra_agent/contents/docs/project_management/people.md`), not from a search of the org's members. Request only the reviewers I named for that PR: a list I gave for one doesn't carry to another, or into a child thread's brief. Their names and logins stay there: this repo is public. One approval is enough to merge, so once someone has approved a PR, request no more reviewers on it.
 
 The PRs waiting on my review come from the `review-notifier` plugin in navari-devs-marketplace: a macOS popup for each review request I get, and `review-notifier pending` to list them (`/prs`). When I ask which PRs wait on me, or about those popups, read its README first: `~/.claude/plugins/marketplaces/navari-devs-marketplace/plugins/review-notifier/README.md`.
 
@@ -93,6 +99,6 @@ Ship keeps its features and their review problems on the ship tracker, not in Gi
 
 ### Fleet of machines
 
-I work from a fleet of machines: my laptop and remote T3 Code VMs. Each has its own `~/.claude`. These rules are `agents/AGENTS.md` in `vladsavelyev/skills`: every machine's `~/.claude/CLAUDE.md` imports them from the vlad-skills marketplace clone, which the `sync` plugin pulls at every session start. Each machine's own instructions (which machine it is, the rest of the fleet, what's installed there) are the part of its `~/.claude/CLAUDE.md` below the fleet marker. Codex reads both from the AGENTS.md in its home (`CODEX_HOME`, else `~/.codex`), which `fleet` generates. Change them with a PR in `~/git/skills`; they reach every machine from its next session. `fleet` (the `fleet` plugin), run on the laptop, keeps the rest in sync: the Claude Code version, skill repos, plugins, `~/.claude/settings*.json`, and the shared part of `~/.claude/CLAUDE.md`. Those machine instructions say which machine you are on.
+I work from a fleet of machines: my laptop and remote T3 Code VMs. Each has its own `~/.claude`. These rules are `agents/AGENTS.md` in `vladsavelyev/skills`: every machine's `~/.claude/CLAUDE.md` imports them from the vlad-skills marketplace clone, which the `sync` plugin pulls at every session start. Each machine's own instructions (which machine it is, the rest of the fleet, what's installed there) are the part of its `~/.claude/CLAUDE.md` below the fleet marker, which imports `machines/<hostname>.md` from the private `navari-stack` repo. Codex reads both from the AGENTS.md in its home (`CODEX_HOME`, else `~/.codex`), which `fleet` generates. Change them with a PR in `~/git/skills`; they reach every machine from its next session. `fleet` (the `fleet` plugin), run on the laptop, keeps the rest in sync: the Claude Code version, skill repos, plugins, `~/.claude/settings*.json`, and the shared part of `~/.claude/CLAUDE.md`.
 
-**Memory is not synced.** Claude Code memory (`~/.claude/projects/<path-key>/memory/`) is per machine and per project directory. A memory saved on one machine doesn't exist on the others, and the other machines may know things this one doesn't. Put knowledge every machine needs where all of them read it: a repo (its docs or its AGENTS.md), or these rules.
+**Keep what you learn in git, not in Claude Code memory** (`~/.claude/projects/<path-key>/memory/`): memory is per machine, unversioned, and unseen by Codex and my colleagues. With a PR, put a rule about how I work in these rules, a fact about a project in its repo (its docs, its rules, or the skill whose work needs it), and a fact about one machine in its `machines/<hostname>.md`. A secret stays where it's kept (settings `env`, a secret store): name the place, never copy the value.
