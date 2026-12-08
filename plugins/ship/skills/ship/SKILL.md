@@ -1,6 +1,6 @@
 ---
 name: ship
-description: Use when the user asks to ship a PR, or to babysit or watch one.
+description: Use when the user asks to ship or merge a PR, or to babysit or watch one.
 ---
 
 # ship
@@ -91,6 +91,23 @@ says. Don't ask them to start it.
    the same arguments. Never release with a blank link.
 
 Without T3's tools, end `STOPPED` with the refusal's message.
+
+## Merge
+
+When the user asks to merge a PR, they ask for all of it, not only the merge call: bring the PR up to
+date with its base, resolving any conflict; address every review comment, from a person or a bot, or
+answer it, and resolve its thread; wait for the required checks to pass, getting each failing one green;
+then merge. A check the base fails too still holds this merge, unlike a review's gate (**Rules**): get it
+green, by merging in the branch of the open PR that fixes it, rerunning a flake, or fixing it here, and say
+which in the reply. Merge past what still holds the PR only when the user says to.
+
+- **A PR a live feature tracks** (`feature status --branch <the PR's head branch>`): the run below, which
+  merges at step 5 and ends `MERGED`.
+- **A PR no feature tracks**: no review round and no tracker, since nothing judges its gate; do it from
+  this thread, in the PR's worktree. Merge the base in (`git merge origin/<base>`, never rebase) and push,
+  answer each comment once its change is pushed, `watch_pull_request` while the checks run and end your
+  turn, and on the wake that finds it ready, merge it (`pull_request_merge` with the head you checked) and
+  end `MERGED`.
 
 ## The run
 
