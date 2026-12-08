@@ -276,7 +276,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      the PR barely touches. A breach of a documented rule in its own code, and a claim of its own
      (description, test, comment, name) its code doesn't bear out, are always its own.
    - A defect of its own off the PR's intent that normal use still reaches (another path, a rare
-     case, a small perf cost) → `low`.
+     case) is still its own, its severity by the brief's scale.
    - Same meaning as a problem of the feature: a repeated problem, sorted by how it closed, as
      `feature problem list` shows it:
      - Open → skip, kept as `matched=<#>`.
