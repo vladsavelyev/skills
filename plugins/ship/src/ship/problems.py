@@ -173,6 +173,11 @@ class Problem:
         return closes[-1].issue if closes else None
 
     @property
+    def reopened(self) -> bool:
+        """Whether it was ever brought back after a close (`feature problem block`)."""
+        return any(e.kind == "reopened" for e in self.events)
+
+    @property
     def fix_commits(self) -> tuple[str, ...]:
         """Every commit a close of it as fixed named, oldest first: a problem reopened and fixed again keeps both
         fixes."""

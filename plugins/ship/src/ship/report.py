@@ -555,7 +555,8 @@ def _drops(credited: list[_RoundWithFinds]) -> Table:
         "dropped. Matched: dropped as the same as a problem of the feature, open or closed as not relevant. "
         f"{' '.join(f'{r.capitalize()}: {r.meaning}.' for r in DropReason)} Held up: of what it reported, the "
         "share that held up: a finding filed, or matched to a problem, by how that problem closed (confirmed if "
-        "fixed), left out while it is open; one dropped as pre-existing held up, one dropped as unconfirmed or out of scope didn't.",
+        "fixed), left out while it is open; one dropped as pre-existing held up, one dropped as unconfirmed or out of scope didn't, one dropped as low "
+        "is left out, unchecked.",
         ("Reviewer", "Rounds", "Reported", "Filed", "Matched", *(r.capitalize() for r in DropReason), "Held up"),
         rows,
     )

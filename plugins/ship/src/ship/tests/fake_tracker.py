@@ -479,8 +479,12 @@ def problem(
     repeats: int | None = None,
     handed_off: str | None = None,
     legacy_issue: int | None = None,
+    reopened: bool = False,
 ) -> dict:
-    """Problem P`number` as the tracker answers it: open, or `closed` as given (a fix with its `commits`)."""
+    """Problem P`number` as the tracker answers it: open, or `closed` as given (a fix with its `commits`); `reopened`,
+    open again after a fix (`feature problem block`)."""
+    if reopened and closed is not None:
+        raise ValueError("a reopened problem is open")
     events = [
         {
             "at": "2026-12-01T00:00:00Z",
@@ -504,6 +508,10 @@ def problem(
                 "issue": None,
             }
         )
+    if reopened:
+        fixed = {"actor": "tester", "note": "", "closed_as": "fixed", "commits": list(commits), "issue": None}
+        events.append({"at": "2026-12-01T01:30:00Z", "kind": "closed", **fixed})
+        events.append({"at": "2026-12-01T02:30:00Z", "kind": "reopened", **fixed, "closed_as": None, "commits": None})
     if handed_off is not None:
         events.append(
             {

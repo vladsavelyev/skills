@@ -22,8 +22,7 @@ them, `unwatch_pull_request` if you watched the PR.
 - `HANDED OVER`: this thread's checkout can't hold the PR (it's another repo's, or the PR's
   worktree is outside it), so the run goes on in a thread this run started on one that can
   (**Handover**). What an earlier round of this session held is released, with the new thread's
-  link on the feature's timeline; a run handed over at its first round held nothing, so nothing goes
-  on record.
+  link on the feature's timeline.
 - `STOPPED`: a reviewer can't run, no T3 project's checkout can hold the PR, the user has to settle
   which feature tracks the PR, the fix waits on something only the user has, or the user
   stopped the run; once a `feature round` of this run
@@ -46,8 +45,8 @@ relevant, closed as `wontfix` with the reason. A spent budget limits review roun
 ## Rounds
 
 Start each round in a background subagent; never call `Skill(ship:review)` or `Skill(ship:fix)`
-yourself. Called here, a round would block this thread until it returned, and the user's messages
-would go unread until then. Use the `Agent` tool even under T3, whose instructions send background
+yourself. Called here, a round blocks this thread, and the user's messages go unread until it
+returns. Use the `Agent` tool even under T3, whose instructions send background
 work to `delegate_task`: a child thread per round clutters the user's thread list.
 
 1. **Hold the run.** `feature round review` (or `fix`) `<the run> --inside <this thread's
@@ -114,10 +113,10 @@ which in the reply. Merge past what still holds the PR only when the user says t
 Under T3, `link_pull_request` the PR to this thread before the first round, unless it's linked.
 
 1. **Review.** A review round, with `args` naming the PR and anything the user asked of the
-   review (a fresh one past an `OPEN` gate). If the user named a reviewer ("ship
-   it, review with Grok") or added one ("also review with Grok"), say so in every round's `args`
-   for the whole run; otherwise the
-   round takes the defaults. Then, by its report:
+   review (a fresh one past an `OPEN` gate). Name in every round's `args` a reviewer the user
+   named ("ship it, review with Grok") or added ("also review with Grok"). Ask for a `full` round
+   when the user asks, or after new work that isn't a fix round's lands on the branch. Then, by
+   its report:
    - `Blocked:` no PR, or its base isn't the tracked parent: open a draft against the parent (`gh
      pr create --repo <OWNER/NAME> --draft --base <parent>`) or retarget it (`gh pr edit <PR#>
      --repo <OWNER/NAME> --base <parent>`, then push, an empty commit if there's nothing else: a

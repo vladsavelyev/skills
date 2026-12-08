@@ -450,8 +450,8 @@ def test_a_reviewers_findings_hold_up_by_how_the_problem_they_went_into_or_repea
     round_ = _round_and_problems(1, finds, dropped=dropped, matched=(wontfix, still_open, fixed_since))
     rows = _table([_feature([round_])], "Findings dropped").rows
     assert rows == [
-        ("sol", 1, 4, 2, 0, 1, 1, 0, Share(3, 4)),
-        ("opus /code-review", 1, 4, 1, 3, 0, 0, 0, Share(2, 3)),
+        ("sol", 1, 4, 2, 0, 1, 1, 0, 0, Share(3, 4)),
+        ("opus /code-review", 1, 4, 1, 3, 0, 0, 0, 0, Share(2, 3)),
     ]
 
 
@@ -468,13 +468,19 @@ def test_a_filed_finding_holds_up_by_how_its_problem_closed_and_an_open_one_isnt
     finds = [_find(1, closed="wontfix"), _find(2, closed="open"), _find(3)]
     round_ = _round_and_problems(1, finds, reviewers=(SOL,), dropped={SOL: _drops(pre_existing=1)})
     rows = _table([_feature([round_])], "Findings dropped").rows
-    assert rows == [("sol", 1, 4, 3, 0, 0, 1, 0, Share(2, 3))]
+    assert rows == [("sol", 1, 4, 3, 0, 0, 1, 0, 0, Share(2, 3))]
 
 
 def test_a_finding_dropped_as_out_of_scope_counts_against_its_reviewer_as_an_unconfirmed_one_does():
     round_ = _round_and_problems(1, [_find(1)], reviewers=(SOL,), dropped={SOL: _drops(out_of_scope=2)})
     rows = _table([_feature([round_])], "Findings dropped").rows
-    assert rows == [("sol", 1, 3, 1, 0, 0, 0, 2, Share(1, 3))]
+    assert rows == [("sol", 1, 3, 1, 0, 0, 0, 2, 0, Share(1, 3))]
+
+
+def test_a_finding_dropped_as_low_in_a_serious_round_is_left_out_of_what_held_up_unchecked():
+    round_ = _round_and_problems(1, [_find(1)], reviewers=(SOL,), dropped={SOL: _drops(low=2)})
+    rows = _table([_feature([round_])], "Findings dropped").rows
+    assert rows == [("sol", 1, 3, 1, 0, 0, 0, 0, 2, Share(1, 1))]
 
 
 def test_a_round_from_before_drops_were_counted_is_left_out_of_the_drops():

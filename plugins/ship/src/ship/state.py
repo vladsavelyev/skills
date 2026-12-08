@@ -9,8 +9,12 @@ from dataclasses import dataclass
 from .errors import Refusal
 
 
-# Schemas 1 to 3 lived in GitHub feature issues, which `feature import` reads into this one (`legacy`).
-SCHEMA = 4
+# Schemas 1 to 3 lived in GitHub feature issues, which `feature import` reads into this one (`legacy`). Schema 5 stores
+# a `low` count in each reviewer's `dropped`, which a CLI of schema 4 can't parse, so it must refuse such a state.
+SCHEMA = 5
+# Schema 4 differs only in storing no `low` count, which reads as none dropped as low (`assess.Drops.parse`), so its
+# states read as schema 5 unchanged. Kept ON PURPOSE: the tracker holds schema-4 states, rewritten only when saved.
+READ_AS_CURRENT = frozenset({4})
 
 # `abandoned` is the other terminal status: the PR was closed without ever merging, so the work
 # never landed. It exists because the alternative for those features was staying `in-review`
@@ -34,9 +38,11 @@ class StaleSchema(Refusal):
 
 
 def require_schema(state: dict, *, of: str) -> dict:
-    """`state`, the state of feature `of`, refused unless it is of the schema this CLI speaks: a mismatch aborts
-    rather than limping along on missing keys."""
-    if (version := state.get("schema")) != SCHEMA:
+    """`state`, the state of feature `of`, at the schema this CLI speaks, refused unless it is of that schema or one
+    that reads as it: a mismatch aborts rather than limping along on missing keys."""
+    if (version := state.get("schema")) in READ_AS_CURRENT:
+        return state | {"schema": SCHEMA}
+    if version != SCHEMA:
         raise StaleSchema(
             f"{of}'s state is schema {version}, but this CLI speaks schema {SCHEMA}: update the ship plugin to the one "
             "that wrote it."

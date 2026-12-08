@@ -1,4 +1,8 @@
+from unittest.mock import patch
+
 import pytest
+
+from ship.assess import Credit, DropReason, Drops, Reviewer
 
 from ship.gate import rounds_since_invalidation
 from ship.state import (
@@ -24,6 +28,23 @@ def test_a_state_of_another_schema_is_refused_with_the_fix():
     for other in (1, 3, SCHEMA + 1):
         with pytest.raises(StaleSchema, match=f"F1's state is schema {other}, .*: update the ship plugin"):
             require_schema({"schema": other, "branch": "feat-x"}, of="F1")
+
+
+def test_a_state_storing_a_low_drop_count_is_of_a_schema_a_cli_without_low_refuses():
+    """P7: rounds stored `"low": n` at schema 4, so main's CLI, which speaks 4 and has no `low`, crashed on them."""
+    credit = Credit(Reviewer("m", code_review=False), frozenset(), Drops(frozenset(), dict.fromkeys(DropReason, 0)))
+    assert "low" in credit.stored()["dropped"]
+    written = new_state(branch="feat-x", base="main", updated="t0")
+    # Main's CLI: schema 4, and no older schema it reads as its own.
+    with patch("ship.state.SCHEMA", 4), patch("ship.state.READ_AS_CURRENT", frozenset()):
+        with pytest.raises(StaleSchema, match=f"F1's state is schema {SCHEMA}, but this CLI speaks schema 4"):
+            require_schema(written, of="F1")
+
+
+def test_a_schema_4_state_reads_as_the_current_schema_unchanged():
+    state = new_state(branch="feat-x", base="main", updated="t0") | {"schema": 4}
+    assert require_schema(state, of="F1") == state | {"schema": SCHEMA}
+    assert state["schema"] == 4
 
 
 def test_a_new_feature_starts_with_every_part_that_grows_empty():

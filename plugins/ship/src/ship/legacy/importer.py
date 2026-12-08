@@ -237,7 +237,7 @@ def _payload(
         "title": issue.title,
         "status": state["status"],
         "pr": state["pr"],
-        "state": _schema_4(state),
+        "state": _tracker_schema(state),
         "legacy_issue": issue.number,
         "created_at": issue.created_at,
         "created_by": issue.author,
@@ -250,7 +250,7 @@ def _payload(
     }
 
 
-def _schema_4(state: dict) -> dict:
+def _tracker_schema(state: dict) -> dict:
     """`state` as the tracker's schema has it: its fixes on its problems' closes, and its unlinked problems among its
     problems, and every key the tracker's states have."""
     moved = {k: v for k, v in state.items() if k not in ("records", "fixes", "unlinked")}
