@@ -12,10 +12,12 @@ from fleet import sync as fleet
 from fleet.codex import Codex, Target, Unusable, skill_target
 from fleet.imports import expand
 from fleet.machine import Dir, File, Link, Locked, Machine, Missing, Unreachable
+from fleet.opencode import OpenCode
 from fleet.tests.conftest import SKIP_AS_ROOT, Host
 
 CODEX_AGENTS_MD = ".codex/AGENTS.md"
 CODEX_FLEET_SKILLS = ".codex/skills/claude-code"
+OPENCODE_AGENTS_MD = ".config/opencode/AGENTS.md"
 SHARED = "# Rules\n\nshared text\n\n" + fleet.MARKER + "\n"
 
 
@@ -172,6 +174,7 @@ def _sync(
     machines = machines or [Machine(None)]
     rules = fleet.sync_agents_md(machines, config, apply, report)
     fleet.sync_codex(machines, config, rules, synced_skills, apply, report)
+    fleet.sync_opencode(machines, config, rules, apply, report)
     return report
 
 
@@ -190,7 +193,7 @@ def test_agents_md_generates_codex_rules_with_the_machine_part(tmp_path, monkeyp
     (home / ".codex").mkdir()
     assert _sync(apply=False).unresolved == 1
     assert _sync(apply=True).unresolved == 0
-    assert _codex(home) == fleet.codex_agents_md(AGENTS, "rules\n", "mine\n")
+    assert _codex(home) == fleet.generated_agents_md(AGENTS, "rules\n", "mine\n")
     assert _codex(home).endswith("\n\nrules\n\nmine\n")
     assert not list((home / ".codex").glob("AGENTS.md.bak-*"))
     assert _sync(apply=False).unresolved == 0
@@ -354,9 +357,13 @@ def test_agents_md_in_a_linked_worktree_is_synced_like_a_clone(tmp_path, monkeyp
 
 def test_agents_md_outside_git_is_a_problem(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch, rules=False)
+    (home / ".codex").mkdir()
+    (home / ".config" / "opencode").mkdir(parents=True)
     (home / AGENTS).parent.mkdir(parents=True)
     (home / AGENTS).write_text("rules\n")
     assert _sync(apply=True).unresolved == 1
+    assert not (home / CODEX_AGENTS_MD).exists()
+    assert not (home / OPENCODE_AGENTS_MD).exists()
 
 
 def _skill(root, name: str, frontmatter: str | None = None):
@@ -1129,3 +1136,108 @@ def test_skill_link_on_a_host_changed_since_the_probe_is_left_alone(tmp_path, ca
         assert [p.name for p in link.iterdir()] == ["SKILL.md"]
     else:
         assert not link.is_symlink() and link.read_text() == "written meanwhile\n"
+
+
+def _fake_opencode(tmp_path, monkeypatch) -> None:
+    bin_dir = tmp_path / "oc-bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "opencode").write_text("#!/bin/sh\n")
+    (bin_dir / "opencode").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+
+def test_opencode_without_install_needs_nothing(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    assert _sync(apply=True).unresolved == 0
+    assert not (home / ".config" / "opencode").exists()
+
+
+def test_opencode_generates_rules_with_inlined_machine_imports(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    (home / ".config" / "opencode").mkdir(parents=True)
+    (home / "notes").mkdir()
+    (home / "notes" / "this-machine.md").write_text("### On this machine\n\nlocal\n")
+    (home / fleet.CLAUDE_MD).write_text(f"@~/{AGENTS}\n{fleet.MARKER}\nmine\n@~/notes/this-machine.md\n")
+    assert _sync(apply=False).unresolved == 1
+    assert not (home / OPENCODE_AGENTS_MD).exists()
+    assert _sync(apply=True).unresolved == 0
+    assert (home / OPENCODE_AGENTS_MD).read_text().endswith("\n\nrules\n\nmine\n### On this machine\n\nlocal\n")
+    assert _sync(apply=False).unresolved == 0
+
+
+def test_opencode_installed_but_never_run_gets_its_config_and_rules(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch)
+    _fake_opencode(tmp_path, monkeypatch)
+    assert _sync(apply=False).unresolved == 1
+    assert "DRIFT   this machine: ~/.config/opencode/AGENTS.md is missing" in capsys.readouterr().out
+    assert not (home / ".config" / "opencode").exists()
+    assert _sync(apply=True).unresolved == 0
+    assert (home / OPENCODE_AGENTS_MD).read_text() == fleet.generated_agents_md(AGENTS, "rules\n", "mine\n")
+    assert _sync(apply=False).unresolved == 0
+
+
+def test_opencode_on_path_with_no_agents_md_needs_nothing(tmp_path, monkeypatch, capsys):
+    host = tmp_path / "host"
+    host.mkdir()
+    _fake_opencode(tmp_path, monkeypatch)
+    for apply in (False, True):
+        report = fleet.Report()
+        fleet.sync_opencode([Host("u@h", host)], fleet.Config(hosts=["u@h"]), {}, apply, report)
+        assert report.unresolved == 0
+    assert "u@h: OpenCode is installed but has no ~/.config/opencode yet" in capsys.readouterr().out
+    assert not (host / ".config" / "opencode").exists()
+
+
+def test_opencode_replaces_symlink_and_leaves_its_target(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    (home / ".config" / "opencode").mkdir(parents=True)
+    (home / OPENCODE_AGENTS_MD).symlink_to(home / AGENTS)
+    assert _sync(apply=False).unresolved == 1
+    assert _sync(apply=True).unresolved == 0
+    assert not (home / OPENCODE_AGENTS_MD).is_symlink()
+    assert (home / AGENTS).read_text() == "rules\n"
+    assert (home / OPENCODE_AGENTS_MD).read_text() == fleet.generated_agents_md(AGENTS, "rules\n", "mine\n")
+
+
+@pytest.mark.parametrize(
+    ("xdg", "expected"),
+    [
+        ("", ".config/opencode"),
+        ("{home}/", "opencode"),
+        ("{home}/.config/", ".config/opencode"),
+        ("{home}//xdg//", "xdg/opencode"),
+        ("/tmp/xdg", "/tmp/xdg/opencode"),
+        ("/", "/opencode"),
+    ],
+)
+def test_opencode_config_follows_xdg_config_home(tmp_path, monkeypatch, xdg, expected):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", xdg.format(home=tmp_path))
+    assert OpenCode.on(Machine(None)).home == expected
+
+
+def test_opencode_config_on_a_host_follows_its_login_profile(tmp_path):
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / ".profile").write_text('echo "hi"\nexport XDG_CONFIG_HOME="$HOME/xdg"\n')
+    assert OpenCode.on(Host("u@h", host)).home == "xdg/opencode"
+
+
+def test_opencode_xdg_config_home_must_be_absolute(monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", "xdg")
+    with pytest.raises(RuntimeError, match="XDG_CONFIG_HOME is xdg, not an absolute path"):
+        OpenCode.on(Machine(None))
+
+
+def test_opencode_on_path_whose_config_isnt_a_folder_is_a_problem_left_alone(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch)
+    _fake_opencode(tmp_path, monkeypatch)
+    (home / ".config").mkdir()
+    (home / ".config" / "opencode").write_text("x\n")
+    for apply in (False, True):
+        assert _sync(apply=apply).unresolved == 1
+        assert (
+            "PROBLEM this machine: OpenCode is on PATH, but its config ~/.config/opencode is a file"
+            in capsys.readouterr().out
+        )
+    assert (home / ".config" / "opencode").read_text() == "x\n"

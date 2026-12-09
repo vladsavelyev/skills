@@ -50,18 +50,20 @@ What it covers:
   or one it imports (up to Claude Code's 5 hops), must name a file on that machine.
 - **`agents_md`** (optional): agent instructions that live in a repo instead of in `CLAUDE.md`. The
   shared part of `~/.claude/CLAUDE.md` must import it (`@~/<agents_md>`), the file must exist on
-  every machine (see above), and each machine's clone of
-  its repo must be unmodified (local changes are a problem to move into the repo) and is
-  fast-forwarded to the default branch, so every machine reads the same rules. Codex has no imports,
-  so wherever it's installed `--apply` generates `~/.codex/AGENTS.md` (`~/.codex` here and below is
-  Codex's home, `CODEX_HOME` when the machine's login shell sets it, and fleet prints the one it
-  used; Codex counts as installed where its home is a folder or an executable `codex` is on that
-  shell's PATH, and where Codex hasn't run yet `--apply` makes its home if fleet has something to put
-  there): that machine's copy of the file followed by its own part of `~/.claude/CLAUDE.md` (below
-  the marker), imports inlined (none while one is missing). It's a copy, so after the rules change
-  Codex has them from the next `--apply`, which reports the file out of date until then.
-  Pointing `agents_md` into a plugin marketplace clone means the marketplace update at session start
-  keeps Claude Code's import current between `fleet` runs.
+  every machine (see above), and each machine's clone of its repo must be unmodified (local changes
+  are a problem to move into the repo) and is fast-forwarded to the default branch, so every machine
+  reads the same rules. Codex and OpenCode have no `@` imports, so wherever either is installed
+  `--apply` generates its global `AGENTS.md` — `${CODEX_HOME:-~/.codex}/AGENTS.md` for Codex and
+  `${XDG_CONFIG_HOME:-~/.config}/opencode/AGENTS.md` for OpenCode (each counts as installed where its
+  folder exists or its executable is on the login shell's PATH, and `--apply` creates the folder only
+  when it has something to put there): that machine's copy of the file followed by its own part of
+  `~/.claude/CLAUDE.md` (below the marker), imports inlined (none while one is missing). OpenCode
+  otherwise falls back to `~/.claude/CLAUDE.md` without expanding imports; having its own `AGENTS.md`
+  suppresses that fallback. OpenCode reads `~/.claude/skills` directly, so it needs no separate skill
+  links. It's a copy, so after the rules change Codex and OpenCode have them from the next `--apply`,
+  which reports the file out of date until then. Pointing `agents_md` into a plugin marketplace clone
+  means the marketplace update at session start keeps Claude Code's import current between `fleet`
+  runs.
 - **`codex_skills`**: the `~/.claude/skills` entries Codex gets too. Codex reads nothing of Claude
   Code's: it reads every `SKILL.md` file under `~/.codex/skills`, outside dot folders, down to 6
   folders deep, folder links followed (a linked `SKILL.md` it skips). So wherever Codex is

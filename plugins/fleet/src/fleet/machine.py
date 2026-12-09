@@ -1,5 +1,6 @@
 """A machine fleet runs commands on: this one, or a host over ssh."""
 
+import re
 import shlex
 import subprocess
 from dataclasses import dataclass
@@ -10,6 +11,18 @@ from .shell import run
 
 # One connection for the whole run: a check is dozens of commands per host.
 SSH_OPTS = ["-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/fleet-%C", "-o", "ControlPersist=60"]
+
+# Not `command -v`, which finds a shell function or alias of that name too. An empty PATH entry is the current folder.
+DEFINE_ON_PATH = """
+on_path() {
+  rest=$PATH:
+  while [ -n "$rest" ]; do
+    folder=${rest%%:*} rest=${rest#*:}
+    if [ -f "${folder:-.}/$1" ] && [ -x "${folder:-.}/$1" ]; then return 0; fi
+  done
+  return 1
+}
+"""
 
 
 @dataclass(frozen=True)
@@ -143,6 +156,21 @@ class Machine:
         return self.run(
             ["sh", "-c", 'script=$1; shift; exec "$SHELL" -lc "$script" sh "$@"', "sh", script, *args], check=check
         )
+
+    def probe_home(self, executable: str, env_var: str, default_rel: str, subdir: str = "") -> tuple[str, bool]:
+        """Resolve an agent's folder from the login shell (`${env_var:-$HOME/default_rel}` + optional `subdir`),
+        relative to `$HOME` when below it, and whether `executable` is an executable file on that shell's PATH."""
+        probe = DEFINE_ON_PATH + (
+            'if on_path "$1"; then on=1; else on=0; fi; '
+            f'printf "\\0%s\\0%s\\0%s\\0" "$HOME" "${{{env_var}:-$HOME/{default_rel}}}" "$on"'
+        )
+        _, user_home, base, on, _ = self.run_login(probe, executable).stdout.split("\0")
+        if not base.startswith("/"):
+            raise RuntimeError(f"{self.name}: {env_var} is {base}, not an absolute path")
+        path = f"{base}/{subdir}" if subdir else base
+        path, user_home = (re.sub("/+", "/", p).rstrip("/") or "/" for p in (path, user_home))
+        relative = path.removeprefix(f"{user_home}/") if path.startswith(f"{user_home}/") else path
+        return relative, on == "1"
 
     def out(self, argv: list[str]) -> str:
         return self.run(argv).stdout.strip()
