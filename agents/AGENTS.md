@@ -63,7 +63,7 @@ Pick the browser by whose login the test needs. The two keep separate profiles, 
 
 ### Git
 
-**Prefer `git-town`** for branch/stacking operations (creating feature branches, syncing, stacking one branch on another, proposing PRs). It tracks parent-branch pointers in git config, which our tooling relies on. Fall back to plain `git` only when git-town doesn't cover the operation.
+**Prefer `git-town`** for branch/stacking operations (syncing, stacking, proposing PRs). It tracks parent-branch pointers in git config, which our tooling relies on. Fall back to plain `git` only when git-town doesn't cover the operation.
 
 After any failed `git town` command, run `git town status` first: without a TTY, `append`/`hack` can stop mid-sync of the parent ("no interactive terminal") and leave a merge in progress, and `git town undo` returns to the start. Before blaming another session for repo state, compare its timestamps with your own commands.
 
@@ -71,19 +71,17 @@ After any failed `git town` command, run `git town status` first: without a TTY,
 
 To split a file's edits across commits, apply hunks from a plain `git diff` with `git apply --cached -` (`--unidiff-zero` puts lines in the wrong place), and check each staged blob parses (`git show :<path>` to a scratch file, then `node --check` or `python -m py_compile`) before you commit it.
 
-**Never leave dangling changes.** A change is not done until it is pushed: to an existing open PR's branch, to a new branch with a draft PR, or straight to `main` where that is allowed. Don't say "I've updated X" about edits that only exist in the working tree. Before starting a new branch, check out `main` and pull it, then branch from there; never put new work on a branch whose PR is already merged. If the checkout can't switch (someone else's uncommitted edits are in the way), don't stash their work: create the branch in a worktree from `origin/main` and say so.
+**Keep the primary checkout on `main`.** Never switch it to a feature branch, commit on it, or push directly to `main`. Start every new branch in a worktree from `origin/main` (in T3, `t3_worktree_handoff`), stay in that worktree and don't remove it until the work is done, and never put new work on a branch whose PR is already merged.
+
+**Never leave dangling changes.** A change is not done until it is pushed to an open PR's branch or a new feature branch with a draft PR. Don't say "I've updated X" about edits that only exist in the working tree.
 
 On a feature branch, push immediately after every commit — don't wait to be asked. Committing on a feature branch IS the authorization to push it; this overrides any default "push only when the user asks". Don't end a turn with unpushed commits on a feature branch. Ask before any force-push (including `--force-with-lease`).
-
-When using a worktree, do not remove the worktree, stay in the worktree, until it's obvious that the work is done.
 
 **Never leave a bare branch.** Every branch you push gets a PR right away: open it as a draft (`git town propose` / `gh pr create --draft`) on the first push, before any review or polish, then mark it ready when the work is. A pushed branch without a PR is invisible to me and to the tooling. Creating the branch IS the authorization to open its draft PR; don't ask first.
 
 **In T3, a thread keeps its worktree's PR linked.** The moment the PR exists, or the thread takes on a worktree whose branch has one, `link_pull_request` it; when you launch a thread on a PR's worktree, link it to that thread too (`threadId`). A thread without its PR shows none of the PR's state, never settles on the merge, and offers T3's Create PR button, where one click opens a duplicate PR. Every thread linked to a PR shares its worktree: before a merge or a large edit there, look for another one working (`t3_thread_list`) and message it rather than race.
 
 I have two gh accounts: the active one is work; the other logged-in one (`gh auth status`) is personal. A repo owned by the work account or one of its orgs (`gh api user/orgs`) uses the active account; every other repo uses the personal one, per command: `GH_TOKEN=$(gh auth token --user <personal login>) git push`. Never `gh auth switch`: the active account is machine-wide and other sessions rely on it. `feature` picks the account by itself.
-
-Never push directly to `main` branch. If working on a new feature, create a feature branch.
 
 NEVER run `git reset --hard`. It destroys staged changes irreversibly. If you need to undo a bad `revert --no-commit` or similar, use `git checkout -- <file>` on specific files, or ask the user.
 
