@@ -7,14 +7,20 @@ repo's account, pinned to the head the gate was judged at.
 """
 
 import os
+import re
 
 from . import account, github, merge_guard
 from .errors import Refusal
+
+_FULL_SHA = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
 
 
 def land(target: str, *, repo: str | None, head: str, method: str | None) -> None:
     """Merge PR `target` (its number or URL) of `repo` (`OWNER/NAME`; None: the URL's, else origin's) at `head`, by
     `method` (None: the repo's only merge method), once the merge guard lets it through."""
+    if not _FULL_SHA.fullmatch(head):
+        raise Refusal(f"--head must be a full commit SHA, got {head!r}.")
+    head = head.lower()
     call = merge_guard.MergeCall(
         target=target,
         repo=repo,

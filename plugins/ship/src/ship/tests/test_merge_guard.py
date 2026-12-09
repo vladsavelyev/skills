@@ -1085,3 +1085,13 @@ def test_blank_ship_past_gate_never_bypasses_a_shut_gate(monkeypatch, blank):
         land.land("5355", repo=None, head="a" * 40, method="squash")
     assert merges == [] and _notes(tracker) == []
     assert merge_calls(f'SHIP_PAST_GATE="{blank}" gh pr merge 5355 --squash', "/repo")[0].override is None
+
+
+@pytest.mark.parametrize("bad_head", ["", "   ", "abc1234", "g" * 40])
+def test_land_refuses_empty_or_non_sha_head_before_checking_the_gate(monkeypatch, bad_head):
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN)
+    _, merges = _landing(monkeypatch)
+    monkeypatch.setenv(merge_guard.OVERRIDE, "user ok")
+    with pytest.raises(Refusal, match="full commit SHA"):
+        land.land("5355", repo=None, head=bad_head, method="squash")
+    assert merges == [] and _notes(tracker) == []
