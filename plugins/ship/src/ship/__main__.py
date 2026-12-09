@@ -1405,8 +1405,7 @@ def cmd_release(args: argparse.Namespace) -> None:
 
 
 def cmd_land(args: argparse.Namespace) -> None:
-    if land.land(args.pr, repo=args.repo, head=args.head, method=args.method) == "queued":
-        sys.exit(land.QUEUED_EXIT_CODE)
+    land.land(args.pr, repo=args.repo, head=args.head, method=args.method)
 
 
 def cmd_merge(args: argparse.Namespace) -> None:
@@ -2262,9 +2261,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     c = sub.add_parser(
         "land",
-        help="Merge a PR as the gh account ship picks for its repo, once the merge guard's gate check lets it through "
-        "(`SHIP_PAST_GATE=<the user's reason>` in front merges past a shut gate, on the record). "
-        "Exit 0 = merged at --head, 10 = queued in a merge queue (still OPEN)",
+        help="Merge a PR immediately as the gh account ship picks for its repo, once the merge guard's gate check "
+        "lets it through (`SHIP_PAST_GATE=<the user's reason>` in front merges past a shut gate, on the record); "
+        "refuses merge-queue bases",
     )
     c.add_argument("pr", help="The PR's number or URL")
     c.add_argument(

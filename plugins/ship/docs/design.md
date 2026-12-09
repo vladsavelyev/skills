@@ -988,11 +988,13 @@ the hook has run, so the agent merges the PRs one at a time, bottom up.
 
 Both of those merge as the active gh account, so a repo only the personal account can write to
 refuses them ("You need write access"), and the agent had to work out the account itself. The ship
-skill merges with a third front end instead, `feature land`, which resolves the PR and merge method
-first, has the same check judge it (the `SHIP_PAST_GATE` reason read from its environment), runs
-`gh pr merge --match-head-commit` from Python as the account `account` picks for the repo, and
-verifies the PR's state afterward (exit 0 when merged at `--head`, 10 when queued in a merge queue).
-The hook doesn't see that `gh`, so the check runs in the command itself.
+skill merges with a third front end instead, `feature land`, which validates every local
+precondition first (full `--head` SHA, canonical PR still `OPEN` at `--head`, base does not require
+a merge queue, and merge method allowed/resolved), has the same check judge it (the non-blank
+`SHIP_PAST_GATE` reason read from its environment), runs `gh pr merge --match-head-commit` from
+Python as the account `account` picks for the repo, and verifies the PR merged at `--head`. Merge-queue
+bases are out of scope for `feature land` and refused up front. The hook doesn't see that `gh`, so
+the check runs in the command itself.
 
 A merge GitHub defers lands whichever head passes CI later, even one pushed after the gate was
 judged, so a tracked PR's is refused even at `OPEN`: the ship run waits for CI itself and merges

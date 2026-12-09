@@ -94,10 +94,9 @@ also fails still blocks merging (**Rules** differs for review gates): merge the 
 rerun a flake, or fix it here, and say which. Merge past a blocker only if the user says so.
 
 Merge with `feature land <PR#> --repo <OWNER/NAME> --head <head>` (not `pull_request_merge` or bare
-`gh pr merge`, which use the active gh account): it checks the gate and uses the repo's account. If
-the repo allows several methods, pass `--method` matching its history (`git log --oneline
-origin/<base>`). End `MERGED` only when `feature land` reports it merged; if queued (exit 10), keep
-watching.
+`gh pr merge`, which use the active gh account): it checks the gate and uses the repo's account
+(immediate head-pinned merges only; merge-queue bases are refused). If the repo allows several
+methods, pass `--method` matching its history (`git log --oneline origin/<base>`).
 
 - **Tracked** (`feature status --branch <head branch>`): run the loop below; merge at step 5.
 - **Untracked**: in the PR's worktree, `git merge origin/<base>` (never rebase), push, answer

@@ -10,7 +10,6 @@ from pathlib import Path
 
 import pytest
 
-from ship import __main__ as cli
 from ship import account, github, land, merge_guard
 from ship.errors import Refusal
 from ship.gate import GateDecision, Verdict
@@ -1056,8 +1055,8 @@ def _landing(
 def test_land_merges_at_an_open_gate_as_the_repos_account_pinned_to_the_head(monkeypatch):
     _stub_pr(monkeypatch, verdict=Verdict.OPEN)
     picked, merges = _landing(monkeypatch)
-    land.land("5355", repo=None, head="a" * 40, method=None)
-    assert merges == [["gh", "pr", "merge", "5355", "--repo", "org/app", "--squash", "--match-head-commit", "a" * 40]]
+    land.land("5355", repo=None, head="f" * 40, method=None)
+    assert merges == [["gh", "pr", "merge", "5355", "--repo", "org/app", "--squash", "--match-head-commit", "f" * 40]]
     assert picked[-1] == "org/app"
 
 
@@ -1065,7 +1064,7 @@ def test_land_refuses_at_a_shut_gate_saying_the_reason_goes_in_front_of_feature(
     tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN)
     _, merges = _landing(monkeypatch)
     with pytest.raises(Refusal) as refused:
-        land.land("5355", repo=None, head="a" * 40, method=None)
+        land.land("5355", repo=None, head="f" * 40, method=None)
     assert "P5400 [med] stale cache" in str(refused.value)
     assert '`SHIP_PAST_GATE="<their reason>"` in front of `feature`' in str(refused.value)
     assert merges == [] and _notes(tracker) == []
@@ -1073,9 +1072,9 @@ def test_land_refuses_at_a_shut_gate_saying_the_reason_goes_in_front_of_feature(
 
 def test_land_merges_past_a_shut_gate_with_the_users_reason_on_the_record(monkeypatch):
     tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN)
-    _, merges = _landing(monkeypatch)
+    _, merges = _landing(monkeypatch, methods="true\ttrue\tfalse")
     monkeypatch.setenv(merge_guard.OVERRIDE, "demo at 3pm, fix after")
-    land.land("5355", repo=None, head="a" * 40, method="merge")
+    land.land("5355", repo=None, head="f" * 40, method="merge")
     [note] = _notes(tracker)
     assert "demo at 3pm, fix after" in note
     assert [cmd[6] for cmd in merges] == ["--merge"]
@@ -1085,7 +1084,7 @@ def test_land_wont_guess_the_method_of_a_repo_that_allows_several(monkeypatch):
     _stub_pr(monkeypatch, verdict=Verdict.OPEN)
     _, merges = _landing(monkeypatch, methods="true\ttrue\tfalse")
     with pytest.raises(Refusal, match="allows merge, squash merges: name the one to use with --method"):
-        land.land("5355", repo=None, head="a" * 40, method=None)
+        land.land("5355", repo=None, head="f" * 40, method=None)
     assert merges == []
 
 
@@ -1095,7 +1094,7 @@ def test_blank_ship_past_gate_never_bypasses_a_shut_gate(monkeypatch, blank):
     _, merges = _landing(monkeypatch)
     monkeypatch.setenv(merge_guard.OVERRIDE, blank)
     with pytest.raises(Refusal, match="P5400"):
-        land.land("5355", repo=None, head="a" * 40, method="squash")
+        land.land("5355", repo=None, head="f" * 40, method="squash")
     assert merges == [] and _notes(tracker) == []
     assert merge_calls(f'SHIP_PAST_GATE="{blank}" gh pr merge 5355 --squash', "/repo")[0].override is None
 
@@ -1115,7 +1114,7 @@ def test_land_refuses_conflicting_pr_url_and_repo(monkeypatch):
     _, merges = _landing(monkeypatch)
     monkeypatch.setenv(merge_guard.OVERRIDE, "user ok")
     with pytest.raises(Refusal, match="conflicts with --repo"):
-        land.land("https://github.com/org/app/pull/5355", repo="other/repo", head="a" * 40, method="squash")
+        land.land("https://github.com/org/app/pull/5355", repo="other/repo", head="f" * 40, method="squash")
     assert merges == [] and _notes(tracker) == []
 
 
@@ -1126,7 +1125,7 @@ def test_land_uses_resolved_pr_repo_and_number_for_method_and_merge(monkeypatch)
     merges: list[list[str]] = []
     monkeypatch.setattr(account, "use_repo", picked.append)
     monkeypatch.setattr(
-        github, "pr_view", lambda target, repo: pr | ({"state": "MERGED", "headRefOid": "a" * 40} if merges else {})
+        github, "pr_view", lambda target, repo: pr | ({"state": "MERGED", "headRefOid": "f" * 40} if merges else {})
     )
 
     def run_gh(cmd, **kwargs):
@@ -1137,9 +1136,9 @@ def test_land_uses_resolved_pr_repo_and_number_for_method_and_merge(monkeypatch)
         return ""
 
     monkeypatch.setattr(github, "run_gh", run_gh)
-    assert land.land("https://github.com/old-org/app/pull/5355", repo=None, head="a" * 40, method=None) == "merged"
+    land.land("https://github.com/old-org/app/pull/5355", repo=None, head="f" * 40, method=None)
     assert merges == [
-        ["gh", "pr", "merge", "5355", "--repo", "new-org/app", "--squash", "--match-head-commit", "a" * 40]
+        ["gh", "pr", "merge", "5355", "--repo", "new-org/app", "--squash", "--match-head-commit", "f" * 40]
     ]
     assert picked[-1] == "new-org/app"
 
@@ -1149,26 +1148,43 @@ def test_land_method_refusal_records_no_override_note(monkeypatch):
     _, merges = _landing(monkeypatch, methods="true\ttrue\tfalse")
     monkeypatch.setenv(merge_guard.OVERRIDE, "demo at 3pm")
     with pytest.raises(Refusal, match="allows merge, squash merges: name the one to use with --method"):
-        land.land("5355", repo=None, head="a" * 40, method=None)
+        land.land("5355", repo=None, head="f" * 40, method=None)
     assert merges == [] and _notes(tracker) == []
 
 
-def test_land_reports_queued_instead_of_merged_when_merge_queue_leaves_pr_open(monkeypatch, capsys):
-    _stub_pr(monkeypatch, verdict=Verdict.OPEN, tracked=False, queue=True)
+def test_land_disallowed_method_records_no_override_note(monkeypatch):
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN)
+    _, merges = _landing(monkeypatch, methods="false\ttrue\tfalse")
+    monkeypatch.setenv(merge_guard.OVERRIDE, "demo at 3pm")
+    with pytest.raises(Refusal, match="does not allow merge merges"):
+        land.land("5355", repo=None, head="f" * 40, method="merge")
+    assert merges == [] and _notes(tracker) == []
+
+
+def test_land_stale_head_refuses_before_recording_override_note(monkeypatch):
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN)
+    _, merges = _landing(monkeypatch)
+    monkeypatch.setenv(merge_guard.OVERRIDE, "demo at 3pm")
+    with pytest.raises(Refusal, match=f"is at {'f' * 40}, not {'a' * 40}"):
+        land.land("5355", repo=None, head="a" * 40, method="squash")
+    assert merges == [] and _notes(tracker) == []
+
+
+@pytest.mark.parametrize("tracked", [True, False])
+def test_land_refuses_merge_queue_base_before_checking_the_gate(monkeypatch, tracked):
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN, tracked=tracked, queue=True)
     _, merges = _landing(monkeypatch, merged=False)
-    with pytest.raises(SystemExit) as exited:
-        cli.main(["land", "5355", "--head", "a" * 40])
-    out = capsys.readouterr().out
-    assert exited.value.code == land.QUEUED_EXIT_CODE
-    assert "Queued PR #5355" in out and "Merged PR" not in out
-    assert len(merges) == 1
+    monkeypatch.setenv(merge_guard.OVERRIDE, "demo at 3pm")
+    with pytest.raises(Refusal, match="merge-queue base"):
+        land.land("5355", repo=None, head="f" * 40, method="squash")
+    assert merges == [] and _notes(tracker) == []
 
 
-def test_land_refuses_when_pr_stays_open_without_a_merge_queue(monkeypatch):
+def test_land_refuses_when_pr_stays_open_after_gh_pr_merge(monkeypatch):
     _stub_pr(monkeypatch, verdict=Verdict.OPEN, tracked=False, queue=False)
     _landing(monkeypatch, merged=False)
-    with pytest.raises(Refusal, match="still OPEN after gh pr merge"):
-        land.land("5355", repo=None, head="a" * 40, method=None)
+    with pytest.raises(Refusal, match="is OPEN after gh pr merge, not MERGED"):
+        land.land("5355", repo=None, head="f" * 40, method=None)
 
 
 def test_land_refuses_when_pr_merged_at_another_head(monkeypatch):
@@ -1184,4 +1200,4 @@ def test_land_refuses_when_pr_merged_at_another_head(monkeypatch):
     monkeypatch.setattr(github, "pr_view", pr_view)
     _landing(monkeypatch, merged=False)
     with pytest.raises(Refusal, match="not the requested head"):
-        land.land("5355", repo=None, head="a" * 40, method=None)
+        land.land("5355", repo=None, head="f" * 40, method=None)
