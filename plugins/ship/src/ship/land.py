@@ -42,7 +42,7 @@ def land(target: str, *, repo: str | None, head: str, method: str | None) -> Non
         raise Refusal(
             f"PR #{ready.number} of {ready.repo} merged at {after['headRefOid']}, not the requested head {ready.head}."
         )
-    print(f"Merged PR #{ready.number} of {ready.repo} at {ready.head}.")
+    print(f"Merged PR {ready.number} of {ready.repo} at {ready.head}.")
 
 
 def _prepare(target: str, *, repo: str | None, head: str, method: str | None) -> _Prepared:
@@ -76,8 +76,8 @@ def _prepare(target: str, *, repo: str | None, head: str, method: str | None) ->
     with account.as_repo(pr_repo):
         if github.merge_queue_enabled(pr["number"], pr_repo):
             raise Refusal(
-                f"PR #{pr_number} of {pr_repo} targets a merge-queue base, which `feature land` does not enqueue: "
-                "merge it through GitHub or `gh pr merge` instead."
+                f"PR #{pr_number} of {pr_repo} targets a merge-queue base, which `feature land` does not enqueue; "
+                "merge it through GitHub instead."
             )
         chosen = _choose_method(pr_repo, method)
     call = replace(probe, target=pr_number, repo=pr_repo, method=chosen)

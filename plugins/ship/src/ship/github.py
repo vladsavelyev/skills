@@ -317,14 +317,18 @@ def merge_queue_enabled(number: int, repo: str) -> bool:
     return {"true": True, "false": False}[out]
 
 
-MERGE_METHODS = ("merge", "squash", "rebase")
+_MERGE_METHOD_FIELDS = {
+    "merge": "allow_merge_commit",
+    "squash": "allow_squash_merge",
+    "rebase": "allow_rebase_merge",
+}
+MERGE_METHODS = tuple(_MERGE_METHOD_FIELDS)
 
 
 def merge_methods(repo: str) -> list[str]:
     """The merge methods `repo` (`OWNER/NAME`) allows, of `MERGE_METHODS`."""
-    jq = "[.allow_merge_commit, .allow_squash_merge, .allow_rebase_merge] | @tsv"
-    allowed = _gh(["gh", "api", f"repos/{repo}", "--jq", jq]).split("\t")
-    return [method for method, on in zip(MERGE_METHODS, allowed, strict=True) if on == "true"]
+    data = json.loads(_gh(["gh", "api", f"repos/{repo}"]))
+    return [method for method, field in _MERGE_METHOD_FIELDS.items() if data.get(field) is True]
 
 
 def merge_pr(target: str, repo: str, *, head: str, method: str) -> None:

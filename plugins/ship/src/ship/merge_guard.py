@@ -106,7 +106,8 @@ def repo_conflict(call: MergeCall, pr_repo: str) -> str | None:
 
 def override_from(env: Mapping[str, str]) -> str | None:
     """The non-blank `SHIP_PAST_GATE` reason in `env`, or None."""
-    return env.get(OVERRIDE, "").strip() or None
+    value = env.get(OVERRIDE)
+    return value if value is not None and value.strip() else None
 
 
 @dataclass(frozen=True)
@@ -128,8 +129,8 @@ class MergeCall:
     origin: Literal["gh", "t3", "land"] = "gh"
 
     def __post_init__(self) -> None:
-        if self.override is not None:
-            object.__setattr__(self, "override", self.override.strip() or None)
+        if self.override is not None and not self.override.strip():
+            object.__setattr__(self, "override", None)
 
     @property
     def named_repo(self) -> str | None:

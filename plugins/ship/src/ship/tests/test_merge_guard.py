@@ -1023,14 +1023,14 @@ def test_the_hook_runs_on_bash_and_t3s_merge_tool():
 
 
 def _landing(
-    monkeypatch, *, methods: str = "false\ttrue\tfalse", merged: bool = True
+    monkeypatch, *, methods: tuple[str, ...] = ("squash",), merged: bool = True
 ) -> tuple[list[str | None], list[list[str]]]:
-    """`methods` is `merge\\tsquash\\trebase` as GitHub's `allow_*` flags."""
     picked: list[str | None] = []
     merges: list[list[str]] = []
     monkeypatch.setattr(account, "use_repo", picked.append)
     base_pr_view = github.pr_view
     merged_head: list[str] = []
+    payload = json.dumps({field: method in methods for method, field in github._MERGE_METHOD_FIELDS.items()})
 
     def pr_view(target, repo):
         pr = base_pr_view(target, repo)
@@ -1040,7 +1040,7 @@ def _landing(
 
     def run_gh(cmd, **kwargs):
         if cmd[:2] == ["gh", "api"] and cmd[2] == "repos/org/app":
-            return methods
+            return payload
         assert cmd[:3] == ["gh", "pr", "merge"], cmd
         merges.append(cmd)
         if merged:
@@ -1052,10 +1052,11 @@ def _landing(
     return picked, merges
 
 
-def test_land_merges_at_an_open_gate_as_the_repos_account_pinned_to_the_head(monkeypatch):
+def test_land_merges_at_an_open_gate_as_the_repos_account_pinned_to_the_head(monkeypatch, capsys):
     _stub_pr(monkeypatch, verdict=Verdict.OPEN)
     picked, merges = _landing(monkeypatch)
     land.land("5355", repo=None, head="f" * 40, method=None)
+    assert capsys.readouterr().out.strip() == f"Merged PR 5355 of org/app at {'f' * 40}."
     assert merges == [["gh", "pr", "merge", "5355", "--repo", "org/app", "--squash", "--match-head-commit", "f" * 40]]
     assert picked[-1] == "org/app"
 
@@ -1072,17 +1073,18 @@ def test_land_refuses_at_a_shut_gate_saying_the_reason_goes_in_front_of_feature(
 
 def test_land_merges_past_a_shut_gate_with_the_users_reason_on_the_record(monkeypatch):
     tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN)
-    _, merges = _landing(monkeypatch, methods="true\ttrue\tfalse")
-    monkeypatch.setenv(merge_guard.OVERRIDE, "demo at 3pm, fix after")
+    _, merges = _landing(monkeypatch, methods=("merge", "squash"))
+    reason = "\n- demo at 3pm\n- fix after"
+    monkeypatch.setenv(merge_guard.OVERRIDE, reason)
     land.land("5355", repo=None, head="f" * 40, method="merge")
     [note] = _notes(tracker)
-    assert "demo at 3pm, fix after" in note
+    assert f"at the user's request: {reason}\n" in note
     assert [cmd[6] for cmd in merges] == ["--merge"]
 
 
 def test_land_wont_guess_the_method_of_a_repo_that_allows_several(monkeypatch):
     _stub_pr(monkeypatch, verdict=Verdict.OPEN)
-    _, merges = _landing(monkeypatch, methods="true\ttrue\tfalse")
+    _, merges = _landing(monkeypatch, methods=("merge", "squash"))
     with pytest.raises(Refusal, match="allows merge, squash merges: name the one to use with --method"):
         land.land("5355", repo=None, head="f" * 40, method=None)
     assert merges == []
@@ -1142,7 +1144,7 @@ def test_land_uses_resolved_pr_repo_and_number_for_method_and_merge(monkeypatch)
 
     def run_gh(cmd, **kwargs):
         if cmd[:2] == ["gh", "api"] and cmd[2] == "repos/new-org/app":
-            return "false\ttrue\tfalse"
+            return json.dumps({"allow_merge_commit": False, "allow_squash_merge": True, "allow_rebase_merge": False})
         assert cmd[:3] == ["gh", "pr", "merge"], cmd
         merges.append(cmd)
         return ""
@@ -1157,7 +1159,7 @@ def test_land_uses_resolved_pr_repo_and_number_for_method_and_merge(monkeypatch)
 
 def test_land_method_refusal_records_no_override_note(monkeypatch):
     tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN)
-    _, merges = _landing(monkeypatch, methods="true\ttrue\tfalse")
+    _, merges = _landing(monkeypatch, methods=("merge", "squash"))
     monkeypatch.setenv(merge_guard.OVERRIDE, "demo at 3pm")
     with pytest.raises(Refusal, match="allows merge, squash merges: name the one to use with --method"):
         land.land("5355", repo=None, head="f" * 40, method=None)
@@ -1166,7 +1168,7 @@ def test_land_method_refusal_records_no_override_note(monkeypatch):
 
 def test_land_disallowed_method_records_no_override_note(monkeypatch):
     tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN)
-    _, merges = _landing(monkeypatch, methods="false\ttrue\tfalse")
+    _, merges = _landing(monkeypatch, methods=("squash",))
     monkeypatch.setenv(merge_guard.OVERRIDE, "demo at 3pm")
     with pytest.raises(Refusal, match="does not allow merge merges"):
         land.land("5355", repo=None, head="f" * 40, method="merge")
@@ -1187,8 +1189,9 @@ def test_land_refuses_merge_queue_base_before_checking_the_gate(monkeypatch, tra
     tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN, tracked=tracked, queue=True)
     _, merges = _landing(monkeypatch, merged=False)
     monkeypatch.setenv(merge_guard.OVERRIDE, "demo at 3pm")
-    with pytest.raises(Refusal, match="merge-queue base"):
+    with pytest.raises(Refusal, match="merge-queue base") as refused:
         land.land("5355", repo=None, head="f" * 40, method="squash")
+    assert "gh pr merge" not in str(refused.value)
     assert merges == [] and _notes(tracker) == []
 
 
