@@ -356,6 +356,10 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
   outside this PR's scope), never for a real problem nobody has fixed yet.
 - Never fix, commit, close a feature out or merge here.
 - Don't edit a feature's state on the tracker by hand, or ship's block in a PR body.
+- Write the PR's description only with `feature describe`, which keeps ship's block. Where the
+  repo's own PR rules name another command for it (`gh pr edit --body-file …`), run `feature
+  describe` in its place, with the same `--attach` files and any wrapper they put around `gh` (a
+  `PATH=…` prefix): `feature describe` runs the `gh` on the PATH.
 - File no GitHub issue: findings are problems on the tracker. A pre-existing bug goes in the report, for the caller.
 - The CLI fails fast. Report its errors, don't work around them.
 
