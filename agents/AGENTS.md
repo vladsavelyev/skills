@@ -93,9 +93,9 @@ The PRs waiting on my review come from the `review-notifier` plugin in navari-de
 
 ### Issue tracker
 
-In every project, work is tracked in the GitHub Issues of the project's own repo, with `gh`.
+Track work in the project's own repo's GitHub Issues with `gh`. Only file issues for bugs or work worth fixing on realistic paths — skip rare edge cases.
 
-Ship keeps its features and their review problems on the ship tracker, not in GitHub issues: a review files no issue. The one issue a problem gets is the one it goes to for later, out of its PR's scope or handed off after the merge, which is an ordinary issue. Issues from before the tracker still carry ship's old labels: `feature` (a tracking issue), `problem` (a review finding), `sev:*`, `ship`, `handed-off`, `wontfix`, `never-landed`, `deferred`, `follow-up` and `rejected`. Leave those as they are, and out of triage, milestones and ranking: neither `feature` nor `problem` is a type for any other issue.
+Ship keeps features and review problems on the ship tracker, not in GitHub issues; an out-of-scope or post-merge follow-up becomes an ordinary issue. Leave pre-tracker issues carrying ship's old labels (`feature`, `problem`, `sev:*`, `ship`, `handed-off`, `wontfix`, `never-landed`, `deferred`, `follow-up`, `rejected`) alone and out of triage, milestones and ranking; never reuse `feature` or `problem` as types.
 
 ### Fleet of machines
 
