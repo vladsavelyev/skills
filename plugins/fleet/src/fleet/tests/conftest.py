@@ -77,6 +77,7 @@ def tools_on_path(tmp_path_factory):
 def isolated_environment(tmp_path, monkeypatch, tools_on_path):
     monkeypatch.setattr(sync, "CONFIG_PATH", tmp_path / "fleet" / "config.toml")
     monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setenv("PATH", str(tools_on_path))
     monkeypatch.setenv("SHELL", str(tools_on_path / "login-sh"))
     (tmp_path / "unused-home").mkdir()

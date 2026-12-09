@@ -1,24 +1,11 @@
 """Codex on a machine: its home, the folder fleet keeps its skill links in, and what each link points at."""
 
 import posixpath
-import re
 from dataclasses import dataclass
 from enum import IntEnum
 
 from . import frontmatter
 from .machine import Dir, Link, Machine, Missing, shown
-
-# Not `command -v`, which finds a shell function or alias of that name too. An empty PATH entry is the current folder.
-DEFINE_CODEX_ON_PATH = """
-codex_on_path() {
-  rest=$PATH:
-  while [ -n "$rest" ]; do
-    folder=${rest%%:*} rest=${rest#*:}
-    if [ -f "${folder:-.}/codex" ] && [ -x "${folder:-.}/codex" ]; then return 0; fi
-  done
-  return 1
-}
-"""
 
 
 @dataclass(frozen=True)
@@ -32,20 +19,12 @@ class Codex:
 
     @classmethod
     def on(cls, machine: Machine) -> "Codex":
-        probe = DEFINE_CODEX_ON_PATH + (
-            "if codex_on_path; then on=1; else on=0; fi; "
-            'printf "\\0%s\\0%s\\0%s\\0" "$HOME" "${CODEX_HOME:-$HOME/.codex}" "$on"'
-        )
-        _, user_home, home, on, _ = machine.run_login(probe).stdout.split("\0")
-        if not home.startswith("/"):
-            raise RuntimeError(f"{machine.name}: CODEX_HOME is {home}, not an absolute path")
-        home, user_home = (re.sub("/+", "/", path).rstrip("/") or "/" for path in (home, user_home))
-        relative = home.removeprefix(f"{user_home}/") if home.startswith(f"{user_home}/") else home
-        return cls(machine, relative, on_path=on == "1")
+        home, on_path = machine.probe_home("codex", "CODEX_HOME", ".codex")
+        return cls(machine, home, on_path=on_path)
 
     @property
     def agents_md(self) -> str:
-        return f"{self.home}/AGENTS.md"
+        return posixpath.join(self.home, "AGENTS.md")
 
     @property
     def skills(self) -> str:
