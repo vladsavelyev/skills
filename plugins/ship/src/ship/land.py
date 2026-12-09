@@ -8,6 +8,7 @@ repo's account, pinned to the head the gate was judged at.
 
 import os
 import re
+from dataclasses import replace
 
 from . import account, github, merge_guard
 from .errors import Refusal
@@ -21,7 +22,7 @@ def land(target: str, *, repo: str | None, head: str, method: str | None) -> Non
     if not _FULL_SHA.fullmatch(head):
         raise Refusal(f"--head must be a full commit SHA, got {head!r}.")
     head = head.lower()
-    call = merge_guard.MergeCall(
+    probe = merge_guard.MergeCall(
         target=target,
         repo=repo,
         cwd=os.getcwd(),
@@ -30,16 +31,28 @@ def land(target: str, *, repo: str | None, head: str, method: str | None) -> Non
         method=method,
         origin="land",
     )
-    match merge_guard.check(call):
+    try:
+        lookup_repo = probe.named_repo or account.origin_repo()
+    except ValueError as exc:
+        raise Refusal(str(exc)) from None
+    if lookup_repo is None:
+        raise Refusal("This checkout's origin is no GitHub repository: name the PR's with --repo, or by its URL.")
+    with account.as_repo(lookup_repo):
+        pr = github.pr_view(target, repo=lookup_repo)
+    pr_repo, pr_number = pr["repo"], str(pr["number"])
+    if pr["state"] != "OPEN":
+        raise Refusal(f"PR #{pr_number} of {pr_repo} is {pr['state']}, not OPEN.")
+    with account.as_repo(pr_repo):
+        chosen = method or _only_method(pr_repo)
+    call = replace(probe, target=pr_number, repo=pr_repo, method=chosen)
+    match merge_guard.check(call, pr=pr):
         case merge_guard.Refused(why=why):
             raise Refusal(why)
         case merge_guard.Allowed(notice=notice) if notice is not None:
             print(notice)
-    if (named := call.named_repo or account.origin_repo()) is None:
-        raise Refusal("This checkout's origin is no GitHub repository: name the PR's with --repo, or by its URL.")
-    with account.as_repo(named):
-        github.merge_pr(target, named, head=head, method=method or _only_method(named))
-    print(f"Merged PR {target} of {named} at {head}.")
+    with account.as_repo(pr_repo):
+        github.merge_pr(pr_number, pr_repo, head=head, method=chosen)
+    print(f"Merged PR #{pr_number} of {pr_repo} at {head}.")
 
 
 def _only_method(repo: str) -> str:

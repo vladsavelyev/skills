@@ -1095,3 +1095,42 @@ def test_land_refuses_empty_or_non_sha_head_before_checking_the_gate(monkeypatch
     with pytest.raises(Refusal, match="full commit SHA"):
         land.land("5355", repo=None, head=bad_head, method="squash")
     assert merges == [] and _notes(tracker) == []
+
+
+def test_land_refuses_conflicting_pr_url_and_repo(monkeypatch):
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN)
+    _, merges = _landing(monkeypatch)
+    monkeypatch.setenv(merge_guard.OVERRIDE, "user ok")
+    with pytest.raises(Refusal, match="conflicts with --repo"):
+        land.land("https://github.com/org/app/pull/5355", repo="other/repo", head="a" * 40, method="squash")
+    assert merges == [] and _notes(tracker) == []
+
+
+def test_land_uses_resolved_pr_repo_and_number_for_method_and_merge(monkeypatch):
+    _stub_pr(monkeypatch, verdict=Verdict.OPEN, tracked=False)
+    pr = github.pr_view(None, repo=None) | {"repo": "new-org/app", "number": 5355}
+    monkeypatch.setattr(github, "pr_view", lambda target, repo: pr)
+    picked: list[str | None] = []
+    merges: list[list[str]] = []
+    monkeypatch.setattr(account, "use_repo", picked.append)
+
+    def run_gh(cmd, **kwargs):
+        if cmd[:2] == ["gh", "api"] and cmd[2] == "repos/new-org/app":
+            return "false\ttrue\tfalse"
+        assert cmd[:3] == ["gh", "pr", "merge"], cmd
+        merges.append(cmd)
+        return ""
+
+    monkeypatch.setattr(github, "run_gh", run_gh)
+    land.land("https://github.com/old-org/app/pull/5355", repo=None, head="a" * 40, method=None)
+    assert merges == [["gh", "pr", "merge", "5355", "--repo", "new-org/app", "--squash", "--match-head-commit", "a" * 40]]
+    assert picked[-1] == "new-org/app"
+
+
+def test_land_method_refusal_records_no_override_note(monkeypatch):
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN)
+    _, merges = _landing(monkeypatch, methods="true\ttrue\tfalse")
+    monkeypatch.setenv(merge_guard.OVERRIDE, "demo at 3pm")
+    with pytest.raises(Refusal, match="allows merge, squash merges: name the one to use with --method"):
+        land.land("5355", repo=None, head="a" * 40, method=None)
+    assert merges == [] and _notes(tracker) == []

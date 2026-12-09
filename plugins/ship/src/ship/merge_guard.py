@@ -97,18 +97,25 @@ class MergeCall:
     def named_repo(self) -> str | None:
         """`OWNER/NAME` of the repo the merge names, by its repo (`[HOST/]OWNER/NAME`, as gh takes it, or its URL) or
         by a PR's URL as its target; None when it names none, for the checkout's. Raises ValueError for a repo on
-        another host than GitHub's."""
+        another host than GitHub's or a PR URL whose repo disagrees with `repo`."""
+        from_repo: str | None = None
         if self.repo is not None:
             owner_name = self.repo.removeprefix("https://").removesuffix("/").split("/")
             if len(owner_name) == 3 and owner_name[0].lower() == "github.com":
                 owner_name = owner_name[1:]
             if len(owner_name) != 2 or not all(owner_name):
                 raise ValueError(f"the merge names repo {self.repo}, which is no GitHub repo")
-            return "/".join(owner_name)
-        # gh reads a PR's URL by the start of its path, so `…/pull/5355/files` is PR #5355 too.
-        if self.target is not None and (m := re.match(r"https?://github\.com/([^/]+/[^/]+)/pull/\d+", self.target)):
-            return m[1]
-        return None
+            from_repo = "/".join(owner_name)
+        from_url: str | None = None
+        if self.target is not None:
+            # gh reads a PR's URL by the start of its path, so `…/pull/5355/files` is PR #5355 too.
+            if m := re.match(r"https?://github\.com/([^/]+/[^/]+)/pull/\d+", self.target, re.IGNORECASE):
+                from_url = m[1]
+            elif re.match(r"https?://", self.target, re.IGNORECASE):
+                raise ValueError(f"the merge names PR URL {self.target}, which is no GitHub PR URL")
+        if from_repo is not None and from_url is not None and from_repo.lower() != from_url.lower():
+            raise ValueError(f"PR URL {self.target} is in {from_url}, which conflicts with --repo {from_repo}")
+        return from_repo or from_url
 
 
 def _gh_args(words: list[str]) -> tuple[list[str], dict[str, str | bool], list[str]]:
@@ -536,7 +543,7 @@ class Allowed:
 type Ruling = Refused | Allowed
 
 
-def check(call: MergeCall) -> Ruling:
+def check(call: MergeCall, *, pr: dict | None = None) -> Ruling:
     """Whether `call` may run: it may if its PR is `Untracked`, its gate is OPEN and its block in place, or the user's
     reason for merging past it is now on the record. The PR is read as the account of the repo the merge names, then
     judged and recorded as the account of the PR's repo, which a rename may have changed.
@@ -546,8 +553,9 @@ def check(call: MergeCall) -> Ruling:
     repo, to fetch the head it is judged at, and so does every merge of a PR whose block is in place."""
     os.chdir(call.cwd)
     origin = account.origin_repo()
-    with account.as_repo(call.named_repo or origin):
-        pr = github.pr_view(call.target, repo=call.repo)
+    if pr is None:
+        with account.as_repo(call.named_repo or origin):
+            pr = github.pr_view(call.target, repo=call.repo)
     if pr["state"] != "OPEN":
         return Allowed()
     named = prbody.tracked_features(pr["body"])
