@@ -86,6 +86,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      works" in your instructions says. Keep its attachments' links as they are: they already point
      at GitHub. Drop what shows what the branch no longer does, and a test's output, which stays in
      the commits; make no new evidence: ship's babysit step does, at the gate's `OPEN`.
+   - The issue links the existing description carries (`Closes #N`, `see #N`), as they are: the
+     repo's CI may check them, and `feature describe` refuses a description that drops a closing
+     one.
 
    The title says what the PR does, in plain words. End the description with your signature
    line if your harness asks for one. `feature describe` takes the text with or without ship's
