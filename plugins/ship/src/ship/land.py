@@ -67,6 +67,8 @@ def _prepare(target: str, *, repo: str | None, head: str, method: str | None) ->
     with account.as_repo(lookup_repo):
         pr = github.pr_view(target, repo=lookup_repo)
     pr_repo, pr_number = pr["repo"], str(pr["number"])
+    if (conflict := merge_guard.repo_conflict(probe, pr_repo)) is not None:
+        raise Refusal(conflict)
     if pr["state"] != "OPEN":
         raise Refusal(f"PR #{pr_number} of {pr_repo} is {pr['state']}, not OPEN.")
     if pr["headRefOid"].lower() != head:

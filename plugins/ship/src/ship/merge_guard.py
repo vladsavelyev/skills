@@ -65,6 +65,45 @@ _SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 _MENTIONS_MERGE = re.compile(r"\bgh\b.*\bpr\b\s+merge\b", re.DOTALL)
 
 
+_WEB_GITHUB_HOSTS = {"github.com", "www.github.com"}
+
+
+def parse_repo(repo: str) -> str:
+    """`OWNER/NAME` of `repo` (`[HOST/]OWNER/NAME` or `https://[www.]github.com/OWNER/NAME`)."""
+    owner_name = re.sub(r"^https?://", "", repo, flags=re.IGNORECASE).removesuffix("/").split("/")
+    if len(owner_name) == 3 and owner_name[0].lower() in _WEB_GITHUB_HOSTS:
+        owner_name = owner_name[1:]
+    if len(owner_name) != 2 or not all(owner_name):
+        raise ValueError(f"the merge names repo {repo}, which is no GitHub repo")
+    return "/".join(owner_name)
+
+
+def url_repo(target: str) -> str | None:
+    """`OWNER/NAME` of a GitHub PR URL in `target`, or None when `target` is not a URL."""
+    # gh reads a PR's URL by the start of its path, so `…/pull/5355/files` is PR #5355 too.
+    if m := re.match(r"https?://(?:www\.)?github\.com/([^/]+/[^/]+)/pull/\d+", target, re.IGNORECASE):
+        return m[1]
+    if re.match(r"https?://", target, re.IGNORECASE):
+        raise ValueError(f"the merge names PR URL {target}, which is no GitHub PR URL")
+    return None
+
+
+def repo_conflict(call: MergeCall, pr_repo: str) -> str | None:
+    """Why `call.repo` conflicts with the resolved PR's `pr_repo`, or None when they name the same repository."""
+    if call.repo is None or call.target is None or url_repo(call.target) is None:
+        return None
+    from_repo = parse_repo(call.repo)
+    if from_repo.lower() == pr_repo.lower():
+        return None
+    with account.as_repo(from_repo):
+        requested = github.repository(from_repo)
+    with account.as_repo(pr_repo):
+        resolved = github.repository(pr_repo)
+    if requested.id == resolved.id:
+        return None
+    return f"PR URL {call.target} is in {pr_repo}, which conflicts with --repo {from_repo}"
+
+
 def override_from(env: Mapping[str, str]) -> str | None:
     """The non-blank `SHIP_PAST_GATE` reason in `env`, or None."""
     return env.get(OVERRIDE, "").strip() or None
@@ -94,27 +133,11 @@ class MergeCall:
 
     @property
     def named_repo(self) -> str | None:
-        """`OWNER/NAME` of the repo the merge names, by its repo (`[HOST/]OWNER/NAME`, as gh takes it, or its URL) or
-        by a PR's URL as its target; None when it names none, for the checkout's. Raises ValueError for a repo on
-        another host than GitHub's or a PR URL whose repo disagrees with `repo`."""
-        from_repo: str | None = None
-        if self.repo is not None:
-            owner_name = self.repo.removeprefix("https://").removesuffix("/").split("/")
-            if len(owner_name) == 3 and owner_name[0].lower() == "github.com":
-                owner_name = owner_name[1:]
-            if len(owner_name) != 2 or not all(owner_name):
-                raise ValueError(f"the merge names repo {self.repo}, which is no GitHub repo")
-            from_repo = "/".join(owner_name)
-        from_url: str | None = None
-        if self.target is not None:
-            # gh reads a PR's URL by the start of its path, so `…/pull/5355/files` is PR #5355 too.
-            if m := re.match(r"https?://github\.com/([^/]+/[^/]+)/pull/\d+", self.target, re.IGNORECASE):
-                from_url = m[1]
-            elif re.match(r"https?://", self.target, re.IGNORECASE):
-                raise ValueError(f"the merge names PR URL {self.target}, which is no GitHub PR URL")
-        if from_repo is not None and from_url is not None and from_repo.lower() != from_url.lower():
-            raise ValueError(f"PR URL {self.target} is in {from_url}, which conflicts with --repo {from_repo}")
-        return from_repo or from_url
+        """`OWNER/NAME` of the repo the merge names, by a PR URL in `target` (which `gh` follows over `--repo`), else
+        by `repo`; None when it names none, for the checkout's. Raises ValueError for a repo or URL on another host."""
+        from_repo = parse_repo(self.repo) if self.repo is not None else None
+        from_url = url_repo(self.target) if self.target is not None else None
+        return from_url or from_repo
 
 
 def _gh_args(words: list[str]) -> tuple[list[str], dict[str, str | bool], list[str]]:
@@ -552,6 +575,8 @@ def check(call: MergeCall, *, pr: dict | None = None) -> Ruling:
     if pr is None:
         with account.as_repo(call.named_repo or origin):
             pr = github.pr_view(call.target, repo=call.repo)
+    if (conflict := repo_conflict(call, pr["repo"])) is not None:
+        return Refused(conflict)
     if pr["state"] != "OPEN":
         return Allowed()
     named = prbody.tracked_features(pr["body"])

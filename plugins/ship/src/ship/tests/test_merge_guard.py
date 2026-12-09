@@ -1118,6 +1118,18 @@ def test_land_refuses_conflicting_pr_url_and_repo(monkeypatch):
     assert merges == [] and _notes(tracker) == []
 
 
+def test_land_accepts_www_github_url_and_renamed_repo_url_with_repo_flag(monkeypatch):
+    _stub_pr(monkeypatch, verdict=Verdict.OPEN, tracked=False)
+    _, merges = _landing(monkeypatch)
+    land.land("https://www.github.com/org/app/pull/5355", repo="org/app", head="f" * 40, method=None)
+    assert merges == [["gh", "pr", "merge", "5355", "--repo", "org/app", "--squash", "--match-head-commit", "f" * 40]]
+
+    _stub_pr(monkeypatch, verdict=Verdict.OPEN, tracked=False)
+    _, merges = _landing(monkeypatch)
+    land.land("https://github.com/old-org/app/pull/5355", repo="org/app", head="f" * 40, method=None)
+    assert merges == [["gh", "pr", "merge", "5355", "--repo", "org/app", "--squash", "--match-head-commit", "f" * 40]]
+
+
 def test_land_uses_resolved_pr_repo_and_number_for_method_and_merge(monkeypatch):
     _stub_pr(monkeypatch, verdict=Verdict.OPEN, tracked=False)
     pr = github.pr_view(None, repo=None) | {"repo": "new-org/app", "number": 5355}
