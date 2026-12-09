@@ -100,13 +100,19 @@ then merge. A check the base fails too still holds this merge, unlike a review's
 green, by merging in the branch of the open PR that fixes it, rerunning a flake, or fixing it here, and say
 which in the reply. Merge past what still holds the PR only when the user says to.
 
+Merge with `feature land <PR#> --repo <OWNER/NAME> --head <the head you checked>`, never T3's
+`pull_request_merge` or a bare `gh pr merge`, which merge as the active gh account: `feature land` merges
+as the account ship picks for the repo, after the merge guard's check. Where the repo allows several merge
+methods, it refuses until you pass `--method`: the one its merged PRs use (`git log --oneline origin/<base>`
+shows squashes as `(#<n>)` subjects, merges as `Merge pull request`).
+
 - **A PR a live feature tracks** (`feature status --branch <the PR's head branch>`): the run below, which
   merges at step 5 and ends `MERGED`.
 - **A PR no feature tracks**: no review round and no tracker, since nothing judges its gate; do it from
   this thread, in the PR's worktree. Merge the base in (`git merge origin/<base>`, never rebase) and push,
   answer each comment once its change is pushed, `watch_pull_request` while the checks run and end your
-  turn, and on the wake that finds it ready, merge it (`pull_request_merge` with the head you checked) and
-  end `MERGED`.
+  turn, and on the wake that finds it ready, merge it and end `MERGED`. With no checks to wait for
+  (the repo runs none on it), merge it as soon as the rest is done.
 
 ## The run
 

@@ -986,6 +986,13 @@ session may have `cd`'d elsewhere). Both front ends build the same `MergeCall`, 
 judges it. A `stack` merge is refused in any repo: T3 reads and pins the lower layers' heads after
 the hook has run, so the agent merges the PRs one at a time, bottom up.
 
+Both of those merge as the active gh account, so a repo only the personal account can write to
+refuses them ("You need write access"), and the agent had to work out the account itself. The ship
+skill merges with a third front end instead, `feature land`, which builds the same `MergeCall`, has
+the same check judge it (the `SHIP_PAST_GATE` reason read from its environment), and only then runs
+`gh pr merge --match-head-commit` from Python as the account `account` picks for the repo. The hook
+doesn't see that `gh`, so the check runs in the command itself.
+
 A merge GitHub defers lands whichever head passes CI later, even one pushed after the gate was
 judged, so a tracked PR's is refused even at `OPEN`: the ship run waits for CI itself and merges
 when the PR is ready. That is an auto-merge (T3's `auto`, `gh pr merge --auto`), and a merge into a

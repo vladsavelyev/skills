@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from ship import account, github, merge_guard
+from ship import account, github, land, merge_guard
 from ship.errors import Refusal
 from ship.gate import GateDecision, Verdict
 from ship.merge_guard import MergeCall, merge_calls
@@ -1020,3 +1020,57 @@ def test_the_hook_runs_on_bash_and_t3s_merge_tool():
     hooks = json.loads((Path(merge_guard.__file__).parents[2] / "hooks" / "hooks.json").read_text())["hooks"]
     [matcher] = [h["matcher"] for h in hooks["PreToolUse"] if "feature-merge-guard" in h["hooks"][0]["command"]]
     assert re.fullmatch(matcher, "Bash") and re.fullmatch(matcher, merge_guard.T3_MERGE)
+
+
+def _landing(monkeypatch, *, methods: str = "false\ttrue\tfalse") -> tuple[list[str | None], list[list[str]]]:
+    """Stub the GitHub calls `feature land` makes past the guard: the repo allows `methods` (merge, squash, rebase, as
+    the API's flags). Returns the repos the account is picked for, and the merges run."""
+    picked: list[str | None] = []
+    merges: list[list[str]] = []
+    monkeypatch.setattr(account, "use_repo", picked.append)
+
+    def run_gh(cmd, **kwargs):
+        if cmd[:2] == ["gh", "api"] and cmd[2] == "repos/org/app":
+            return methods
+        assert cmd[:3] == ["gh", "pr", "merge"], cmd
+        merges.append(cmd)
+        return ""
+
+    monkeypatch.setattr(github, "run_gh", run_gh)
+    return picked, merges
+
+
+def test_land_merges_at_an_open_gate_as_the_repos_account_pinned_to_the_head(monkeypatch):
+    _stub_pr(monkeypatch, verdict=Verdict.OPEN)
+    picked, merges = _landing(monkeypatch)
+    land.land("5355", repo=None, head="a" * 40, method=None)
+    assert merges == [["gh", "pr", "merge", "5355", "--repo", "org/app", "--squash", "--match-head-commit", "a" * 40]]
+    assert picked[-1] == "org/app"
+
+
+def test_land_refuses_at_a_shut_gate_saying_the_reason_goes_in_front_of_feature(monkeypatch):
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN)
+    _, merges = _landing(monkeypatch)
+    with pytest.raises(Refusal) as refused:
+        land.land("5355", repo=None, head="a" * 40, method=None)
+    assert "P5400 [med] stale cache" in str(refused.value)
+    assert '`SHIP_PAST_GATE="<their reason>"` in front of `feature`' in str(refused.value)
+    assert merges == [] and _notes(tracker) == []
+
+
+def test_land_merges_past_a_shut_gate_with_the_users_reason_on_the_record(monkeypatch):
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN)
+    _, merges = _landing(monkeypatch)
+    monkeypatch.setenv(merge_guard.OVERRIDE, "demo at 3pm, fix after")
+    land.land("5355", repo=None, head="a" * 40, method="merge")
+    [note] = _notes(tracker)
+    assert "demo at 3pm, fix after" in note
+    assert [cmd[6] for cmd in merges] == ["--merge"]
+
+
+def test_land_wont_guess_the_method_of_a_repo_that_allows_several(monkeypatch):
+    _stub_pr(monkeypatch, verdict=Verdict.OPEN)
+    _, merges = _landing(monkeypatch, methods="true\ttrue\tfalse")
+    with pytest.raises(Refusal, match="allows merge, squash merges: name the one to use with --method"):
+        land.land("5355", repo=None, head="a" * 40, method=None)
+    assert merges == []

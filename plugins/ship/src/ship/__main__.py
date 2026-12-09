@@ -31,6 +31,7 @@ from . import (
     github,
     handover,
     hold,
+    land,
     measure,
     newfile,
     outcomes,
@@ -1403,6 +1404,10 @@ def cmd_release(args: argparse.Namespace) -> None:
     print(f"Released {run}: this session may end its turn. The gate is still {decision.verdict}.")
 
 
+def cmd_land(args: argparse.Namespace) -> None:
+    land.land(args.pr, repo=args.repo, head=args.head, method=args.method)
+
+
 def cmd_merge(args: argparse.Namespace) -> None:
     """Final transition: verify the PR merged, and mark the feature merged.
 
@@ -2253,6 +2258,19 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--dry-run", action="store_true", help="Read and check them all; import nothing")
     c.add_argument("--replace", action="store_true", help="Import over the features an earlier import made")
     c.set_defaults(func=cmd_import)
+
+    c = sub.add_parser(
+        "land",
+        help="Merge a PR as the gh account ship picks for its repo, once the merge guard's gate check lets it through "
+        "(`SHIP_PAST_GATE=<the user's reason>` in front merges past a shut gate, on the record)",
+    )
+    c.add_argument("pr", help="The PR's number or URL")
+    c.add_argument(
+        "--head", required=True, help="The head commit the merge lands; GitHub refuses it once the head moves"
+    )
+    c.add_argument("--repo", help="OWNER/NAME of the PR's repo (default: its URL's, else origin's)")
+    c.add_argument("--method", choices=github.MERGE_METHODS, help="How to merge (default: the repo's only method)")
+    c.set_defaults(func=cmd_land)
 
     c = sub.add_parser("merge", help="Mark feature merged (checks that the PR merged)")
     c.add_argument("--branch")

@@ -56,6 +56,8 @@ _TRUE = {"1", "t", "T", "true", "TRUE", "True"}
 _FALSE = {"0", "f", "F", "false", "FALSE", "False"}
 # The `gh pr merge` flag for each merge method of T3's `pull_request_merge`. GitHub has no fast-forward.
 _GH_METHODS = {"merge": "--merge", "squash": "--squash", "rebase": "--rebase"}
+# The program a merge `SHIP_PAST_GATE` can prefix runs, by its `MergeCall.origin`.
+_PROGRAMS = {"gh": "gh", "land": "feature"}
 # Words in front of a command that leave it the same command, in the same scope.
 _RESERVED = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "{", "}", "!", "time"}
 _SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
@@ -68,8 +70,8 @@ class MergeCall:
     """One merge: the PR it names (None: the current branch's), its repo, the directory it runs in
     (after a command's own `cd`s), the `SHIP_PAST_GATE` reason if given, whether it auto-merges,
     whether it skips a merge queue (`gh pr merge --admin`), the head it pins (None: whatever the
-    PR's head is), its merge method (None: none named), and whether it is a `gh pr merge` in Bash or
-    a call of T3's `pull_request_merge`."""
+    PR's head is), its merge method (None: none named), and whether it is a `gh pr merge` in Bash, a
+    call of T3's `pull_request_merge`, or a `feature land` (`land`)."""
 
     target: str | None
     repo: str | None
@@ -79,7 +81,7 @@ class MergeCall:
     admin: bool = False
     head: str | None = None
     method: str | None = None
-    origin: Literal["gh", "t3"] = "gh"
+    origin: Literal["gh", "t3", "land"] = "gh"
 
     @property
     def named_repo(self) -> str | None:
@@ -248,11 +250,11 @@ def t3_merge_call(tool_input: dict, cwd: str) -> MergeCall:
 
 
 def _past_gate(call: MergeCall, pr: dict, head: str, *, recorded_on: str = "the feature's timeline") -> str:
-    """How the user's merge runs past the gate: its `gh pr merge` with the reason in front, or for a
+    """How the user's merge runs past the gate: its `gh pr merge` or `feature land` with the reason in front, or for a
     T3 call, the `gh pr merge` that makes it, pinned to the head the gate was judged at. The reason is
     `recorded_on` the feature that owns the PR, else the PR."""
-    if call.origin == "gh":
-        how = f're-run the command with `{OVERRIDE}="<their reason>"` in front of `gh`'
+    if (program := _PROGRAMS.get(call.origin)) is not None:
+        how = f're-run the command with `{OVERRIDE}="<their reason>"` in front of `{program}`'
     else:
         flag = _GH_METHODS.get(call.method, "--merge|--squash|--rebase")
         auto = " --auto" if call.auto else ""
