@@ -1074,3 +1074,14 @@ def test_land_wont_guess_the_method_of_a_repo_that_allows_several(monkeypatch):
     with pytest.raises(Refusal, match="allows merge, squash merges: name the one to use with --method"):
         land.land("5355", repo=None, head="a" * 40, method=None)
     assert merges == []
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_blank_ship_past_gate_never_bypasses_a_shut_gate(monkeypatch, blank):
+    tracker = _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN)
+    _, merges = _landing(monkeypatch)
+    monkeypatch.setenv(merge_guard.OVERRIDE, blank)
+    with pytest.raises(Refusal, match="P5400"):
+        land.land("5355", repo=None, head="a" * 40, method="squash")
+    assert merges == [] and _notes(tracker) == []
+    assert merge_calls(f'SHIP_PAST_GATE="{blank}" gh pr merge 5355 --squash', "/repo")[0].override is None

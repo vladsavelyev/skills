@@ -34,6 +34,7 @@ import os
 import re
 import shlex
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -65,6 +66,11 @@ _SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 _MENTIONS_MERGE = re.compile(r"\bgh\b.*\bpr\b\s+merge\b", re.DOTALL)
 
 
+def override_from(env: Mapping[str, str]) -> str | None:
+    """The non-blank `SHIP_PAST_GATE` reason in `env`, or None."""
+    return env.get(OVERRIDE, "").strip() or None
+
+
 @dataclass(frozen=True)
 class MergeCall:
     """One merge: the PR it names (None: the current branch's), its repo, the directory it runs in
@@ -82,6 +88,10 @@ class MergeCall:
     head: str | None = None
     method: str | None = None
     origin: Literal["gh", "t3", "land"] = "gh"
+
+    def __post_init__(self) -> None:
+        if self.override is not None:
+            object.__setattr__(self, "override", self.override.strip() or None)
 
     @property
     def named_repo(self) -> str | None:
@@ -166,7 +176,7 @@ def _gh_merge(words: list[str], cwd: str, env: dict[str, str]) -> MergeCall | No
             target=next(iter(positional[2:]), None),
             repo=flags.get("repo") or None,
             cwd=cwd,
-            override=env.get(OVERRIDE) or None,
+            override=override_from(env),
             auto=flags.get("auto") is True,
             admin=flags.get("admin") is True,
             head=flags.get("match-head-commit") or None,

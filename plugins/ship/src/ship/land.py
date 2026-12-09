@@ -19,7 +19,7 @@ def land(target: str, *, repo: str | None, head: str, method: str | None) -> Non
         target=target,
         repo=repo,
         cwd=os.getcwd(),
-        override=os.environ.get(merge_guard.OVERRIDE),
+        override=merge_guard.override_from(os.environ),
         head=head,
         method=method,
         origin="land",
