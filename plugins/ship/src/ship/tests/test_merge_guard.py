@@ -1026,8 +1026,7 @@ def test_the_hook_runs_on_bash_and_t3s_merge_tool():
 def _landing(
     monkeypatch, *, methods: str = "false\ttrue\tfalse", merged: bool = True
 ) -> tuple[list[str | None], list[list[str]]]:
-    """Stub the GitHub calls `feature land` makes past the guard: the repo allows `methods` (merge, squash, rebase, as
-    the API's flags). Returns the repos the account is picked for, and the merges run."""
+    """`methods` is `merge\\tsquash\\trebase` as GitHub's `allow_*` flags."""
     picked: list[str | None] = []
     merges: list[list[str]] = []
     monkeypatch.setattr(account, "use_repo", picked.append)
@@ -1139,7 +1138,9 @@ def test_land_uses_resolved_pr_repo_and_number_for_method_and_merge(monkeypatch)
 
     monkeypatch.setattr(github, "run_gh", run_gh)
     assert land.land("https://github.com/old-org/app/pull/5355", repo=None, head="a" * 40, method=None) == "merged"
-    assert merges == [["gh", "pr", "merge", "5355", "--repo", "new-org/app", "--squash", "--match-head-commit", "a" * 40]]
+    assert merges == [
+        ["gh", "pr", "merge", "5355", "--repo", "new-org/app", "--squash", "--match-head-commit", "a" * 40]
+    ]
     assert picked[-1] == "new-org/app"
 
 

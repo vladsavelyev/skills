@@ -57,7 +57,6 @@ _TRUE = {"1", "t", "T", "true", "TRUE", "True"}
 _FALSE = {"0", "f", "F", "false", "FALSE", "False"}
 # The `gh pr merge` flag for each merge method of T3's `pull_request_merge`. GitHub has no fast-forward.
 _GH_METHODS = {"merge": "--merge", "squash": "--squash", "rebase": "--rebase"}
-# The program a merge `SHIP_PAST_GATE` can prefix runs, by its `MergeCall.origin`.
 _PROGRAMS = {"gh": "gh", "land": "feature"}
 # Words in front of a command that leave it the same command, in the same scope.
 _RESERVED = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "{", "}", "!", "time"}
@@ -267,9 +266,6 @@ def t3_merge_call(tool_input: dict, cwd: str) -> MergeCall:
 
 
 def _past_gate(call: MergeCall, pr: dict, head: str, *, recorded_on: str = "the feature's timeline") -> str:
-    """How the user's merge runs past the gate: its `gh pr merge` or `feature land` with the reason in front, or for a
-    T3 call, the `gh pr merge` that makes it, pinned to the head the gate was judged at. The reason is
-    `recorded_on` the feature that owns the PR, else the PR."""
     if (program := _PROGRAMS.get(call.origin)) is not None:
         how = f're-run the command with `{OVERRIDE}="<their reason>"` in front of `{program}`'
     else:

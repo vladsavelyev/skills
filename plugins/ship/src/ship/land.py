@@ -1,9 +1,7 @@
-"""`feature land`: merge a PR as the gh account ship picks for its repo, past the gate check the merge guard makes.
+"""`feature land`: merge a PR as the gh account ship picks for its repo, past the merge guard's check.
 
-T3 Code's `pull_request_merge` merges as the active gh account, and so does a bare `gh pr merge`, so a repo only the
-personal account can write to (`account.use_repo`) refuses both. `feature land` judges the merge with the merge guard's
-own check (`merge_guard.check`), the user's `SHIP_PAST_GATE` reason included, then makes it with `gh pr merge` as the
-repo's account, pinned to the head the gate was judged at.
+T3 Code's `pull_request_merge` and a bare `gh pr merge` both act as the active gh account, so a repo only the
+personal account can write to (`account.use_repo`) refuses them.
 """
 
 import os
