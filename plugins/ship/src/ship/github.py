@@ -317,6 +317,25 @@ def merge_queue_enabled(number: int, repo: str) -> bool:
     return {"true": True, "false": False}[out]
 
 
+_MERGE_METHOD_FIELDS = {
+    "merge": "allow_merge_commit",
+    "squash": "allow_squash_merge",
+    "rebase": "allow_rebase_merge",
+}
+MERGE_METHODS = tuple(_MERGE_METHOD_FIELDS)
+
+
+def merge_methods(repo: str) -> list[str]:
+    """The merge methods `repo` (`OWNER/NAME`) allows, of `MERGE_METHODS`."""
+    data = json.loads(_gh(["gh", "api", f"repos/{repo}"]))
+    return [method for method, field in _MERGE_METHOD_FIELDS.items() if data.get(field) is True]
+
+
+def merge_pr(target: str, repo: str, *, head: str, method: str) -> None:
+    """Merge PR `target` (its number or URL) of `repo` by `method`, refused by GitHub unless its head is still `head`."""
+    _gh(["gh", "pr", "merge", target, "--repo", repo, f"--{method}", "--match-head-commit", head])
+
+
 def pr_head_sha(number: int) -> str:
     """The commit a PR's head points at (`headRefOid`): for a merged PR, the code that went in."""
     out = _gh(["gh", "pr", "view", str(number), "--json", "headRefOid", "--jq", ".headRefOid"])

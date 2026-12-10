@@ -34,6 +34,7 @@ import os
 import re
 import shlex
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -56,6 +57,7 @@ _TRUE = {"1", "t", "T", "true", "TRUE", "True"}
 _FALSE = {"0", "f", "F", "false", "FALSE", "False"}
 # The `gh pr merge` flag for each merge method of T3's `pull_request_merge`. GitHub has no fast-forward.
 _GH_METHODS = {"merge": "--merge", "squash": "--squash", "rebase": "--rebase"}
+_PROGRAMS = {"gh": "gh", "land": "feature"}
 # Words in front of a command that leave it the same command, in the same scope.
 _RESERVED = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "{", "}", "!", "time"}
 _SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
@@ -63,13 +65,58 @@ _SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 _MENTIONS_MERGE = re.compile(r"\bgh\b.*\bpr\b\s+merge\b", re.DOTALL)
 
 
+_WEB_GITHUB_HOSTS = {"github.com", "www.github.com"}
+
+
+def parse_repo(repo: str) -> str:
+    """`OWNER/NAME` of `repo` (`[HOST/]OWNER/NAME` or `https://[www.]github.com/OWNER/NAME`)."""
+    owner_name = re.sub(r"^https?://", "", repo, flags=re.IGNORECASE).removesuffix("/").split("/")
+    if len(owner_name) == 3 and owner_name[0].lower() in _WEB_GITHUB_HOSTS:
+        owner_name = owner_name[1:]
+    if len(owner_name) != 2 or not all(owner_name):
+        raise ValueError(f"the merge names repo {repo}, which is no GitHub repo")
+    return "/".join(owner_name)
+
+
+def url_repo(target: str) -> str | None:
+    """`OWNER/NAME` of a GitHub PR URL in `target`, or None when `target` is not a URL."""
+    # gh reads a PR's URL by the start of its path, so `…/pull/5355/files` is PR #5355 too.
+    if m := re.match(r"https?://(?:www\.)?github\.com/([^/]+/[^/]+)/pull/\d+", target, re.IGNORECASE):
+        return m[1]
+    if re.match(r"https?://", target, re.IGNORECASE):
+        raise ValueError(f"the merge names PR URL {target}, which is no GitHub PR URL")
+    return None
+
+
+def repo_conflict(call: MergeCall, pr_repo: str) -> str | None:
+    """Why `call.repo` conflicts with the resolved PR's `pr_repo`, or None when they name the same repository."""
+    if call.repo is None or call.target is None or url_repo(call.target) is None:
+        return None
+    from_repo = parse_repo(call.repo)
+    if from_repo.lower() == pr_repo.lower():
+        return None
+    with account.as_repo(from_repo):
+        requested = github.repository(from_repo)
+    with account.as_repo(pr_repo):
+        resolved = github.repository(pr_repo)
+    if requested.id == resolved.id:
+        return None
+    return f"PR URL {call.target} is in {pr_repo}, which conflicts with --repo {from_repo}"
+
+
+def override_from(env: Mapping[str, str]) -> str | None:
+    """The non-blank `SHIP_PAST_GATE` reason in `env`, or None."""
+    value = env.get(OVERRIDE)
+    return value if value is not None and value.strip() else None
+
+
 @dataclass(frozen=True)
 class MergeCall:
     """One merge: the PR it names (None: the current branch's), its repo, the directory it runs in
     (after a command's own `cd`s), the `SHIP_PAST_GATE` reason if given, whether it auto-merges,
     whether it skips a merge queue (`gh pr merge --admin`), the head it pins (None: whatever the
-    PR's head is), its merge method (None: none named), and whether it is a `gh pr merge` in Bash or
-    a call of T3's `pull_request_merge`."""
+    PR's head is), its merge method (None: none named), and whether it is a `gh pr merge` in Bash, a
+    call of T3's `pull_request_merge`, or a `feature land` (`land`)."""
 
     target: str | None
     repo: str | None
@@ -79,24 +126,19 @@ class MergeCall:
     admin: bool = False
     head: str | None = None
     method: str | None = None
-    origin: Literal["gh", "t3"] = "gh"
+    origin: Literal["gh", "t3", "land"] = "gh"
+
+    def __post_init__(self) -> None:
+        if self.override is not None and not self.override.strip():
+            object.__setattr__(self, "override", None)
 
     @property
     def named_repo(self) -> str | None:
-        """`OWNER/NAME` of the repo the merge names, by its repo (`[HOST/]OWNER/NAME`, as gh takes it, or its URL) or
-        by a PR's URL as its target; None when it names none, for the checkout's. Raises ValueError for a repo on
-        another host than GitHub's."""
-        if self.repo is not None:
-            owner_name = self.repo.removeprefix("https://").removesuffix("/").split("/")
-            if len(owner_name) == 3 and owner_name[0].lower() == "github.com":
-                owner_name = owner_name[1:]
-            if len(owner_name) != 2 or not all(owner_name):
-                raise ValueError(f"the merge names repo {self.repo}, which is no GitHub repo")
-            return "/".join(owner_name)
-        # gh reads a PR's URL by the start of its path, so `…/pull/5355/files` is PR #5355 too.
-        if self.target is not None and (m := re.match(r"https?://github\.com/([^/]+/[^/]+)/pull/\d+", self.target)):
-            return m[1]
-        return None
+        """`OWNER/NAME` of the repo the merge names, by a PR URL in `target` (which `gh` follows over `--repo`), else
+        by `repo`; None when it names none, for the checkout's. Raises ValueError for a repo or URL on another host."""
+        from_repo = parse_repo(self.repo) if self.repo is not None else None
+        from_url = url_repo(self.target) if self.target is not None else None
+        return from_url or from_repo
 
 
 def _gh_args(words: list[str]) -> tuple[list[str], dict[str, str | bool], list[str]]:
@@ -164,7 +206,7 @@ def _gh_merge(words: list[str], cwd: str, env: dict[str, str]) -> MergeCall | No
             target=next(iter(positional[2:]), None),
             repo=flags.get("repo") or None,
             cwd=cwd,
-            override=env.get(OVERRIDE) or None,
+            override=override_from(env),
             auto=flags.get("auto") is True,
             admin=flags.get("admin") is True,
             head=flags.get("match-head-commit") or None,
@@ -248,11 +290,8 @@ def t3_merge_call(tool_input: dict, cwd: str) -> MergeCall:
 
 
 def _past_gate(call: MergeCall, pr: dict, head: str, *, recorded_on: str = "the feature's timeline") -> str:
-    """How the user's merge runs past the gate: its `gh pr merge` with the reason in front, or for a
-    T3 call, the `gh pr merge` that makes it, pinned to the head the gate was judged at. The reason is
-    `recorded_on` the feature that owns the PR, else the PR."""
-    if call.origin == "gh":
-        how = f're-run the command with `{OVERRIDE}="<their reason>"` in front of `gh`'
+    if (program := _PROGRAMS.get(call.origin)) is not None:
+        how = f're-run the command with `{OVERRIDE}="<their reason>"` in front of `{program}`'
     else:
         flag = _GH_METHODS.get(call.method, "--merge|--squash|--rebase")
         auto = " --auto" if call.auto else ""
@@ -524,7 +563,7 @@ class Allowed:
 type Ruling = Refused | Allowed
 
 
-def check(call: MergeCall) -> Ruling:
+def check(call: MergeCall, *, pr: dict | None = None) -> Ruling:
     """Whether `call` may run: it may if its PR is `Untracked`, its gate is OPEN and its block in place, or the user's
     reason for merging past it is now on the record. The PR is read as the account of the repo the merge names, then
     judged and recorded as the account of the PR's repo, which a rename may have changed.
@@ -534,8 +573,11 @@ def check(call: MergeCall) -> Ruling:
     repo, to fetch the head it is judged at, and so does every merge of a PR whose block is in place."""
     os.chdir(call.cwd)
     origin = account.origin_repo()
-    with account.as_repo(call.named_repo or origin):
-        pr = github.pr_view(call.target, repo=call.repo)
+    if pr is None:
+        with account.as_repo(call.named_repo or origin):
+            pr = github.pr_view(call.target, repo=call.repo)
+    if (conflict := repo_conflict(call, pr["repo"])) is not None:
+        return Refused(conflict)
     if pr["state"] != "OPEN":
         return Allowed()
     named = prbody.tracked_features(pr["body"])
