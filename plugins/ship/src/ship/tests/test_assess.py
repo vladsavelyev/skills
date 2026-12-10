@@ -162,14 +162,14 @@ def test_the_table_has_a_column_per_reviewer_with_what_it_found_and_how_each_clo
     assert _table(out) == [
         "> | # | Problems (fixed/reported) | Sol 6.1 | Gemini 4 Neon | Claude Opus 5.5 /code-review | Gate |",
         "> | --- | --- | --- | --- | --- | --- |",
-        "> | 1 | 1 low; *found by 2+: none* | 1 low; *unique: 1 low* | — | none "
+        "> | 1 | 1 low<br>*found by 2+: none* | 1 low<br>*unique: 1 low* | — | none "
         "| review again: 1 problem(s) open, every one blocking |",
         _linked(
-            "> | 2 | 4/5 med (4 fixed: P41, P42, P43, P44, 1 wontfix: P45); "
-            "*found by 2+: 2/3 med (2 fixed: P41, P43, 1 wontfix: P45)* "
-            "| 3/4 med (3 fixed: P41, P42, P43, 1 wontfix: P45); *unique: 1 med (P42)* "
-            "| 1/2 med (1 fixed: P43, 1 wontfix: P45); *unique: none* "
-            "| 3/4 med (3 fixed: P41, P43, P44, 1 wontfix: P45); *unique: 1 med (P44)* "
+            "> | 2 | 4/5 med (4 fixed: P41, P42, P43, P44, 1 wontfix: P45)"
+            "<br>*found by 2+: 2/3 med (2 fixed: P41, P43, 1 wontfix: P45)* "
+            "| 3/4 med (3 fixed: P41, P42, P43, 1 wontfix: P45)<br>*unique: 1 med (P42)* "
+            "| 1/2 med (1 fixed: P43, 1 wontfix: P45)<br>*unique: none* "
+            "| 3/4 med (3 fixed: P41, P43, P44, 1 wontfix: P45)<br>*unique: 1 med (P44)* "
             "| needs decision: 5 problem(s) open; review budget spent (2/2) |"
         ),
     ]
@@ -200,9 +200,9 @@ _MIXED = _review(
 
 def test_the_prs_table_counts_low_problems_by_how_they_closed_without_their_numbers():
     assert _table(assess.render(tracked=_tracked(39), review=_MIXED))[2] == _linked(
-        "> | 1 | 1 high (P8), 1/2 low (1 fixed, 1 wontfix); *found by 2+: 0/1 low (1 wontfix)* "
-        "| 1 high (P8), 1/2 low (1 fixed, 1 wontfix); *unique: 1 high (P8), 1 low* "
-        "| 0/1 low (1 wontfix); *unique: none* | not recorded |"
+        "> | 1 | 1 high (P8), 1/2 low (1 fixed, 1 wontfix)<br>*found by 2+: 0/1 low (1 wontfix)* "
+        "| 1 high (P8), 1/2 low (1 fixed, 1 wontfix)<br>*unique: 1 high (P8), 1 low* "
+        "| 0/1 low (1 wontfix)<br>*unique: none* | not recorded |"
     )
 
 

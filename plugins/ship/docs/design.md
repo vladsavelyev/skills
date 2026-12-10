@@ -200,8 +200,8 @@ the PR finds the review, and the link to the feature on the tracker:
 >
 > | # | Problems (fixed/reported) | <model> | <added model> | <model> /code-review | Gate |
 > | --- | --- | --- | --- | --- | --- |
-> | 1 | 1 low; *found by 2+: none* | 1 low; *unique: 1 low* | — | none | review again: 1 problem(s) open, every one blocking |
-> | 2 | 4/5 med (4 fixed: P41, P42, P43, P44, 1 wontfix: P45); *found by 2+: 1/2 med (1 fixed: P43, 1 wontfix: P45)* | 3/4 med (3 fixed: P41, P42, P43, 1 wontfix: P45); *unique: 2 med (P41, P42)* | 1/2 med (1 fixed: P43, 1 wontfix: P45); *unique: none* | 2/3 med (2 fixed: P43, P44, 1 wontfix: P45); *unique: 1 med (P44)* | review again: 5 problem(s) open, every one blocking |
+> | 1 | 1 low<br>*found by 2+: none* | 1 low<br>*unique: 1 low* | — | none | review again: 1 problem(s) open, every one blocking |
+> | 2 | 4/5 med (4 fixed: P41, P42, P43, P44, 1 wontfix: P45)<br>*found by 2+: 1/2 med (1 fixed: P43, 1 wontfix: P45)* | 3/4 med (3 fixed: P41, P42, P43, 1 wontfix: P45)<br>*unique: 2 med (P41, P42)* | 1/2 med (1 fixed: P43, 1 wontfix: P45)<br>*unique: none* | 2/3 med (2 fixed: P43, P44, 1 wontfix: P45)<br>*unique: 1 med (P44)* | review again: 5 problem(s) open, every one blocking |
 > | 3 | none | none | — | none | open: safe to ship |
 <!-- /ship -->
 
@@ -222,9 +222,9 @@ line, and the rounds table has a blank quote line above it, without which GitHub
 the last line of the paragraph above. A body without the block gets it above the author's signature (a trailing one-line
 paragraph starting with `🤖`, the attribution line an agent harness asks for), or at the end. The grade is the latest round's, its brief reviewers' grades combined field by field, with its blast radius
 (who or what a bug reaches) beside the risk. The rounds table has a
-row per round: the problems it found (recorded with the round from `--found`, with `; *found by 2+: …*` in italics in a round with several reviewers), then a column per
+row per round: the problems it found (recorded with the round from `--found`, with `<br>*found by 2+: …*` on a new line in italics in a round with several reviewers), then a column per
 reviewer model, the `/code-review` ones (rounds from before every reviewer ran ship's brief, motivation.md #30) marked as such and last, with the problems its findings went into
-and, in italics after it (`; *unique: …*`), those of them no other reviewer of the round found (in a round with several reviewers,
+and, on a new line in italics (`<br>*unique: …*`), those of them no other reviewer of the round found (in a round with several reviewers,
 for a reviewer that found any), and last, under `Gate`, the round's gate decision and reasons in plain lowercase. A model's cell in a round it didn't run in
 is a dash: the user named other reviewers for one run ("review with Grok"), or added one beside
 the defaults ("also review with Grok"). Every cell gives, per severity, how many of the problems

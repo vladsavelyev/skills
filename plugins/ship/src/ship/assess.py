@@ -261,7 +261,7 @@ def _problems_cell(
         return tally
     text = tally + (f", {entry['regressions']} of them back after a fix" if entry["regressions"] else "")
     if found_by_several is not None and show is not None:
-        text += f"; *found by {_FOUND_BY_AT_LEAST}+: {show(found_by_several)}*"
+        text += f"<br>*found by {_FOUND_BY_AT_LEAST}+: {show(found_by_several)}*"
     return text
 
 
@@ -346,7 +346,7 @@ def _reviewer_cell(finds: _Finds | None, show: Callable[[AbstractSet[int]], str]
         return _DIDNT_RUN
     if finds.unique is None:
         return show(finds.found)
-    return f"{show(finds.found)}; *unique: {show(finds.unique)}*"
+    return f"{show(finds.found)}<br>*unique: {show(finds.unique)}*"
 
 
 def _row(cells: Sequence[str]) -> str:
