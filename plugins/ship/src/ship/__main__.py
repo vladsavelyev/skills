@@ -79,6 +79,7 @@ from .state import (
     link,
     new_state,
     record_redesign,
+    review_rounds,
     reviewed_prs,
     set_budget,
     set_status,
@@ -1291,9 +1292,9 @@ def _record_redesign(args: argparse.Namespace, branch: str, change: feature.Draf
     decision = feature.decide(branch, state, found, feature.pr_merged(state))
     blocking = problems.blocking(found)
     head = feature.review_head(branch, state, False)
-    commits = (
-        [] if state["last_review"] is None else [sha for sha, _ in commits_since(state["last_review"]["sha"], head)]
-    )
+    latest_rounds = review_rounds(state["review_history"])
+    latest = state["last_review"] or (latest_rounds[-1] if latest_rounds else None)
+    commits = [] if latest is None else [sha for sha, _ in commits_since(latest["sha"], head)]
     if refusal := gate.redesign_refusal(decision, open_problems=[p.number for p in blocking], commits=commits):
         sys.exit(f"Refusing to record a redesign on {ref}: {refusal}")
     if full_sha(branch) != (pr_head := github.pr_head_sha(state["pr"])):

@@ -362,3 +362,21 @@ def test_render_names_each_preview_for_its_environment_when_there_are_several():
         "> **Deployed preview** (staging): [https://staging.test/](https://staging.test/)",
         "> **Tracked:** [F39](https://tracker.test/ship/features/39)",
     ]
+
+
+def test_multiline_why_and_gate_reason_stay_inside_blockquote_and_table_row():
+    grade = {"risk": "med", "blast_radius": "repo", "complexity": "low", "why": "First line.\nSecond line."}
+    history = [
+        {
+            "run": 1,
+            "found": {},
+            "regressions": 0,
+            "reviewers": [_reviewer("opus-5-5")],
+            "measured": {"verdict": "REDESIGN", "reasons": ["Line A\nLine B"]},
+        }
+    ]
+    out = assess.render(tracked=_tracked(39), review=_review(grade, history, {}))
+    lines = out.splitlines()
+    assert all(line.startswith(">") for line in lines)
+    assert "> Second line." in lines
+    assert any("redesign:<br>Line A<br>Line B |" in line for line in lines)

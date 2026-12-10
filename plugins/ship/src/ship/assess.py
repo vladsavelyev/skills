@@ -313,8 +313,8 @@ def reviewers(entry: dict) -> list[Reviewer]:
 
 
 def _cell(text: str) -> str:
-    """`text` as a table cell: a `|` in it (a model's name) would end the cell."""
-    return text.replace("|", "\\|")
+    """`text` as a table cell: a `|` or newline in it would end the cell or row."""
+    return text.replace("|", "\\|").replace("\r\n", "\n").replace("\n", "<br>")
 
 
 def has_several_reviewers(reviewers: Sized) -> bool:
@@ -456,4 +456,5 @@ def render(*, tracked: Tracked, review: Review | None, deployments: Sequence[tup
     shown = _shown(review)
     # A table needs a blank line above it, or GitHub reads its header as the paragraph's last line.
     table = ["", *_rounds_table(shown, review.closes, tracked, _PR_UNLINKED)] if shown else []
-    return "\n".join(f"> {line}".rstrip() for line in [*_grade_lines(review), *head, *table])
+    body = "\n".join([*_grade_lines(review), *head, *table])
+    return "\n".join(f"> {line}".rstrip() for line in body.splitlines())
