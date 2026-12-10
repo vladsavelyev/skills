@@ -50,6 +50,32 @@ update_all() {
       claude plugin uninstall "$id" || return
     fi
   done
+  sync_plain_skills || return
+}
+
+sync_plain_skills() {
+  mkdir -p "$CLAUDE_HOME/skills" || return
+  for skill in "$root"/skills/*; do
+    [ -f "$skill/SKILL.md" ] || continue
+    name=$(basename "$skill")
+    dest="$CLAUDE_HOME/skills/$name"
+    if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
+      ln -s "$skill" "$dest" || return
+    elif [ -L "$dest" ]; then
+      case $(readlink "$dest") in
+        "$root"/skills/*) ln -sfn "$skill" "$dest" || return ;;
+      esac
+    fi
+  done
+  for dest in "$CLAUDE_HOME"/skills/*; do
+    [ -L "$dest" ] || continue
+    target=$(readlink "$dest")
+    case $target in
+      "$root"/skills/*)
+        [ -f "$target/SKILL.md" ] || rm "$dest" || return
+        ;;
+    esac
+  done
 }
 
 (
