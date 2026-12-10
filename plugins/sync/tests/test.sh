@@ -101,8 +101,15 @@ case $out in
 esac
 
 # On a clean clone, sync.sh updates the listed plugins it has, installs the listed ones it lacks,
-# and uninstalls only its own user-scope plugins the marketplace no longer lists.
+# uninstalls only its own user-scope plugins the marketplace no longer lists, and keeps plain skills
+# in skills/ linked into ~/.claude/skills without touching unrelated entries there.
 git -C "$clone" checkout -q -- agents/AGENTS.md
+mkdir -p "$clone/skills/pr-comments" "$home/.claude/skills" "$home/other-skill"
+printf -- '---\nname: pr-comments\ndescription: x\n---\n' > "$clone/skills/pr-comments/SKILL.md"
+git -C "$clone" add skills
+git -C "$clone" -c user.name=t -c user.email=t commit -qm "plain skill"
+ln -s "$clone/skills/dropped" "$home/.claude/skills/dropped"
+ln -s "$home/other-skill" "$home/.claude/skills/other"
 cat > "$home/bin/claude" <<SH
 #!/bin/sh
 echo "\$*" >> "$home/claude-calls"
@@ -116,7 +123,7 @@ esac
 SH
 PATH="$home/bin:$PATH" "$scripts/sync.sh" "$home/data" > /dev/null
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-  [ -e "$home/data/sync.log" ] && grep -q uninstall "$home/claude-calls" 2>/dev/null && break
+  [ -e "$home/data/sync.log" ] && [ -L "$home/.claude/skills/pr-comments" ] && [ ! -L "$home/.claude/skills/dropped" ] && break
   sleep 1
 done
 sleep 1
@@ -128,5 +135,8 @@ plugin uninstall gone@vlad-skills"
 calls=$(cat "$home/claude-calls" 2>/dev/null || true)
 [ "$calls" = "$expected" ] || { printf 'FAIL sync.sh on a clean clone called:\n%s\n' "$calls"; failures=$((failures + 1)); }
 [ ! -e "$home/data/sync-failed.log" ] || { echo "FAIL sync.sh on a clean clone left sync-failed.log"; failures=$((failures + 1)); }
+[ "$(readlink "$home/.claude/skills/pr-comments" 2>/dev/null || true)" = "$clone/skills/pr-comments" ] || { echo "FAIL sync.sh did not link plain skill"; failures=$((failures + 1)); }
+[ ! -L "$home/.claude/skills/dropped" ] || { echo "FAIL sync.sh did not remove stale plain skill link"; failures=$((failures + 1)); }
+[ "$(readlink "$home/.claude/skills/other" 2>/dev/null || true)" = "$home/other-skill" ] || { echo "FAIL sync.sh altered unrelated skill link"; failures=$((failures + 1)); }
 
 [ "$failures" = 0 ] && echo "all passed" || { echo "$failures failed"; exit 1; }
