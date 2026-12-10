@@ -177,12 +177,11 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    - every function the diff changes: its callers (a new precondition, return shape, exception or
      ordering) and its callees (a parallel change that makes the call unsafe).
 
-   For each finding give: a title; severity (high = data loss, security hole, crash or silently
-   wrong result on a realistic path; med = a real bug on a narrower path; low = anything else);
-   file:line; a concrete failure scenario (inputs or state → wrong outcome); the evidence, as
-   far up this ladder as is cheap: cited (you read the line), traced (you walked the failure
-   step by step and it gets there), ran (a script or test calling the real code fails as
-   described; include it); the root-cause fix. If you find nothing, say so plainly.
+   For each finding give (no severity): a title; file:line; a concrete failure scenario (inputs or
+   state → wrong outcome); the evidence, as far up this ladder as is cheap: cited (you read the
+   line), traced (you walked the failure step by step and it gets there), ran (a script or test
+   calling the real code fails as described; include it); the root-cause fix. If you find nothing,
+   say so plainly.
    ```
    The checks:
    ```
@@ -273,7 +272,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      the PR barely touches. A breach of a documented rule in its own code, and a claim of its own
      (description, test, comment, name) its code doesn't bear out, are always its own.
    - A defect of its own off the PR's intent that normal use still reaches (another path, a rare
-     case) is still its own, its severity by the brief's scale.
+     case) is still its own.
    - Same meaning as a problem of the feature: a repeated problem, sorted by how it closed, as
      `feature problem list` shows it:
      - Open → skip, kept as `matched=<#>`.
@@ -297,8 +296,13 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      with the merged PR that brought it in if `git log -L` or `git blame` on its lines finds one
      (`gh pr list --repo <OWNER/NAME> --state merged --search <commit>`): the ship run records it as escaping that PR's
      review.
-   - Re-judge severity yourself on the brief's scale, whatever a reviewer said. Always pass `--sev`. Severity orders the work and feeds the churn trend; it
-     doesn't decide what blocks. Every filed problem blocks until it's closed.
+   - **Classify defects blind**: if step 5 leaves any new verified defect (or verified pre-existing
+     bug), run one fresh isolated `Agent` with only a one-line summary of the repo, the numbered
+     defects (title, `file:line`, failure scenario, evidence), and this scale — nothing about round
+     count, budget, gate rules or who found what: `high` = data loss, security hole, crash or
+     silently wrong result on a realistic path; `med` = real bug on a narrower path; `low` =
+     everything else. File with the severities it returns (`--sev`). Every filed problem blocks
+     until closed.
    - Spec, design and comment findings go through the same dedup, then `--sev low`, always.
      Their evidence is a citation, not a trace; for a keep clause, read the code for the external
      constraint or the runtime read it claims. Title
