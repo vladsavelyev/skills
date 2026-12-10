@@ -183,24 +183,17 @@ Under T3, `link_pull_request` the PR to this thread before the first round, unle
 ## Rules
 
 - Never lower a severity, or the reviewers' grade, to buy a cheaper review.
-- Pre-existing bugs (ones the review lists, a check that fails on the base too) aren't this PR's and
-  don't hold its gate. First look for the bug's issue (`gh issue list --repo <OWNER/NAME> --state
-  all --limit 1000 --search "<its file or symbol> in:title,body"`, the most GitHub's search returns:
-  when it lists 1000, narrow the search, as the bug's issue may be past them): one an earlier review
-  or run filed is the bug's issue, so reuse it, and don't record it again if it's recorded as
-  escaping already. Then find what brought it in: `git log -L` or `git blame` on its lines, then `gh
-  pr list --repo <OWNER/NAME> --state merged --search <commit>`. A squash-merged PR's commit on the
-  base is none of its own: blame the lines at its head instead (`git fetch origin
-  refs/pull/<PR>/head`, then `git blame FETCH_HEAD -- <file>`). If it has no issue yet, file one without
-  asking (`gh issue create --repo <OWNER/NAME>`, with the failure scenario, `file:line` and the
-  root-cause fix), on the milestone its importance earns. When a merged PR whose body holds ship's
-  block (`<!-- ship -->`, so a ship feature tracked its review) brought it in, record it on the
-  PR's feature, `feature escaped <issue#> --pr <that PR> --commit <the
-  commit blame named> --sev <sev> --reason "<the lines, and what they do wrong>"`. The review stats
-  count it against that PR's review. When it refuses because no ship round reviewed the PR or the
-  commit (it predates ship, or landed after the last round), that is the answer, not an error:
-  record nothing, and say in the reply that the bug was brought in by #<PR>, which no ship round
-  reviewed.
+- Pre-existing bugs (listed by a review, or a check failing on the base too) don't hold this PR's
+  gate. Skip rare edge cases not worth fixing. Otherwise, search existing issues (`gh issue list
+  --repo <OWNER/NAME> --state all --limit 1000 --search "<file or symbol> in:title,body"`; narrow
+  if 1000 return) and reuse any match (don't re-record if already recorded as escaping). Find what
+  brought it in (`git log -L` or `git blame`, then `gh pr list --repo <OWNER/NAME> --state merged
+  --search <commit>`; for a squash-merged PR, `git fetch origin refs/pull/<PR>/head` and `git blame
+  FETCH_HEAD -- <file>`). If it has no issue yet, file one (`gh issue create --repo <OWNER/NAME>`
+  with failure scenario, `file:line`, root-cause fix, and milestone). If the merged PR's body has
+  `<!-- ship -->`, record `feature escaped <issue#> --pr <PR> --commit <sha> --sev <sev> --reason
+  "<lines and bug>"`; a refusal because no ship round reviewed it means record nothing and note
+  `#<PR>` in the reply.
 - At `NEEDS_DECISION`, splitting the PR is one of the user's options. If they choose it, move the
   parts to new PRs (`Skill(ship:start)`, stacked where one needs another), then `feature split
   --pr <this PR#> --into <PR#>… --reason "<what went where>"` on this PR's branch, which records it for the stats.
