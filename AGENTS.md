@@ -1,13 +1,13 @@
 # skills
 
-The `vlad-skills` Claude Code marketplace: every plugin lives under `plugins/<name>/`. See
-README.md for the layout.
+The `vlad-skills` marketplace and shared plain skills: Claude Code plugins live under
+`plugins/<name>/` and cross-harness plain skills under `skills/<name>/`. See README.md.
 
-- `agents/AGENTS.md` is read by Claude Code and Codex alike. It names a skill in prose as ``the `<name>` skill``
-  (``the `<plugin>:<skill>` skill`` for a plugin's), never as Claude Code's `Skill(...)` call, and marks one
-  Codex doesn't get with ``(Claude Code only: <why>)``. To give Codex a skill, add it to `codex_skills` in
-  fleet's config and to the sample config in `plugins/fleet/README.md`: fleet reads only the config, and a
-  fleet test checks the rules agree with that sample.
+- `agents/AGENTS.md` is read by Claude Code, Codex and OpenCode. Name skills in prose as
+  ``the `<name>` skill`` (``the `<plugin>:<skill>` skill`` for a plugin's), never as Claude Code's
+  `Skill(...)` call, and mark plugin skills with ``(Claude Code only: <why>)``. Plain skills in
+  `~/.claude/skills` reach all three harnesses (`fleet` links them into Codex; OpenCode reads them
+  directly), and a fleet test checks no plugin skill is named without that mark.
 - A change to agent instructions (a `SKILL.md`, `agents/AGENTS.md`, a brief) leaves them shorter: give
   the PR's word delta against main (`wc -w`). To stop a behaviour, cut or narrow the line that causes
   it; a "don't" is only for a harness default nothing of ours asks for.

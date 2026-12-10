@@ -16,8 +16,8 @@ it. A check reports drift; `--apply` fixes what can be fixed without a human:
   the default branch, and wherever Codex or OpenCode is installed its global AGENTS.md (CODEX_HOME, else
   ~/.codex; XDG_CONFIG_HOME/opencode, else ~/.config/opencode) is generated from it plus the machine's own
   part of `~/.claude/CLAUDE.md`, its imports inlined.
-- `codex_skills`: the `~/.claude/skills` entries Codex gets too, wherever it's installed, each linked into its home's
-  `skills/claude-code`, a folder of fleet's own. OpenCode reads `~/.claude/skills` directly.
+- Codex skills: wherever Codex is installed, every `~/.claude/skills` entry on that machine is linked into
+  its home's `skills/claude-code`, a folder of fleet's own. OpenCode reads `~/.claude/skills` directly.
 
 Reported only: helper commands the statusline and hooks call (`helpers`), and T3 Code, which pins a
 remote's server to the app's own version every time it connects.
@@ -51,7 +51,6 @@ CLAUDE_MD = ".claude/CLAUDE.md"
 SETTINGS_JSON = ".claude/settings.json"
 SETTINGS_FILES = (SETTINGS_JSON, ".claude/settings.local.json")
 SKILLS_DIR = ".claude/skills"
-SKILL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 @dataclass
@@ -60,31 +59,28 @@ class Config:
     machine_settings: list[str] = field(default_factory=list)
     machine_skills: list[str] = field(default_factory=list)
     helpers: list[str] = field(default_factory=list)
-    # Home-relative path of the agent instructions every machine's CLAUDE.md imports and Codex reads.
+    # Home-relative path of the agent instructions every machine's CLAUDE.md imports and Codex/OpenCode read.
     agents_md: str | None = None
-    # The ~/.claude/skills entries Codex gets too.
-    codex_skills: list[str] = field(default_factory=list)
     # Other files holding a copy of a settings value, which `fleet set` updates with it (mirrors.py).
     mirrors: list[Mirror] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        for key in ("hosts", "machine_settings", "machine_skills", "helpers", "codex_skills"):
+        for key in ("hosts", "machine_settings", "machine_skills", "helpers"):
             value = getattr(self, key)
             if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
                 raise RuntimeError(f"{CONFIG_PATH}: `{key}` is {value!r}, not a list of strings")
         if self.agents_md is not None and not isinstance(self.agents_md, str):
             raise RuntimeError(f"{CONFIG_PATH}: `agents_md` is {self.agents_md!r}, not a string")
-        for name in self.codex_skills:
-            if not SKILL_NAME.fullmatch(name):
-                raise RuntimeError(
-                    f"{CONFIG_PATH}: codex_skills has {name!r}, which isn't the name of a ~/.claude/skills entry"
-                )
 
 
 def load_config() -> Config:
     if not CONFIG_PATH.is_file():
         raise RuntimeError(f"no fleet configured: create {CONFIG_PATH}, starting from the sample config in {README}")
     raw = tomllib.loads(CONFIG_PATH.read_text())
+    if "codex_skills" in raw:
+        raise RuntimeError(
+            f"{CONFIG_PATH}: remove `codex_skills` — fleet now links every ~/.claude/skills entry for Codex"
+        )
     config = Config(**{**raw, "mirrors": [mirrors.parse(m) for m in raw.get("mirrors", [])]})
     if not config.hosts:
         raise RuntimeError(f"{CONFIG_PATH}: `hosts` is empty, so there is no fleet to sync")
@@ -725,9 +721,21 @@ def sync_codex_skill_link(codex: Codex, folder: str, name: str, target: str, app
         report.fixed(f"{machine.name}: linked {shown(link)} -> {target}")
 
 
-def sync_codex_skills(codex: Codex, config: Config, synced_skills: frozenset[str], apply: bool, report: Report) -> None:
+def claude_skill_entries(machine: Machine) -> list[str] | Entry:
+    """Non-dot entries in `~/{SKILLS_DIR}`, empty when missing, or the blocking entry when it isn't a folder."""
+    match machine.entry(SKILLS_DIR):
+        case Dir() | Link(_, Dir()):
+            return machine.entries(SKILLS_DIR)
+        case Missing():
+            return []
+        case other:
+            return other
+
+
+def sync_codex_skills(codex: Codex, synced_skills: frozenset[str], apply: bool, report: Report) -> None:
     """Codex reads every SKILL.md under its home's `skills`, and nothing of Claude Code's. So fleet keeps a folder of
-    its own there, holding a link for each of `codex_skills` and nothing else, and touches nothing outside it."""
+    its own there, holding a link for each `~/.claude/skills` entry on the machine and nothing else, and touches
+    nothing outside it."""
     machine = codex.machine
     folder = codex.fleet_folder()
     if folder is None:
@@ -740,10 +748,20 @@ def sync_codex_skills(codex: Codex, config: Config, synced_skills: frozenset[str
             f"write there: make {shown(codex.skills)} a folder of Codex's own"
         )
         return
-    unwanted = {}
-    for name in config.codex_skills:
+    entries = claude_skill_entries(machine)
+    if not isinstance(entries, list):
+        report.problem(f"{machine.name}: {shown(SKILLS_DIR)} is {described(entries)}, not a folder")
+        return
+    present = set(entries)
+    pending = {
+        name
+        for name in synced_skills
+        if not apply and skill_link_repair(machine.entry(f"{SKILLS_DIR}/{name}")) is not None
+    }
+    wanted = present | pending
+    for name in sorted(wanted):
         entry = f"{SKILLS_DIR}/{name}"
-        if name in synced_skills and not apply and skill_link_repair(machine.entry(entry)) is not None:
+        if name in pending:
             report.drift(f"{machine.name}: Codex gets skill {name} once --apply links {shown(entry)}", apply)
             continue
         match skill_target(machine, entry):
@@ -751,20 +769,17 @@ def sync_codex_skills(codex: Codex, config: Config, synced_skills: frozenset[str
                 sync_codex_skill_link(codex, folder, name, target, apply, report)
             case Unusable(why):
                 report.problem(f"{machine.name}: Codex can't get skill {name}: {why}")
-            case NoEntry() if name in config.machine_skills:
-                report.note(f"{machine.name}: no {shown(entry)}, a machine's own skill (machine_skills)")
-                unwanted[name] = "a machine's own skill this machine doesn't have"
             case NoEntry():
-                report.problem(f"{machine.name}: codex_skills names {name}, but there is no {shown(entry)} here")
+                report.problem(f"{machine.name}: Codex can't get skill {name}: {shown(entry)} disappeared")
     listed = [] if isinstance(machine.entry(codex.fleet_skills), Missing) else machine.entries(codex.fleet_skills)
-    for name in sorted(set(listed) - set(config.codex_skills) | (set(listed) & set(unwanted))):
+    for name in sorted(set(listed) - wanted):
         path = f"{codex.fleet_skills}/{name}"
         if not isinstance(machine.entry(path), Link):
             report.problem(f"{machine.name}: {shown(path)} isn't a link fleet made: move it out of the way")
             continue
         if claude_resolves_through(codex, folder, name, report):
             continue
-        report.drift(f"{machine.name}: Codex has skill {name}, {unwanted.get(name, 'not in codex_skills')}", apply)
+        report.drift(f"{machine.name}: Codex has skill {name}, no longer in {shown(SKILLS_DIR)}", apply)
         if apply:
             machine.run(["rm", path])
             report.fixed(f"{machine.name}: removed {shown(path)}")
@@ -778,10 +793,9 @@ def sync_codex(
     apply: bool,
     report: Report,
 ) -> None:
-    """Codex reads nothing of Claude Code's: wherever it's installed, it gets the rules as its AGENTS.md and the
-    skills in `codex_skills` as links, both in its home. `rules` are each machine's, by name, from sync_agents_md.
-    The links are kept wherever a name is wanted or fleet's folder of them is there, so emptying `codex_skills`
-    removes them."""
+    """Codex reads nothing of Claude Code's: wherever it's installed, it gets the rules as its AGENTS.md and every
+    `~/.claude/skills` entry on that machine as a link in its home. `rules` are each machine's, by name, from
+    sync_agents_md."""
     report.section("Codex")
     for machine in machines:
         codex = Codex.on(machine)
@@ -793,9 +807,11 @@ def sync_codex(
             sync_generated_agents_md(
                 "Codex", machine, codex.home, codex.agents_md, config.agents_md, rules[machine.name], apply, report
             )
-        if config.codex_skills or not isinstance(machine.entry(codex.fleet_skills), Missing):
-            here = synced_skills if machine is not machines[0] else frozenset()
-            sync_codex_skills(codex, config, here, apply, report)
+        here = synced_skills if machine is not machines[0] else frozenset()
+        entries = claude_skill_entries(machine)
+        has_skills = bool(here) or not isinstance(machine.entry(codex.fleet_skills), Missing) or bool(entries)
+        if has_skills:
+            sync_codex_skills(codex, here, apply, report)
 
 
 def sync_opencode(machines: list[Machine], config: Config, rules: dict[str, str], apply: bool, report: Report) -> None:
