@@ -107,8 +107,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      rounds table. An added model that already runs this round (adding one `feature reviewer`
      printed as a default) is that reviewer: start it once, and record it once in step 7.
 
-   The **checks reviewer** is the first of them: the default `feature reviewer` marks as running
-   the checks, or the first one your arguments name.
+   The **comments reviewer** is the first of them (marked by `feature reviewer`, or the first your
+   arguments name).
 
    Those are the round's reviewers: look up and check only them, never a default it doesn't run.
    Call `orchestrator_capabilities` once, for all of them.
@@ -150,8 +150,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    reviewers' findings. Leave the PR's worktree as it is until all have finished: the reviewers
    read its code.
 
-   The brief is three parts, in this order: the defects, every reviewer's; the checks, only the
-   checks reviewer's; the grade, every reviewer's. The defects:
+   The brief is three parts, in this order: defects, spec and design (every reviewer); comments
+   (only the comments reviewer); grade (every reviewer). Part 1:
    ```
    Review PR #<n> in <owner/repo> at its head <the head feature reviewer printed>, which <the
    worktree feature reviewer printed> has checked out. `gh pr view <n> --repo <owner/repo>` for its description, and
@@ -177,55 +177,39 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    - every function the diff changes: its callers (a new precondition, return shape, exception or
      ordering) and its callees (a parallel change that makes the call unsafe).
 
-   For each finding give (no severity): a title; file:line; a concrete failure scenario (inputs or
-   state → wrong outcome); the evidence, as far up this ladder as is cheap: cited (you read the
-   line), traced (you walked the failure step by step and it gets there), ran (a script or test
-   calling the real code fails as described; include it); the root-cause fix. If you find nothing,
-   say so plainly.
-   ```
-   The checks:
-   ```
-   Then, separately from the defects, three more checks, each under its own heading. Give each
-   finding a title, file:line where there is one, and the root-cause fix; no severity.
-   Each blocks the merge, so report only what this PR should change: not what main already does,
-   a case or change your finding asks for that its intent never did, or a restructuring of code it
-   barely touches.
+   For each defect give (no severity): title; file:line; failure scenario (inputs/state → wrong
+   outcome); evidence (cited, traced, or ran with script); root-cause fix.
+
+   Then check Spec and Design under their own headings (title, file:line where there is one,
+   root-cause fix; no severity). Report only what THIS PR should change — not what main does,
+   unasked extras of your own, or refactors of code it barely touches:
    - Spec: what the PR's intent asks for that the diff leaves missing or partial, and behaviour
-     the diff adds that nothing asked for, always the PR's own. The intent is the PR description's prose (its evidence
-     shows what was built, not what was asked), the issues it or its
-     commits reference, and the user's request: <recorded request, or "none recorded">. Quote the
-     line of intent each finding rests on. Something asked for but built wrong is a defect: report
-     it with the defects above.
-   - Design: breaches of the repo's documented coding rules (AGENTS.md, CLAUDE.md,
-     CONTRIBUTING.md and the like, and your own instructions), citing the file and the rule; and
-     smells in the PR's own code (a name that misstates what it holds, duplicated logic, an
-     abstraction nothing needs), each only with its concrete cost here: a call site or input in
-     this codebase that goes wrong because of it, and a cheaper fix within the PR. A smell's name,
-     "a reader may be confused" or "a change must edit two places" is no cost.
-     A documented rule wins over a smell. Skip what a linter or formatter enforces.
+     the diff adds that nothing asked for. Intent is the PR description's prose (evidence shows
+     what was built, not asked), referenced issues, and the user's request: <recorded request, or
+     "none recorded">. Quote the line of intent. Asked for but built wrong goes under defects.
+   - Design: breaches of repo coding rules (AGENTS.md, CLAUDE.md, CONTRIBUTING.md, your
+     instructions — cite file and rule), and smells in the PR's own code (misleading name,
+     duplicated logic, unneeded abstraction) only with concrete cost here (a call site or input
+     going wrong, cheaper fix inside the PR). Skip linter/formatter rules.
+
+   If you find nothing, say so plainly.
+   ```
+   Comments (first reviewer only):
+   ```
    - Comments: each comment, docstring and lint or type-checker suppression the diff adds or
-     rewrites. A comment that explains our own code is usually covering for it, so read each one
-     as a pointer to the code and sort it:
-     - Covers a flaw: it explains a surprise in our own code (a misleading name, an argument that
-       must be passed just so, an order that matters, a special case), or justifies a workaround
-       ("fine for now", "too risky to change", "needed because X does Y"). The finding is the
-       code, named by its symbol, and the fix is the redesign that makes the comment unnecessary:
-       a rename, an extracted function, a type, the workaround removed at its cause. The comment
-       goes with it. A shorter comment is never the fix. Report it only with a concrete cost,
-       as a smell; where nothing goes wrong, the comment stays, with no finding.
-     - Claims a constraint: "do not remove", "keep in sync with X", "must run before Y". Check the
-       claim against the code. If it holds, the fix enforces it with a type, test, runtime check
-       or lint, and deletes the comment; if it doesn't, the fix deletes the comment.
-     - Says nothing the code doesn't: narration of what it does, banners, commented-out code,
-       history ("was X", "now uses Y"). The fix is to delete it.
-     - Kept, and no finding: license headers and formatter directives; behaviour forced by an
-       external dependency, platform, vendor or protocol, checked against the code; doc comments
-       defining a public API's contract; issue or RFC links for a constraint the code can't
-       express; comments the repo's AGENTS.md or CLAUDE.md asks for; text the code reads at
-       runtime (a docstring that becomes a schema or prompt, a tool description, CLI help).
-     Report a comment when you're unsure a keep clause covers it, unless cutting it could change
-     behaviour. A suppression stays only when its rule is wrong here or style-only; one that
-     silences a correctness or safety rule covers a flaw, fixed in the code it silences.
+     rewrites (title, file:line, root-cause fix; no severity). Sort each:
+     - Covers a flaw: explains a surprise or workaround in our own code. Finding is the code
+       (named by symbol), fix is the redesign that drops the comment. Report only with concrete
+       cost; where nothing goes wrong, keep it.
+     - Claims a constraint ("do not remove", "keep in sync", "must run before Y"): if it holds,
+       enforce with type/test/check and delete; if false, delete.
+     - Pure narration, banners, commented-out code, history: delete.
+     - Keep without finding: license headers, formatter directives, verified external/vendor
+       constraints, public API docstrings, issue/RFC links, repo-doc-required comments, runtime
+       text (schema/prompt docstrings, tool descriptions, CLI help).
+     Report when unsure a keep clause covers it, unless cutting changes behaviour. A suppression
+     stays only when its rule is wrong here or style-only; correctness/safety suppressions cover
+     flaws.
    ```
    The grade:
    ```
@@ -296,23 +280,20 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      with the merged PR that brought it in if `git log -L` or `git blame` on its lines finds one
      (`gh pr list --repo <OWNER/NAME> --state merged --search <commit>`): the ship run records it as escaping that PR's
      review.
-   - **Classify defects blind**: if step 5 leaves any new verified defect (or verified pre-existing
-     bug), run one fresh isolated `Agent` with only a one-line summary of the repo, the numbered
-     defects (title, `file:line`, failure scenario, evidence), and this scale — nothing about round
-     count, budget, gate rules or who found what: `high` = data loss, security hole, crash or
-     silently wrong result on a realistic path; `med` = real bug on a narrower path; `low` =
-     everything else. File with the severities it returns (`--sev`). Every filed problem blocks
-     until closed.
-   - Spec, design and comment findings go through the same dedup, then `--sev low`, always.
-     Their evidence is a citation, not a trace; for a keep clause, read the code for the external
-     constraint or the runtime read it claims. Title
-     them `Spec: …`, `Design: …` or `Comments: …`. A comment that covers a flaw is a design
-     finding: file it as `Design: …` on the code it names, with the comment quoted in the body, and
-     merge it with any smell or rule finding on the same code. If the reviewer proposed only deleting a
-     comment that explains our own code or justifies a workaround, file the flaw it covers
-     instead, with its redesign, or drop it as `out-of-scope` when the flaw has no concrete cost. A constraint to enforce is a `Comments: …` problem of its own.
-     The comments that only need deleting go in one `Comments: …` problem, listing each
-     `file:line`.
+   - **Classify verified findings blind**: if step 5 leaves any new verified defect, `Spec`, or
+     `Design` finding (or verified pre-existing bug), run one fresh isolated `Agent` with only a
+     one-line repo summary, the numbered findings (title, `file:line`, failure scenario / quoted
+     intent / cited rule, evidence), and this scale — nothing about round count, budget, gate rules
+     or who found what: `high` = data loss, security hole, crash, missing core requirement or
+     silently wrong result on a realistic path; `med` = real bug, partial spec gap or concrete
+     design breach on a narrower path; `low` = everything else. File with the severities it returns
+     (`--sev`). Every filed problem blocks until closed.
+   - `Spec`, `Design` and `Comments` findings go through the same dedup; evidence is a citation
+     (read code for external constraints or runtime reads). Title `Spec: …`, `Design: …` or
+     `Comments: …`; `Comments` findings are always `--sev low`. A comment covering a flaw is a
+     `Design: …` finding on the code it names (merged with any smell/rule finding there), or
+     `out-of-scope` when it has no concrete cost. Constraints to enforce get their own `Comments: …`
+     problem; delete-only comments go in one `Comments: …` problem listing each `file:line`.
 6. **File new ones**: `feature problem add --title "…" --sev … [--repeats <#>] --body-file - <<'EOF' … EOF`, with
    the repro, its evidence (traced or ran, with the script if ran; for a spec gap, the quoted
    intent; for a design finding, the rule or smell and the code; for a comment, the comment, which kind
@@ -368,7 +349,7 @@ End with only this, filled in:
 ```
 Feature: <name>  Branch: <branch>  PR: <url or none>  Worktree: <abs path>
 Did: <one line>
-Review: <provider> <model> for each reviewer, the checks one marked; graded risk <…> (blast radius <…>), complexity <…>   (or not run: <why>, with the failing reviewer's error verbatim if it failed)
+Review: <provider> <model> for each reviewer, the comments one marked; graded risk <…> (blast radius <…>), complexity <…>   (or not run: <why>, with the failing reviewer's error verbatim if it failed)
 Gate: <the gate line from `feature review record` or `feature gate`, its reasons included, or not run>
 Open: P<n> [sev] <title> — <file:line>, fix: <root-cause fix>   (every open problem, low included, one per line; or none)
 Pre-existing: [sev] <title> — <file:line>, <failure scenario>, fix: <root-cause fix>, brought in by: <PR#, or unknown>   (bugs this PR didn't cause, one per line; or none)
