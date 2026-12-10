@@ -243,7 +243,15 @@ def _tally(
     return ", ".join(parts) or "none"
 
 
-def _problems_cell(entry: dict, closes: Mapping[int, str | None], tracked: Tracked, unlinked: AbstractSet[str]) -> str:
+def _problems_cell(
+    entry: dict,
+    closes: Mapping[int, str | None],
+    tracked: Tracked,
+    unlinked: AbstractSet[str],
+    *,
+    found_by_several: frozenset[int] | None = None,
+    show: Callable[[AbstractSet[int]], str] | None = None,
+) -> str:
     if (by_severity := found(entry)) is not None:
         tally = _tally(by_severity, found_in([entry]), closes, tracked, unlinked)
     else:
@@ -251,7 +259,24 @@ def _problems_cell(entry: dict, closes: Mapping[int, str | None], tracked: Track
         tally = ", ".join(f"{n} {kind}" for kind, n in counts if n) or "none"
     if tally == "none":
         return tally
-    return tally + (f", {entry['regressions']} of them back after a fix" if entry["regressions"] else "")
+    text = tally + (f", {entry['regressions']} of them back after a fix" if entry["regressions"] else "")
+    if found_by_several is not None and show is not None:
+        text += f"; *found by {_FOUND_BY_AT_LEAST}+: {show(found_by_several)}*"
+    return text
+
+
+def _gate_cell(entry: dict) -> str:
+    """The gate's decision and reasons recorded for `entry`, plain lowercase without emphasis, or `not recorded` for
+    historical rounds recorded before `measured` existed."""
+    if (measured := entry.get("measured")) is None or "verdict" not in measured:
+        return _NOT_RECORDED
+    label = measured["verdict"].lower().replace("_", " ")
+    reasons = [r.strip() for r in (measured.get("reasons") or ()) if r and r.strip()]
+    if label == "open":
+        if reasons:
+            return f"open: {'; '.join(reasons)}"
+        return "open: safe to ship" if "reasons" in measured else "open"
+    return f"{label}: {'; '.join(reasons)}" if reasons else label
 
 
 _NOT_RECORDED = "not recorded"
@@ -332,27 +357,36 @@ def _rounds_table(
     shown: list[dict], closes: Mapping[int, str | None], tracked: Tracked, unlinked: AbstractSet[str]
 ) -> list[str]:
     """A row per round of `shown`, each cell linking its problems to `tracked`'s page but those of an `unlinked`
-    severity, and each reviewer's counting its unique finds apart (`_RoundFinds`)."""
+    severity, problems found by 2+ reviewers noted in italics under `Problems`, each reviewer counting its unique finds
+    apart (`_RoundFinds`), and the round's gate decision last."""
     columns = sorted(dict.fromkeys(r for e in shown for r in reviewers(e)), key=lambda r: r.code_review)
     headings = [c.heading for c in columns]
     rows = [
-        ["#", "Problems (fixed/reported)", *headings, f"Found by ≥{_FOUND_BY_AT_LEAST}"],
+        ["#", "Problems (fixed/reported)", *headings, "Gate"],
         ["---"] * (len(columns) + 3),
     ]
     for entry in shown:
         if entry.get("placeholder"):
             rows.append([str(entry["run"]), *[_NOT_RECORDED] * (len(columns) + 2)])
             continue
+        gate = _gate_cell(entry)
         if (credited := credits(entry)) is None:
             ran = reviewers(entry) or columns
             cells = [_NOT_RECORDED if c in ran else _DIDNT_RUN for c in columns]
-            rows.append([str(entry["run"]), _problems_cell(entry, closes, tracked, unlinked), *cells, _NOT_RECORDED])
+            rows.append([str(entry["run"]), _problems_cell(entry, closes, tracked, unlinked), *cells, gate])
             continue
         round_finds = _RoundFinds.of(credited)
         show = partial(_tally, found(entry), closes=closes, tracked=tracked, unlinked=unlinked)
         cells = [_reviewer_cell(round_finds.by_reviewer.get(c), show) for c in columns]
-        found_by = show(round_finds.found_by_several)
-        rows.append([str(entry["run"]), _problems_cell(entry, closes, tracked, unlinked), *cells, found_by])
+        problems_cell = _problems_cell(
+            entry,
+            closes,
+            tracked,
+            unlinked,
+            found_by_several=round_finds.found_by_several if has_several_reviewers(credited) else None,
+            show=show,
+        )
+        rows.append([str(entry["run"]), problems_cell, *cells, gate])
     return [_row(row) for row in rows]
 
 

@@ -108,8 +108,7 @@ Under T3, `link_pull_request` the PR to this thread before the first round, unle
 
 1. **Review.** A review round, with `args` naming the PR and anything the user asked of the
    review (a fresh one past an `OPEN` gate). Name in every round's `args` a reviewer the user
-   named ("ship it, review with Grok") or added ("also review with Grok"). Ask for a `full` round
-   when the user asks, or after new work that isn't a fix round's lands on the branch. Then, by
+   named ("ship it, review with Grok") or added ("also review with Grok"). Then, by
    its report:
    - `Blocked:` no PR, or its base isn't the tracked parent: open a draft against the parent (`gh
      pr create --repo <OWNER/NAME> --draft --base <parent>`) or retarget it (`gh pr edit <PR#>

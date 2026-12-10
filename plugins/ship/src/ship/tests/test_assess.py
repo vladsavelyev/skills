@@ -124,7 +124,7 @@ def test_render_quotes_the_grade_the_reference_and_a_table_of_the_rounds():
         "> **Tracked:** [F39](https://tracker.test/ship/features/39)\n"
         # GitHub reads a table's header as a paragraph's last line without a blank line above it.
         ">\n"
-        "> | # | Problems (fixed/reported) | Found by ≥2 |\n"
+        "> | # | Problems (fixed/reported) | Gate |\n"
         "> | --- | --- | --- |\n"
         "> | 1 | 1 low | not recorded |\n"
         "> | 2 | 1 high ([`P41`](https://tracker.test/ship/features/39#P41)), 2 med "
@@ -142,6 +142,7 @@ def test_the_table_has_a_column_per_reviewer_with_what_it_found_and_how_each_clo
             "found": {"low": [40]},
             "regressions": 0,
             "reviewers": [_reviewer("Sol 6.1", 40), _reviewer("Claude Opus 5.5", code_review=True)],
+            "measured": {"verdict": "REVIEW_AGAIN", "reasons": ["1 problem(s) open, every one blocking"]},
         },
         {
             "run": 2,
@@ -152,30 +153,41 @@ def test_the_table_has_a_column_per_reviewer_with_what_it_found_and_how_each_clo
                 _reviewer("Gemini 4 Neon", 43, 45),
                 _reviewer("Claude Opus 5.5", 41, 43, 44, 45, code_review=True),
             ],
+            "measured": {"verdict": "NEEDS_DECISION", "reasons": ["5 problem(s) open", "review budget spent (2/2)"]},
         },
     ]
     out = assess.render(
         tracked=_tracked(39), review=_review(grade, history, _fixed(40, 41, 42, 43, 44) | {45: "wontfix"})
     )
     assert _table(out) == [
-        "> | # | Problems (fixed/reported) | Sol 6.1 | Gemini 4 Neon | Claude Opus 5.5 /code-review | Found by ≥2 |",
+        "> | # | Problems (fixed/reported) | Sol 6.1 | Gemini 4 Neon | Claude Opus 5.5 /code-review | Gate |",
         "> | --- | --- | --- | --- | --- | --- |",
-        "> | 1 | 1 low | 1 low; *unique: 1 low* | — | none | none |",
+        "> | 1 | 1 low; *found by 2+: none* | 1 low; *unique: 1 low* | — | none "
+        "| review again: 1 problem(s) open, every one blocking |",
         _linked(
-            "> | 2 | 4/5 med (4 fixed: P41, P42, P43, P44, 1 wontfix: P45) "
+            "> | 2 | 4/5 med (4 fixed: P41, P42, P43, P44, 1 wontfix: P45); "
+            "*found by 2+: 2/3 med (2 fixed: P41, P43, 1 wontfix: P45)* "
             "| 3/4 med (3 fixed: P41, P42, P43, 1 wontfix: P45); *unique: 1 med (P42)* "
             "| 1/2 med (1 fixed: P43, 1 wontfix: P45); *unique: none* "
             "| 3/4 med (3 fixed: P41, P43, P44, 1 wontfix: P45); *unique: 1 med (P44)* "
-            "| 2/3 med (2 fixed: P41, P43, 1 wontfix: P45) |"
+            "| needs decision: 5 problem(s) open; review budget spent (2/2) |"
         ),
     ]
 
 
 def test_a_round_with_one_reviewer_counts_no_unique_problems():
     grade = {"risk": "low", "complexity": "low", "why": "docs"}
-    history = [{"run": 1, "found": {"med": [41]}, "regressions": 0, "reviewers": [_reviewer("Sol 6.1", 41)]}]
+    history = [
+        {
+            "run": 1,
+            "found": {"med": [41]},
+            "regressions": 0,
+            "reviewers": [_reviewer("Sol 6.1", 41)],
+            "measured": {"verdict": "OPEN", "reasons": []},
+        }
+    ]
     out = assess.render(tracked=_tracked(39), review=_review(grade, history, _fixed(41)))
-    assert _table(out)[2] == _linked("> | 1 | 1 med (P41) | 1 med (P41) | none |")
+    assert _table(out)[2] == _linked("> | 1 | 1 med (P41) | 1 med (P41) | open: safe to ship |")
 
 
 _MIXED_REVIEWERS = [_reviewer("Sol 6.1", 8, 9, 10), _reviewer("Claude Opus 5.5", 9, code_review=True)]
@@ -188,8 +200,9 @@ _MIXED = _review(
 
 def test_the_prs_table_counts_low_problems_by_how_they_closed_without_their_numbers():
     assert _table(assess.render(tracked=_tracked(39), review=_MIXED))[2] == _linked(
-        "> | 1 | 1 high (P8), 1/2 low (1 fixed, 1 wontfix) | 1 high (P8), 1/2 low (1 fixed, 1 wontfix); *unique: 1 high (P8), "
-        "1 low* | 0/1 low (1 wontfix); *unique: none* | 0/1 low (1 wontfix) |"
+        "> | 1 | 1 high (P8), 1/2 low (1 fixed, 1 wontfix); *found by 2+: 0/1 low (1 wontfix)* "
+        "| 1 high (P8), 1/2 low (1 fixed, 1 wontfix); *unique: 1 high (P8), 1 low* "
+        "| 0/1 low (1 wontfix); *unique: none* | not recorded |"
     )
 
 
@@ -249,11 +262,11 @@ def test_a_round_recorded_with_its_models_alone_shows_not_recorded_under_theirs_
     ]
     out = assess.render(tracked=_tracked(39), review=_review(grade, history, _fixed(329, 330, 331)))
     assert _table(out) == [
-        "> | # | Problems (fixed/reported) | Gemini 4 Neon | Sol 6.1 | Claude Opus 5.5 /code-review | Found by ≥2 |",
+        "> | # | Problems (fixed/reported) | Gemini 4 Neon | Sol 6.1 | Claude Opus 5.5 /code-review | Gate |",
         "> | --- | --- | --- | --- | --- | --- |",
         "> | 7 | 1 low | not recorded | not recorded | not recorded | not recorded |",
         "> | 8 | 3 low | not recorded | — | not recorded | not recorded |",
-        "> | 9 | none | — | none | none | none |",
+        "> | 9 | none | — | none | none | not recorded |",
     ]
 
 
@@ -275,12 +288,11 @@ def test_a_brief_reviewers_column_comes_before_the_code_review_ones_whatever_its
     ]
     out = assess.render(tracked=_tracked(39), review=_review(grade, history, {}))
     assert _table(out)[0] == (
-        "> | # | Problems (fixed/reported) | Zed 2 | Sol 6.1 | Claude Opus 5.5 /code-review | X /code-review "
-        "| Found by ≥2 |"
+        "> | # | Problems (fixed/reported) | Zed 2 | Sol 6.1 | Claude Opus 5.5 /code-review | X /code-review | Gate |"
     )
     assert _table(out)[2:] == [
-        "> | 1 | none | none | — | none | — | none |",
-        "> | 2 | none | — | none | — | none | none |",
+        "> | 1 | none | none | — | none | — | not recorded |",
+        "> | 2 | none | — | none | — | none | not recorded |",
     ]
 
 
@@ -292,7 +304,7 @@ def test_a_pipe_in_a_models_name_stays_inside_its_cell():
         review=_review(grade, [{"run": 1, "found": {}, "regressions": 0, "reviewers": reviewers}], {}),
     )
     assert _table(out)[0] == (
-        r"> | # | Problems (fixed/reported) | Sol \| fast | Claude Opus 5.5 /code-review | Found by ≥2 |"
+        r"> | # | Problems (fixed/reported) | Sol \| fast | Claude Opus 5.5 /code-review | Gate |"
     )
 
 
