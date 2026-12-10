@@ -244,7 +244,8 @@ def _tally(
     for sev in [*FOUND_SEVS, *sorted(found.keys() - set(FOUND_SEVS))]:
         if reported := [n for n in found.get(sev, []) if n in numbers]:
             parts.append(_severity_group(sev, reported, closes, tracked, linked=sev not in unlinked))
-    return ", ".join(parts) or "none"
+    sep = ", " if any("(" in p for p in parts) else ",&nbsp;"
+    return sep.join(parts) or "none"
 
 
 def _problems_cell(
