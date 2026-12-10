@@ -16,8 +16,8 @@ class Reviewer:
     names: tuple[str, ...]
 
 
-# Every default reviewer runs ship's own brief, so their findings, and the fix work each brings, compare model with
-# model, not prompt with prompt (motivation.md #30). The first also runs the brief's spec, design and comment checks.
+# Every default reviewer runs ship's own brief (defects, spec and design), so their findings, and the fix work each
+# brings, compare model with model, not prompt with prompt (motivation.md #30). The first also runs the comment check.
 BRIEF = (
     Reviewer(provider="codex", model="gpt-6.2-sol", names=("Sol",)),
     Reviewer(provider="claudeAgent", model="claude-opus-5-5", names=("Claude", "Opus")),

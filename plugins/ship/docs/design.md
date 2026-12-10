@@ -1036,14 +1036,14 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
       deepened first), and prints the provider, model id and names of each default, that worktree,
       the head to record and the range `<fork sha>..<head sha>` all review
       (the reviewers: the ones the user named, else the defaults, `reviewer.BRIEF`; the first is the
-      checks reviewer)
+      comments reviewer)
       orchestrator_capabilities ─▶ each one's model, by its id (a named one: the pin it is a name of, else its family's newest), and that model's options
       ─▶ that model's effort option (whatever the listing names it) set to high
       delegate_task(<reviewer>, <options>,
                     "<the brief> for PR #<n> on `git diff <fork sha>..<head sha>`,
                      read only in <the worktree>")
-      ─▶ raw defects + the reviewer's grade of risk and complexity;
-         the checks reviewer's also spec gaps, design smells and flaws comments cover
+      ─▶ raw defects, spec gaps, design smells + the reviewer's grade of risk and complexity;
+         the comments reviewer's also comment hygiene
          (the reviewer gets the recorded request as intent, never tracked state)
       every reviewer's final message read to the end from its child thread
    4. NOW load tracked state, merge the reviewers' findings (the same defect from several is one),
@@ -1062,7 +1062,7 @@ Skill(ship:ship) ─▶ background subagent ─▶ Skill(ship:review) ─▶ for
               ├─ matches one closed unfixed ─▶ skip (`matched=<#>`), unless the repro answers why it closed
               │  (wontfix, not planned, a duplicate)
               └─ distinct                   ─▶ `feature problem add --sev high|med|low`
-                                                    (spec, design and comment findings: always low)
+                                                    (defects, spec & design classified blind; comments: always low)
    5. `feature review record --pr <the PR feature reviewer printed>
                              --sha <the head it printed> --base <the base sha it printed>
                              --found <problems filed & regressed>
@@ -1145,9 +1145,9 @@ default, the models of `reviewer.BRIEF`, Sol and Claude, and the fork merges wha
 files anything. They all run ship's brief, so the rounds table and the stats compare models, not prompts: Claude used
 to run Claude Code's `/code-review high` instead (motivation.md #2, #21), whose recipe asks for recall, verifies
 nothing and targets at least five findings, while Sol alone checked spec, design and comments, so neither column said
-what its model found that the other's missed (#30). The brief carries `/code-review`'s three angles instead. Only the
-first reviewer, the checks reviewer, runs the spec, design and comment checks: two reviewers finding the same smell
-cost a triage each and file one problem. A round needs every reviewer: if any fails, the round records no review,
+what its model found that the other's missed (#30). The brief carries `/code-review`'s three angles plus spec and design checks for every reviewer. Only the
+first reviewer, the comments reviewer, runs the comment check: two reviewers sweeping the same comment
+nits cost a triage each and file one low problem. A round needs every reviewer: if any fails, the round records no review,
 because a round recorded on some of its finders would read as the full sweep. Each round costs a review per
 reviewer, which was the trade chosen. A reviewer the user names replaces every default. The user can add more
 reviewers for a run ("also review with Grok"): each runs the brief beside the defaults, every round of the run, and

@@ -311,7 +311,7 @@ def cmd_reviewer(args: argparse.Namespace) -> None:
     measure.require_git()
     pinned = _pin_round(args.branch or current_branch())
     for i, brief in enumerate(reviewer.BRIEF):
-        checks = ", and the spec, design and comment checks" if i == 0 else ""
+        checks = ", and the comment check" if i == 0 else ""
         print(f"Default reviewer: {_pin(brief)}{checks}")
     print(f"All read code only in PR #{pinned.pr}'s worktree {pinned.worktree}")
     print(f"PR: #{pinned.pr}, the round's to record")

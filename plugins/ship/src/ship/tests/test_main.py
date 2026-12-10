@@ -2267,7 +2267,7 @@ def test_reviewer_pins_the_prs_head_and_base_for_every_reviewer_in_its_worktree(
     cli.main(["reviewer", "--branch", "add-oauth"])
     head, base = pr_repo.shas["add-oauth"], pr_repo.shas["main"]
     assert capsys.readouterr().out == (
-        "Default reviewer: provider prov-a, model model-a, named A, and the spec, design and comment checks\n"
+        "Default reviewer: provider prov-a, model model-a, named A, and the comment check\n"
         "Default reviewer: provider prov-b, model model-b, named B Neon or B\n"
         f"All read code only in PR #9's worktree {pr_repo.clone}\n"
         "PR: #9, the round's to record\n"
