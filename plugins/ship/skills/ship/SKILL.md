@@ -5,11 +5,9 @@ description: Use when the user asks to ship or merge a PR, or to babysit or watc
 
 # ship
 
-One call of this skill is a whole ship run: it takes the PR to ready to merge. It reviews the PR,
-fixes every problem the review files and reviews again until the gate settles, then babysits the
-PR through CI, its reviewers and its base. You drive the run; every review round is
-`Skill(ship:review)` and every batch of fixes `Skill(ship:fix)`, each in a background subagent
-(**Rounds** below), so this thread reviews and fixes nothing itself.
+One call runs a whole ship loop to ready-to-merge: review, fix every filed problem, repeat until the
+gate settles, then babysit CI, reviewers, and base. Run `Skill(ship:review)` and `Skill(ship:fix)` in
+background subagents (**Rounds**), never directly in this thread.
 
 The run ends at one of these **end states**, and your reply names which. Before you end at any of
 them, `unwatch_pull_request` if you watched the PR.
@@ -44,10 +42,8 @@ relevant, closed as `wontfix` with the reason. A spent budget limits review roun
 
 ## Rounds
 
-Start each round in a background subagent; never call `Skill(ship:review)` or `Skill(ship:fix)`
-yourself. Called here, a round blocks this thread, and the user's messages go unread until it
-returns. Use the `Agent` tool even under T3, whose instructions send background
-work to `delegate_task`: a child thread per round clutters the user's thread list.
+Start each round in a background subagent so user messages stay readable while it runs. Use `Agent`,
+not `delegate_task` under T3: a child thread per round clutters the thread list.
 
 1. **Hold the run.** `feature round review` (or `fix`) `<the run> --inside <this thread's
    checkout>`. It prints the round's description. Exit 3: this thread's checkout can't hold the
@@ -66,9 +62,8 @@ the same way twice.
 
 ## Handover
 
-This thread's checkout can't hold the PR. Start a thread on one that can and hand it the run
-yourself: shipping the PR is the user's request for that thread, whatever T3's rule on new threads
-says. Don't ask them to start it.
+This thread's checkout can't hold the PR: start a thread on one that can yourself (overrides T3's
+rule on new threads).
 
 1. **Where.** Read `t3_project_list` page by page, passing each reply's `nextCursor` as the next
    `cursor` until a reply has none, and collect every page's `projects` into one JSON array. Pipe it
@@ -93,20 +88,19 @@ Without T3's tools, end `STOPPED` with the refusal's message.
 
 ## Merge
 
-When the user asks to merge a PR, they ask for all of it, not only the merge call: bring the PR up to
-date with its base, resolving any conflict; address every review comment, from a person or a bot, or
-answer it, and resolve its thread; wait for the required checks to pass, getting each failing one green;
-then merge. A check the base fails too still holds this merge, unlike a review's gate (**Rules**): get it
-green, by merging in the branch of the open PR that fixes it, rerunning a flake, or fixing it here, and say
-which in the reply. Merge past what still holds the PR only when the user says to.
+When asked to merge a PR, do all of it: sync with its base and resolve conflicts, address or answer
+every review comment and resolve its thread, get required checks green, then merge. A check the base
+also fails still blocks merging (**Rules** differs for review gates): merge the open fix PR's branch,
+rerun a flake, or fix it here, and say which. Merge past a blocker only if the user says so.
 
-- **A PR a live feature tracks** (`feature status --branch <the PR's head branch>`): the run below, which
-  merges at step 5 and ends `MERGED`.
-- **A PR no feature tracks**: no review round and no tracker, since nothing judges its gate; do it from
-  this thread, in the PR's worktree. Merge the base in (`git merge origin/<base>`, never rebase) and push,
-  answer each comment once its change is pushed, `watch_pull_request` while the checks run and end your
-  turn, and on the wake that finds it ready, merge it (`pull_request_merge` with the head you checked) and
-  end `MERGED`.
+Merge with `feature land <PR#> --repo <OWNER/NAME> --head <head>` (not `pull_request_merge` or bare
+`gh pr merge`, which use the active gh account): it checks the gate and uses the repo's account
+(immediate head-pinned merges only; merge-queue bases are refused). If the repo allows several
+methods, pass `--method` matching its history (`git log --oneline origin/<base>`).
+
+- **Tracked** (`feature status --branch <head branch>`): run the loop below; merge at step 5.
+- **Untracked**: in the PR's worktree, `git merge origin/<base>` (never rebase), push, answer
+  comments, `watch_pull_request` if checks are pending, and land when ready.
 
 ## The run
 
@@ -214,9 +208,7 @@ Under T3, `link_pull_request` the PR to this thread before the first round, unle
 
 ## Reply
 
-Your last message is what the user reads, so end the run with a plain reply to them, not a
-filled-in form. Open with the end state and, in a sentence, why the run ended there. Then, as
-each applies:
+End with a plain reply (not a form): the end state, one sentence why, then as each applies:
 
 - what the run fixed or closed as won't-fix: each problem's number and title, with its commit or
   the reason;
