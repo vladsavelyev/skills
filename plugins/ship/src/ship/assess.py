@@ -249,6 +249,7 @@ def _problems_cell(
     tracked: Tracked,
     unlinked: AbstractSet[str],
     *,
+    reviewer_count: int = 0,
     found_by_several: frozenset[int] | None = None,
     show: Callable[[AbstractSet[int]], str] | None = None,
 ) -> str:
@@ -260,8 +261,9 @@ def _problems_cell(
     if tally == "none":
         return tally
     text = tally + (f", {entry['regressions']} of them back after a fix" if entry["regressions"] else "")
-    if found_by_several is not None and show is not None:
-        text += f"<br>*found by {_FOUND_BY_AT_LEAST}+: {show(found_by_several)}*"
+    if found_by_several is not None and show is not None and reviewer_count >= _FOUND_BY_AT_LEAST:
+        label = "By both" if reviewer_count == 2 else f"By {_FOUND_BY_AT_LEAST}+"
+        text += f"<br>*{label}: {show(found_by_several)}*"
     return text
 
 
@@ -383,6 +385,7 @@ def _rounds_table(
             closes,
             tracked,
             unlinked,
+            reviewer_count=len(credited),
             found_by_several=round_finds.found_by_several if has_several_reviewers(credited) else None,
             show=show,
         )
