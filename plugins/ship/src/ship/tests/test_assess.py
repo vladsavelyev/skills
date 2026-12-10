@@ -126,8 +126,8 @@ def test_render_quotes_the_grade_the_reference_and_a_table_of_the_rounds():
         ">\n"
         "> | # | Problems (fixed/reported) | Gate |\n"
         "> | --- | --- | --- |\n"
-        "> | 1 | 1 low | not recorded |\n"
-        "> | 2 | 1 high ([`P41`](https://tracker.test/ship/features/39#P41)), 2 med "
+        "> | 1 | 1&nbsp;low | not recorded |\n"
+        "> | 2 | 1&nbsp;high ([`P41`](https://tracker.test/ship/features/39#P41)), 2&nbsp;med "
         "([`P42`](https://tracker.test/ship/features/39#P42), [`P44`](https://tracker.test/ship/features/39#P44)), "
         "1 of them back after a fix | not recorded |\n"
         "> | 3 | none | not recorded |"
@@ -160,17 +160,18 @@ def test_the_table_has_a_column_per_reviewer_with_what_it_found_and_how_each_clo
         tracked=_tracked(39), review=_review(grade, history, _fixed(40, 41, 42, 43, 44) | {45: "wontfix"})
     )
     assert _table(out) == [
-        "> | # | Problems (fixed/reported) | Sol 6.1 | Gemini 4 Neon | Claude Opus 5.5 /code-review | Gate |",
+        "> | # | Problems (fixed/reported) | Sol&nbsp;6.1 | Gemini&nbsp;4&nbsp;Neon "
+        "| Claude&nbsp;Opus&nbsp;5.5&nbsp;/code&#8209;review | Gate |",
         "> | --- | --- | --- | --- | --- | --- |",
-        "> | 1 | 1 low<br>*By both: none* | 1 low<br>*unique: 1 low* | — | none "
-        "| review again: 1 problem(s) open, every one blocking |",
+        "> | 1 | 1&nbsp;low<br>*By&nbsp;both:&nbsp;none* | 1&nbsp;low<br>*Unique:&nbsp;1&nbsp;low* | — | none "
+        "| review again:<br>1 problem(s) open, every one blocking |",
         _linked(
-            "> | 2 | 4/5 med (4 fixed: P41, P42, P43, P44, 1 wontfix: P45)"
-            "<br>*By 2+: 2/3 med (2 fixed: P41, P43, 1 wontfix: P45)* "
-            "| 3/4 med (3 fixed: P41, P42, P43, 1 wontfix: P45)<br>*unique: 1 med (P42)* "
-            "| 1/2 med (1 fixed: P43, 1 wontfix: P45)<br>*unique: none* "
-            "| 3/4 med (3 fixed: P41, P43, P44, 1 wontfix: P45)<br>*unique: 1 med (P44)* "
-            "| needs decision: 5 problem(s) open; review budget spent (2/2) |"
+            "> | 2 | 4/5&nbsp;med (4&nbsp;fixed: P41, P42, P43, P44, 1&nbsp;wontfix: P45)"
+            "<br>*By&nbsp;2+:&nbsp;2/3&nbsp;med (2&nbsp;fixed: P41, P43, 1&nbsp;wontfix: P45)* "
+            "| 3/4&nbsp;med (3&nbsp;fixed: P41, P42, P43, 1&nbsp;wontfix: P45)<br>*Unique:&nbsp;1&nbsp;med (P42)* "
+            "| 1/2&nbsp;med (1&nbsp;fixed: P43, 1&nbsp;wontfix: P45)<br>*Unique:&nbsp;none* "
+            "| 3/4&nbsp;med (3&nbsp;fixed: P41, P43, P44, 1&nbsp;wontfix: P45)<br>*Unique:&nbsp;1&nbsp;med (P44)* "
+            "| needs decision:<br>5 problem(s) open<br>review budget spent (2/2) |"
         ),
     ]
 
@@ -187,7 +188,7 @@ def test_a_round_with_one_reviewer_counts_no_unique_problems():
         }
     ]
     out = assess.render(tracked=_tracked(39), review=_review(grade, history, _fixed(41)))
-    assert _table(out)[2] == _linked("> | 1 | 1 med (P41) | 1 med (P41) | open: safe to ship |")
+    assert _table(out)[2] == _linked("> | 1 | 1&nbsp;med (P41) | 1&nbsp;med (P41) | open:<br>safe to ship |")
 
 
 _MIXED_REVIEWERS = [_reviewer("Sol 6.1", 8, 9, 10), _reviewer("Claude Opus 5.5", 9, code_review=True)]
@@ -200,9 +201,11 @@ _MIXED = _review(
 
 def test_the_prs_table_counts_low_problems_by_how_they_closed_without_their_numbers():
     assert _table(assess.render(tracked=_tracked(39), review=_MIXED))[2] == _linked(
-        "> | 1 | 1 high (P8), 1/2 low (1 fixed, 1 wontfix)<br>*By both: 0/1 low (1 wontfix)* "
-        "| 1 high (P8), 1/2 low (1 fixed, 1 wontfix)<br>*unique: 1 high (P8), 1 low* "
-        "| 0/1 low (1 wontfix)<br>*unique: none* | not recorded |"
+        "> | 1 | 1&nbsp;high (P8), 1/2&nbsp;low (1&nbsp;fixed, 1&nbsp;wontfix)"
+        "<br>*By&nbsp;both:&nbsp;0/1&nbsp;low (1&nbsp;wontfix)* "
+        "| 1&nbsp;high (P8), 1/2&nbsp;low (1&nbsp;fixed, 1&nbsp;wontfix)"
+        "<br>*Unique:&nbsp;1&nbsp;high (P8), 1&nbsp;low* "
+        "| 0/1&nbsp;low (1&nbsp;wontfix)<br>*Unique:&nbsp;none* | not recorded |"
     )
 
 
@@ -212,7 +215,9 @@ def test_a_problem_closed_another_way_reads_as_that_close_after_the_ones_ship_ma
     closes = _fixed(43, 47) | {44: "duplicate", 45: "not planned", 46: "wontfix"}
     out = assess.render(tracked=_tracked(39), review=_review(grade, history, closes))
     assert _table(out)[2].startswith(
-        _linked("> | 1 | 2/5 med (2 fixed: P43, P47, 1 wontfix: P46, 1 not planned: P45, 1 duplicate: P44) |")
+        _linked(
+            "> | 1 | 2/5&nbsp;med (2&nbsp;fixed: P43, P47, 1&nbsp;wontfix: P46, 1&nbsp;not planned: P45, 1&nbsp;duplicate: P44) |"
+        )
     )
 
 
@@ -221,7 +226,7 @@ def test_a_found_problem_the_feature_no_longer_has_reads_as_unknown():
     history = [{"run": 1, "found": {"med": [43, 44]}, "regressions": 0}]
     review = _review(grade, history, _fixed(43))
     assert _table(assess.render(tracked=_tracked(39), review=review))[2].startswith(
-        _linked("> | 1 | 1/2 med (1 fixed: P43, 1 unknown: P44) |")
+        _linked("> | 1 | 1/2&nbsp;med (1&nbsp;fixed: P43, 1&nbsp;unknown: P44) |")
     )
 
 
@@ -229,7 +234,7 @@ def test_render_lists_a_hand_given_severity_after_the_known_ones():
     grade = {"risk": "low", "complexity": "low", "why": "docs"}
     history = [{"run": 1, "found": {"critical": [9], "low": [8]}, "new_blocking": 1, "regressions": 0}]
     out = assess.render(tracked=_tracked(39), review=_review(grade, history, _fixed(8, 9)))
-    assert out.splitlines()[-1].startswith(_linked("> | 1 | 1 low, 1 critical (P9) |"))
+    assert out.splitlines()[-1].startswith(_linked("> | 1 | 1&nbsp;low, 1&nbsp;critical (P9) |"))
 
 
 def test_render_shows_rounds_recorded_before_found_existed():
@@ -262,10 +267,11 @@ def test_a_round_recorded_with_its_models_alone_shows_not_recorded_under_theirs_
     ]
     out = assess.render(tracked=_tracked(39), review=_review(grade, history, _fixed(329, 330, 331)))
     assert _table(out) == [
-        "> | # | Problems (fixed/reported) | Gemini 4 Neon | Sol 6.1 | Claude Opus 5.5 /code-review | Gate |",
+        "> | # | Problems (fixed/reported) | Gemini&nbsp;4&nbsp;Neon | Sol&nbsp;6.1 "
+        "| Claude&nbsp;Opus&nbsp;5.5&nbsp;/code&#8209;review | Gate |",
         "> | --- | --- | --- | --- | --- | --- |",
         "> | 7 | 1 low | not recorded | not recorded | not recorded | not recorded |",
-        "> | 8 | 3 low | not recorded | — | not recorded | not recorded |",
+        "> | 8 | 3&nbsp;low | not recorded | — | not recorded | not recorded |",
         "> | 9 | none | — | none | none | not recorded |",
     ]
 
@@ -288,7 +294,8 @@ def test_a_brief_reviewers_column_comes_before_the_code_review_ones_whatever_its
     ]
     out = assess.render(tracked=_tracked(39), review=_review(grade, history, {}))
     assert _table(out)[0] == (
-        "> | # | Problems (fixed/reported) | Zed 2 | Sol 6.1 | Claude Opus 5.5 /code-review | X /code-review | Gate |"
+        "> | # | Problems (fixed/reported) | Zed&nbsp;2 | Sol&nbsp;6.1 "
+        "| Claude&nbsp;Opus&nbsp;5.5&nbsp;/code&#8209;review | X&nbsp;/code&#8209;review | Gate |"
     )
     assert _table(out)[2:] == [
         "> | 1 | none | none | — | none | — | not recorded |",
@@ -304,7 +311,8 @@ def test_a_pipe_in_a_models_name_stays_inside_its_cell():
         review=_review(grade, [{"run": 1, "found": {}, "regressions": 0, "reviewers": reviewers}], {}),
     )
     assert _table(out)[0] == (
-        r"> | # | Problems (fixed/reported) | Sol \| fast | Claude Opus 5.5 /code-review | Gate |"
+        r"> | # | Problems (fixed/reported) | Sol&nbsp;\|&nbsp;fast "
+        r"| Claude&nbsp;Opus&nbsp;5.5&nbsp;/code&#8209;review | Gate |"
     )
 
 
@@ -314,8 +322,8 @@ _ROUNDS = [
     {"run": 1, "found": {"med": [30]}, "new_blocking": 1, "regressions": 0},
     {"run": 2, "found": {"med": [36], "low": [38]}, "new_blocking": 1, "regressions": 0},
 ]
-_ROW_1 = _linked("> | 1 | 1 med (P30) | not recorded |", feature=35)
-_ROW_2 = _linked("> | 2 | 1 med (P36), 1 low | not recorded |", feature=35)
+_ROW_1 = _linked("> | 1 | 1&nbsp;med (P30) | not recorded |", feature=35)
+_ROW_2 = _linked("> | 2 | 1&nbsp;med (P36), 1&nbsp;low | not recorded |", feature=35)
 
 
 def test_a_rounds_row_waits_until_every_problem_it_filed_is_closed():

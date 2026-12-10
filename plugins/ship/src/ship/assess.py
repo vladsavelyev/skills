@@ -204,29 +204,33 @@ class Tracked:
         return ", ".join(self.problem(n) for n in numbers)
 
 
+def _nowrap(text: str) -> str:
+    return text.replace("-", "&#8209;").replace(" ", "&nbsp;")
+
+
 def _severity_group(
     sev: str, reported: list[int], closes: Mapping[int, str | None], tracked: Tracked, *, linked: bool
 ) -> str:
-    """`4/5 med (4 fixed: P41, P42, P43, P44, 1 wontfix: P45)`, or `5 med (P41, …)` when every one was fixed, each
-    problem linked to it on the tracker. Not `linked`, the counts stand without the numbers: `1/2 low (1 fixed, 1
-    wontfix)`, or `2 low`."""
+    """`4/5&nbsp;med (4&nbsp;fixed: P41, P42, P43, P44, 1&nbsp;wontfix: P45)`, or `5&nbsp;med (P41, …)` when every one
+    was fixed, each problem linked to it on the tracker. Not `linked`, the counts stand without the numbers:
+    `1/2&nbsp;low (1&nbsp;fixed, 1&nbsp;wontfix)`, or `2&nbsp;low`."""
     by_close: dict[str, list[int]] = {}
     for n in reported:
         by_close.setdefault(closes.get(n, problems.UNKNOWN_CLOSE), []).append(n)
     fixed = by_close.get(problems.FIXED, [])
     if len(fixed) == len(reported):
-        return f"{len(reported)} {sev}" + (f" ({tracked.problems_linked(fixed)})" if linked else "")
+        return f"{len(reported)}&nbsp;{sev}" + (f" ({tracked.problems_linked(fixed)})" if linked else "")
     order = [
         *problems.CLOSE_ORDER,
         *sorted(by_close.keys() - {*problems.CLOSE_ORDER, problems.UNKNOWN_CLOSE}),
         problems.UNKNOWN_CLOSE,
     ]
     groups = ", ".join(
-        f"{len(by_close[c])} {c}" + (f": {tracked.problems_linked(by_close[c])}" if linked else "")
+        f"{len(by_close[c])}&nbsp;{c}" + (f": {tracked.problems_linked(by_close[c])}" if linked else "")
         for c in order
         if c in by_close
     )
-    return f"{len(fixed)}/{len(reported)} {sev} ({groups})"
+    return f"{len(fixed)}/{len(reported)}&nbsp;{sev} ({groups})"
 
 
 def _tally(
@@ -262,8 +266,8 @@ def _problems_cell(
         return tally
     text = tally + (f", {entry['regressions']} of them back after a fix" if entry["regressions"] else "")
     if found_by_several is not None and show is not None and reviewer_count >= _FOUND_BY_AT_LEAST:
-        label = "By both" if reviewer_count == 2 else f"By {_FOUND_BY_AT_LEAST}+"
-        text += f"<br>*{label}: {show(found_by_several)}*"
+        label = "By&nbsp;both" if reviewer_count == 2 else f"By&nbsp;{_FOUND_BY_AT_LEAST}+"
+        text += f"<br>*{label}:&nbsp;{show(found_by_several)}*"
     return text
 
 
@@ -276,9 +280,9 @@ def _gate_cell(entry: dict) -> str:
     reasons = [r.strip() for r in (measured.get("reasons") or ()) if r and r.strip()]
     if label == "open":
         if reasons:
-            return f"open: {'; '.join(reasons)}"
-        return "open: safe to ship" if "reasons" in measured else "open"
-    return f"{label}: {'; '.join(reasons)}" if reasons else label
+            return "<br>".join([f"{label}:", *reasons])
+        return "open:<br>safe to ship" if "reasons" in measured else "open"
+    return "<br>".join([f"{label}:", *reasons]) if reasons else label
 
 
 _NOT_RECORDED = "not recorded"
@@ -348,7 +352,7 @@ def _reviewer_cell(finds: _Finds | None, show: Callable[[AbstractSet[int]], str]
         return _DIDNT_RUN
     if finds.unique is None:
         return show(finds.found)
-    return f"{show(finds.found)}<br>*unique: {show(finds.unique)}*"
+    return f"{show(finds.found)}<br>*Unique:&nbsp;{show(finds.unique)}*"
 
 
 def _row(cells: Sequence[str]) -> str:
@@ -362,7 +366,7 @@ def _rounds_table(
     severity, problems found by 2+ reviewers noted in italics under `Problems`, each reviewer counting its unique finds
     apart (`_RoundFinds`), and the round's gate decision last."""
     columns = sorted(dict.fromkeys(r for e in shown for r in reviewers(e)), key=lambda r: r.code_review)
-    headings = [c.heading for c in columns]
+    headings = [_nowrap(c.heading) for c in columns]
     rows = [
         ["#", "Problems (fixed/reported)", *headings, "Gate"],
         ["---"] * (len(columns) + 3),

@@ -200,9 +200,9 @@ the PR finds the review, and the link to the feature on the tracker:
 >
 > | # | Problems (fixed/reported) | <model> | <added model> | <model> /code-review | Gate |
 > | --- | --- | --- | --- | --- | --- |
-> | 1 | 1 low<br>*By both: none* | 1 low<br>*unique: 1 low* | — | none | review again: 1 problem(s) open, every one blocking |
-> | 2 | 4/5 med (4 fixed: P41, P42, P43, P44, 1 wontfix: P45)<br>*By 2+: 1/2 med (1 fixed: P43, 1 wontfix: P45)* | 3/4 med (3 fixed: P41, P42, P43, 1 wontfix: P45)<br>*unique: 2 med (P41, P42)* | 1/2 med (1 fixed: P43, 1 wontfix: P45)<br>*unique: none* | 2/3 med (2 fixed: P43, P44, 1 wontfix: P45)<br>*unique: 1 med (P44)* | review again: 5 problem(s) open, every one blocking |
-> | 3 | none | none | — | none | open: safe to ship |
+> | 1 | 1 low<br>*By both: none* | 1 low<br>*Unique: 1 low* | — | none | review again:<br>1 problem(s) open, every one blocking |
+> | 2 | 4/5 med (4 fixed: P41, P42, P43, P44, 1 wontfix: P45)<br>*By 2+: 1/2 med (1 fixed: P43, 1 wontfix: P45)* | 3/4 med (3 fixed: P41, P42, P43, 1 wontfix: P45)<br>*Unique: 2 med (P41, P42)* | 1/2 med (1 fixed: P43, 1 wontfix: P45)<br>*Unique: none* | 2/3 med (2 fixed: P43, P44, 1 wontfix: P45)<br>*Unique: 1 med (P44)* | review again:<br>5 problem(s) open, every one blocking |
+> | 3 | none | none | — | none | open:<br>safe to ship |
 <!-- /ship -->
 
 🤖 Claude Opus 5.5 in Claude Code (T3 Code)
@@ -224,7 +224,7 @@ paragraph starting with `🤖`, the attribution line an agent harness asks for),
 (who or what a bug reaches) beside the risk. The rounds table has a
 row per round: the problems it found (recorded with the round from `--found`, with `<br>*By both: …*` for 2 reviewers or `<br>*By 2+: …*` for 3+ on a new line in italics), then a column per
 reviewer model, the `/code-review` ones (rounds from before every reviewer ran ship's brief, motivation.md #30) marked as such and last, with the problems its findings went into
-and, on a new line in italics (`<br>*unique: …*`), those of them no other reviewer of the round found (in a round with several reviewers,
+and, on a new line in italics (`<br>*Unique: …*`), those of them no other reviewer of the round found (in a round with several reviewers,
 for a reviewer that found any), and last, under `Gate`, the round's gate decision and reasons in plain lowercase. A model's cell in a round it didn't run in
 is a dash: the user named other reviewers for one run ("review with Grok"), or added one beside
 the defaults ("also review with Grok"). Every cell gives, per severity, how many of the problems
