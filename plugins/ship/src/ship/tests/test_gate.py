@@ -130,6 +130,10 @@ def test_docs_on_a_sensitive_path_still_need_review():
     assert needs_review([("c", ["docs/auth.md"])], low_fixes=set(), sensitive=["docs/auth*"]) == ["c"]
 
 
+def test_a_low_fix_on_a_sensitive_path_still_needs_review():
+    assert needs_review([("fix1", ["src/auth/login.py"])], low_fixes={"fix1"}, sensitive=["src/auth/*"]) == ["fix1"]
+
+
 def test_covers_head_matches_short_against_long_shas():
     assert covers_head({"sha": "abc1234"}, "abc1234def5678")
     assert covers_head({"sha": "abc1234def5678"}, "abc1234")
@@ -495,6 +499,16 @@ def test_rounds_reset_after_a_base_change():
 def test_churn_trend_ignores_rounds_before_a_base_change():
     history = [run(1, blocking=2), run(2, blocking=3), {"event": "base-advanced", "sha": "abc"}, run(3, blocking=3)]
     assert rising_reason(rounds_since_invalidation(history)) is None
+
+
+def test_a_pending_redesign_survives_a_base_sync():
+    history = [
+        run(1, blocking=1),
+        run(2, blocking=1, med_repeats={"12": 10}),
+        {"event": "base-advanced", "sha": "abc"},
+    ]
+    d = gate(blocking_open=1, last_review=None, history=history, budget=3)
+    assert d.verdict is Verdict.REDESIGN
 
 
 def test_both_reasons_reported_together():

@@ -16,9 +16,8 @@ gate, another reviewer).
 
 **Never ship debt.** Every problem a review files, at every severity including `low`, is closed
 before the PR ships: fixed, or closed as `wontfix` because it isn't relevant. The gate stays shut
-while any problem is open, so file every real finding that is the PR's to change and in the
-round's scope: the caller fixes them all. A **full** round files every severity; a **serious**
-one, high and med defects only (step 3).
+while any problem is open, so file every real finding that is the PR's to change: the caller fixes
+them all.
 
 The `feature` CLI keeps every feature on the ship tracker, a service beside GitHub: a tracked feature
 is a branch, its worktree, its PR and its record on the tracker, and review findings are its problems
@@ -39,8 +38,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 | Link the PR | `feature pr <number>` |
 | Rewrite the PR description | `feature describe [--title "<t>"] [--attach <file>]… --body-file - <<'EOF' … EOF` |
 | Find the PR's worktree, refusing one outside this thread's checkout or a checkout of another repo | `feature worktree --repo <OWNER/NAME> --branch <branch> --inside <checkout>` |
-| Pin the round: the default reviewers, its scope, the worktree they read, the PR, head and base to record, the range they review | `feature reviewer --branch <branch>` |
-| Record a review | `feature review record --pr <PR#> --sha <sha> --base <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --blast-radius "<words>" --complexity <c> --why "<sentence>" --scope <full or serious> --reviewer "<model>" [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...] [--reviewer …]` |
+| Pin the round: the default reviewers, the worktree they read, the PR, head and base to record, the range they review | `feature reviewer --branch <branch>` |
+| Record a review | `feature review record --pr <PR#> --sha <sha> --base <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer "<model>" [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...] [--reviewer …]` |
 | Problems | `feature problem list [--open]`, `show <#>`, `add [--repeats <fixed #>]`, `block <#> --reason "…"` |
 | Merge check | `feature gate`: exit 0 OPEN, 10 REVIEW_AGAIN, 20 NEEDS_DECISION, 30 MERGED, 40 REDESIGN; 1/2 mean the command failed |
 
@@ -98,9 +97,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    the base fetched. It refuses, changing nothing, unless the PR's worktree is at that head with no
    changes to tracked files. When GitHub hasn't yet moved the PR's head to a push, it waits for it,
    for up to five minutes, so run it with a ten-minute timeout. It prints a T3 provider instance
-   and a model id for each default reviewer, the round's **scope** (`full` or `serious`, with
-   why), the worktree all read, the head, which step 7 records, and the range `<fork sha>..<head
-   sha>` all review, the diff GitHub shows of the PR, stacked or not, whatever its size:
+   and a model id for each default reviewer, the worktree all read, the head, which step 7 records,
+   and the range `<fork sha>..<head sha>` all review, the diff GitHub shows of the PR, stacked or
+   not, whatever its size:
    - **the reviewers**: the ones your arguments name ("review with Grok"), which replace every
      default reviewer for the run, else each default reviewer `feature reviewer` printed;
    - **each reviewer your arguments add** ("also review with Grok"), beside those. One the
@@ -109,8 +108,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      printed as a default) is that reviewer: start it once, and record it once in step 7.
 
    The **checks reviewer** is the first of them: the default `feature reviewer` marks as running
-   the checks, or the first one your arguments name. The round's scope is the one `feature
-   reviewer` printed, or `full` when your arguments ask for a full review.
+   the checks, or the first one your arguments name.
 
    Those are the round's reviewers: look up and check only them, never a default it doesn't run.
    Call `orchestrator_capabilities` once, for all of them.
@@ -153,7 +151,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    read its code.
 
    The brief is three parts, in this order: the defects, every reviewer's; the checks, only the
-   checks reviewer's and only in a full round; the grade, every reviewer's. The defects:
+   checks reviewer's; the grade, every reviewer's. The defects:
    ```
    Review PR #<n> in <owner/repo> at its head <the head feature reviewer printed>, which <the
    worktree feature reviewer printed> has checked out. `gh pr view <n> --repo <owner/repo>` for its description, and
@@ -161,7 +159,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    there, never another checkout: prefix every shell command with `cd <the worktree> &&`, and
    give file tools absolute paths under it. Where the worktree's own AGENTS.md, CLAUDE.md or the
    like differ from the instructions you started with, the worktree's are the PR's rules.
-   Read-only: no edits, commits, pushes or GitHub comments. This is a <full or serious> round.
+   Read-only: no edits, commits, pushes or GitHub comments.
 
    Find real defects this PR introduces: wrong results, crashes, data loss, security holes,
    broken edge cases on realistic paths, races, missing error handling, and breakage outside
@@ -179,13 +177,11 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    - every function the diff changes: its callers (a new precondition, return shape, exception or
      ordering) and its callees (a parallel change that makes the call unsafe).
 
-   For each finding give: a title; severity (high = data loss, security hole, crash or silently
-   wrong result on a realistic path; med = a real bug on a narrower path; low = anything else);
-   file:line; a concrete failure scenario (inputs or state → wrong outcome); the evidence, as
-   far up this ladder as is cheap: cited (you read the line), traced (you walked the failure
-   step by step and it gets there), ran (a script or test calling the real code fails as
-   described; include it); the root-cause fix. If you find nothing, say so plainly. In a serious
-   round, report high and med defects only: the PR had its full review.
+   For each finding give (no severity): a title; file:line; a concrete failure scenario (inputs or
+   state → wrong outcome); the evidence, as far up this ladder as is cheap: cited (you read the
+   line), traced (you walked the failure step by step and it gets there), ran (a script or test
+   calling the real code fails as described; include it); the root-cause fix. If you find nothing,
+   say so plainly.
    ```
    The checks:
    ```
@@ -259,15 +255,12 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    hold up against the code: a citation that doesn't say what it claims, a spec gap whose quoted
    intent doesn't, a rule breach the cited rule doesn't cover, a comment the brief's keep list
    covers), `pre-existing` (real, but this PR didn't cause it: a smell outside the PR's own code
-   and a comment the PR didn't add or rewrite among them), `out-of-scope` (the bullet
-   below) or `low` (the bullet on a serious round). A finding merged into a problem this
+   and a comment the PR didn't add or rewrite among them), or `out-of-scope` (the bullet
+   below). A finding merged into a problem this
    round files or blocks is credited, not dropped, whoever else found it, and two findings of one
    reviewer that are the same defect are one finding of it.
    - The same defect from several reviewers is one finding: merge them, keeping the better
      evidence and failure scenario, and credit its problem to each of them.
-   - In a serious round, drop a finding you'd judge low as `low`, unchecked: checking it would
-     cost what the scope saves. One that repeats a problem of the feature is still matched or
-     blocked, a low one too (the bullet on a repeated problem).
    - Take its evidence at least to traced, and to ran when a script or test against the real
      code is cheap. Stuck at cited → drop it as `unconfirmed`.
    - Never run `sudo`, not even `sudo -n`: it stops for the user's approval. To make a file owned by
@@ -279,7 +272,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      the PR barely touches. A breach of a documented rule in its own code, and a claim of its own
      (description, test, comment, name) its code doesn't bear out, are always its own.
    - A defect of its own off the PR's intent that normal use still reaches (another path, a rare
-     case) is still its own, its severity by the brief's scale.
+     case) is still its own.
    - Same meaning as a problem of the feature: a repeated problem, sorted by how it closed, as
      `feature problem list` shows it:
      - Open → skip, kept as `matched=<#>`.
@@ -303,8 +296,13 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      with the merged PR that brought it in if `git log -L` or `git blame` on its lines finds one
      (`gh pr list --repo <OWNER/NAME> --state merged --search <commit>`): the ship run records it as escaping that PR's
      review.
-   - Re-judge severity yourself on the brief's scale, whatever a reviewer said. Always pass `--sev`. Severity orders the work and feeds the churn trend; it
-     doesn't decide what blocks. Every filed problem blocks until it's closed.
+   - **Classify defects blind**: if step 5 leaves any new verified defect (or verified pre-existing
+     bug), run one fresh isolated `Agent` with only a one-line summary of the repo, the numbered
+     defects (title, `file:line`, failure scenario, evidence), and this scale — nothing about round
+     count, budget, gate rules or who found what: `high` = data loss, security hole, crash or
+     silently wrong result on a realistic path; `med` = real bug on a narrower path; `low` =
+     everything else. File with the severities it returns (`--sev`). Every filed problem blocks
+     until closed.
    - Spec, design and comment findings go through the same dedup, then `--sev low`, always.
      Their evidence is a citation, not a trace; for a keep clause, read the code for the external
      constraint or the runtime read it claims. Title
@@ -321,7 +319,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    it is and why no keep clause covers it), `file:line` and the suggested
    root-cause fix.
 7. **Record**: `feature review record --pr <the PR feature reviewer printed> --sha <the head it
-   printed> --base <the base sha it printed> --scope <the round's scope> --found <#> … …`, never the worktree's `git rev-parse HEAD`: a commit that lands
+   printed> --base <the base sha it printed> --found <#> … …`, never the worktree's `git rev-parse HEAD`: a commit that lands
    there mid-round was reviewed by no reviewer, and recording the printed head leaves it to the next
    round. The base sizes the round as the diff the reviewers read, though the base moved since. Pass
    `--found` listing every problem steps 5–6 filed or blocked this round (bare `--found` if none);
@@ -337,11 +335,11 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    these are. The CLI
    writes the grade into the PR body for the human. Then every reviewer, each with what step 5
    credited to it, which the PR body's rounds table shows in a column per reviewer, with those no other reviewer found
-   counted apart, for the user to compare the reviewers by: `--reviewer "<model>" <#> …` for each. The model is as
-   `orchestrator_capabilities` listed it in step 3: its `label`, else its `id`. The numbers are the
+   counted apart, for the user to compare the reviewers by: `--reviewer "<model>" <#> …` for each. Pass a
+   concise model id (e.g. `gpt-6.2-sol`, `opus-5.5` — drop a vendor prefix like `claude-`). The numbers are the
    problems of `--found` its findings went into, none if it had none, then the findings step 5
    dropped: each problem one repeated as `matched=<#>`, once however many of its findings did, and
-   the others as `<reason>=<count>` (`matched=41 unconfirmed=2 out-of-scope=2 low=3`), leaving out a reason
+   the others as `<reason>=<count>` (`matched=41 unconfirmed=2 out-of-scope=2`), leaving out a reason
    with none. A problem several reviewers found goes after each of them, and every problem of
    `--found` after at least one: the CLI refuses a problem no reviewer found, and a `matched` one
    that is in `--found`, isn't the feature's or closed as fixed by a fix the round's head holds (a
@@ -370,7 +368,7 @@ End with only this, filled in:
 ```
 Feature: <name>  Branch: <branch>  PR: <url or none>  Worktree: <abs path>
 Did: <one line>
-Review: <full or serious> round; <provider> <model> for each reviewer, the checks one marked; graded risk <…> (blast radius <…>), complexity <…>   (or not run: <why>, with the failing reviewer's error verbatim if it failed)
+Review: <provider> <model> for each reviewer, the checks one marked; graded risk <…> (blast radius <…>), complexity <…>   (or not run: <why>, with the failing reviewer's error verbatim if it failed)
 Gate: <the gate line from `feature review record` or `feature gate`, its reasons included, or not run>
 Open: P<n> [sev] <title> — <file:line>, fix: <root-cause fix>   (every open problem, low included, one per line; or none)
 Pre-existing: [sev] <title> — <file:line>, <failure scenario>, fix: <root-cause fix>, brought in by: <PR#, or unknown>   (bugs this PR didn't cause, one per line; or none)

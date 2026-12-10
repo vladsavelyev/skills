@@ -171,16 +171,18 @@ def recurrences(history: list[dict], *, closed_unfixed: frozenset[int]) -> dict[
     back itself), or a new one filed as repeating a fixed one (`problem add --repeats`, kept as `repeats`). A
     find since closed without a fix (`closed_unfixed`, `problems.is_closed_unfixed`) is no recurrence: it wasn't a bug.
 
-    Like the trend, it reads high/med finds only (`problems.serious`): a nit back again is not evidence
-    the design is wrong. A low find's link still counts in the chains it bridges (`chain_root`).
+    Reads the last recorded round even across a base-sync invalidation marker so syncing the base never drops
+    a pending REDESIGN. Like the trend, it reads high/med finds only (`problems.serious`): a nit back again
+    is not evidence the design is wrong. A low find's link still counts in the chains it bridges (`chain_root`).
     """
-    rounds = rounds_since_invalidation(history)
+    rounds = [entry for entry in history if is_round(entry)]
     if not rounds:
         return {}
     entry = rounds[-1]
+    earlier_index = history.index(entry)
     serious = problems.serious(found(entry) or {})
     back = {problem: repeated for problem, repeated in repeats(entry).items() if problem in serious}
-    back |= {problem: problem for problem in _regressed(entry, serious, earlier=found_in(history[:-1]))}
+    back |= {problem: problem for problem in _regressed(entry, serious, earlier=found_in(history[:earlier_index]))}
     return {problem: back[problem] for problem in sorted(back) if problem not in closed_unfixed}
 
 
@@ -257,16 +259,19 @@ def needs_review(changes: list[tuple[str, list[str]]], *, low_fixes: set[str], s
     """The commits since the last review that a review still has to see, oldest first.
 
     `changes` pairs each commit since the reviewed one with the paths of its own change
-    (`__main__._own_changes`). A commit needs no review if it fixed only low problems (`low_fixes`;
+    (`__main__._own_changes`). A commit touching a configured sensitive path always needs review.
+    Otherwise, a commit needs no review if it fixed only low problems (`low_fixes`;
     a high or med problem's fix may be as wrong as the change it fixed), or if its own change is
     empty or only docs and tests (`assess.path_risk` low). Why: docs/motivation.md #12.
     """
     return [
         sha
         for sha, paths in changes
-        if sha not in low_fixes
-        and paths
-        and assess.path_risk(paths, budget.sensitive_matches(paths, sensitive)) != "low"
+        if paths
+        and (
+            budget.sensitive_matches(paths, sensitive)
+            or (sha not in low_fixes and assess.path_risk(paths, []) != "low")
+        )
     ]
 
 
@@ -366,6 +371,8 @@ def evaluate(
     `pr_merged` short-circuits to MERGED but keeps the reasons: the loop is over either way, and the
     close-out record names what was still outstanding when the PR went in.
     """
+    all_rounds = [entry for entry in history if is_round(entry)]
+    latest_round = all_rounds[-1] if all_rounds else None
     rounds = rounds_since_invalidation(history)
     used = len(rounds)
     last = rounds[-1] if rounds else None
@@ -381,20 +388,22 @@ def evaluate(
             f"{len(unreviewed)} commit(s) since the last review at {last_review['sha'][:9]} have never been "
             f"reviewed: {', '.join(sha[:9] for sha in unreviewed)}"
         )
-    if last is not None and last["run"] in redesigned:
-        reasons.append(f"the redesign after run {last['run']} has not been reviewed")
+    if latest_round is not None and latest_round["run"] in redesigned:
+        reasons.append(f"the redesign after run {latest_round['run']} has not been reviewed")
 
     judged = last is not None and last["run"] not in {budget_answers, *redesigned}
-    back = recurrences(history, closed_unfixed=closed_unfixed) if judged else {}
+    latest_judged = latest_round is not None and latest_round["run"] not in {budget_answers, *redesigned}
+    back = recurrences(history, closed_unfixed=closed_unfixed) if latest_judged else {}
 
     if pr_merged:
         return GateDecision(Verdict.MERGED, reasons, _NEXT_MERGED, used, budget)
     if not reasons and not back:
         return GateDecision(Verdict.OPEN, [], _NEXT_OPEN, used, budget)
     if back:
-        recurring = _recurrence_reason(last, back)
+        assert latest_round is not None
+        recurring = _recurrence_reason(latest_round, back)
         chains = {chain_root(repeated, history) for repeated in back.values()}
-        if missed := [r["run"] for r in redesigns if r["run"] < last["run"] and chains & set(r["chains"])]:
+        if missed := [r["run"] for r in redesigns if r["run"] < latest_round["run"] and chains & set(r["chains"])]:
             again = f"{recurring}, though the run already redesigned for that kind after run {missed[-1]}"
             return GateDecision(Verdict.NEEDS_DECISION, [*reasons, again], _NEXT_REDESIGN_FAILED, used, budget)
         return GateDecision(Verdict.REDESIGN, [*reasons, recurring], _NEXT_REDESIGN, used, budget)

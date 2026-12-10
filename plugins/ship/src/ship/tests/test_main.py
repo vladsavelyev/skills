@@ -1062,7 +1062,7 @@ def _recording(found: tuple[str, ...], *reviewers: tuple[str, ...]) -> list[str]
     return [
         *("review record --pr 123 --sha abc --base f00 --found".split()),
         *found,
-        *("--summary s --risk low --blast-radius b --complexity low --why w --scope full --branch add-oauth").split(),
+        *("--summary s --risk low --blast-radius b --complexity low --why w --branch add-oauth").split(),
         *(arg for reviewer in reviewers for arg in reviewer),
     ]
 
@@ -1411,53 +1411,6 @@ def test_review_record_strips_a_model_name(monkeypatch, fake_tracker):
     _stub_review_record(monkeypatch, fake_tracker)
     cli.main(_recording(("8",), ("--reviewer", "  Gemini 4 Neon ", "8"), _OPUS))
     assert _reviewers(fake_tracker)[0]["model"] == "Gemini 4 Neon"
-
-
-def _scoped(scope: str, found: tuple[str, ...], *reviewers: tuple[str, ...]) -> list[str]:
-    args = _recording(found, *reviewers)
-    args[args.index("--scope") + 1] = scope
-    return args
-
-
-def _after_a_round() -> dict:
-    return _merged_state() | {"review_runs": 1, "review_history": [_FOUND_8]}
-
-
-def test_review_record_refuses_a_serious_scope_for_a_round_that_is_full(monkeypatch, fake_tracker):
-    did = _stub_review_record(monkeypatch, fake_tracker)
-    with pytest.raises(SystemExit, match=re.escape("--scope serious, but this round is full, as the PR's first round")):
-        cli.main(_scoped("serious", ("8",), (*_GEMINI, "8")))
-    assert did == [] and _runs(fake_tracker) == 0
-
-
-def test_a_serious_round_files_no_new_low_problem(monkeypatch, fake_tracker):
-    found = [fakes.problem(8, "med"), fakes.problem(9, "low")]
-    did = _stub_review_record(monkeypatch, fake_tracker, _after_a_round(), found)
-    with pytest.raises(SystemExit, match=re.escape("a serious round files no new low problem, but --found has P9")):
-        cli.main(_scoped("serious", ("9",), (*_GEMINI, "9")))
-    assert did == [] and _runs(fake_tracker) == 1
-
-
-def test_a_serious_round_blocks_a_low_problem_it_brought_back(monkeypatch, fake_tracker):
-    """P1 of F355: P9, filed from a PR comment and so in no round's --found, came back after its fix; refused as a new
-    low problem, its regression would have been closed as wontfix."""
-    found = [fakes.problem(8, "med"), fakes.problem(9, "low", reopened=True)]
-    _stub_review_record(monkeypatch, fake_tracker, _after_a_round(), found)
-    cli.main(_scoped("serious", ("9",), (*_GEMINI, "9")))
-    assert _runs(fake_tracker) == 2
-
-
-def test_a_serious_round_counts_the_low_findings_it_dropped(monkeypatch, fake_tracker):
-    _stub_review_record(monkeypatch, fake_tracker, _after_a_round())
-    cli.main(_scoped("serious", (), (*_GEMINI, "low=2"), _OPUS))
-    assert [r["dropped"]["low"] for r in _reviewers(fake_tracker)] == [2, 0]
-
-
-def test_a_full_round_files_its_low_findings_rather_than_drop_them(monkeypatch, fake_tracker):
-    did = _stub_review_record(monkeypatch, fake_tracker, _after_a_round())
-    with pytest.raises(SystemExit, match=re.escape("a full round files its low findings, but Gemini 4 Neon drops")):
-        cli.main(_scoped("full", ("8",), (*_GEMINI, "8", "low=1")))
-    assert did == [] and _runs(fake_tracker) == 1
 
 
 def _add(*more: str) -> None:
@@ -2314,23 +2267,14 @@ def test_reviewer_pins_the_prs_head_and_base_for_every_reviewer_in_its_worktree(
     cli.main(["reviewer", "--branch", "add-oauth"])
     head, base = pr_repo.shas["add-oauth"], pr_repo.shas["main"]
     assert capsys.readouterr().out == (
-        "Default reviewer: provider prov-a, model model-a, named A, and the spec, design and comment checks in a "
-        "full round\n"
+        "Default reviewer: provider prov-a, model model-a, named A, and the spec, design and comment checks\n"
         "Default reviewer: provider prov-b, model model-b, named B Neon or B\n"
-        "Scope: full, as the PR's first round\n"
         f"All read code only in PR #9's worktree {pr_repo.clone}\n"
         "PR: #9, the round's to record\n"
         f"PR #9's head: {head}, the round's to record\n"
         f"PR #9's base: main at {base}, the round's to record\n"
         f"PR #9's diff: `git diff {base}..{head}`\n"
     )
-
-
-def test_reviewer_scopes_a_round_after_the_full_one_to_serious_defects(pr_repo, capsys, fake_tracker):
-    _state(fake_tracker)["review_history"] = [_FOUND_8]
-    cli.main(["reviewer", "--branch", "add-oauth"])
-    line = "Scope: serious, as the PR had its full round, and run 2 reviews what changed since, mostly fixes\n"
-    assert line in capsys.readouterr().out
 
 
 def test_a_name_takes_one_pin_at_most():
@@ -2692,7 +2636,7 @@ def test_reviewer_refuses_a_base_with_no_commit_in_common(pr_repo):
 # problem it numbers to its anchor on F7's page.
 _P30 = "[`P30`](https://tracker.test/ship/features/7#P30)"
 _P36 = "[`P36`](https://tracker.test/ship/features/7#P36)"
-_ROUND_2 = f"| 2 | 1 med ({_P36}), "
+_ROUND_2 = f"| 2 | 1&nbsp;med ({_P36}), "
 
 
 def _graded_state() -> dict:
@@ -2746,7 +2690,7 @@ def test_closing_a_rounds_last_open_problem_shows_its_row(monkeypatch, fake_trac
     ]
     blocks = _stub_pr_block(monkeypatch, fake_tracker, _graded_state(), found)
     _wontfix(number=38)
-    assert f"> | 2 | 1 med ({_P36}), 0/1 low (1 wontfix) |" in blocks[-1]
+    assert f"> | 2 | 1&nbsp;med ({_P36}), 0/1&nbsp;low (1&nbsp;wontfix) |" in blocks[-1]
     assert "**Tracked:** [F7](https://tracker.test/ship/features/7)" in blocks[-1]
 
 
@@ -2756,15 +2700,15 @@ def test_a_problem_closed_not_planned_reads_as_not_planned(monkeypatch, fake_tra
     found = [fakes.problem(30, "med", closed="fixed"), fakes.problem(36, "med"), by_hand]
     blocks = _stub_pr_block(monkeypatch, fake_tracker, _graded_state(), found)
     _resolve_36()
-    assert f"| 2 | 1 med ({_P36}), 0/1 low (1 not planned) |" in blocks[-1]
+    assert f"| 2 | 1&nbsp;med ({_P36}), 0/1&nbsp;low (1&nbsp;not planned) |" in blocks[-1]
 
 
 def test_a_found_problem_the_feature_has_no_record_of_reads_unknown(monkeypatch, fake_tracker):
     found = [fakes.problem(36, "med"), fakes.problem(38, "low", closed="fixed")]
     blocks = _stub_pr_block(monkeypatch, fake_tracker, _graded_state(), found)
     _resolve_36()
-    assert f"| 1 | 0/1 med (1 unknown: {_P30}) |" in blocks[-1]
-    assert f"| 2 | 1 med ({_P36}), 1 low |" in blocks[-1]
+    assert f"| 1 | 0/1&nbsp;med (1&nbsp;unknown: {_P30}) |" in blocks[-1]
+    assert f"| 2 | 1&nbsp;med ({_P36}), 1&nbsp;low |" in blocks[-1]
 
 
 def test_resolving_a_rounds_last_open_problem_shows_its_row(monkeypatch, fake_tracker):
@@ -2775,7 +2719,7 @@ def test_resolving_a_rounds_last_open_problem_shows_its_row(monkeypatch, fake_tr
     ]
     blocks = _stub_pr_block(monkeypatch, fake_tracker, _graded_state(), found)
     _resolve_36()
-    assert f"| 2 | 1 med ({_P36}), 1 low |" in blocks[-1]
+    assert f"| 2 | 1&nbsp;med ({_P36}), 1&nbsp;low |" in blocks[-1]
     assert _puts(fake_tracker) == []
 
 
@@ -3469,7 +3413,7 @@ def test_describe_writes_the_block_and_nothing_on_the_tracker(monkeypatch, fake_
     )
     _describe(tmp_path)
     ((pr, text, block),) = published
-    assert (pr, text) == (123, "Why it changed.") and f"| 2 | 1 med ({_P36}), 1 low |" in block
+    assert (pr, text) == (123, "Why it changed.") and f"| 2 | 1&nbsp;med ({_P36}), 1&nbsp;low |" in block
     assert fake_tracker.writes() == []
 
 

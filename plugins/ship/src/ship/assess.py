@@ -204,29 +204,33 @@ class Tracked:
         return ", ".join(self.problem(n) for n in numbers)
 
 
+def _nowrap(text: str) -> str:
+    return text.replace("-", "&#8209;").replace(" ", "&nbsp;")
+
+
 def _severity_group(
     sev: str, reported: list[int], closes: Mapping[int, str | None], tracked: Tracked, *, linked: bool
 ) -> str:
-    """`4/5 med (4 fixed: P41, P42, P43, P44, 1 wontfix: P45)`, or `5 med (P41, …)` when every one was fixed, each
-    problem linked to it on the tracker. Not `linked`, the counts stand without the numbers: `1/2 low (1 fixed, 1
-    wontfix)`, or `2 low`."""
+    """`4/5&nbsp;med (4&nbsp;fixed: P41, P42, P43, P44, 1&nbsp;wontfix: P45)`, or `5&nbsp;med (P41, …)` when every one
+    was fixed, each problem linked to it on the tracker. Not `linked`, the counts stand without the numbers:
+    `1/2&nbsp;low (1&nbsp;fixed, 1&nbsp;wontfix)`, or `2&nbsp;low`."""
     by_close: dict[str, list[int]] = {}
     for n in reported:
         by_close.setdefault(closes.get(n, problems.UNKNOWN_CLOSE), []).append(n)
     fixed = by_close.get(problems.FIXED, [])
     if len(fixed) == len(reported):
-        return f"{len(reported)} {sev}" + (f" ({tracked.problems_linked(fixed)})" if linked else "")
+        return f"{len(reported)}&nbsp;{sev}" + (f" ({tracked.problems_linked(fixed)})" if linked else "")
     order = [
         *problems.CLOSE_ORDER,
         *sorted(by_close.keys() - {*problems.CLOSE_ORDER, problems.UNKNOWN_CLOSE}),
         problems.UNKNOWN_CLOSE,
     ]
     groups = ", ".join(
-        f"{len(by_close[c])} {c}" + (f": {tracked.problems_linked(by_close[c])}" if linked else "")
+        f"{len(by_close[c])}&nbsp;{c}" + (f": {tracked.problems_linked(by_close[c])}" if linked else "")
         for c in order
         if c in by_close
     )
-    return f"{len(fixed)}/{len(reported)} {sev} ({groups})"
+    return f"{len(fixed)}/{len(reported)}&nbsp;{sev} ({groups})"
 
 
 def _tally(
@@ -240,10 +244,20 @@ def _tally(
     for sev in [*FOUND_SEVS, *sorted(found.keys() - set(FOUND_SEVS))]:
         if reported := [n for n in found.get(sev, []) if n in numbers]:
             parts.append(_severity_group(sev, reported, closes, tracked, linked=sev not in unlinked))
-    return ", ".join(parts) or "none"
+    sep = ", " if any("(" in p for p in parts) else ",&nbsp;"
+    return sep.join(parts) or "none"
 
 
-def _problems_cell(entry: dict, closes: Mapping[int, str | None], tracked: Tracked, unlinked: AbstractSet[str]) -> str:
+def _problems_cell(
+    entry: dict,
+    closes: Mapping[int, str | None],
+    tracked: Tracked,
+    unlinked: AbstractSet[str],
+    *,
+    reviewer_count: int = 0,
+    found_by_several: frozenset[int] | None = None,
+    show: Callable[[AbstractSet[int]], str] | None = None,
+) -> str:
     if (by_severity := found(entry)) is not None:
         tally = _tally(by_severity, found_in([entry]), closes, tracked, unlinked)
     else:
@@ -251,7 +265,25 @@ def _problems_cell(entry: dict, closes: Mapping[int, str | None], tracked: Track
         tally = ", ".join(f"{n} {kind}" for kind, n in counts if n) or "none"
     if tally == "none":
         return tally
-    return tally + (f", {entry['regressions']} of them back after a fix" if entry["regressions"] else "")
+    text = tally + (f", {entry['regressions']} of them back after a fix" if entry["regressions"] else "")
+    if found_by_several is not None and show is not None and reviewer_count >= _FOUND_BY_AT_LEAST:
+        label = "By&nbsp;both" if reviewer_count == 2 else f"By&nbsp;{_FOUND_BY_AT_LEAST}+"
+        text += f"<br>*{label}:&nbsp;{show(found_by_several)}*"
+    return text
+
+
+def _gate_cell(entry: dict) -> str:
+    """The gate's decision and reasons recorded for `entry`, plain lowercase without emphasis, or `not recorded` for
+    historical rounds recorded before `measured` existed."""
+    if (measured := entry.get("measured")) is None or "verdict" not in measured:
+        return _NOT_RECORDED
+    label = measured["verdict"].lower().replace("_", " ")
+    reasons = [r.strip() for r in (measured.get("reasons") or ()) if r and r.strip()]
+    if label == "open":
+        if reasons:
+            return "<br>".join([f"{label}:", *reasons])
+        return "open:<br>safe to ship" if "reasons" in measured else "open"
+    return "<br>".join([f"{label}:", *reasons]) if reasons else label
 
 
 _NOT_RECORDED = "not recorded"
@@ -281,8 +313,8 @@ def reviewers(entry: dict) -> list[Reviewer]:
 
 
 def _cell(text: str) -> str:
-    """`text` as a table cell: a `|` in it (a model's name) would end the cell."""
-    return text.replace("|", "\\|")
+    """`text` as a table cell: a `|` or newline in it would end the cell or row."""
+    return text.replace("|", "\\|").replace("\r\n", "\n").replace("\n", "<br>")
 
 
 def has_several_reviewers(reviewers: Sized) -> bool:
@@ -321,7 +353,7 @@ def _reviewer_cell(finds: _Finds | None, show: Callable[[AbstractSet[int]], str]
         return _DIDNT_RUN
     if finds.unique is None:
         return show(finds.found)
-    return f"{show(finds.found)}; *unique: {show(finds.unique)}*"
+    return f"{show(finds.found)}<br>*Unique:&nbsp;{show(finds.unique)}*"
 
 
 def _row(cells: Sequence[str]) -> str:
@@ -332,27 +364,37 @@ def _rounds_table(
     shown: list[dict], closes: Mapping[int, str | None], tracked: Tracked, unlinked: AbstractSet[str]
 ) -> list[str]:
     """A row per round of `shown`, each cell linking its problems to `tracked`'s page but those of an `unlinked`
-    severity, and each reviewer's counting its unique finds apart (`_RoundFinds`)."""
+    severity, problems found by 2+ reviewers noted in italics under `Problems`, each reviewer counting its unique finds
+    apart (`_RoundFinds`), and the round's gate decision last."""
     columns = sorted(dict.fromkeys(r for e in shown for r in reviewers(e)), key=lambda r: r.code_review)
-    headings = [c.heading for c in columns]
+    headings = [_nowrap(c.heading) for c in columns]
     rows = [
-        ["#", "Problems (fixed/reported)", *headings, f"Found by ≥{_FOUND_BY_AT_LEAST}"],
+        ["#", "Problems (fixed/reported)", *headings, "Gate"],
         ["---"] * (len(columns) + 3),
     ]
     for entry in shown:
         if entry.get("placeholder"):
             rows.append([str(entry["run"]), *[_NOT_RECORDED] * (len(columns) + 2)])
             continue
+        gate = _gate_cell(entry)
         if (credited := credits(entry)) is None:
             ran = reviewers(entry) or columns
             cells = [_NOT_RECORDED if c in ran else _DIDNT_RUN for c in columns]
-            rows.append([str(entry["run"]), _problems_cell(entry, closes, tracked, unlinked), *cells, _NOT_RECORDED])
+            rows.append([str(entry["run"]), _problems_cell(entry, closes, tracked, unlinked), *cells, gate])
             continue
         round_finds = _RoundFinds.of(credited)
         show = partial(_tally, found(entry), closes=closes, tracked=tracked, unlinked=unlinked)
         cells = [_reviewer_cell(round_finds.by_reviewer.get(c), show) for c in columns]
-        found_by = show(round_finds.found_by_several)
-        rows.append([str(entry["run"]), _problems_cell(entry, closes, tracked, unlinked), *cells, found_by])
+        problems_cell = _problems_cell(
+            entry,
+            closes,
+            tracked,
+            unlinked,
+            reviewer_count=len(credited),
+            found_by_several=round_finds.found_by_several if has_several_reviewers(credited) else None,
+            show=show,
+        )
+        rows.append([str(entry["run"]), problems_cell, *cells, gate])
     return [_row(row) for row in rows]
 
 
@@ -414,4 +456,5 @@ def render(*, tracked: Tracked, review: Review | None, deployments: Sequence[tup
     shown = _shown(review)
     # A table needs a blank line above it, or GitHub reads its header as the paragraph's last line.
     table = ["", *_rounds_table(shown, review.closes, tracked, _PR_UNLINKED)] if shown else []
-    return "\n".join(f"> {line}".rstrip() for line in [*_grade_lines(review), *head, *table])
+    body = "\n".join([*_grade_lines(review), *head, *table])
+    return "\n".join(f"> {line}".rstrip() for line in body.splitlines())

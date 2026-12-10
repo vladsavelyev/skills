@@ -954,7 +954,7 @@ def _recorded(sha: str, base: str):
     return cli.build_parser().parse_args(
         ["review", "record", "--pr", "9", "--sha", sha, "--base", base, "--found", "--summary", "s", "--risk", "low"]
         + ["--blast-radius", "b", "--complexity", "low", "--why", "w"]
-        + ["--reviewer", "sol", "--reviewer", "opus", "--scope", "full"]
+        + ["--reviewer", "sol", "--reviewer", "opus"]
     )
 
 

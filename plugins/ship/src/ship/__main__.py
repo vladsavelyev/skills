@@ -79,6 +79,7 @@ from .state import (
     link,
     new_state,
     record_redesign,
+    review_rounds,
     reviewed_prs,
     set_budget,
     set_status,
@@ -310,9 +311,8 @@ def cmd_reviewer(args: argparse.Namespace) -> None:
     measure.require_git()
     pinned = _pin_round(args.branch or current_branch())
     for i, brief in enumerate(reviewer.BRIEF):
-        checks = ", and the spec, design and comment checks in a full round" if i == 0 else ""
+        checks = ", and the spec, design and comment checks" if i == 0 else ""
         print(f"Default reviewer: {_pin(brief)}{checks}")
-    print(f"Scope: {pinned.scope.scope}, as {pinned.scope.why}")
     print(f"All read code only in PR #{pinned.pr}'s worktree {pinned.worktree}")
     print(f"PR: #{pinned.pr}, the round's to record")
     print(f"PR #{pinned.pr}'s head: {pinned.diff_range.head}, the round's to record")
@@ -331,7 +331,6 @@ class PinnedRound:
     base_branch: str
     base: str
     diff_range: CommitRange
-    scope: reviewer.RoundScope
 
 
 def _pin_round(branch: str) -> PinnedRound:
@@ -362,7 +361,6 @@ def _pin_round(branch: str) -> PinnedRound:
         base_branch=base,
         base=base_sha,
         diff_range=CommitRange(fork=fork, head=head),
-        scope=reviewer.round_scope(state),
     )
 
 
@@ -493,34 +491,6 @@ def _checked_reviewers(
     return credits
 
 
-def _check_scope(
-    ref: str,
-    scope: reviewer.Scope,
-    default: reviewer.RoundScope,
-    found: dict[str, list[int]],
-    filed: tuple[Problem, ...],
-    credits: list[assess.Credit],
-) -> None:
-    refuse = f"Refusing to record a review for {ref}:"
-    if scope is reviewer.Scope.SERIOUS and default.scope is reviewer.Scope.FULL:
-        sys.exit(f"{refuse} --scope {scope}, but this round is {default.scope}, as {default.why}.")
-    # A problem of --found the round didn't file it brought back (`problem block`), and a low one too blocks again.
-    brought_back = {p.number for p in filed if p.reopened}
-    if scope is reviewer.Scope.SERIOUS and (new_low := sorted(set(found.get(problems.LOW, [])) - brought_back)):
-        sys.exit(
-            f"{refuse} a {scope} round files no new low problem, but --found has {_numbered(new_low)}, which it "
-            f"filed: a {scope} round leaves a low finding out of its scope, so close it as wontfix (`feature problem "
-            f"wontfix <#> --reason 'low, out of a {scope} round's scope'`) and count the finding as "
-            f"{assess.DropReason.LOW}=<count> after its reviewer."
-        )
-    if scope is reviewer.Scope.FULL and (
-        dropping := [c.reviewer.heading for c in credits if c.dropped.counts[assess.DropReason.LOW]]
-    ):
-        sys.exit(
-            f"{refuse} a {scope} round files its low findings, but {', '.join(dropping)} drops some as {assess.DropReason.LOW}."
-        )
-
-
 def cmd_review_record(args: argparse.Namespace) -> None:
     branch = args.branch or current_branch()
     with feature.changing(branch) as change:
@@ -561,7 +531,6 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     filed = change.snapshot().problems
     found, new_serious, new_low = _round_finds(ref, filed, args.found)
     reviewers = _checked_reviewers(ref, args.reviewers, args.found, filed, args.sha)
-    _check_scope(ref, args.scope, reviewer.round_scope(state), found, filed, reviewers)
     serious = problems.serious(found)
     regressed = sorted(set(args.regressions))
     if stray := [n for n in regressed if n not in serious]:
@@ -1323,9 +1292,9 @@ def _record_redesign(args: argparse.Namespace, branch: str, change: feature.Draf
     decision = feature.decide(branch, state, found, feature.pr_merged(state))
     blocking = problems.blocking(found)
     head = feature.review_head(branch, state, False)
-    commits = (
-        [] if state["last_review"] is None else [sha for sha, _ in commits_since(state["last_review"]["sha"], head)]
-    )
+    latest_rounds = review_rounds(state["review_history"])
+    latest = state["last_review"] or (latest_rounds[-1] if latest_rounds else None)
+    commits = [] if latest is None else [sha for sha, _ in commits_since(latest["sha"], head)]
     if refusal := gate.redesign_refusal(decision, open_problems=[p.number for p in blocking], commits=commits):
         sys.exit(f"Refusing to record a redesign on {ref}: {refusal}")
     if full_sha(branch) != (pr_head := github.pr_head_sha(state["pr"])):
@@ -2074,21 +2043,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     r.add_argument("--why", required=True, help="One or two sentences: what drives that risk and complexity")
     r.add_argument(
-        "--scope",
-        required=True,
-        type=reviewer.Scope,
-        choices=tuple(reviewer.Scope),
-        help="The round's scope, as `feature reviewer` printed it, or full when the user asked for a full review: "
-        "full files findings of every severity; serious files no new low problem",
-    )
-    r.add_argument(
         "--reviewer",
         dest="reviewers",
         action=_AppendCredit,
         nargs="+",
         required=True,
         metavar=("MODEL", "PROBLEM|matched=PROBLEM|REASON=COUNT"),
-        help="A reviewer of the round (repeatable): the model it ran, as T3 lists it (its label, else its id), which "
+        help="A reviewer of the round (repeatable): concise model id (e.g. gpt-6.2-sol, opus-5.5), which "
         "names its column in the PR body's rounds table, then the problems of --found its findings went into, and its "
         "findings the round dropped instead of filing: each problem of the feature one repeated, open or closed as "
         f"not relevant, as {assess.MATCHED}=<problem>, and how many of the others it dropped, as <reason>=<count> "
