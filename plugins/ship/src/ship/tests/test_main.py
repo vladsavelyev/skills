@@ -1463,6 +1463,38 @@ def test_problem_add_files_a_finding_in_other_words_beside_an_open_one(fake_trac
     assert [p["number"] for p in fake_tracker.features[7]["problems"]] == [1, 2, 3]
 
 
+def test_problem_drop_records_content_is_idempotent_and_shows_in_problem_list(fake_tracker, capsys):
+    _seed(fake_tracker)
+    argv = [
+        "problem",
+        "drop",
+        "--title",
+        "Concurrent CLI race",
+        "--reason",
+        "out-of-scope",
+        "--why",
+        "requires two local CLI processes racing",
+        "--reviewer",
+        "gpt-6.2-sol",
+        "--branch",
+        "add-oauth",
+    ]
+    cli.main(argv)
+    assert "Dropped D1 [out-of-scope]" in capsys.readouterr().out
+
+    cli.main(argv)
+    assert "D1 [out-of-scope] is recorded on F7 already" in capsys.readouterr().out
+    assert len(_state(fake_tracker)["drops"]) == 1
+
+    cli.main(["problem", "list", "--open", "--branch", "add-oauth"])
+    assert capsys.readouterr().out == "No problems.\n"
+
+    cli.main(["problem", "list", "--branch", "add-oauth"])
+    out = capsys.readouterr().out
+    assert "Dropped:" in out
+    assert "D1  [out-of-scope]  Concurrent CLI race (gpt-6.2-sol) — requires two local CLI processes racing" in out
+
+
 @pytest.mark.parametrize("empty", ["", "  \n"])
 @pytest.mark.parametrize("given", ["--body", "--body-file"])
 def test_problem_add_refuses_an_empty_body(fake_tracker, tmp_path, given, empty):
