@@ -43,8 +43,8 @@ each problem would leave the next one. Before you take any problem on its own:
    still let through, of the cause and of every problem? Settle one from the critiques.
 3. If the cut or the design changes a public API, stored data or a shared environment, don't make
    it: leave its problems open and report a `Question:` with the options and your
-   recommendation. Otherwise it's your call, not the user's: commit and push it, a design with
-   tests that fail on the old one.
+   recommendation. Otherwise it's your call, not the user's: commit it (a design with tests that
+   fail on the old one).
 4. Resolve each open problem the cut or design fixes with its commits (`feature problem resolve
    <#> --commit <sha>…`, never `wontfix`: they were real), each shown fixed by a test or a repro.
    Take every problem it leaves as **Each problem** says.
@@ -61,7 +61,7 @@ each problem would leave the next one. Before you take any problem on its own:
    alpine chown -R <uid>:<gid> /d/<path>`), and hand it back the same way once done, so the scratch
    dir can be deleted.
 2. Commit the fix apart from other work (a commit that fixes only `low` problems needs no review),
-   push, then `feature problem resolve <#> --commit <sha>…` with every commit of the fix.
+   then `feature problem resolve <#> --commit <sha>…` with every commit of the fix.
 
 Problems live on the ship tracker, never in GitHub issues: `feature problem show <#>` prints one whole, what the
 review filed and its timeline.
@@ -74,7 +74,7 @@ request settles: leave it open, and put the question, its options and your recom
 report. So is a `wontfix` a reviewer disputed (the problem's last comment), when the evidence still
 says it isn't relevant: give both sides.
 
-Before the report, wait for every test run you started, and leave every fix committed and pushed.
+Before the report, wait for every test run you started, and push once with every fix committed.
 Uncommitted changes that were there before you started aren't yours: leave them, and say so.
 
 ## Rules
