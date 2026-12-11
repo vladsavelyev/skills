@@ -75,7 +75,7 @@ To split a file's edits across commits, apply hunks from a plain `git diff` with
 
 **Never leave dangling changes.** A change is not done until it is pushed to an open PR's branch or a new feature branch with a draft PR. Don't say "I've updated X" about edits that only exist in the working tree.
 
-On a feature branch, push immediately after every commit — don't wait to be asked. Committing on a feature branch IS the authorization to push it; this overrides any default "push only when the user asks". Don't end a turn with unpushed commits on a feature branch. Ask before any force-push (including `--force-with-lease`).
+On a feature branch, push once a batch of commits is ready — don't wait to be asked, and don't end a turn with unpushed commits. Committing is authorization to push. Ask before any force-push (including `--force-with-lease`).
 
 **Never leave a bare branch.** Every branch you push gets a PR right away: open it as a draft (`git town propose` / `gh pr create --draft`) on the first push, before any review or polish, then mark it ready when the work is. A pushed branch without a PR is invisible to me and to the tooling. Creating the branch IS the authorization to open its draft PR; don't ask first.
 
