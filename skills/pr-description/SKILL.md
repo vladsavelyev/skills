@@ -15,7 +15,7 @@ description: "Writes a PR's description and its proof that the change works. TRI
 3. **Screenshots** first. Every change has a before, from the base branch, framed like the
    after: per scene, a line saying what it shows, then a `| Before | After |` table, the change
    marked on both halves by the `cdt:annotate` skill (Claude Code only: it drives the `cdt` MCP).
-   A new page's or command's before is where it's reached from, without it: the nav, the parent
+   A new page's or command's before is where it's reached from, without it: the nav or parent
    page, `--help`. Screencast only what shows over time (an animation, what a click leads to)
    with cdt's `screencast_start` and `screencast_stop`.
 4. **A command's output**: `**Before**: …` and `**After**: …`.
