@@ -1352,6 +1352,29 @@ def test_fix_record_splits_a_fork_that_resolved_every_problem_in_one_command_at_
     assert [(p["number"], p["tokens"][0]["output"]) for p in entry["problems"]] == [(8, 33.0), (9, 12.0), (10, 11.0)]
 
 
+def test_fix_record_finishes_a_problem_reopened_after_a_fix_and_closed_wontfix_at_that_close_not_the_old_fix(
+    monkeypatch, fake_tracker, tmp_path
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "--quiet")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-12-13T09:00:00Z")
+    old_fix = _commit(repo, "old fix")
+    monkeypatch.chdir(repo)
+    reopened = fakes.problem(8, "med", reopened=True, commits=(old_fix,))
+    wontfix = reopened["events"][-1] | {"kind": "closed", "closed_as": "wontfix", "at": "2026-12-14T11:00:05Z"}
+    closed = reopened | {"state": "closed", "closed_as": "wontfix", "events": [*reopened["events"], wontfix]}
+    _seed(fake_tracker, found=[_closed_at(closed, "2026-12-14T11:00:05Z")])
+    spend = (
+        usage.Message("2026-12-14T11:00:00Z", usage.Tokens("opus", output=30)),
+        usage.Message("2026-12-14T11:01:00Z", usage.Tokens("opus", output=4)),
+    )
+    monkeypatch.setattr(usage, "fork", lambda skill: _fork(*spend))
+    cli.main(["fix", "record", "8", "--branch", "add-oauth"])
+    (entry,) = _fix_round(fake_tracker)
+    assert entry["problems"] == [{"number": 8, "tokens": [usage.Tokens("opus", output=34).stored()]}]
+
+
 def test_fix_record_run_again_in_the_same_fork_replaces_its_round(monkeypatch, fake_tracker, capsys):
     _seed(fake_tracker, found=[_closed_at(fakes.problem(8, "med", closed="fixed"), "2026-12-14T11:00:05Z")])
     spend = [usage.Message("2026-12-14T11:00:00Z", usage.Tokens("opus", output=30))]
