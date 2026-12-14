@@ -133,6 +133,22 @@ def record_drop(
     return drop_id, True
 
 
+def fix_rounds(state: dict) -> list[dict]:
+    """What each fix round spent (`feature fix record`), oldest first. A state gets the key with its first fix round
+    recorded: one with none recorded, from before the key existed or not, has none."""
+    return list(state.get("fix_rounds") or ())
+
+
+def record_fix_round(state: dict, entry: dict) -> bool:
+    """Record fix round `entry` on `state`, in place of the one of the same fork (`agent`): a re-run of `feature fix
+    record` on that fork. Returns whether it replaced one. A round recorded before rounds kept `agent` has none, and
+    nothing replaces it: kept ON PURPOSE, as the tracker holds such rounds."""
+    rounds = fix_rounds(state)
+    kept = [r for r in rounds if r.get("agent") != entry["agent"]]
+    state["fix_rounds"] = [*kept, entry]
+    return len(kept) < len(rounds)
+
+
 def found(entry: dict) -> dict[str, list[int]] | None:
     """The problems review round `entry` found, by severity, or None for a round recorded before `found` existed,
     which kept only their counts (and for a placeholder or a marker, which keep none): kept ON PURPOSE, as those

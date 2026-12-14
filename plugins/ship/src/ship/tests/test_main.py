@@ -36,6 +36,7 @@ from ship.reviewer import Reviewer
 from ship.shell import CommandFailed, run
 from ship.state import SCHEMA, link, new_state
 from ship.tests import fake_tracker as fakes
+from ship import usage
 
 from .factories import problem, record_round
 
@@ -1236,6 +1237,269 @@ def test_review_record_stores_each_reviewer_with_the_problems_its_findings_went_
         {"model": "Gemini 4 Neon", "code_review": False, "found": [8], "dropped": none},
         {"model": "Claude Opus 5.5", "code_review": False, "found": [9], "dropped": none},
     ]
+
+
+def test_review_record_stores_what_each_reviewer_spent_in_its_t3_thread_and_the_review_fork_its_own(
+    monkeypatch, fake_tracker
+):
+    _stub_review_record(monkeypatch, fake_tracker)
+    read: list[str] = []
+
+    def thread(thread_id: str) -> usage.Run:
+        read.append(thread_id)
+        return usage.Run(f"t3:{thread_id}", 240.0, (usage.Tokens("gpt-6.2-sol", input=5, output=7),))
+
+    monkeypatch.setattr(usage, "t3_thread", thread)
+    cli.main(_recording(("8",), (*_SOL, "8", "thread=t-sol"), (*_OPUS, "8")))
+    spent = _state(fake_tracker)["review_history"][-1]["usage"]
+    assert read == ["t-sol"]
+    assert spent == {
+        "reviewers": {
+            "Sol 6.1": {
+                "source": "t3:t-sol",
+                "seconds": 240.0,
+                "tokens": [
+                    {"model": "gpt-6.2-sol", "input": 5, "cache_read": 0, "cache_write": 0, "output": 7, "reasoning": 0}
+                ],
+            },
+            "Claude Opus 5.5": {"unmeasured": "no T3 thread given"},
+        },
+        "triage": {"unmeasured": "not run in a Claude Code session"},
+    }
+    assert [r["model"] for r in _reviewers(fake_tracker)] == ["Sol 6.1", "Claude Opus 5.5"]
+
+
+def _fork(*messages: usage.Message) -> usage.Fork:
+    return usage.Fork(cli.Path("agent-f1x.jsonl"), messages[0].at, messages)
+
+
+def _fix_round(fake: fakes.FakeTracker) -> list[dict]:
+    return _state(fake)["fix_rounds"]
+
+
+def _closed_at(problem: dict, at: str) -> dict:
+    return problem | {"closed_at": at}
+
+
+_FIX_RECORD = ["fix", "record", "--repo", "vladsavelyev/skills", "--branch", "add-oauth", "--agent", "f1x"]
+
+
+def _held_for_fix(monkeypatch, fake: fakes.FakeTracker, tmp_path, found=()) -> None:
+    """Session s1 holding the run of 'add-oauth' of vladsavelyev/skills by `tmp_path/repo`, F7 tracking it with problems
+    `found`, and the cwd a checkout of another repo with a feature of that branch too, F8."""
+    checkout = tmp_path / "repo"
+    checkout.mkdir(exist_ok=True)
+    skills = tracker.Repo("R_vladsavelyev/skills", "vladsavelyev/skills")
+    monkeypatch.setattr(
+        feature, "repository", lambda: skills if os.getcwd() == str(checkout) else tracker.Repo("R_o/r", "o/r")
+    )
+    _seed(fake, found=found, repo="vladsavelyev/skills")
+    _seed(fake, fid=8)
+    monkeypatch.setenv(hold.SESSION_ENV, "s1")
+    hold.hold("s1", Run(SKILLS, "add-oauth"), checkout=str(checkout))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+
+def test_fix_record_stores_what_the_last_fix_fork_spent_on_each_problem_it_closed_by_when_it_closed_it(
+    monkeypatch, fake_tracker, tmp_path, capsys
+):
+    # ship records the fork once it ends, report or not: the problems it closed are those closed since it began.
+    _held_for_fix(
+        monkeypatch,
+        fake_tracker,
+        tmp_path,
+        found=[
+            _closed_at(fakes.problem(8, "med", closed="fixed"), "2026-12-14T11:00:05Z"),
+            _closed_at(fakes.problem(9, "low", closed="wontfix"), "2026-12-14T11:01:05Z"),
+            _closed_at(fakes.problem(10, "low", closed="fixed"), "2026-12-13T09:00:00Z"),
+            fakes.problem(11, "med"),
+        ],
+    )
+    monkeypatch.setattr(cli, "_now", lambda: "2026-12-14T12:00:00Z")
+    spend = (
+        usage.Message("2026-12-14T11:00:00Z", usage.Tokens("opus", output=30)),
+        usage.Message("2026-12-14T11:01:00Z", usage.Tokens("opus", output=10)),
+        usage.Message("2026-12-14T11:02:00Z", usage.Tokens("opus", output=4)),
+    )
+    monkeypatch.setattr(usage, "subagent", lambda agent, skill: _fork(*spend))
+    cli.main(_FIX_RECORD)
+    (entry,) = _fix_round(fake_tracker)
+    assert (entry["at"], entry["after_run"], entry["usage"]["source"]) == (
+        "2026-12-14T12:00:00Z",
+        _state(fake_tracker)["review_runs"],
+        "claude:agent-f1x.jsonl",
+    )
+    assert [(p["number"], p["tokens"][0]["output"]) for p in entry["problems"]] == [(8, 32.0), (9, 12.0)]
+    assert "Recorded the fix round after run 0 on F7: closed P8, P9" in capsys.readouterr().out
+    assert fake_tracker.features[7]["events"][-1]["note"] == "🔧 Fix round after run 0: closed P8, P9."
+
+
+def test_fix_record_splits_a_fork_that_resolved_every_problem_in_one_command_at_its_fix_commits(
+    monkeypatch, fake_tracker, tmp_path
+):
+    # A fork that resolves its problems in one command after all the work: the tracker's close times all fall after its
+    # last message, and only the commits' times tell the problems' work apart.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "--quiet")
+    shas = {}
+    for name, at in [("p8", "2026-12-14T11:00:05Z"), ("p9a", "2026-12-14T11:00:15Z"), ("p9b", "2026-12-14T11:01:00Z")]:
+        monkeypatch.setenv("GIT_COMMITTER_DATE", at)
+        shas[name] = _commit(repo, name)
+    closes = "2026-12-14T11:03:00Z"
+    _held_for_fix(
+        monkeypatch,
+        fake_tracker,
+        tmp_path,
+        found=[
+            _closed_at(fakes.problem(8, "med", closed="fixed", commits=(shas["p8"],)), closes),
+            _closed_at(fakes.problem(9, "med", closed="fixed", commits=(shas["p9b"], shas["p9a"])), closes),
+            _closed_at(fakes.problem(10, "low", closed="wontfix"), closes),
+        ],
+    )
+    # The message that runs a commit is written before it, even within the second git records it to.
+    spend = (
+        usage.Message("2026-12-14T11:00:00Z", usage.Tokens("opus", output=30)),
+        usage.Message("2026-12-14T11:00:05.6Z", usage.Tokens("opus", output=3)),
+        usage.Message("2026-12-14T11:00:30Z", usage.Tokens("opus", output=10)),
+        usage.Message("2026-12-14T11:01:00.2Z", usage.Tokens("opus", output=2)),
+        usage.Message("2026-12-14T11:02:00Z", usage.Tokens("opus", output=5)),
+        usage.Message("2026-12-14T11:02:59Z", usage.Tokens("opus", output=6)),
+    )
+    monkeypatch.setattr(usage, "subagent", lambda agent, skill: _fork(*spend))
+    cli.main(_FIX_RECORD)
+    (entry,) = _fix_round(fake_tracker)
+    assert [(p["number"], p["tokens"][0]["output"]) for p in entry["problems"]] == [(8, 33.0), (9, 12.0), (10, 11.0)]
+
+
+def test_fix_record_finishes_a_problem_reopened_after_a_fix_and_closed_wontfix_at_that_close_not_the_old_fix(
+    monkeypatch, fake_tracker, tmp_path
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "--quiet")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-12-13T09:00:00Z")
+    old_fix = _commit(repo, "old fix")
+    reopened = fakes.problem(8, "med", reopened=True, commits=(old_fix,))
+    wontfix = reopened["events"][-1] | {"kind": "closed", "closed_as": "wontfix", "at": "2026-12-14T11:00:05Z"}
+    closed = reopened | {"state": "closed", "closed_as": "wontfix", "events": [*reopened["events"], wontfix]}
+    _held_for_fix(monkeypatch, fake_tracker, tmp_path, found=[_closed_at(closed, "2026-12-14T11:00:05Z")])
+    spend = (
+        usage.Message("2026-12-14T11:00:00Z", usage.Tokens("opus", output=30)),
+        usage.Message("2026-12-14T11:01:00Z", usage.Tokens("opus", output=4)),
+    )
+    monkeypatch.setattr(usage, "subagent", lambda agent, skill: _fork(*spend))
+    cli.main(_FIX_RECORD)
+    (entry,) = _fix_round(fake_tracker)
+    assert entry["problems"] == [{"number": 8, "tokens": [usage.Tokens("opus", output=34).stored()]}]
+
+
+def test_fix_record_run_again_in_the_same_fork_replaces_its_round(monkeypatch, fake_tracker, tmp_path, capsys):
+    fixed = _closed_at(fakes.problem(8, "med", closed="fixed"), "2026-12-14T11:00:05Z")
+    _held_for_fix(monkeypatch, fake_tracker, tmp_path, found=[fixed])
+    spend = [usage.Message("2026-12-14T11:00:00Z", usage.Tokens("opus", output=30))]
+    monkeypatch.setattr(usage, "subagent", lambda agent, skill: _fork(*spend))
+    cli.main(_FIX_RECORD)
+    spend.append(usage.Message("2026-12-14T11:05:00Z", usage.Tokens("opus", output=6)))
+    cli.main(_FIX_RECORD)
+    (entry,) = _fix_round(fake_tracker)
+    assert entry["problems"][0]["tokens"][0]["output"] == 36
+    assert "Updated the fix round" in capsys.readouterr().out
+
+
+def test_fix_record_of_a_fork_that_ended_before_its_first_answer_records_it_unmeasured_leaving_the_last_round(
+    monkeypatch, fake_tracker, tmp_path, capsys
+):
+    # Round 1's fork is on record; round 2's died on its first request, writing only a synthetic message, untagged.
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    subagents = tmp_path / "claude" / "projects" / "-repo" / "s1" / "subagents"
+    subagents.mkdir(parents=True)
+    usage_of = {"input_tokens": 2, "output_tokens": 30}
+    for agent, model, skill in [("a1", "opus", "ship:fix"), ("b2", "<synthetic>", None)]:
+        message = {"id": f"m-{agent}", "model": model, "usage": usage_of}
+        line = {"type": "assistant", "timestamp": "2026-12-14T11:00:00Z", "attributionSkill": skill, "message": message}
+        (subagents / f"agent-{agent}.jsonl").write_text(json.dumps(line) + "\n")
+        (subagents / f"agent-{agent}.meta.json").write_text("{}")
+    _held_for_fix(monkeypatch, fake_tracker, tmp_path)
+    monkeypatch.setattr(cli, "_now", lambda: "2026-12-14T12:00:00Z")
+    cli.main([*_FIX_RECORD[:-1], "a1"])
+    first = _fix_round(fake_tracker)[0]
+    _changed_elsewhere(fake_tracker, review_runs=2)
+    cli.main([*_FIX_RECORD[:-1], "b2"])
+    assert _fix_round(fake_tracker) == [
+        first,
+        first
+        | {
+            "agent": "b2",
+            "after_run": 2,
+            "usage": {
+                "unmeasured": "the fork's transcript agent-b2.jsonl has no message: it ended before its first answer"
+            },
+            "problems": [],
+        },
+    ]
+    assert first["agent"] == "a1" and first["after_run"] == 0
+    # The tracker's timeline, which people read, says it plainly; the command's output keeps why.
+    assert fake_tracker.features[7]["events"][-1]["note"] == "🔧 Fix round after run 2: spend not measured."
+    assert capsys.readouterr().out.endswith(
+        "Recorded the fix round after run 2 on F7: spend not measured, the fork's transcript agent-b2.jsonl has no "
+        "message: it ended before its first answer\n"
+    )
+
+
+def test_fix_record_of_a_fork_that_closed_nothing_says_so(monkeypatch, fake_tracker, tmp_path, capsys):
+    _held_for_fix(monkeypatch, fake_tracker, tmp_path, found=[fakes.problem(8, "med")])
+    spend = (usage.Message("2026-12-14T11:00:00Z", usage.Tokens("opus", output=30)),)
+    monkeypatch.setattr(usage, "subagent", lambda agent, skill: _fork(*spend))
+    cli.main(_FIX_RECORD)
+    assert fake_tracker.features[7]["events"][-1]["note"] == "🔧 Fix round after run 0: closed nothing."
+    assert "Recorded the fix round after run 0 on F7: closed nothing" in capsys.readouterr().out
+
+
+def test_fix_record_refuses_a_subagent_of_another_skill_recording_nothing(monkeypatch, fake_tracker, tmp_path):
+    # ship holds every round's agentId; a review round's passed for a fix round's would charge its spend to the fixes.
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    subagents = tmp_path / "claude" / "projects" / "-repo" / "s1" / "subagents"
+    subagents.mkdir(parents=True)
+    message = {"id": "m-r1", "model": "opus", "usage": {"input_tokens": 2, "output_tokens": 30}}
+    line = {"type": "assistant", "timestamp": "2026-12-14T10:00:00Z", "attributionSkill": "ship:review"}
+    (subagents / "agent-r1.jsonl").write_text(json.dumps(line | {"message": message}) + "\n")
+    (subagents / "agent-r1.meta.json").write_text("{}")
+    _held_for_fix(
+        monkeypatch,
+        fake_tracker,
+        tmp_path,
+        found=[_closed_at(fakes.problem(8, "med", closed="fixed"), "2026-12-14T11:00:05Z")],
+    )
+    with pytest.raises(SystemExit, match="runs ship:review, not ship:fix"):
+        cli.main([*_FIX_RECORD[:-1], "r1"])
+    assert fake_tracker.writes() == []
+
+
+def test_fix_record_records_on_the_held_runs_feature_not_the_cwds_of_the_same_branch(
+    monkeypatch, fake_tracker, tmp_path
+):
+    _held_for_fix(monkeypatch, fake_tracker, tmp_path)
+    monkeypatch.setattr(usage, "subagent", lambda agent, skill: usage.Unmeasured("not measured here"))
+    cli.main(_FIX_RECORD)
+    assert [e["usage"] for e in _fix_round(fake_tracker)] == [{"unmeasured": "not measured here"}]
+    assert "fix_rounds" not in _state(fake_tracker, 8)
+
+
+def test_fix_record_refuses_a_run_this_session_doesnt_hold(monkeypatch, fake_tracker, tmp_path):
+    _held_for_fix(monkeypatch, fake_tracker, tmp_path)
+    with pytest.raises(SystemExit, match="this session doesn't hold it"):
+        cli.main(["fix", "record", "--repo", "vladsavelyev/skills", "--branch", "other", "--agent", "f1x"])
+    assert fake_tracker.writes() == []
+
+
+def test_review_record_help_names_every_token_a_reviewer_takes(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["review", "record", "--help"])
+    usage_line = capsys.readouterr().out.split("\n\n")[0]
+    assert "--reviewer MODEL [thread=ID|PROBLEM|matched=PROBLEM|REASON=COUNT ...]" in usage_line
 
 
 def test_review_record_stores_each_reviewers_dropped_findings_the_problems_they_repeated_and_why_the_rest(

@@ -166,11 +166,16 @@ class Problem:
         return issue in {self.legacy, self.handed_off, *(e.issue for e in self.events)} - {None}
 
     @property
+    def last_close(self) -> Event | None:
+        """The close it is closed by, or was last: None for one never closed."""
+        closes = [e for e in self.events if e.kind == "closed"]
+        return closes[-1] if closes else None
+
+    @property
     def for_later(self) -> IssueRef | None:
         """The GitHub issue its last close named, a finding out of the PR's scope filed there for later; None for
         none."""
-        closes = [e for e in self.events if e.kind == "closed"]
-        return closes[-1].issue if closes else None
+        return None if self.last_close is None else self.last_close.issue
 
     @property
     def reopened(self) -> bool:

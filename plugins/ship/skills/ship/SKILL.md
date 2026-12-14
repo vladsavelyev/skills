@@ -31,18 +31,17 @@ them, `unwatch_pull_request` if you watched the PR.
 
 The **run** is the PR's repository, `OWNER/NAME` from its URL, and its head branch: pass both as
 `--repo <OWNER/NAME> --branch <the PR's head branch>` to every `feature round`, `feature release`,
-`feature escalate` and `feature handover`, and name the repository with `--repo <OWNER/NAME>` on
-every `gh` command you run: without it gh picks among the checkout's remotes itself, preferring
-`upstream`. **This thread's checkout** is the folder every reviewer
-starts in: `t3_worktree_status` gives it, its `worktreePath` when `attached`, else its
-`projectWorkspaceRoot`.
+`feature escalate` and `feature handover`, and `--repo <OWNER/NAME>` to every `gh` command:
+without it gh picks among the checkout's remotes, preferring `upstream`.
+**This thread's checkout** is the folder every reviewer starts in: `t3_worktree_status` gives it,
+its `worktreePath` when `attached`, else its `projectWorkspaceRoot`.
 
 **Never ship debt.** Every problem, at every severity including `low`, is fixed or, if it isn't
 relevant, closed as `wontfix` with the reason. A spent budget limits review rounds, never fixes.
 
 ## Rounds
 
-Start each round in a background subagent so user messages stay readable while it runs. Use `Agent`,
+Start each round in a background subagent so user messages stay readable. Use `Agent`,
 not `delegate_task` under T3: a child thread per round clutters the thread list.
 
 1. **Hold the run.** `feature round review` (or `fix`) `<the run> --inside <this thread's
@@ -52,13 +51,14 @@ not `delegate_task` under T3: a child thread per round clutters the thread list.
 2. **Start it.** `Agent` with `run_in_background: true`, `description` exactly as printed, and
    `prompt: "Run Skill(ship:review) with args: <args>. Reply with only its report, verbatim."`
    (`ship:fix` for a fix round). The Stop hook knows the round runs by that description.
-3. **End your turn.** The round's completion notification hands you its report: go on from the
-   step that started the round. Until then, answer whatever the user sends and do what they ask.
+3. **End your turn.** The round's completion notification brings its report: resume from the
+   step that started it. Until then, answer the user and do what they ask.
    Don't poll the round or read its output file. A reviewer's result that reaches this thread
    first is the round's to triage: never file it, nor what the round dropped.
 
-A round that ends without a report wakes you too: start it again, or end `STOPPED` if it fails
-the same way twice.
+After a fix round, report or not: `feature fix record <the run> --agent <its agentId>`. A round
+ending without a report wakes you too: start it again, or end `STOPPED` if it fails the same way
+twice.
 
 ## Handover
 

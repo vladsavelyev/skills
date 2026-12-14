@@ -15,7 +15,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import Enum, auto
 
 from functools import cache
@@ -42,6 +42,7 @@ from . import (
     stats,
     tidy,
     tracker,
+    usage,
 )
 from .errors import Refusal
 from .legacy import importer
@@ -49,6 +50,7 @@ from .gitwiring import (
     CommitRange,
     commit_of,
     commits_since,
+    committed_at,
     create_branch_and_worktree,
     current_branch,
     fetch_pr_head,
@@ -80,6 +82,7 @@ from .state import (
     link,
     new_state,
     record_drop,
+    record_fix_round,
     record_redesign,
     review_rounds,
     reviewed_prs,
@@ -567,6 +570,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     size = _round_size(ref, base, args.sha, state["review_history"])
     earlier = found_in(state["review_history"])
     details = {
+        "usage": _round_usage(reviewers, args.reviewer_threads),
         "reviewers": words["reviewers"],
         "found": found,
         "regressed": regressed,
@@ -603,6 +607,23 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     print(f"Recorded review run {run_num} for {ref}")
     print(f"GATE {decision}")
     print(f"  → {decision.next_step}")
+
+
+def _round_usage(reviewers: list[assess.Credit], threads: dict[str, str]) -> dict:
+    """What the round spent: each reviewer's run, by its model, read from the T3 thread its `--reviewer` names, and
+    the review fork's own (`triage`), which verified, filed and recorded what they found."""
+    by_reviewer = {}
+    for credit in reviewers:
+        model = credit.reviewer.model
+        thread = threads.get(model)
+        spent = usage.Unmeasured("no T3 thread given") if thread is None else usage.t3_thread(thread)
+        by_reviewer[model] = spent.stored()
+    return {"reviewers": by_reviewer, "triage": _fork_spent("review")}
+
+
+def _fork_spent(skill: str) -> dict:
+    spent = usage.fork(skill)
+    return spent.stored() if isinstance(spent, usage.Unmeasured) else spent.run().stored()
 
 
 def _recorded_already(last: dict | None, words: dict, base: measure.Base) -> bool:
@@ -926,6 +947,73 @@ def cmd_problem_drop(args: argparse.Namespace) -> None:
         print(f"Dropped D{drop_id} [{args.reason}] {title} — {why}")
     else:
         print(f"D{drop_id} [{args.reason}] is recorded on {change.ref} already: {title}")
+
+
+def cmd_fix_record(args: argparse.Namespace) -> None:
+    """Record what the ship:fix fork `--agent` of this session spent, report or not, split over the problems it
+    closed, those closed since its first message, by when it finished each (`_finished_at`, `usage.Fork.by_problem`),
+    for the tracker to charge each problem's fix to the reviewers that found it. ship runs it once the fork ends, so a
+    fork that ended before its report is on record too. On the feature of the run its fix round held, from the checkout
+    it held it in: ship answers the user while a round runs, so the cwd may be another repository's."""
+    run = _the_run(args)
+    if (held := _run_hold(run)) is None:
+        sys.exit(f"Refusing to record a fix round of {run}: this session doesn't hold it, so it ran none of it.")
+    spent = usage.subagent(args.agent, "fix")
+    with contextlib.chdir(held.checkout), feature.changing(run.branch) as change:
+        ref = change.ref
+        if isinstance(spent, usage.Unmeasured):
+            measured, shares = spent, {}
+        else:
+            began = datetime.fromisoformat(spent.messages[0].at)
+            fixed = [
+                p
+                for p in change.snapshot().problems
+                if not p.open and p.closed_at is not None and datetime.fromisoformat(p.closed_at) >= began
+            ]
+            measured, shares = spent.run(), spent.by_problem({p.number: _finished_at(p) for p in fixed})
+        entry = {
+            "agent": args.agent,
+            "at": _now(),
+            "after_run": change.state["review_runs"],
+            "usage": measured.stored(),
+            "problems": [{"number": n} | _share(share) for n, share in shares.items()],
+        }
+        replaced = record_fix_round(change.state, entry)
+        # The note is for the tracker's timeline, which people read: why a round went unmeasured names transcript
+        # files, so only the command's output says it.
+        closed = (
+            "spend not measured"
+            if isinstance(spent, usage.Unmeasured)
+            else f"closed {', '.join(f'P{n}' for n in shares) or 'nothing'}"
+        )
+        _save(change, note=None if replaced else f"🔧 Fix round after run {entry['after_run']}: {closed}.")
+    why = f", {spent.why}" if isinstance(spent, usage.Unmeasured) else ""
+    print(
+        f"{'Updated' if replaced else 'Recorded'} the fix round after run {entry['after_run']} on {ref}: {closed}{why}"
+    )
+    if isinstance(spent, usage.Unmeasured):
+        return
+    print(f"Spent: read from {spent.path.name}, {len(spent.messages)} messages")
+    for n, share in shares.items():
+        if isinstance(share, usage.Unmeasured):
+            print(f"P{n}: unmeasured, {share.why}")
+
+
+def _finished_at(found: Problem) -> str | None:
+    """When the fix fork finished problem `found`, by the close it is closed by (one reopened was closed before): that
+    close's last fix commit, as a fork may resolve its problems in one command after all the work, so the tracker's close
+    times can't tell its problems' work apart and its commits' times can; for one closed without a commit (`wontfix`),
+    when the tracker closed it. Git keeps a commit's time to the second, after the message that ran the commit, so a
+    commit finished its problem by the end of that second."""
+    close = found.last_close
+    if close.closed_as != problems.FIXED or not close.commits:
+        return found.closed_at
+    last = max(datetime.fromisoformat(committed_at(sha)) for sha in close.commits)
+    return (last + timedelta(seconds=1)).isoformat()
+
+
+def _share(share: tuple[usage.Tokens, ...] | usage.Unmeasured) -> dict:
+    return share.stored() if isinstance(share, usage.Unmeasured) else {"tokens": [t.stored() for t in share]}
 
 
 def cmd_problem_show(args: argparse.Namespace) -> None:
@@ -1894,6 +1982,10 @@ def _is_number(text: str) -> bool:
 _DROP_REASONS_HELP = "; ".join(f"{r} ({r.meaning})" for r in assess.DropReason)
 
 
+# The T3 thread a reviewer ran in, on its `--reviewer`: what it spent is read from there (`usage.t3_thread`).
+_THREAD = "thread"
+
+
 class _AppendCredit(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
         model, *rest = values
@@ -1907,7 +1999,9 @@ class _AppendCredit(argparse.Action):
         counts = dict.fromkeys(assess.DropReason, 0)
         matched: set[int] = set()
         for key, _, value in (v.partition("=") for v in rest if "=" in v):
-            if key == assess.MATCHED and _is_number(value):
+            if key == _THREAD and value:
+                namespace.reviewer_threads = namespace.reviewer_threads | {name: value}
+            elif key == assess.MATCHED and _is_number(value):
                 matched.add(int(value))
             elif key in assess.DropReason and _is_number(value):
                 counts[assess.DropReason(key)] += int(value)
@@ -1915,7 +2009,7 @@ class _AppendCredit(argparse.Action):
                 raise argparse.ArgumentError(
                     self,
                     f"a drop is {assess.MATCHED}=<problem>, or <reason>=<count> with the reason one of "
-                    f"{', '.join(assess.DropReason)}: not {key}={value}",
+                    f"{', '.join(assess.DropReason)}, and the reviewer's T3 thread {_THREAD}=<id>: not {key}={value}",
                 )
         credit = assess.Credit(
             assess.Reviewer(name, code_review=False),
@@ -2077,15 +2171,30 @@ def build_parser() -> argparse.ArgumentParser:
         action=_AppendCredit,
         nargs="+",
         required=True,
-        metavar=("MODEL", "PROBLEM|matched=PROBLEM|REASON=COUNT"),
+        metavar=("MODEL", f"{_THREAD}=ID|PROBLEM|matched=PROBLEM|REASON=COUNT"),
         help="A reviewer of the round (repeatable): concise model id (e.g. gpt-6.2-sol, opus-5.5), which "
-        "names its column in the PR body's rounds table, then the problems of --found its findings went into, and its "
-        "findings the round dropped instead of filing: each problem of the feature one repeated, open or closed as "
-        f"not relevant, as {assess.MATCHED}=<problem>, and how many of the others it dropped, as <reason>=<count> "
-        f"with the reason one of {_DROP_REASONS_HELP}",
+        f"names its column in the PR body's rounds table, then the T3 thread it ran in, as {_THREAD}=<id>, which what "
+        "it spent is read from (without it, its spend is stored as not measured), the problems of --found its findings "
+        "went into, and its findings the round dropped instead of filing: each problem of the feature one repeated, "
+        f"open or closed as not relevant, as {assess.MATCHED}=<problem>, and how many of the others it dropped, as "
+        f"<reason>=<count> with the reason one of {_DROP_REASONS_HELP}",
     )
     r.add_argument("--branch")
-    r.set_defaults(func=cmd_review_record)
+    r.set_defaults(func=cmd_review_record, reviewer_threads={})
+
+    c = sub.add_parser("fix", help="Fix-round subcommands")
+    fsub = c.add_subparsers(dest="fix_command", required=True)
+    fr = fsub.add_parser(
+        "record",
+        help="Record what a ship:fix fork spent, on each problem it closed: run once it ends",
+    )
+    _run_args(fr)
+    fr.add_argument(
+        "--agent",
+        required=True,
+        help="The fork's agent id: the agentId its Agent call returned, its completion's task-id",
+    )
+    fr.set_defaults(func=cmd_fix_record)
 
     c = sub.add_parser("problem", help="Problem subcommands")
     psub = c.add_subparsers(dest="problem_command", required=True)

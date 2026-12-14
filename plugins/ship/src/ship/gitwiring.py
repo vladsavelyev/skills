@@ -80,6 +80,12 @@ def commit_of(rev: str, cwd: str | None = None) -> str | None:
     return try_run(["git", "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"], cwd=cwd)
 
 
+def committed_at(sha: str, cwd: str | None = None) -> str:
+    """When commit `sha` was committed (its committer date, ISO 8601, to the second), as this machine's clock had it.
+    Aborts if this clone has no such commit."""
+    return run(["git", "show", "--no-patch", "--format=%cI", sha], cwd=cwd)
+
+
 def is_shallow(cwd: str | None = None) -> bool:
     return run(["git", "rev-parse", "--is-shallow-repository"], cwd=cwd) == "true"
 

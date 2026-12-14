@@ -78,7 +78,7 @@ def database(home: Path) -> Path:
     return home / "userdata" / "statev2.sqlite"
 
 
-def _databases(processes: Processes) -> list[Path]:
+def databases(processes: Processes) -> list[Path]:
     """The state database of each home, resolved, so one reached through two homes is read once."""
     found = []
     for home in homes(processes):
@@ -129,7 +129,7 @@ def threads(processes: Processes) -> list[tuple[str, Thread, int]]:
     """Each folder and live owning thread, counting its threads there: a shipping thread starts a thread for each
     reviewer and round, all in its folder, and archiving the thread that started them is what ends them all."""
     rows: list[tuple[str, str, str | None]] = []
-    for db in _databases(processes):
+    for db in databases(processes):
         with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
             rows += conn.execute(_LIVE_THREADS).fetchall()
     return [(folder, Thread(owner, title), n) for (folder, owner, title), n in Counter(rows).items()]

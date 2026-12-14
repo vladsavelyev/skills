@@ -461,6 +461,16 @@ every default, so "review with Grok" runs Grok alone, where it used to run besid
 on one brief, a name that replaced only some would need a rule for which, and for naming a default, that nothing
 asked for. "Also review with Grok" keeps the defaults beside it, which is #21's second set of finders.
 
+**31. Pricing review from transcripts after the fact → each round stores what it spent.** #30 priced review and fix
+from one machine's transcripts, once, by matching them to rounds by hand. The user wanted the tracker to show it for
+every feature: each reviewer's cost, and a best estimate of the fix cost each brought, though reviewers find the same
+problems. So each round stores tokens by model as it is recorded: each reviewer's from its T3 thread, the triage fork's
+and each fix fork's from its Claude Code transcript. Tokens, not dollars, so the tracker prices them from the gateway's
+catalogue and a stored round never goes stale; and none of the gateway's address in ship. A fix fork's spend is split
+by where in its transcript each problem was closed, since a fix's cost is mostly finding the cause, which its diff's
+size doesn't show; an even split was the fallback, used only for what a fork spent after its last close. A run with
+no transcript is `unmeasured`, never zero or a guess, so a total says how much it leaves out.
+
 ## Deliberately deferred
 
 - Mirroring problems to PR review threads (native resolved-thread UX).
