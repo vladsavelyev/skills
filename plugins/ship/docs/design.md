@@ -153,7 +153,8 @@ dollars: the ship tracker prices them when it shows them, so a price change rewr
 "seconds", "tokens": [{"model", "input", "cache_read", "cache_write", "output", "reasoning"}]}`, `input` the uncached
 input and `reasoning` the part of `output` spent thinking, or `{"unmeasured": "<why>"}` when nothing on the machine
 recorded it: never zero, never a guess. Each round written since keeps `usage`: `reviewers`, each reviewer's run by
-its model, summed over the turns of the T3 thread its `--reviewer` names (`thread=`, `source` `t3:<id>`), and
+its model, summed over the turns of the T3 thread its `--reviewer` names (`thread=`, `source` `t3:<id>`), unmeasured
+when T3 didn't wholly record a finished turn's usage, and
 `triage`, the review fork's own, from its Claude Code transcript (`claude:<file>`). A fork's shell has its session's
 id, not its own, so a command a fork runs reads the newest transcript of its skill in that session, as Claude Code
 marks each message (`attributionSkill`); ship runs one fork at a time. `fix_rounds` holds each fix fork's run

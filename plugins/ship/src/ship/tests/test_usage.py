@@ -13,7 +13,7 @@ from ship.usage import Message, Tokens
 SESSION = "5e55-10n"
 
 
-def _t3(tmp_path: Path, monkeypatch, *turns: tuple[str, str, dict | None]) -> None:
+def _t3(tmp_path: Path, monkeypatch, *turns: tuple[str, str, dict | None], model: str | None = "gpt-6.2-sol") -> None:
     """A T3 database holding `turns`, each its thread, status and `turnTokenUsage`, the one every read finds."""
     db = tmp_path / "statev2.sqlite"
     with closing(sqlite3.connect(db)) as conn:
@@ -22,7 +22,7 @@ def _t3(tmp_path: Path, monkeypatch, *turns: tuple[str, str, dict | None]) -> No
         )
         for ordinal, (thread, status, spent) in enumerate(turns):
             payload = {
-                "model": "gpt-6.2-sol",
+                "model": model,
                 "startedAt": "2026-12-14T17:00:00.000Z",
                 "completedAt": "2026-12-14T17:04:00.000Z",
                 "turnTokenUsage": spent,
@@ -71,14 +71,30 @@ def test_a_t3_thread_spent_the_sum_of_its_turns_its_input_less_the_cached_reads_
     }
 
 
-@pytest.mark.parametrize(
-    ("status", "spent"),
-    [("running", _turn(1, 0, 0, 1)), ("completed", None), ("completed", _turn(1, 0, 0, 1, "partial"))],
-)
-def test_a_t3_thread_with_a_turn_not_finished_is_refused_rather_than_read_short(tmp_path, monkeypatch, status, spent):
-    _t3(tmp_path, monkeypatch, ("rev", "completed", _turn(10, 0, 0, 1)), ("rev", status, spent))
+def test_a_t3_thread_with_a_turn_still_running_is_refused_rather_than_read_short(tmp_path, monkeypatch):
+    _t3(tmp_path, monkeypatch, ("rev", "completed", _turn(10, 0, 0, 1)), ("rev", "running", _turn(1, 0, 0, 1)))
     with pytest.raises(Refusal, match="record the round once every reviewer has finished"):
         usage.t3_thread("rev")
+
+
+@pytest.mark.parametrize(
+    ("status", "spent", "why"),
+    [
+        ("completed", None, "T3 recorded no usage for turn 1"),
+        ("completed", _turn(1, 0, 0, 1, "unavailable"), "T3 recorded unavailable usage for turn 1"),
+        ("failed", _turn(1, 0, 0, 1, "partial"), "T3 recorded partial usage for turn 1"),
+    ],
+)
+def test_a_t3_thread_that_finished_with_a_turn_t3_did_not_wholly_record_is_unmeasured(
+    tmp_path, monkeypatch, status, spent, why
+):
+    _t3(tmp_path, monkeypatch, ("rev", "completed", _turn(10, 0, 0, 1)), ("rev", status, spent))
+    assert usage.t3_thread("rev") == usage.Unmeasured(why)
+
+
+def test_a_t3_turn_with_no_model_is_unmeasured_rather_than_stored_without_one(tmp_path, monkeypatch):
+    _t3(tmp_path, monkeypatch, ("rev", "completed", _turn(10, 0, 0, 1)), model=None)
+    assert usage.t3_thread("rev") == usage.Unmeasured("T3 recorded no model for turn 0")
 
 
 def test_a_thread_no_t3_database_has_is_refused_rather_than_read_as_spending_nothing(tmp_path, monkeypatch):

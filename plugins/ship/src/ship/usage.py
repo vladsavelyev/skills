@@ -89,28 +89,34 @@ def _seconds(start: str, end: str) -> float:
     return (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds()
 
 
-def t3_thread(thread_id: str) -> Run:
+def t3_thread(thread_id: str) -> Run | Unmeasured:
     """What T3 thread `thread_id` spent, every turn of it, which must all have finished: a reviewer's thread is read
-    once its review is done. Refused when no T3 database on this machine has the thread."""
-    rows: list[tuple[str, str]] = []
+    once its review is done. Unmeasured when T3 didn't wholly record a turn's usage, which is final once the turn
+    finished. Refused when no T3 database on this machine has the thread."""
+    rows: list[tuple[int, str, str]] = []
     for db in t3.databases(Processes.read()):
         with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
             rows += conn.execute(
-                "SELECT status, payload_json FROM orchestration_v2_projection_provider_turns WHERE thread_id = ? "
-                "ORDER BY ordinal",
+                "SELECT ordinal, status, payload_json FROM orchestration_v2_projection_provider_turns "
+                "WHERE thread_id = ? ORDER BY ordinal",
                 (thread_id,),
             ).fetchall()
     if not rows:
         raise Refusal(f"No T3 thread {thread_id} on this machine has a turn: pass the reviewer's child thread id.")
+    if running := [ordinal for ordinal, status, _ in rows if status == "running"]:
+        raise Refusal(
+            f"T3 thread {thread_id} is still running turn {running[0]}: record the round once every reviewer has "
+            "finished."
+        )
     tokens, seconds = [], 0.0
-    for status, payload in rows:
+    for ordinal, _, payload in rows:
         turn = json.loads(payload)
-        spent = turn.get("turnTokenUsage")
-        if status != "completed" or spent is None or spent["usageStatus"] != "complete":
-            raise Refusal(
-                f"T3 thread {thread_id} has a turn that is {status} (usage {spent and spent['usageStatus']}): record "
-                "the round once every reviewer has finished."
-            )
+        if (spent := turn.get("turnTokenUsage")) is None:
+            return Unmeasured(f"T3 recorded no usage for turn {ordinal}")
+        if spent["usageStatus"] != "complete":
+            return Unmeasured(f"T3 recorded {spent['usageStatus']} usage for turn {ordinal}")
+        if turn.get("model") is None:
+            return Unmeasured(f"T3 recorded no model for turn {ordinal}")
         # T3's input counts the cached reads and writes too.
         cached, written = spent["cachedInputTokens"], spent["cacheCreationTokens"]
         tokens.append(
