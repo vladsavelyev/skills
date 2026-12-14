@@ -193,9 +193,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      instructions — cite file and rule), and smells in the PR's own code (misleading name,
      duplicated logic, unneeded abstraction) only with concrete cost here (a call site or input
      going wrong, cheaper fix inside the PR). Skip linter/formatter rules.
-   - Design, UI text: each string the diff puts on a screen. Report jargon, words it doesn't need,
-     a long raw paragraph where formatting, a chart, an icon or a picture would do, and detail not
-     behind a collapsed expand or a modal.
+   - Design, UI text: report jargon, internal names or raw values, words it doesn't need, a
+     sentence a chart or icon could show, and paragraphs too long that are hard to read.
 
    If you find nothing, say so plainly.
    ```
