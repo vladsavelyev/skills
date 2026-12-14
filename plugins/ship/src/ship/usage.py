@@ -15,12 +15,12 @@ A run with neither is `Unmeasured`, saying why, never zero tokens.
 
 import json
 import os
-import re
 import sqlite3
 from collections import defaultdict
-from collections.abc import Iterable
+from bisect import bisect_right
+from collections.abc import Iterable, Mapping
 from contextlib import closing
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -179,17 +179,12 @@ def _claude_session(session: str, start: str, end: str) -> list[Tokens] | Unmeas
     return spent
 
 
-# A fix fork's call closing a problem: `feature problem resolve <#>` or `feature problem wontfix <#>`.
-_CLOSES = re.compile(r"\bfeature problem (?:resolve|wontfix) P?(\d+)\b")
-
-
 @dataclass(frozen=True)
 class Message:
-    """An assistant message of a fork: what it spent, and the problems its shell commands closed."""
+    """An assistant message of a fork: when it was written, and what it spent."""
 
     at: str
     tokens: Tokens
-    closes: tuple[int, ...] = field(default=())
 
 
 @dataclass(frozen=True)
@@ -207,22 +202,38 @@ class Fork:
             by_model(m.tokens for m in self.messages),
         )
 
-    def by_problem(self, fixed: Iterable[int]) -> dict[int, tuple[Tokens, ...]]:
-        """What the fork spent on each problem of `fixed`: the messages since the last one that closed a problem of
-        them, up to and with the one that closes it, split evenly when that one closes several, and what it spent after
-        the last such message (its push and report) split evenly over them all."""
-        fixed = sorted(set(fixed))
+    def by_problem(self, closed: Mapping[int, str | None]) -> dict[int, tuple[Tokens, ...] | Unmeasured]:
+        """What the fork spent on each problem of `closed`, by when the tracker says it closed (a problem's
+        `closed_at`), not by the commands that tried to: the messages since the last close of them, up to the close of
+        it, split evenly over the problems closed with no message between (one command closing several), and what it
+        spent after the last close (its push) split evenly over them all. The tracker's clock and this machine's agree
+        to well under the seconds a command takes between two messages. A problem the tracker closed before the fork's
+        first message, or has no close time for, is unmeasured: the fork's spend says nothing of it."""
+        times = [datetime.fromisoformat(m.at) for m in self.messages]
+        shares: dict[int, tuple[Tokens, ...] | Unmeasured] = {}
+        # The problems closed after each message, by its index, before the next.
+        after: dict[int, list[int]] = defaultdict(list)
+        for n, at in sorted(closed.items()):
+            if at is None:
+                shares[n] = Unmeasured(f"the tracker has no time P{n} closed at")
+            elif (last := bisect_right(times, datetime.fromisoformat(at)) - 1) < 0:
+                shares[n] = Unmeasured(
+                    f"P{n} closed at {at}, before this fork's first message at {self.messages[0].at}"
+                )
+            else:
+                after[last].append(n)
         spent: dict[int, list[Tokens]] = defaultdict(list)
         pending: list[Tokens] = []
-        for message in self.messages:
+        for i, message in enumerate(self.messages):
             pending.append(message.tokens)
-            if closes := sorted(set(message.closes) & set(fixed)):
-                for n in closes:
-                    spent[n] += [t.share(len(closes)) for t in pending]
+            if together := after.get(i):
+                for n in together:
+                    spent[n] += [t.share(len(together)) for t in pending]
                 pending = []
-        for n in fixed:
-            spent[n] += [t.share(len(fixed)) for t in pending]
-        return {n: by_model(spent[n]) for n in fixed}
+        measured = [n for together in after.values() for n in together]
+        for n in measured:
+            spent[n] += [t.share(len(measured)) for t in pending]
+        return {n: shares[n] if n in shares else by_model(spent[n]) for n in sorted(closed)}
 
 
 def _projects() -> Path:
@@ -249,16 +260,8 @@ def _messages(path: Path) -> tuple[Message, ...]:
     seen: dict[str, Message] = {}
     for entry in _lines(path):
         message = entry.get("message") or {}
-        if entry.get("type") != "assistant" or "usage" not in message or message.get("model") == "<synthetic>":
-            continue
-        commands = [
-            block["input"].get("command", "")
-            for block in message.get("content") or ()
-            if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "Bash"
-        ]
-        closes = tuple(int(n) for command in commands for n in _CLOSES.findall(command))
-        if (known := seen.get(message["id"])) is not None:
-            seen[message["id"]] = replace(known, closes=known.closes + closes)
+        skipped = entry.get("type") != "assistant" or "usage" not in message or message.get("model") == "<synthetic>"
+        if skipped or message["id"] in seen:
             continue
         spent = message["usage"]
         seen[message["id"]] = Message(
@@ -271,7 +274,6 @@ def _messages(path: Path) -> tuple[Message, ...]:
                 output=spent["output_tokens"],
                 reasoning=(spent.get("output_tokens_details") or {}).get("thinking_tokens") or 0,
             ),
-            closes,
         )
     return tuple(seen.values())
 

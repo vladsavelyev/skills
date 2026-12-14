@@ -225,7 +225,7 @@ def test_a_fork_is_the_newest_transcript_of_its_skill_in_the_session_each_messag
     )
     fork = usage.fork("fix")
     assert fork.path.name == "agent-new.jsonl"
-    assert [m.closes for m in fork.messages] == [(), (4,)]
+    assert [m.at for m in fork.messages] == ["2026-12-14T11:00:00Z", "2026-12-14T11:00:30Z"]
     assert fork.run().stored() == {
         "source": "claude:agent-new.jsonl",
         "seconds": 30.0,
@@ -261,26 +261,28 @@ def test_a_fork_outside_a_claude_session_or_in_one_without_it_is_unmeasured(clau
     assert usage.fork("review") == usage.Unmeasured("not run in a Claude Code session")
 
 
-def _spent(output: int, *closes: int) -> Message:
-    return Message("2026-12-14T11:00:00Z", Tokens("opus", output=output), closes)
+def _spent(output: int, at: str) -> Message:
+    return Message(f"2026-12-14T11:{at}Z", Tokens("opus", output=output))
 
 
-def test_a_fix_fork_charges_each_problem_what_it_spent_up_to_closing_it_and_splits_the_rest_evenly():
+def test_a_fix_fork_charges_each_problem_what_it_spent_up_to_when_the_tracker_closed_it_and_splits_the_rest():
     fork = usage.Fork(
         Path("agent-f.jsonl"),
-        (
-            _spent(10),
-            _spent(20, 3),
-            _spent(30, 9),  # closes a problem the fork wasn't charged with: no segment ends here
-            _spent(40, 4, 5),
-            _spent(60),
-        ),
+        (_spent(10, "00:00"), _spent(20, "00:10"), _spent(30, "00:20"), _spent(40, "00:30"), _spent(60, "00:40")),
     )
-    shares = fork.by_problem([5, 3, 4])
+    # P3 closed after the second message; P4 and P5 by one command after the fourth. Every command naming a problem
+    # that failed, or closed a problem the fork isn't charged with, ends no share: only the tracker's closes count.
+    closed = {5: "2026-12-14T11:00:32Z", 3: "2026-12-14T11:00:12Z", 4: "2026-12-14T11:00:31.5Z"}
+    shares = fork.by_problem(closed)
     assert {n: [t.output for t in spent] for n, spent in shares.items()} == {3: [50.0], 4: [55.0], 5: [55.0]}
     assert sum(t.output for spent in shares.values() for t in spent) == 160
 
 
-def test_a_fix_fork_that_closed_no_problem_it_names_splits_everything_evenly():
-    fork = usage.Fork(Path("agent-f.jsonl"), (_spent(10), _spent(20)))
-    assert {n: [t.output for t in s] for n, s in fork.by_problem([1, 2]).items()} == {1: [15.0], 2: [15.0]}
+def test_a_problem_the_tracker_closed_before_the_fork_began_or_not_at_a_known_time_is_unmeasured_not_split_into():
+    fork = usage.Fork(Path("agent-f.jsonl"), (_spent(10, "00:00"), _spent(20, "01:00")))
+    shares = fork.by_problem({1: "2026-12-14T10:00:00Z", 2: "2026-12-14T11:00:30Z", 3: None})
+    assert shares[1] == usage.Unmeasured(
+        "P1 closed at 2026-12-14T10:00:00Z, before this fork's first message at 2026-12-14T11:00:00Z"
+    )
+    assert [t.output for t in shares[2]] == [30.0]
+    assert shares[3] == usage.Unmeasured("the tracker has no time P3 closed at")

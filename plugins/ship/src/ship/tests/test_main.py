@@ -1277,30 +1277,47 @@ def _fix_round(fake: fakes.FakeTracker) -> list[dict]:
     return _state(fake)["fix_rounds"]
 
 
-def test_fix_record_stores_what_the_fix_fork_spent_on_each_problem_it_closed(monkeypatch, fake_tracker, capsys):
-    _seed(fake_tracker, found=[fakes.problem(8, "med", closed="fixed"), fakes.problem(9, "low", closed="wontfix")])
+def _closed_at(problem: dict, at: str) -> dict:
+    return problem | {"closed_at": at}
+
+
+def test_fix_record_stores_what_the_fix_fork_spent_on_each_problem_by_when_the_tracker_closed_it(
+    monkeypatch, fake_tracker, capsys
+):
+    _seed(
+        fake_tracker,
+        found=[
+            _closed_at(fakes.problem(8, "med", closed="fixed"), "2026-12-14T11:00:05Z"),
+            _closed_at(fakes.problem(9, "low", closed="wontfix"), "2026-12-14T11:01:05Z"),
+            _closed_at(fakes.problem(10, "low", closed="fixed"), "2026-12-13T09:00:00Z"),
+        ],
+    )
     monkeypatch.setattr(cli, "_now", lambda: "2026-12-14T12:00:00Z")
     spend = (
-        usage.Message("2026-12-14T11:00:00Z", usage.Tokens("opus", output=30), (8,)),
-        usage.Message("2026-12-14T11:01:00Z", usage.Tokens("opus", output=10), (9,)),
+        usage.Message("2026-12-14T11:00:00Z", usage.Tokens("opus", output=30)),
+        usage.Message("2026-12-14T11:01:00Z", usage.Tokens("opus", output=10)),
         usage.Message("2026-12-14T11:02:00Z", usage.Tokens("opus", output=4)),
     )
     monkeypatch.setattr(usage, "fork", lambda skill: _fork(*spend))
-    cli.main(["fix", "record", "9", "8", "--branch", "add-oauth"])
+    cli.main(["fix", "record", "9", "8", "10", "--branch", "add-oauth"])
     (entry,) = _fix_round(fake_tracker)
     assert (entry["at"], entry["after_run"], entry["usage"]["source"]) == (
         "2026-12-14T12:00:00Z",
         _state(fake_tracker)["review_runs"],
         "claude:agent-f1x.jsonl",
     )
-    assert [(p["number"], p["tokens"][0]["output"]) for p in entry["problems"]] == [(8, 32.0), (9, 12.0)]
-    assert "Recorded the fix round" in capsys.readouterr().out
+    assert [(p["number"], p["tokens"][0]["output"]) for p in entry["problems"][:2]] == [(8, 32.0), (9, 12.0)]
+    unmeasured = "P10 closed at 2026-12-13T09:00:00Z, before this fork's first message at 2026-12-14T11:00:00Z"
+    assert entry["problems"][2] == {"number": 10, "unmeasured": unmeasured}
+    out = capsys.readouterr().out
+    assert "Recorded the fix round" in out
+    assert f"P10: unmeasured, {unmeasured}" in out
     assert fake_tracker.features[7]["events"][-1]["note"].startswith("🔧 Fix round after run")
 
 
 def test_fix_record_run_again_in_the_same_fork_replaces_its_round(monkeypatch, fake_tracker, capsys):
-    _seed(fake_tracker, found=[fakes.problem(8, "med", closed="fixed")])
-    spend = [usage.Message("2026-12-14T11:00:00Z", usage.Tokens("opus", output=30), (8,))]
+    _seed(fake_tracker, found=[_closed_at(fakes.problem(8, "med", closed="fixed"), "2026-12-14T11:00:05Z")])
+    spend = [usage.Message("2026-12-14T11:00:00Z", usage.Tokens("opus", output=30))]
     monkeypatch.setattr(usage, "fork", lambda skill: _fork(*spend))
     cli.main(["fix", "record", "8", "--branch", "add-oauth"])
     spend.append(usage.Message("2026-12-14T11:05:00Z", usage.Tokens("opus", output=6)))
@@ -1315,7 +1332,7 @@ def test_fix_record_outside_a_fix_fork_records_the_problems_it_closed_unmeasured
     cli.main(["fix", "record", "8", "--branch", "add-oauth"])
     (entry,) = _fix_round(fake_tracker)
     assert entry["usage"] == {"unmeasured": "not run in a Claude Code session"}
-    assert entry["problems"] == [{"number": 8}]
+    assert entry["problems"] == [{"number": 8, "unmeasured": "not run in a Claude Code session"}]
     assert "Spent: unmeasured, not run in a Claude Code session" in capsys.readouterr().out
 
 

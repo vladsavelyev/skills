@@ -949,8 +949,8 @@ def cmd_problem_drop(args: argparse.Namespace) -> None:
 
 
 def cmd_fix_record(args: argparse.Namespace) -> None:
-    """Record what the ship:fix fork this runs in spent, split over the problems it closed (`usage.Fork.by_problem`),
-    for the tracker to charge each problem's fix to the reviewers that found it."""
+    """Record what the ship:fix fork this runs in spent, split over the problems it closed by when the tracker closed
+    each (`usage.Fork.by_problem`), for the tracker to charge each problem's fix to the reviewers that found it."""
     branch = args.branch or current_branch()
     fixed = sorted(set(args.problems))
     with feature.changing(branch) as change:
@@ -963,23 +963,31 @@ def cmd_fix_record(args: argparse.Namespace) -> None:
                 "fork closed, once it has closed them."
             )
         spent = usage.fork("fix")
-        entry: dict = {"at": _now(), "after_run": change.state["review_runs"]}
         if isinstance(spent, usage.Unmeasured):
-            entry |= {"usage": spent.stored(), "problems": [{"number": n} for n in fixed]}
+            run, shares = spent, dict.fromkeys(fixed, spent)
         else:
-            shares = spent.by_problem(fixed)
-            entry |= {
-                "usage": spent.run().stored(),
-                "problems": [{"number": n, "tokens": [t.stored() for t in shares[n]]} for n in fixed],
-            }
+            run, shares = spent.run(), spent.by_problem({n: filed[n].closed_at for n in fixed})
+        entry = {
+            "at": _now(),
+            "after_run": change.state["review_runs"],
+            "usage": run.stored(),
+            "problems": [{"number": n} | _share(shares[n]) for n in fixed],
+        }
         replaced = record_fix_round(change.state, entry)
         closed = ", ".join(f"P{n}" for n in fixed) or "no problem"
         _save(change, note=None if replaced else f"🔧 Fix round after run {entry['after_run']}: closed {closed}.")
     print(f"{'Updated' if replaced else 'Recorded'} the fix round after run {entry['after_run']} on {ref}: {closed}")
     if isinstance(spent, usage.Unmeasured):
         print(f"Spent: unmeasured, {spent.why}")
-    else:
-        print(f"Spent: read from {spent.path.name}, {len(spent.messages)} messages")
+        return
+    print(f"Spent: read from {spent.path.name}, {len(spent.messages)} messages")
+    for n, share in shares.items():
+        if isinstance(share, usage.Unmeasured):
+            print(f"P{n}: unmeasured, {share.why}")
+
+
+def _share(share: tuple[usage.Tokens, ...] | usage.Unmeasured) -> dict:
+    return share.stored() if isinstance(share, usage.Unmeasured) else {"tokens": [t.stored() for t in share]}
 
 
 def cmd_problem_show(args: argparse.Namespace) -> None:
