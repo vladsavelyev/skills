@@ -71,8 +71,7 @@ request settles: leave it open, and put the question, its options and your recom
 report. So is a `wontfix` a reviewer disputed (the problem's last comment), when the evidence still
 says it isn't relevant: give both sides.
 
-Before the report, wait for every test run you started, push once with every fix committed, then `feature fix
-record <#>…` with every problem you closed.
+Before the report, wait for every test run you started, and push once with every fix committed.
 Uncommitted changes that were there before you started aren't yours: leave them, and say so.
 
 ## Rules

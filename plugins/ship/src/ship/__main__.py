@@ -950,37 +950,39 @@ def cmd_problem_drop(args: argparse.Namespace) -> None:
 
 
 def cmd_fix_record(args: argparse.Namespace) -> None:
-    """Record what the ship:fix fork this runs in spent, split over the problems it closed by when it finished each
-    (`_finished_at`, `usage.Fork.by_problem`), for the tracker to charge each problem's fix to the reviewers that found
-    it."""
+    """Record what the ship:fix fork that ended last in this session spent, report or not, split over the problems it
+    closed, those closed since its first message, by when it finished each (`_finished_at`, `usage.Fork.by_problem`),
+    for the tracker to charge each problem's fix to the reviewers that found it. ship runs it once the fork ends, so a
+    fork that ended before its report is on record too."""
     branch = args.branch or current_branch()
-    fixed = sorted(set(args.problems))
     with feature.changing(branch) as change:
-        ref, filed = change.ref, {p.number: p for p in change.snapshot().problems}
-        if stray := [n for n in fixed if n not in filed]:
-            sys.exit(f"Refusing to record a fix round on {ref}: {_numbered(stray)} is not one of its problems.")
-        if still := [n for n in fixed if filed[n].open]:
-            sys.exit(
-                f"Refusing to record a fix round on {ref}: {_numbered(still)} is still open. Name the problems this "
-                "fork closed, once it has closed them."
-            )
+        ref = change.ref
         spent = usage.fork("fix")
         if isinstance(spent, usage.Unmeasured):
-            run, shares = spent, dict.fromkeys(fixed, spent)
+            run, shares = spent, {}
         else:
-            run, shares = spent.run(), spent.by_problem({n: _finished_at(filed[n]) for n in fixed})
+            began = datetime.fromisoformat(spent.messages[0].at)
+            fixed = [
+                p
+                for p in change.snapshot().problems
+                if not p.open and p.closed_at is not None and datetime.fromisoformat(p.closed_at) >= began
+            ]
+            run, shares = spent.run(), spent.by_problem({p.number: _finished_at(p) for p in fixed})
         entry = {
             "at": _now(),
             "after_run": change.state["review_runs"],
             "usage": run.stored(),
-            "problems": [{"number": n} | _share(shares[n]) for n in fixed],
+            "problems": [{"number": n} | _share(share) for n, share in shares.items()],
         }
         replaced = record_fix_round(change.state, entry)
-        closed = ", ".join(f"P{n}" for n in fixed) or "no problem"
-        _save(change, note=None if replaced else f"🔧 Fix round after run {entry['after_run']}: closed {closed}.")
+        closed = (
+            f"unmeasured, {spent.why}"
+            if isinstance(spent, usage.Unmeasured)
+            else f"closed {', '.join(f'P{n}' for n in shares) or 'no problem'}"
+        )
+        _save(change, note=None if replaced else f"🔧 Fix round after run {entry['after_run']}: {closed}.")
     print(f"{'Updated' if replaced else 'Recorded'} the fix round after run {entry['after_run']} on {ref}: {closed}")
     if isinstance(spent, usage.Unmeasured):
-        print(f"Spent: unmeasured, {spent.why}")
         return
     print(f"Spent: read from {spent.path.name}, {len(spent.messages)} messages")
     for n, share in shares.items():
@@ -2174,9 +2176,8 @@ def build_parser() -> argparse.ArgumentParser:
     fsub = c.add_subparsers(dest="fix_command", required=True)
     fr = fsub.add_parser(
         "record",
-        help="Record what this fix fork spent, on each problem it closed: run in the ship:fix fork, before its report",
+        help="Record what the ship:fix fork that ended last spent, on each problem it closed: run once it ends",
     )
-    fr.add_argument("problems", nargs="*", type=int, metavar="PROBLEM", help="Every problem this fork closed")
     fr.add_argument("--branch")
     fr.set_defaults(func=cmd_fix_record)
 

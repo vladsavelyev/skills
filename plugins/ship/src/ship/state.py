@@ -141,7 +141,7 @@ def fix_rounds(state: dict) -> list[dict]:
 
 def record_fix_round(state: dict, entry: dict) -> bool:
     """Record fix round `entry` on `state`, in place of the one read from the same fork (`usage.source`): a re-run of
-    `feature fix record` in that fork, which has spent more since. Returns whether it replaced one."""
+    `feature fix record` on that fork. Returns whether it replaced one."""
     rounds = fix_rounds(state)
     source = entry["usage"].get("source")
     kept = [r for r in rounds if source is None or r["usage"].get("source") != source]

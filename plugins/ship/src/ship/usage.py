@@ -6,9 +6,10 @@ tracker prices them at display time), so a stored round never goes stale when a 
   spend is read from the transcripts of the Claude session T3 ran it in, its subagents' too.
 - Claude Code writes a session's transcript at `<config dir>/projects/<project>/<session>.jsonl` and each subagent's
   under it (`<session>/subagents/agent-<id>.jsonl`), each assistant message with its usage. ship's review and fix
-  forks are such subagents. A fork's shell has its session's id, not its own, so a command a fork runs reads the
-  newest transcript of its skill in the session: the fork running it, as ship runs one fork at a time. The command it
-  is running isn't in it yet; what the fork spent before is. The agents it spawned, and theirs, spent for it too:
+  forks are such subagents. A fork's shell has its session's id, not its own, so a command reads the newest transcript
+  of the skill in its session, as ship runs one fork at a time: the review fork running it, which hasn't written the
+  command into it yet, or the fix fork that ended last, which ship records once it ends. The agents it spawned, and
+  theirs, spent for it too:
   their transcripts are beside its, each naming the agent that spawned it in a meta file (`agent-<id>.meta.json`,
   `parentAgentId`).
 
@@ -303,8 +304,8 @@ def _in_time_order(paths: Iterable[Path]) -> tuple[Message, ...]:
 
 
 def fork(skill: str) -> Fork | Unmeasured:
-    """The fork of ship's skill `skill` this command runs in, with every agent it spawned, and theirs: the newest
-    transcript of that skill in this Claude session that no other of that skill spawned (the agents a fork spawns carry
+    """The newest fork of ship's skill `skill` in this Claude session, with every agent it spawned, and theirs: the
+    newest transcript of that skill in the session that no other of that skill spawned (the agents a fork spawns carry
     its skill too). Unmeasured outside a Claude session or when the session ran no such fork."""
     if (session := os.environ.get(SESSION_ENV)) is None:
         return Unmeasured("not run in a Claude Code session")
@@ -321,5 +322,5 @@ def fork(skill: str) -> Fork | Unmeasured:
         return agent == newest
 
     if not (messages := _in_time_order(path for agent, path in paths.items() if spawned_by_it(agent))):
-        return Unmeasured(f"the ship:{skill} fork's transcript {paths[newest].name} has no message yet")
+        return Unmeasured(f"the ship:{skill} fork's transcript {paths[newest].name} has no message")
     return Fork(paths[newest], messages)
