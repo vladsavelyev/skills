@@ -123,11 +123,17 @@ def _message(id: str, at: str, *, skill: str | None, model="claude-opus-5-5", ou
     }
 
 
-def _transcript(config: Path, name: str, *entries: dict, session: str = SESSION, partial: str = "") -> Path:
+def _transcript(
+    config: Path, name: str, *entries: dict, session: str = SESSION, partial: str = "", parent: str | None = None
+) -> Path:
+    """Subagent `name`'s transcript in `session`, with the meta file Claude Code writes beside it: the agent that spawned
+    it, `parent`, none for one the session's main agent spawned."""
     path = config / "projects" / "-home-repo" / session / "subagents" / f"agent-{name}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = [{"type": "user", "message": {"role": "user", "content": "Base directory for this skill: /x"}}, *entries]
     path.write_text("".join(json.dumps(e) + "\n" for e in lines) + partial)
+    meta = {"agentType": "general-purpose"} | ({} if parent is None else {"parentAgentId": parent})
+    path.with_name(f"agent-{name}.meta.json").write_text(json.dumps(meta))
     return path
 
 
@@ -163,6 +169,25 @@ def test_a_fork_is_the_newest_transcript_of_its_skill_in_the_session_each_messag
         "seconds": 30.0,
         "tokens": [
             {"model": "claude-opus-5-5", "input": 4, "cache_read": 200, "cache_write": 40, "output": 20, "reasoning": 0}
+        ],
+    }
+
+
+def test_a_fork_spent_what_every_agent_it_spawned_did_too_each_once_in_time_order(claude):
+    _transcript(claude, "outer", _message("o1", "2026-12-14T10:59:00Z", skill="ship:ship"))
+    _transcript(claude, "fork", _message("f1", "2026-12-14T11:00:00Z", skill="ship:fix"), parent="outer")
+    # Its children carry its skill too, and the newest of them is written after it: still not the fork.
+    _transcript(claude, "child", _message("c1", "2026-12-14T11:00:10Z", skill="ship:fix", output=5), parent="fork")
+    _transcript(claude, "grandchild", _message("g1", "2026-12-14T11:00:05Z", skill=None, output=3), parent="child")
+    _transcript(claude, "sibling", _message("s1", "2026-12-14T11:00:20Z", skill=None, output=99), parent="outer")
+    fork = usage.fork("fix")
+    assert fork.path.name == "agent-fork.jsonl"
+    assert [m.at for m in fork.messages] == ["2026-12-14T11:00:00Z", "2026-12-14T11:00:05Z", "2026-12-14T11:00:10Z"]
+    assert fork.run().stored() == {
+        "source": "claude:agent-fork.jsonl",
+        "seconds": 10.0,
+        "tokens": [
+            {"model": "claude-opus-5-5", "input": 6, "cache_read": 300, "cache_write": 60, "output": 18, "reasoning": 0}
         ],
     }
 

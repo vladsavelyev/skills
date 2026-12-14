@@ -157,7 +157,9 @@ its model, summed over the turns of the T3 thread its `--reviewer` names (`threa
 when T3 didn't wholly record a finished turn's usage, and
 `triage`, the review fork's own, from its Claude Code transcript (`claude:<file>`). A fork's shell has its session's
 id, not its own, so a command a fork runs reads the newest transcript of its skill in that session, as Claude Code
-marks each message (`attributionSkill`); ship runs one fork at a time. `fix_rounds` holds each fix fork's run
+marks each message (`attributionSkill`), that no other of its skill spawned; ship runs one fork at a time. A fork's
+run takes in every agent it spawned, and theirs, each named the child of its spawner in its meta file
+(`parentAgentId`). `fix_rounds` holds each fix fork's run
 (`feature fix record`), after the round `after_run`, and what it spent on each problem it closed (`tokens`, absent when
 the run is unmeasured): the messages since the last one that closed one of them, up to and with the one whose
 `feature problem resolve` or `wontfix` closes it, split evenly when it closes several, and what came after the last

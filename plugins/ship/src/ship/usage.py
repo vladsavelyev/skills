@@ -7,7 +7,8 @@ tracker prices them at display time), so a stored round never goes stale when a 
   (`<config dir>/projects/<project>/<session>/subagents/agent-<id>.jsonl`), each assistant message with its usage. A
   fork's shell has its session's id, not its own, so a command a fork runs reads the newest transcript of its skill in
   the session: the fork running it, as ship runs one fork at a time. The command it is running isn't in it yet; what
-  the fork spent before is.
+  the fork spent before is. The agents it spawned, and theirs, spent for it too: their transcripts are beside its, each
+  naming the agent that spawned it in a meta file (`agent-<id>.meta.json`, `parentAgentId`).
 
 A run with neither is `Unmeasured`, saying why, never zero tokens.
 """
@@ -148,9 +149,10 @@ class Message:
 
 @dataclass(frozen=True)
 class Fork:
-    """A ship skill's fork, read from its transcript."""
+    """A ship skill's fork, read from its transcript (`path`) and those of the agents it spawned."""
 
     path: Path
+    # Its messages and theirs, in time order.
     messages: tuple[Message, ...]
 
     def run(self) -> Run:
@@ -229,17 +231,39 @@ def _messages(path: Path) -> tuple[Message, ...]:
     return tuple(seen.values())
 
 
+def _agent(path: Path) -> str:
+    """The agent id of the subagent whose transcript is at `path` (`agent-<id>.jsonl`)."""
+    return path.name.removeprefix("agent-").removesuffix(".jsonl")
+
+
+def _parent(path: Path) -> str | None:
+    """The agent id of the subagent that spawned the one whose transcript is at `path`, as Claude Code writes it in the
+    meta file beside it, None for one the session's main agent spawned."""
+    return json.loads(path.with_name(f"agent-{_agent(path)}.meta.json").read_text()).get("parentAgentId")
+
+
+def _in_time_order(paths: Iterable[Path]) -> tuple[Message, ...]:
+    return tuple(sorted((m for p in paths for m in _messages(p)), key=lambda m: datetime.fromisoformat(m.at)))
+
+
 def fork(skill: str) -> Fork | Unmeasured:
-    """The fork of ship's skill `skill` this command runs in: the newest transcript of that skill in this Claude
-    session, Unmeasured outside a Claude session or when the session ran no such fork."""
+    """The fork of ship's skill `skill` this command runs in, with every agent it spawned, and theirs: the newest
+    transcript of that skill in this Claude session that no other of that skill spawned (the agents a fork spawns carry
+    its skill too). Unmeasured outside a Claude session or when the session ran no such fork."""
     if (session := os.environ.get(SESSION_ENV)) is None:
         return Unmeasured("not run in a Claude Code session")
-    transcripts = [
-        path for path in _projects().glob(f"*/{session}/subagents/agent-*.jsonl") if _skill(path) == f"ship:{skill}"
-    ]
-    if not transcripts:
+    paths = {_agent(p): p for p in _projects().glob(f"*/{session}/subagents/agent-*.jsonl")}
+    parents = {agent: _parent(path) for agent, path in paths.items()}
+    tagged = {agent for agent, path in paths.items() if _skill(path) == f"ship:{skill}"}
+    if not (forks := [agent for agent in tagged if parents[agent] not in tagged]):
         return Unmeasured(f"Claude session {session} has no transcript of a ship:{skill} fork")
-    newest = max(transcripts, key=lambda p: p.stat().st_mtime)
-    if not (messages := _messages(newest)):
-        return Unmeasured(f"the ship:{skill} fork's transcript {newest.name} has no message yet")
-    return Fork(newest, messages)
+    newest = max(forks, key=lambda agent: paths[agent].stat().st_mtime)
+
+    def spawned_by_it(agent: str | None) -> bool:
+        while agent is not None and agent != newest:
+            agent = parents.get(agent)
+        return agent == newest
+
+    if not (messages := _in_time_order(path for agent, path in paths.items() if spawned_by_it(agent))):
+        return Unmeasured(f"the ship:{skill} fork's transcript {paths[newest].name} has no message yet")
+    return Fork(paths[newest], messages)
