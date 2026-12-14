@@ -112,24 +112,20 @@ def test_the_navari_5355_admin_merge_is_refused_with_whats_open(monkeypatch):
     assert _notes(tracker) == []
 
 
-def test_a_spent_budget_with_nothing_open_takes_a_request_to_merge_as_the_users_say_so(monkeypatch):
+def test_a_spent_budget_with_nothing_open_buys_the_round_that_readies_it(monkeypatch):
     _stub_pr(monkeypatch, verdict=Verdict.NEEDS_DECISION, open_problem=False)
     refusal = _check(_call())
-    assert "No problem is open. If the user asked to merge it, that request is their say-so" in refusal
-    assert "Tell the user what is open" not in refusal and "Only if the user, told this" not in refusal
-
-
-def test_an_open_problem_still_needs_the_user_told_of_it_past_a_spent_budget(monkeypatch):
-    _stub_pr(monkeypatch, verdict=Verdict.NEEDS_DECISION)
-    refusal = _check(_call())
-    assert "P5400 [med] stale cache" in refusal and "Only if the user, told this, still wants it merged" in refusal
+    assert "No problem is open. If the user asked to merge it, ready it: `feature budget --set 2 --branch fix-it`" in (
+        refusal
+    )
+    assert "Tell the user what is open" not in refusal
 
 
 def test_an_unreviewed_head_with_nothing_open_is_reviewed_before_it_merges(monkeypatch):
     _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN, open_problem=False)
     refusal = _check(_call())
     assert "No problem is open. Review it with `Skill(ship:ship)` until the gate is OPEN." in refusal
-    assert "Only if the user, told this, still wants it merged" in refusal
+    assert "feature budget" not in refusal
 
 
 def test_the_users_reason_lets_it_through_on_the_record(monkeypatch):

@@ -33,7 +33,7 @@ terminates — a real reviewer always finds *something*. After it, a fourth ends
 | --- | --- | --- |
 | `OPEN` | 0 | No open problems, and nothing since the last review needs one (low fixes, base merges, docs and tests don't). Ship it. |
 | `REVIEW_AGAIN` | 10 | Open problems or unreviewed code left, review budget remains. |
-| `NEEDS_DECISION` | 20 | Budget spent, the loop is churning, or a redesign didn't hold. Open problems still get closed; a human decides whether to review the fixes in another round, merge, split, or redesign again. |
+| `NEEDS_DECISION` | 20 | Budget spent, the loop is churning, or a redesign didn't hold. Open problems still get closed. If the user asked to merge, a bought round reviews the fixes; otherwise a human decides whether to review the fixes in another round, merge, split, or redesign again. |
 | `MERGED` | 30 | The PR is in. Nothing left to review; close the feature out. |
 | `REDESIGN` | 40 | A kind of bug came back after its fix. The run redesigns without asking, unless the redesign changes a public API, stored data or a shared environment: it first cuts that kind of case unless the PR's intent needs it, else builds one of competing designs, each critiqued blind, closing the problems it fixes with its commits; then `feature redesign` buys the round that reviews it. |
 
@@ -232,8 +232,7 @@ The plugin's `hooks/hooks.json` runs three:
   turn until the gate is `OPEN` or `MERGED`, short of `feature escalate` or `feature release`.
 - PreToolUse on Bash and on T3 Code's `pull_request_merge`, `feature-merge-guard`: a merge of a
   tracked PR is refused while its gate is shut, and so is an auto-merge or a merge-queue merge of
-  one at any gate, and a T3 stack merge of any PR. A user who has been told and still wants it, or who asked to
-  merge a PR whose gate is `NEEDS_DECISION` with no problem open, gets it with
+  one at any gate, and a T3 stack merge of any PR. A user who has been told and still wants it gets it with
   `SHIP_PAST_GATE="<their reason>"` in front of the `gh pr merge` (for a T3 merge, the one its refusal
   prints, or a `feature land`), and the reason goes on the feature's timeline. `feature land` makes
   the same check itself, since it runs `gh pr merge` from Python, out of the hook's sight.
