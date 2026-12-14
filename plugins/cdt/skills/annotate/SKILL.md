@@ -58,8 +58,7 @@ marks over the screenshot taken of it.
    tag goes below its outline, or inside its top, when the space above is off the screenshot or
    taken, and may sit inside a larger outline, over its element; if one hides something, mark a
    tighter element.
-5. **Place** each scene in the PR body as a one-line caption of what it shows, then, for a pair, a
-   table:
+5. **Place** each scene in the PR body as a one-line caption of what it shows, then a table:
 
    ```markdown
    An EDC query on an AE log line: folder, form and log line, and the plan item.
@@ -69,5 +68,4 @@ marks over the screenshot taken of it.
    | ![](./02-before.png) | ![](./02-after.png) |
    ```
 
-   An after with no before (a page that didn't exist) goes under its caption on its own, with no
-   table. Attach the files as the `pr-description` skill says.
+   Attach the files as the `pr-description` skill says.

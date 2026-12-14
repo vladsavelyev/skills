@@ -12,12 +12,13 @@ description: "Writes a PR's description and its proof that the change works. TRI
    screenshot, or a command's output where the change shows (a CLI, a script, a log). Never a
    test's output: it belongs in the commit. Docs, comments or a refactor get none. Record only
    data the PR's readers may see.
-3. **Screenshots** first. A change to a page that exists has a before, from the base branch,
-   framed like the after: per scene, a line saying what it shows, then a `| Before | After |`
-   table, the change marked on both halves by the `cdt:annotate` skill (Claude Code only: it
-   drives the `cdt` MCP). Only a new page goes alone. Screencast only what shows over time (an
-   animation, what a click leads to) with cdt's `screencast_start` and `screencast_stop`.
-4. **A command's output**: `**Before**: …` and `**After**: …`; a new command, the after alone.
+3. **Screenshots** first. Every change has a before, from the base branch, framed like the
+   after: per scene, a line saying what it shows, then a `| Before | After |` table, the change
+   marked on both halves by the `cdt:annotate` skill (Claude Code only: it drives the `cdt` MCP).
+   A new page's or command's before is where it's reached from, without it: the nav, the parent
+   page, `--help`. Screencast only what shows over time (an animation, what a click leads to)
+   with cdt's `screencast_start` and `screencast_stop`.
+4. **A command's output**: `**Before**: …` and `**After**: …`.
 5. **Attach** files: put `![](./<file>)` where each belongs in the body file, then, from their
    folder, `gh pr edit <n> --body-file <body> --attach ./<file>…` uploads them and rewrites the
    links (no `--attach` in `gh pr edit --help`: upgrade `gh`). On a PR ship tracks,
