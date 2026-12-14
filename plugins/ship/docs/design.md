@@ -150,8 +150,8 @@ as `regressed` (its numbers, with their count as `regressions`). The link itself
 which `feature problem add --repeats` files it with), and `review record` reads it back before its one state write.
 **What a round spends.** ship stores what each review and fix run spent as tokens by model (`usage.py`), never as
 dollars: the ship tracker prices them when it shows them, so a price change rewrites no round. A run is `{"source",
-"seconds", "tokens": [{"model", "input", "cache_read", "cache_write", "output", "reasoning"}]}`, `input` the uncached
-input and `reasoning` the part of `output` spent thinking, or `{"unmeasured": "<why>"}` when nothing on the machine
+"seconds", "tokens": [{"model", "input", "cache_read", "cache_write", "output", "reasoning"}]}`, `seconds` how long it
+ran (a T3 turn from its start, a fork from its prompt, each to its end), `input` the uncached input and `reasoning` the part of `output` spent thinking, or `{"unmeasured": "<why>"}` when nothing on the machine
 recorded it: never zero, never a guess. Each round written since keeps `usage`: `reviewers`, each reviewer's run by
 its model, summed over the turns of the T3 thread its `--reviewer` names (`thread=`, `source` `t3:<id>`). T3 counts
 a turn's main agent only, so a Claude thread's spend in its turns is read from its session's transcripts, the

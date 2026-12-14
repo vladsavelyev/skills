@@ -209,13 +209,16 @@ class Fork:
     """A ship skill's fork, read from its transcript (`path`) and those of the agents it spawned."""
 
     path: Path
+    # When its transcript began: the entry of its prompt.
+    began: str
     # Its messages and theirs, in time order.
     messages: tuple[Message, ...]
 
     def run(self) -> Run:
+        """What it spent, and how long it ran: from its prompt to its last answer, as a T3 turn runs from its start."""
         return Run(
             f"claude:{self.path.name}",
-            _seconds(self.messages[0].at, self.messages[-1].at),
+            _seconds(self.began, self.messages[-1].at),
             by_model(m.tokens for m in self.messages),
         )
 
@@ -334,7 +337,7 @@ def _fork(paths: Mapping[str, Path], agent: str) -> Fork | Unmeasured:
 
     if not (messages := _in_time_order(path for a, path in paths.items() if spawned_by_it(a))):
         return Unmeasured(f"the fork's transcript {paths[agent].name} has no message: it ended before its first answer")
-    return Fork(paths[agent], messages)
+    return Fork(paths[agent], next(_lines(paths[agent]))["timestamp"], messages)
 
 
 def fork(skill: str) -> Fork | Unmeasured:

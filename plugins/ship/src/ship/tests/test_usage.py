@@ -215,13 +215,25 @@ def _message(id: str, at: str, *, skill: str | None, model="claude-opus-5-5", ou
 
 
 def _transcript(
-    config: Path, name: str, *entries: dict, session: str = SESSION, partial: str = "", parent: str | None = None
+    config: Path,
+    name: str,
+    *entries: dict,
+    session: str = SESSION,
+    partial: str = "",
+    parent: str | None = None,
+    prompted: str | None = None,
 ) -> Path:
-    """Subagent `name`'s transcript in `session`, with the meta file Claude Code writes beside it: the agent that spawned
-    it, `parent`, none for one the session's main agent spawned."""
+    """Subagent `name`'s transcript in `session`, opening with its prompt, written at `prompted` (by default with its
+    first entry), with the meta file Claude Code writes beside it: the agent that spawned it, `parent`, none for one the
+    session's main agent spawned."""
     path = config / "projects" / "-home-repo" / session / "subagents" / f"agent-{name}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    lines = [{"type": "user", "message": {"role": "user", "content": "Base directory for this skill: /x"}}, *entries]
+    prompt = {
+        "type": "user",
+        "timestamp": prompted or entries[0]["timestamp"],
+        "message": {"role": "user", "content": "Base directory for this skill: /x"},
+    }
+    lines = [prompt, *entries]
     path.write_text("".join(json.dumps(e) + "\n" for e in lines) + partial)
     meta = {"agentType": "general-purpose"} | ({} if parent is None else {"parentAgentId": parent})
     path.with_name(f"agent-{name}.meta.json").write_text(json.dumps(meta))
@@ -283,6 +295,14 @@ def test_a_fork_spent_what_every_agent_it_spawned_did_too_each_once_in_time_orde
     }
 
 
+def test_a_fork_ran_from_its_prompt_to_its_last_answer(claude):
+    # Its first answer came 6.5 s after its prompt, and it answered once.
+    _transcript(
+        claude, "fork", _message("f1", "2026-12-14T11:00:06.5Z", skill="ship:fix"), prompted="2026-12-14T11:00:00Z"
+    )
+    assert usage.subagent("fork", "fix").run().stored()["seconds"] == 6.5
+
+
 def test_a_fork_outside_a_claude_session_or_in_one_without_it_is_unmeasured(claude, monkeypatch):
     _transcript(claude, "review", _message("r1", "2026-12-14T12:00:00Z", skill="ship:review"))
     assert usage.fork("fix") == usage.Unmeasured(f"Claude session {SESSION} has no transcript of a ship:fix fork")
@@ -333,6 +353,7 @@ def _spent(output: int, at: str) -> Message:
 def test_a_fix_fork_charges_each_problem_what_it_spent_up_to_when_it_finished_it_and_splits_the_rest():
     fork = usage.Fork(
         Path("agent-f.jsonl"),
+        "2026-12-14T11:00:00Z",
         (_spent(10, "00:00"), _spent(20, "00:10"), _spent(30, "00:20"), _spent(40, "00:30"), _spent(60, "00:40")),
     )
     # P3 finished after the second message; P4 and P5 by one command after the fourth.
@@ -343,7 +364,7 @@ def test_a_fix_fork_charges_each_problem_what_it_spent_up_to_when_it_finished_it
 
 
 def test_a_problem_finished_before_the_fork_began_or_not_at_a_known_time_is_unmeasured_not_split_into():
-    fork = usage.Fork(Path("agent-f.jsonl"), (_spent(10, "00:00"), _spent(20, "01:00")))
+    fork = usage.Fork(Path("agent-f.jsonl"), "2026-12-14T11:00:00Z", (_spent(10, "00:00"), _spent(20, "01:00")))
     shares = fork.by_problem({1: "2026-12-14T10:00:00Z", 2: "2026-12-14T11:00:30Z", 3: None})
     assert shares[1] == usage.Unmeasured(
         "P1 was finished at 2026-12-14T10:00:00Z, before this fork's first message at 2026-12-14T11:00:00Z"

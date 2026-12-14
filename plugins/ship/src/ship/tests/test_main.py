@@ -1270,7 +1270,7 @@ def test_review_record_stores_what_each_reviewer_spent_in_its_t3_thread_and_the_
 
 
 def _fork(*messages: usage.Message) -> usage.Fork:
-    return usage.Fork(cli.Path("agent-f1x.jsonl"), messages)
+    return usage.Fork(cli.Path("agent-f1x.jsonl"), messages[0].at, messages)
 
 
 def _fix_round(fake: fakes.FakeTracker) -> list[dict]:
