@@ -979,13 +979,18 @@ def cmd_fix_record(args: argparse.Namespace) -> None:
             "problems": [{"number": n} | _share(share) for n, share in shares.items()],
         }
         replaced = record_fix_round(change.state, entry)
+        # The note is for the tracker's timeline, which people read: why a round went unmeasured names transcript
+        # files, so only the command's output says it.
         closed = (
-            f"unmeasured, {spent.why}"
+            "spend not measured"
             if isinstance(spent, usage.Unmeasured)
-            else f"closed {', '.join(f'P{n}' for n in shares) or 'no problem'}"
+            else f"closed {', '.join(f'P{n}' for n in shares) or 'nothing'}"
         )
         _save(change, note=None if replaced else f"🔧 Fix round after run {entry['after_run']}: {closed}.")
-    print(f"{'Updated' if replaced else 'Recorded'} the fix round after run {entry['after_run']} on {ref}: {closed}")
+    why = f", {spent.why}" if isinstance(spent, usage.Unmeasured) else ""
+    print(
+        f"{'Updated' if replaced else 'Recorded'} the fix round after run {entry['after_run']} on {ref}: {closed}{why}"
+    )
     if isinstance(spent, usage.Unmeasured):
         return
     print(f"Spent: read from {spent.path.name}, {len(spent.messages)} messages")

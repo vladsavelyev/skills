@@ -1410,7 +1410,7 @@ def test_fix_record_run_again_in_the_same_fork_replaces_its_round(monkeypatch, f
 
 
 def test_fix_record_of_a_fork_that_ended_before_its_first_answer_records_it_unmeasured_leaving_the_last_round(
-    monkeypatch, fake_tracker, tmp_path
+    monkeypatch, fake_tracker, tmp_path, capsys
 ):
     # Round 1's fork is on record; round 2's died on its first request, writing only a synthetic message, untagged.
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
@@ -1441,6 +1441,21 @@ def test_fix_record_of_a_fork_that_ended_before_its_first_answer_records_it_unme
         },
     ]
     assert first["agent"] == "a1" and first["after_run"] == 0
+    # The tracker's timeline, which people read, says it plainly; the command's output keeps why.
+    assert fake_tracker.features[7]["events"][-1]["note"] == "🔧 Fix round after run 2: spend not measured."
+    assert capsys.readouterr().out.endswith(
+        "Recorded the fix round after run 2 on F7: spend not measured, the fork's transcript agent-b2.jsonl has no "
+        "message: it ended before its first answer\n"
+    )
+
+
+def test_fix_record_of_a_fork_that_closed_nothing_says_so(monkeypatch, fake_tracker, tmp_path, capsys):
+    _held_for_fix(monkeypatch, fake_tracker, tmp_path, found=[fakes.problem(8, "med")])
+    spend = (usage.Message("2026-12-14T11:00:00Z", usage.Tokens("opus", output=30)),)
+    monkeypatch.setattr(usage, "subagent", lambda agent, skill: _fork(*spend))
+    cli.main(_FIX_RECORD)
+    assert fake_tracker.features[7]["events"][-1]["note"] == "🔧 Fix round after run 0: closed nothing."
+    assert "Recorded the fix round after run 0 on F7: closed nothing" in capsys.readouterr().out
 
 
 def test_fix_record_refuses_a_subagent_of_another_skill_recording_nothing(monkeypatch, fake_tracker, tmp_path):
