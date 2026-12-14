@@ -163,10 +163,10 @@ ship runs one fork at a time. A fork's run takes in every agent it spawned, and 
 spawner in its meta file (`parentAgentId`). `fix_rounds` holds each fix fork's run, which ship records once the fork
 ends, report or not (`feature fix record`), after the round `after_run`, and what it spent on each problem it closed,
 those closed since its first message (`tokens`, else `unmeasured` with why), split at the times it finished each: its
-close's last fix commit (the fork commits each fix as it goes, then resolves them all at once), else, for one closed
-without a commit, the tracker's close. The messages since the last finish up to a problem's are its, split evenly over
-problems finished with no message between, and what came after the last finish (resolving, the push, the report) split
-evenly over all. A problem finished before the fork's first message is unmeasured. A state gets `fix_rounds` with its
+close's last fix commit (a fork may resolve its problems in one command after all the work, when only its commits'
+times tell them apart), else, for one closed without a commit, the tracker's close. The messages since the last finish
+up to a problem's are its, split evenly over problems finished with no message between, and what came after the last
+finish (resolving, the push, the report) split evenly over all. A problem finished before the fork's first message is unmeasured. A state gets `fix_rounds` with its
 first fix round. The tracker charges each reviewer its run, a share of the triage by the findings it reported, and a
 share of each problem's fix by the reviewers that found it.
 

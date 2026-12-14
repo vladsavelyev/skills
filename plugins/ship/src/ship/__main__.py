@@ -992,10 +992,10 @@ def cmd_fix_record(args: argparse.Namespace) -> None:
 
 def _finished_at(found: Problem) -> str | None:
     """When the fix fork finished problem `found`, by the close it is closed by (one reopened was closed before): that
-    close's last fix commit, as the fix skill commits each fix as it goes and resolves them all after the work; for one
-    closed without a commit (`wontfix`), when the tracker closed it. Git
-    keeps a commit's time to the second, after the message that ran the commit, so a commit finished its problem by the
-    end of that second."""
+    close's last fix commit, as a fork may resolve its problems in one command after all the work, so the tracker's close
+    times can't tell its problems' work apart and its commits' times can; for one closed without a commit (`wontfix`),
+    when the tracker closed it. Git keeps a commit's time to the second, after the message that ran the commit, so a
+    commit finished its problem by the end of that second."""
     close = found.last_close
     if close.closed_as != problems.FIXED or not close.commits:
         return found.closed_at
