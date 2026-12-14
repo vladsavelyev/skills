@@ -163,9 +163,10 @@ A fork's run takes in every agent it spawned, and theirs, each named the child o
 (`parentAgentId`). `fix_rounds` holds each fix fork's run (`feature fix record`), after the round `after_run`, and
 what it spent on each problem it closed (`tokens`, else `unmeasured` with why), split at the times the tracker closed
 them, not at the commands that tried to: the messages since the last close of them up to its close, split evenly over
-problems closed with no message between (one command closing several), and what came after the last close (the push,
-the report) split evenly over all. A problem the tracker closed before the fork's first message is unmeasured. A state
-gets `fix_rounds` with its first fix round. The tracker charges each reviewer its run, a share of the triage by the
+problems closed with no message between (one command closing several), and what came after the last close (the push)
+split evenly over all. A problem the tracker closed before the fork's first message is unmeasured. A fork's run is
+what it spent up to the command that reads it: the fix fork's report after `feature fix record`, and whatever the
+review fork does after `review record`, aren't counted. A state gets `fix_rounds` with its first fix round. The tracker charges each reviewer its run, a share of the triage by the
 findings it reported, and a share of each problem's fix by the reviewers that found it.
 
 Each round `review record` measured keeps it under `measured` (`measure.Measured`; see "Review stats"), with the gate's
