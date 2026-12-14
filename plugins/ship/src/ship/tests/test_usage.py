@@ -13,13 +13,31 @@ from ship.usage import Message, Tokens
 SESSION = "5e55-10n"
 
 
-def _t3(tmp_path: Path, monkeypatch, *turns: tuple[str, str, dict | None], model: str | None = "gpt-6.2-sol") -> None:
-    """A T3 database holding `turns`, each its thread, status and `turnTokenUsage`, the one every read finds."""
+def _t3(
+    tmp_path: Path,
+    monkeypatch,
+    *turns: tuple[str, str, dict | None],
+    model: str | None = "gpt-6.2-sol",
+    driver: str = "codex",
+) -> None:
+    """A T3 database holding `turns`, each its thread, status and `turnTokenUsage`, the one every read finds: each
+    thread on one provider thread of `driver`, a Claude one in Claude session `SESSION`."""
     db = tmp_path / "statev2.sqlite"
     with closing(sqlite3.connect(db)) as conn:
         conn.execute(
-            "CREATE TABLE orchestration_v2_projection_provider_turns (thread_id, ordinal, status, payload_json)"
+            "CREATE TABLE orchestration_v2_projection_provider_turns "
+            "(thread_id, provider_thread_id, ordinal, status, payload_json)"
         )
+        conn.execute(
+            "CREATE TABLE orchestration_v2_projection_provider_threads "
+            "(provider_thread_id, thread_id, driver, payload_json)"
+        )
+        for thread in dict.fromkeys(thread for thread, _, _ in turns):
+            payload = {"nativeThreadRef": {"driver": driver, "nativeId": SESSION, "strength": "strong"}}
+            conn.execute(
+                "INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?)",
+                (f"pt-{thread}", thread, driver, json.dumps(payload)),
+            )
         for ordinal, (thread, status, spent) in enumerate(turns):
             payload = {
                 "model": model,
@@ -28,21 +46,25 @@ def _t3(tmp_path: Path, monkeypatch, *turns: tuple[str, str, dict | None], model
                 "turnTokenUsage": spent,
             }
             conn.execute(
-                "INSERT INTO orchestration_v2_projection_provider_turns VALUES (?, ?, ?, ?)",
-                (thread, ordinal, status, json.dumps(payload)),
+                "INSERT INTO orchestration_v2_projection_provider_turns VALUES (?, ?, ?, ?, ?)",
+                (thread, f"pt-{thread}", ordinal, status, json.dumps(payload)),
             )
         conn.commit()
     monkeypatch.setattr(t3, "databases", lambda processes: [db])
     monkeypatch.setattr(usage.Processes, "read", classmethod(lambda cls: None))
 
 
-def _turn(input_tokens: int, cached: int, written: int, output: int, status: str = "complete") -> dict:
+def _turn(
+    input_tokens: int, cached: int, written: int, output: int, status: str = "complete", subagents: bool = False
+) -> dict:
     return {
+        "usageScope": "main_agent",
         "inputTokens": input_tokens,
         "cachedInputTokens": cached,
         "cacheCreationTokens": written,
         "outputTokens": output,
         "reasoningTokens": output // 2,
+        "hasSubagents": subagents,
         "usageStatus": status,
     }
 
@@ -95,6 +117,46 @@ def test_a_t3_thread_that_finished_with_a_turn_t3_did_not_wholly_record_is_unmea
 def test_a_t3_turn_with_no_model_is_unmeasured_rather_than_stored_without_one(tmp_path, monkeypatch):
     _t3(tmp_path, monkeypatch, ("rev", "completed", _turn(10, 0, 0, 1)), model=None)
     assert usage.t3_thread("rev") == usage.Unmeasured("T3 recorded no model for turn 0")
+
+
+def test_a_t3_turn_that_spawned_subagents_t3_left_out_is_unmeasured(tmp_path, monkeypatch):
+    _t3(tmp_path, monkeypatch, ("rev", "completed", _turn(10, 0, 0, 1, subagents=True)))
+    assert usage.t3_thread("rev") == usage.Unmeasured(
+        "T3 counts only the main agent of turn 0, which spawned subagents"
+    )
+
+
+def _session_transcript(config: Path, *entries: dict) -> Path:
+    """The main transcript of Claude session `SESSION`."""
+    path = config / "projects" / "-home-repo" / f"{SESSION}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(e) + "\n" for e in entries))
+    return path
+
+
+def test_a_claude_reviewers_thread_spent_what_its_session_and_every_subagent_of_it_did_in_its_turns(
+    claude, tmp_path, monkeypatch
+):
+    # T3 counts only the main agent, and folds the rest into `otherUsage`, with no model or cache split.
+    _t3(tmp_path, monkeypatch, ("rev", "completed", _turn(999, 0, 0, 999) | {"otherUsage": {}}), driver="claudeAgent")
+    _session_transcript(
+        claude,
+        _message("before", "2026-12-14T16:00:00.000Z", skill=None, output=1000),  # history from before its turns
+        _message("m1", "2026-12-14T17:00:10.000Z", skill=None, output=7),
+    )
+    _transcript(claude, "verifier", _message("v1", "2026-12-14T17:01:00.000Z", skill=None, output=5))
+    assert usage.t3_thread("rev").stored() == {
+        "source": "t3:rev",
+        "seconds": 240.0,
+        "tokens": [
+            {"model": "claude-opus-5-5", "input": 4, "cache_read": 200, "cache_write": 40, "output": 12, "reasoning": 0}
+        ],
+    }
+
+
+def test_a_claude_reviewers_thread_whose_session_is_not_on_this_machine_is_unmeasured(claude, tmp_path, monkeypatch):
+    _t3(tmp_path, monkeypatch, ("rev", "completed", _turn(10, 0, 0, 1)), driver="claudeAgent")
+    assert usage.t3_thread("rev") == usage.Unmeasured(f"Claude session {SESSION}'s transcript is not on this machine")
 
 
 def test_a_thread_no_t3_database_has_is_refused_rather_than_read_as_spending_nothing(tmp_path, monkeypatch):

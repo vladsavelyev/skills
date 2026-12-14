@@ -153,9 +153,10 @@ dollars: the ship tracker prices them when it shows them, so a price change rewr
 "seconds", "tokens": [{"model", "input", "cache_read", "cache_write", "output", "reasoning"}]}`, `input` the uncached
 input and `reasoning` the part of `output` spent thinking, or `{"unmeasured": "<why>"}` when nothing on the machine
 recorded it: never zero, never a guess. Each round written since keeps `usage`: `reviewers`, each reviewer's run by
-its model, summed over the turns of the T3 thread its `--reviewer` names (`thread=`, `source` `t3:<id>`), unmeasured
-when T3 didn't wholly record a finished turn's usage, and
-`triage`, the review fork's own, from its Claude Code transcript (`claude:<file>`). A fork's shell has its session's
+its model, summed over the turns of the T3 thread its `--reviewer` names (`thread=`, `source` `t3:<id>`). T3 counts
+a turn's main agent only, so a Claude thread's spend in its turns is read from its session's transcripts, the
+subagents' too; another's run is unmeasured when a turn spawned subagents or T3 didn't wholly record a finished turn's
+usage. Then `triage`, the review fork's own, from its Claude Code transcript (`claude:<file>`). A fork's shell has its session's
 id, not its own, so a command a fork runs reads the newest transcript of its skill in that session, as Claude Code
 marks each message (`attributionSkill`), that no other of its skill spawned; ship runs one fork at a time. A fork's
 run takes in every agent it spawned, and theirs, each named the child of its spawner in its meta file

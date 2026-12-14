@@ -92,30 +92,52 @@ def _seconds(start: str, end: str) -> float:
 
 def t3_thread(thread_id: str) -> Run | Unmeasured:
     """What T3 thread `thread_id` spent, every turn of it, which must all have finished: a reviewer's thread is read
-    once its review is done. Unmeasured when T3 didn't wholly record a turn's usage, which is final once the turn
-    finished. Refused when no T3 database on this machine has the thread."""
-    rows: list[tuple[int, str, str]] = []
+    once its review is done. Refused when no T3 database on this machine has the thread.
+
+    T3 counts a turn's main agent only. A Claude turn's subagents are in its session's transcripts, so what a Claude
+    session spent in the thread's turns is read from there (`_claude_session`); another's turn that spawned subagents
+    is unmeasured. So is a run with a turn T3 didn't wholly record, which is final once the turn finished."""
+    turns: list[tuple[int, str, str, str]] = []
+    drivers: dict[str, tuple[str, dict]] = {}
     for db in t3.databases(Processes.read()):
         with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
-            rows += conn.execute(
-                "SELECT ordinal, status, payload_json FROM orchestration_v2_projection_provider_turns "
+            turns += conn.execute(
+                "SELECT ordinal, status, provider_thread_id, payload_json FROM orchestration_v2_projection_provider_turns "
                 "WHERE thread_id = ? ORDER BY ordinal",
                 (thread_id,),
             ).fetchall()
-    if not rows:
+            drivers |= {
+                provider_thread: (driver, json.loads(payload))
+                for provider_thread, driver, payload in conn.execute(
+                    "SELECT provider_thread_id, driver, payload_json FROM orchestration_v2_projection_provider_threads "
+                    "WHERE thread_id = ?",
+                    (thread_id,),
+                )
+            }
+    if not turns:
         raise Refusal(f"No T3 thread {thread_id} on this machine has a turn: pass the reviewer's child thread id.")
-    if running := [ordinal for ordinal, status, _ in rows if status == "running"]:
+    if running := [ordinal for ordinal, status, _, _ in turns if status == "running"]:
         raise Refusal(
             f"T3 thread {thread_id} is still running turn {running[0]}: record the round once every reviewer has "
             "finished."
         )
     tokens, seconds = [], 0.0
-    for ordinal, _, payload in rows:
+    sessions: dict[str, list[dict]] = defaultdict(list)
+    for ordinal, _, provider_thread, payload in turns:
         turn = json.loads(payload)
+        seconds += _seconds(turn["startedAt"], turn["completedAt"])
+        driver, native = drivers[provider_thread]
+        if driver == CLAUDE:
+            if (session := native["nativeThreadRef"]) is None:
+                return Unmeasured(f"T3 recorded no Claude session for turn {ordinal}")
+            sessions[session["nativeId"]].append(turn)
+            continue
         if (spent := turn.get("turnTokenUsage")) is None:
             return Unmeasured(f"T3 recorded no usage for turn {ordinal}")
         if spent["usageStatus"] != "complete":
             return Unmeasured(f"T3 recorded {spent['usageStatus']} usage for turn {ordinal}")
+        if spent["hasSubagents"]:
+            return Unmeasured(f"T3 counts only the main agent of turn {ordinal}, which spawned subagents")
         if turn.get("model") is None:
             return Unmeasured(f"T3 recorded no model for turn {ordinal}")
         # T3's input counts the cached reads and writes too.
@@ -130,8 +152,31 @@ def t3_thread(thread_id: str) -> Run | Unmeasured:
                 reasoning=spent["reasoningTokens"],
             )
         )
-        seconds += _seconds(turn["startedAt"], turn["completedAt"])
+    for session, its_turns in sessions.items():
+        spent = _claude_session(
+            session, min(t["startedAt"] for t in its_turns), max(t["completedAt"] for t in its_turns)
+        )
+        if isinstance(spent, Unmeasured):
+            return spent
+        tokens += spent
     return Run(f"t3:{thread_id}", seconds, by_model(tokens))
+
+
+# The T3 driver of a Claude Code thread.
+CLAUDE = "claudeAgent"
+
+
+def _claude_session(session: str, start: str, end: str) -> list[Tokens] | Unmeasured:
+    """What Claude session `session` and every subagent of it spent from `start` to `end`: the history a resumed
+    session holds from before is not the thread's."""
+    if not (found := list(_projects().glob(f"*/{session}.jsonl"))):
+        return Unmeasured(f"Claude session {session}'s transcript is not on this machine")
+    (main,) = found
+    since, until = datetime.fromisoformat(start), datetime.fromisoformat(end)
+    paths = [main, *(main.parent / session / "subagents").glob("agent-*.jsonl")]
+    if not (spent := [m.tokens for m in _in_time_order(paths) if since <= datetime.fromisoformat(m.at) <= until]):
+        return Unmeasured(f"Claude session {session}'s transcript has no message from {start} to {end}")
+    return spent
 
 
 # A fix fork's call closing a problem: `feature problem resolve <#>` or `feature problem wontfix <#>`.
