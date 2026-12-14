@@ -74,10 +74,12 @@ from .problems import Problem
 from .shell import CommandFailed
 from .state import (
     TERMINAL_STATUS,
+    drops,
     found_in,
     landed,
     link,
     new_state,
+    record_drop,
     record_redesign,
     review_rounds,
     reviewed_prs,
@@ -889,14 +891,41 @@ def _problem_line(found: Problem) -> str:
 
 def cmd_problem_list(args: argparse.Namespace) -> None:
     branch = args.branch or current_branch()
-    found = feature.snapshot(branch).problems
+    feat = feature.snapshot(branch)
+    found = feat.problems
     if args.open:
         found = problems.blocking(found)
-    if not found:
+    dismissed = [] if args.open else drops(feat.state)
+    if not found and not dismissed:
         print("No problems.")
         return
     for p in found:
         print(_problem_line(p))
+    if dismissed:
+        if found:
+            print()
+        print("Dropped:")
+        for item in dismissed:
+            who = f" ({item['reviewer']})" if item.get("reviewer") else ""
+            print(f"  D{item['id']}  [{item['reason']}]  {item['title']}{who} — {item['why']}")
+
+
+def cmd_problem_drop(args: argparse.Namespace) -> None:
+    """Record a dropped reviewer finding by content so later blind rounds recognize re-raises."""
+    branch = args.branch or current_branch()
+    title, why = args.title.strip(), args.why.strip()
+    reviewer_name = args.reviewer.strip() if args.reviewer else None
+    with feature.changing(branch) as change:
+        drop_id, added = record_drop(
+            change.state, title=title, reason=args.reason, why=why, reviewer=reviewer_name, at=_now()
+        )
+        if added:
+            who = f" ({reviewer_name})" if reviewer_name else ""
+            _save(change, note=f"🚫 Dropped D{drop_id} [{args.reason}]{who}: {title} — {why}")
+    if added:
+        print(f"Dropped D{drop_id} [{args.reason}] {title} — {why}")
+    else:
+        print(f"D{drop_id} [{args.reason}] is recorded on {change.ref} already: {title}")
 
 
 def cmd_problem_show(args: argparse.Namespace) -> None:
@@ -2126,6 +2155,20 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("number", type=int)
     ps.add_argument("--branch")
     ps.set_defaults(func=cmd_problem_show)
+    pd = psub.add_parser("drop", help="Record a dropped reviewer finding so later blind rounds recognize re-raises")
+    pd.add_argument("--title", required=True, type=_said)
+    pd.add_argument(
+        "--reason",
+        required=True,
+        choices=[
+            r.value
+            for r in (assess.DropReason.UNCONFIRMED, assess.DropReason.PRE_EXISTING, assess.DropReason.OUT_OF_SCOPE)
+        ],
+    )
+    pd.add_argument("--why", required=True, type=_said)
+    pd.add_argument("--reviewer")
+    pd.add_argument("--branch")
+    pd.set_defaults(func=cmd_problem_drop)
 
     c = sub.add_parser("status", help="Reconstruct and print feature state")
     c.add_argument("--branch")

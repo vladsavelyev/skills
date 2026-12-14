@@ -40,7 +40,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 | Find the PR's worktree, refusing one outside this thread's checkout or a checkout of another repo | `feature worktree --repo <OWNER/NAME> --branch <branch> --inside <checkout>` |
 | Pin the round: the default reviewers, the worktree they read, the PR, head and base to record, the range they review | `feature reviewer --branch <branch>` |
 | Record a review | `feature review record --pr <PR#> --sha <sha> --base <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer "<model>" [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...] [--reviewer …]` |
-| Problems | `feature problem list [--open]`, `show <#>`, `add [--repeats <fixed #>]`, `block <#> --reason "…"` |
+| Problems | `feature problem list [--open]`, `show <#>`, `add [--repeats <fixed #>]`, `block <#> --reason "…"`, `drop --title "…" --reason <r> --why "…"` |
 | Merge check | `feature gate`: exit 0 OPEN, 10 REVIEW_AGAIN, 20 NEEDS_DECISION, 30 MERGED, 40 REDESIGN; 1/2 mean the command failed |
 
 ## Review round
@@ -167,15 +167,18 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    format, a DB column or stored file another reader parses, a config key or feature flag,
    another language reading the same bytes, code a few hops downstream, the source of a library
    the change leans on. Check each against the code before reporting it. Skip style and taste.
-   Skip a scenario no user, operator or deploy of this repo reaches in normal use (several
-   unlikely events at once, a timing window nobody hits, a caller or configuration nothing has),
-   unless the PR is about exactly that. Work through the diff from each of these angles in turn:
-   - every changed line, and the function around it: what input, state, timing or platform makes
-     it wrong? A bug in an unchanged line of a touched function counts when the PR re-exposes it.
-   - every line the diff deletes or replaces: the behaviour or guard it kept, and where the new
-     code keeps it. Nowhere is a finding.
-   - every function the diff changes: its callers (a new precondition, return shape, exception or
-     ordering) and its callees (a parallel change that makes the call unsafe).
+   Skip a scenario no user, operator or deploy reaches in normal use (several unlikely events at
+   once, concurrent local CLI processes racing, a hostile local user writing a parent directory, or
+   an unreachable caller/config), unless the PR is about that. Work through the diff from four
+   angles:
+   - every changed line and surrounding function: what input, state, timing or platform breaks it?
+     (An unchanged line in a touched function counts if the PR re-exposes it.)
+   - every deleted or replaced line: where does the new code keep its guard or behaviour? Nowhere
+     is a finding.
+   - every changed function: its callers (preconditions, return shape, exceptions, ordering) and
+     callees (broken assumptions).
+   - every parity claim: where the description, comments or code says something behaves "as X does"
+     (or mirrors another command, page or API), read X's code and check each claim against it.
 
    For each defect give (no severity): title; file:line; failure scenario (inputs/state → wrong
    outcome); evidence (cited, traced, or ran with script); root-cause fix.
@@ -184,9 +187,9 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    root-cause fix; no severity). Report only what THIS PR should change — not what main does,
    unasked extras of your own, or refactors of code it barely touches:
    - Spec: what the PR's intent asks for that the diff leaves missing or partial, and behaviour
-     the diff adds that nothing asked for. Intent is the PR description's prose (evidence shows
-     what was built, not asked), referenced issues, and the user's request: <recorded request, or
-     "none recorded">. Quote the line of intent. Asked for but built wrong goes under defects.
+     the diff adds that nothing asked for. Intent is the PR description (including what its evidence
+     demonstrates), referenced issues, and the user's request: <recorded request, or "none
+     recorded">. Quote the line of intent. Asked for but built wrong goes under defects.
    - Design: breaches of repo coding rules (AGENTS.md, CLAUDE.md, CONTRIBUTING.md, your
      instructions — cite file and rule), and smells in the PR's own code (misleading name,
      duplicated logic, unneeded abstraction) only with concrete cost here (a call site or input
@@ -230,56 +233,39 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    - complexity, how hard the change is to get right. high: subtle state, ordering, caching, new
      invariants, many interacting parts. med: real logic in a few places. low: mechanical or local.
    ```
-4. **Now load state**: `feature problem list --open`, plus closed problems for regression checks.
-5. **Verify and dedup each finding** of every reviewer against the real code. Keep which reviewer
-   each finding came from, so each problem steps 5–6 file or block is credited to every reviewer
-   whose findings went into it, and keep, per reviewer, each finding you drop as step 7 records it:
-   the problem it repeats, as `matched=<#>` (one the bullet on a repeated problem keeps as matched),
-   else its reason: `unconfirmed` (stuck at cited, or it didn't
-   hold up against the code: a citation that doesn't say what it claims, a spec gap whose quoted
-   intent doesn't, a rule breach the cited rule doesn't cover, a comment the brief's keep list
-   covers), `pre-existing` (real, but this PR didn't cause it: a smell outside the PR's own code
-   and a comment the PR didn't add or rewrite among them), or `out-of-scope` (the bullet
-   below). A finding merged into a problem this
-   round files or blocks is credited, not dropped, whoever else found it, and two findings of one
-   reviewer that are the same defect are one finding of it.
-   - The same defect from several reviewers is one finding: merge them, keeping the better
-     evidence and failure scenario, and credit its problem to each of them.
-   - Take its evidence at least to traced, and to ran when a script or test against the real
-     code is cheap. Stuck at cited → drop it as `unconfirmed`.
-   - Never run `sudo`, not even `sudo -n`: it stops for the user's approval. To make a file owned by
-     root or by a uid the host doesn't know, chown it from a container (`docker run --rm -v <dir>:/d
-     alpine chown -R <uid>:<gid> /d/<path>`), and hand it back the same way once done, so the
-     scratch dir can be deleted.
-   - Not this PR's to change → `out-of-scope`, decided before severity: a scenario or case the brief
-     says to skip, a smell or a flaw a comment covers with no concrete cost, a restructuring of code
-     the PR barely touches. A breach of a documented rule in its own code, and a claim of its own
-     (description, test, comment, name) its code doesn't bear out, are always its own.
-   - A defect of its own off the PR's intent that normal use still reaches (another path, a rare
-     case) is still its own.
-   - Same meaning as a problem of the feature: a repeated problem, sorted by how it closed, as
-     `feature problem list` shows it:
-     - Open → skip, kept as `matched=<#>`.
-     - Closed as `unknown`, in a feature imported from GitHub issues: history here, another
-       feature's problem or an issue that was gone → a new problem, filed as any other.
-     - Closed without a fix: `wontfix` (closed as not relevant), or, in a feature imported from
-       GitHub issues, not planned or a duplicate → skip, kept as
-       `matched=<#>`, unless the new repro answers why it was closed. Then `block` it. A problem
-       disputed twice goes to the human: escalate with both sides.
-     - Fixed, by a fix the round's head holds (`git merge-base --is-ancestor <fix> <head>` for one of
-       its fix commits, or any fix when it has none) → regression. `feature problem block <#> --reason
-       "rediscovered: <repro>"`, and pass it in `--found` (and, if high/med, in `--regressions`).
-     - Fixed, by a fix pushed after the round's head → skip, kept as `matched=<#>`: the head the
-       reviewers read doesn't have the fix yet.
-   - A new bug, but the same mistake as a CLOSED fixed problem in a new place: a fix at the root of
-     that problem's cause would have prevented this one too → file it with `--repeats <#>`. It tells
-     the gate the fix patched an instance, not the cause. A shared category isn't enough: two
-     unrelated missing null checks don't repeat each other.
-   - Not caused by this PR → not a problem of this PR, so don't `problem add` it and it doesn't hold
-     the gate. If it survives the same verification, list it under `Pre-existing` in the report,
-     with the merged PR that brought it in if `git log -L` or `git blame` on its lines finds one
-     (`gh pr list --repo <OWNER/NAME> --state merged --search <commit>`): the ship run records it as escaping that PR's
-     review.
+4. **Load state**: `feature problem list` (shows open, closed, and previously dropped `D<n>` findings).
+5. **Verify and dedup each finding** against real code. Track each reviewer's credits and drops for
+   step 7: `matched=<#>` for repeated problems, else `unconfirmed`, `pre-existing`, or
+   `out-of-scope`. A finding merged into a filed/blocked problem is credited, not dropped; two
+   findings of one reviewer for the same defect count once.
+   - Merge duplicates across reviewers, keeping the stronger evidence, and credit every finder.
+   - Evidence must reach traced (or ran when cheap). Stuck at cited → drop as `unconfirmed`.
+   - Never run `sudo` (even `sudo -n`); for root-owned test files use `docker run --rm -v <dir>:/d
+     alpine chown -R <uid>:<gid> /d/<path>` and chown back before cleanup.
+   - Not this PR's to change → `out-of-scope`: skipped scenarios from the brief, smells/comment
+     flaws with no concrete cost, refactors of barely touched code. Rule breaches and false claims
+     in this PR's own code stay its own.
+   - A defect of its own off the PR's intent on a realistic path stays its own.
+   - Matches a previously dropped `D<n>` from `feature problem list` → skip (counted under its drop
+     reason), unless new evidence refutes why it was dropped (then file it with `problem add`).
+   - Matches a problem of the feature (`feature problem list`):
+     - Open → skip (`matched=<#>`).
+     - Closed as `unknown` (imported) → file as a new problem.
+     - Closed unfixed (`wontfix`, `not planned`, `duplicate`) → skip (`matched=<#>`), unless new
+       repro refutes why it closed (then `block`; disputed twice → escalate).
+     - Fixed by a commit in `<head>` (`git merge-base --is-ancestor <fix> <head>`, or any fix with
+       no commits) → regression: `feature problem block <#> --reason "rediscovered: <repro>"`, pass
+       in `--found` (and `--regressions` if high/med).
+     - Fixed after `<head>` → skip (`matched=<#>`).
+   - Same root cause as a closed fixed problem in a new place → file with `--repeats <#>`.
+   - **Pre-existing**: only bugs in untouched code this PR didn't introduce or re-expose. **A bug
+     in this PR's own new or changed code belongs to this PR even if it copies an old pattern
+     elsewhere.** Genuine pre-existing bugs don't hold the gate: record with `problem drop --reason
+     pre-existing` and list under `Pre-existing` with the PR that introduced them (`git blame` +
+     `gh pr list --repo <OWNER/NAME> --state merged --search <commit>`).
+   - **Record every new drop**: for each dropped finding (`unconfirmed`, `pre-existing`,
+     `out-of-scope`) not matching an existing `D<n>`, run `feature problem drop --title "…"
+     --reason <r> --why "<evidence>" [--reviewer "<model>"]`.
    - **Classify verified findings blind**: if step 5 leaves any new verified defect, `Spec`, or
      `Design` finding (or verified pre-existing bug), run one fresh isolated `Agent` with only a
      one-line repo summary, the numbered findings (title, `file:line`, failure scenario / quoted
@@ -352,6 +338,7 @@ Did: <one line>
 Review: <provider> <model> for each reviewer, the comments one marked; graded risk <…> (blast radius <…>), complexity <…>   (or not run: <why>, with the failing reviewer's error verbatim if it failed)
 Gate: <the gate line from `feature review record` or `feature gate`, its reasons included, or not run>
 Open: P<n> [sev] <title> — <file:line>, fix: <root-cause fix>   (every open problem, low included, one per line; or none)
+Dropped: D<n> [<reason>] <title> — <why>   (every finding dropped this round, one per line; or none)
 Pre-existing: [sev] <title> — <file:line>, <failure scenario>, fix: <root-cause fix>, brought in by: <PR#, or unknown>   (bugs this PR didn't cause, one per line; or none)
 Blocked: <only when the round couldn't run: no PR, the PR's base isn't the tracked parent, this thread's checkout can't hold the PR, feature ownership (adopt's refusal over whose the PR is), a reviewer unavailable or failed; what it needs>
 ```

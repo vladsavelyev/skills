@@ -112,6 +112,27 @@ def record_redesign(state: dict, *, rounds: int, chains: list[int], reason: str)
     state["redesigns"] = [*redesigns(state), entry]
 
 
+def drops(state: dict) -> list[dict]:
+    """Dismissed findings recorded on `state` (`feature problem drop`), oldest first."""
+    return list(state.get("drops") or ())
+
+
+def record_drop(
+    state: dict, *, title: str, reason: str, why: str, reviewer: str | None = None, at: str
+) -> tuple[int, bool]:
+    """Record a dropped reviewer finding by content, idempotent on `(title, reason, why)`. Returns `(id, added)`."""
+    existing = drops(state)
+    for item in existing:
+        if (item.get("title"), item.get("reason"), item.get("why")) == (title, reason, why):
+            return int(item["id"]), False
+    drop_id = max((int(item["id"]) for item in existing), default=0) + 1
+    entry: dict = {"id": drop_id, "title": title, "reason": reason, "why": why, "at": at}
+    if reviewer:
+        entry["reviewer"] = reviewer
+    state["drops"] = [*existing, entry]
+    return drop_id, True
+
+
 def found(entry: dict) -> dict[str, list[int]] | None:
     """The problems review round `entry` found, by severity, or None for a round recorded before `found` existed,
     which kept only their counts (and for a placeholder or a marker, which keep none): kept ON PURPOSE, as those
