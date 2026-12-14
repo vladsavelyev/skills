@@ -69,5 +69,5 @@ marks over the screenshot taken of it.
    | ![](./02-before.png) | ![](./02-after.png) |
    ```
 
-   An after with no before (a feature that didn't exist) goes under its caption on its own, with
-   no table. Attach the files as "Prove the PR works" in your instructions says.
+   An after with no before (a page that didn't exist) goes under its caption on its own, with no
+   table. Attach the files as the `pr-description` skill says.
