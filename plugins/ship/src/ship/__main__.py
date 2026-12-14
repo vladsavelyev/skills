@@ -958,7 +958,7 @@ def cmd_fix_record(args: argparse.Namespace) -> None:
     run = _the_run(args)
     if (held := _run_hold(run)) is None:
         sys.exit(f"Refusing to record a fix round of {run}: this session doesn't hold it, so it ran none of it.")
-    spent = usage.subagent(args.agent)
+    spent = usage.subagent(args.agent, "fix")
     with contextlib.chdir(held.checkout), feature.changing(run.branch) as change:
         ref = change.ref
         if isinstance(spent, usage.Unmeasured):

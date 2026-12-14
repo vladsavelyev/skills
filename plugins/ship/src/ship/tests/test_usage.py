@@ -298,22 +298,32 @@ def test_a_fix_fork_is_the_subagent_its_agent_call_named_not_the_newest_of_its_s
     # This round's fork, whose first request failed: Claude Code wrote only a synthetic message, untagged.
     failed = _message("x1", "2026-12-14T12:00:00Z", skill=None, model="<synthetic>") | {"isApiErrorMessage": True}
     _transcript(claude, "failed", failed)
-    assert usage.subagent("failed") == usage.Unmeasured(
+    assert usage.subagent("failed", "fix") == usage.Unmeasured(
         "the fork's transcript agent-failed.jsonl has no message: it ended before its first answer"
     )
-    fork = usage.subagent("earlier")
+    fork = usage.subagent("earlier", "fix")
     assert (fork.path.name, [m.at for m in fork.messages]) == (
         "agent-earlier.jsonl",
         ["2026-12-14T10:00:00Z", "2026-12-14T10:00:10Z"],
     )
 
 
+def test_a_fix_fork_is_refused_when_the_subagent_named_runs_another_skill_or_none(claude):
+    # A review round's fork, its id passed for a fix round's: its spend is no fix round's.
+    _transcript(claude, "review", _message("r1", "2026-12-14T10:00:00Z", skill="ship:review"))
+    _transcript(claude, "plain", _message("p1", "2026-12-14T10:00:00Z", skill=None))
+    with pytest.raises(Refusal, match="Subagent review of Claude session .* runs ship:review, not ship:fix"):
+        usage.subagent("review", "fix")
+    with pytest.raises(Refusal, match="Subagent plain of Claude session .* runs no skill, not ship:fix"):
+        usage.subagent("plain", "fix")
+
+
 def test_a_fix_fork_no_subagent_of_the_session_is_or_outside_a_session_is_refused(claude, monkeypatch):
     with pytest.raises(Refusal, match=f"Claude session {SESSION} has no subagent gone"):
-        usage.subagent("gone")
+        usage.subagent("gone", "fix")
     monkeypatch.delenv(usage.SESSION_ENV)
     with pytest.raises(Refusal, match="isn't run in one"):
-        usage.subagent("gone")
+        usage.subagent("gone", "fix")
 
 
 def _spent(output: int, at: str) -> Message:

@@ -265,10 +265,17 @@ def _lines(path: Path) -> Iterable[dict]:
                 yield json.loads(line)
 
 
+def _answer(entry: dict) -> bool:
+    """Whether transcript entry `entry` is a model's answer: not the synthetic message Claude Code writes for a request
+    that failed, which spent nothing and carries no skill."""
+    message = entry.get("message") or {}
+    return entry.get("type") == "assistant" and "usage" in message and message.get("model") != "<synthetic>"
+
+
 def _skill(path: Path) -> str | None:
     """The skill the subagent of the transcript at `path` runs (`ship:fix`), as Claude Code marks each of its
-    messages, None for one that runs none."""
-    return next((e.get("attributionSkill") for e in _lines(path) if e.get("type") == "assistant"), None)
+    answers, None for one that runs none or never answered."""
+    return next((e.get("attributionSkill") for e in _lines(path) if _answer(e)), None)
 
 
 def _messages(path: Path) -> tuple[Message, ...]:
@@ -277,8 +284,7 @@ def _messages(path: Path) -> tuple[Message, ...]:
     seen: dict[str, Message] = {}
     for entry in _lines(path):
         message = entry.get("message") or {}
-        skipped = entry.get("type") != "assistant" or "usage" not in message or message.get("model") == "<synthetic>"
-        if skipped or message["id"] in seen:
+        if not _answer(entry) or message["id"] in seen:
             continue
         spent = message["usage"]
         seen[message["id"]] = Message(
@@ -344,12 +350,21 @@ def fork(skill: str) -> Fork | Unmeasured:
     return _fork(paths, max(forks, key=lambda agent: paths[agent].stat().st_mtime))
 
 
-def subagent(agent: str) -> Fork | Unmeasured:
-    """The fork Claude Code ran as subagent `agent` of this session, the id its `Agent` call returned. Refused outside
-    a Claude session or when the session has no such subagent."""
+def subagent(agent: str, skill: str) -> Fork | Unmeasured:
+    """The fork of ship's skill `skill` Claude Code ran as subagent `agent` of this session, the id its `Agent` call
+    returned. Refused outside a Claude session, when the session has no such subagent, or when it runs another skill or
+    none: another round's id, whose spend is no round of `skill`'s. A fork that ended before its first answer carries no
+    skill, so it is unmeasured instead."""
+    session = os.environ.get(SESSION_ENV)
     if agent not in (paths := _subagents()):
         raise Refusal(
-            f"Claude session {os.environ[SESSION_ENV]} has no subagent {agent}: pass the agentId the round's `Agent` "
-            "call returned."
+            f"Claude session {session} has no subagent {agent}: pass the agentId the round's `Agent` call returned."
         )
-    return _fork(paths, agent)
+    if isinstance(fork := _fork(paths, agent), Unmeasured):
+        return fork
+    if (runs := _skill(paths[agent])) != f"ship:{skill}":
+        raise Refusal(
+            f"Subagent {agent} of Claude session {session} runs {runs or 'no skill'}, not ship:{skill}: pass the "
+            f"agentId the ship:{skill} round's `Agent` call returned."
+        )
+    return fork
