@@ -39,7 +39,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 | Rewrite the PR description | `feature describe [--title "<t>"] [--attach <file>]… --body-file - <<'EOF' … EOF` |
 | Find the PR's worktree, refusing one outside this thread's checkout or a checkout of another repo | `feature worktree --repo <OWNER/NAME> --branch <branch> --inside <checkout>` |
 | Pin the round: the default reviewers, the worktree they read, the PR, head and base to record, the range they review | `feature reviewer --branch <branch>` |
-| Record a review | `feature review record --pr <PR#> --sha <sha> --base <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer "<model>" [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...] [--reviewer …]` |
+| Record a review | `feature review record --pr <PR#> --sha <sha> --base <sha> --found [<problem#> ...] [--regressions <problem#> ...] --summary "<sentence>" --risk <r> --blast-radius "<words>" --complexity <c> --why "<sentence>" --reviewer "<model>" thread=<id> [<problem#> ...] [matched=<problem#> ...] [<reason>=<count> ...] [--reviewer …]` |
 | Problems | `feature problem list [--open]`, `show <#>`, `add [--repeats <fixed #>]`, `block <#> --reason "…"`, `drop --title "…" --reason <r> --why "…"` |
 | Merge check | `feature gate`: exit 0 OPEN, 10 REVIEW_AGAIN, 20 NEEDS_DECISION, 30 MERGED, 40 REDESIGN; 1/2 mean the command failed |
 
@@ -289,8 +289,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    printed> --base <the base sha it printed> --found <#> … …`, never the worktree's `git rev-parse HEAD`: a commit that lands
    there mid-round was reviewed by no reviewer, and recording the printed head leaves it to the next
    round. The base sizes the round as the diff the reviewers read, though the base moved since. Pass
-   `--found` listing every problem steps 5–6 filed or blocked this round (bare `--found` if none);
-   the CLI lists them in the round's row of the PR body's rounds table. Write
+   `--found` listing every problem steps 5–6 filed or blocked this round (bare `--found` if none). Write
    `--summary` as a real sentence about what was reviewed and found, never a bare "clean pass";
    name any spec, design and comment findings in it. Pass the reviewers' grade as `--risk`,
    `--blast-radius`, `--complexity` and `--why`, never lowered. Raise complexity when the findings
@@ -302,7 +301,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    these are. The CLI
    writes the grade into the PR body for the human. Then every reviewer, each with what step 5
    credited to it, which the PR body's rounds table shows in a column per reviewer, with those no other reviewer found
-   counted apart, for the user to compare the reviewers by: `--reviewer "<model>" <#> …` for each. Pass a
+   counted apart, for the user to compare the reviewers by: `--reviewer "<model>" thread=<its child thread id> <#> …`
+   for each; the CLI stores what it spent there. Pass a
    concise model id (e.g. `gpt-6.2-sol`, `opus-5.5` — drop a vendor prefix like `claude-`). The numbers are the
    problems of `--found` its findings went into, none if it had none, then the findings step 5
    dropped: each problem one repeated as `matched=<#>`, once however many of its findings did, and
@@ -310,9 +310,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    with none. A problem several reviewers found goes after each of them, and every problem of
    `--found` after at least one: the CLI refuses a problem no reviewer found, and a `matched` one
    that is in `--found`, isn't the feature's or closed as fixed by a fix the round's head holds (a
-   regression, as step 5's bullet on a repeated problem says). The drops
-   are what the review stats measure each reviewer's false positives and scope creep by, a matched one by how its
-   problem closes, so record every one.
+   regression, as step 5's bullet on a repeated problem says). The review stats measure each reviewer's false
+   positives and scope creep by its drops, so record every one.
 
 ## Rules
 

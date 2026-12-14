@@ -1,0 +1,183 @@
+import json
+import os
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from ship import t3, usage
+from ship.errors import Refusal
+from ship.usage import Message, Tokens
+
+SESSION = "5e55-10n"
+
+
+def _t3(tmp_path: Path, monkeypatch, *turns: tuple[str, str, dict | None]) -> None:
+    """A T3 database holding `turns`, each its thread, status and `turnTokenUsage`, the one every read finds."""
+    db = tmp_path / "statev2.sqlite"
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute(
+            "CREATE TABLE orchestration_v2_projection_provider_turns (thread_id, ordinal, status, payload_json)"
+        )
+        for ordinal, (thread, status, spent) in enumerate(turns):
+            payload = {
+                "model": "gpt-6.2-sol",
+                "startedAt": "2026-12-14T17:00:00.000Z",
+                "completedAt": "2026-12-14T17:04:00.000Z",
+                "turnTokenUsage": spent,
+            }
+            conn.execute(
+                "INSERT INTO orchestration_v2_projection_provider_turns VALUES (?, ?, ?, ?)",
+                (thread, ordinal, status, json.dumps(payload)),
+            )
+        conn.commit()
+    monkeypatch.setattr(t3, "databases", lambda processes: [db])
+    monkeypatch.setattr(usage.Processes, "read", classmethod(lambda cls: None))
+
+
+def _turn(input_tokens: int, cached: int, written: int, output: int, status: str = "complete") -> dict:
+    return {
+        "inputTokens": input_tokens,
+        "cachedInputTokens": cached,
+        "cacheCreationTokens": written,
+        "outputTokens": output,
+        "reasoningTokens": output // 2,
+        "usageStatus": status,
+    }
+
+
+def test_a_t3_thread_spent_the_sum_of_its_turns_its_input_less_the_cached_reads_and_writes(tmp_path, monkeypatch):
+    _t3(
+        tmp_path,
+        monkeypatch,
+        ("rev", "completed", _turn(1000, 700, 200, 40)),
+        ("rev", "completed", _turn(500, 400, 50, 10)),
+        ("other", "completed", _turn(9, 0, 0, 9)),
+    )
+    assert usage.t3_thread("rev").stored() == {
+        "source": "t3:rev",
+        "seconds": 480.0,
+        "tokens": [
+            {
+                "model": "gpt-6.2-sol",
+                "input": 150,
+                "cache_read": 1100,
+                "cache_write": 250,
+                "output": 50,
+                "reasoning": 25,
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("status", "spent"),
+    [("running", _turn(1, 0, 0, 1)), ("completed", None), ("completed", _turn(1, 0, 0, 1, "partial"))],
+)
+def test_a_t3_thread_with_a_turn_not_finished_is_refused_rather_than_read_short(tmp_path, monkeypatch, status, spent):
+    _t3(tmp_path, monkeypatch, ("rev", "completed", _turn(10, 0, 0, 1)), ("rev", status, spent))
+    with pytest.raises(Refusal, match="record the round once every reviewer has finished"):
+        usage.t3_thread("rev")
+
+
+def test_a_thread_no_t3_database_has_is_refused_rather_than_read_as_spending_nothing(tmp_path, monkeypatch):
+    _t3(tmp_path, monkeypatch, ("rev", "completed", _turn(10, 0, 0, 1)))
+    with pytest.raises(Refusal, match="No T3 thread elsewhere"):
+        usage.t3_thread("elsewhere")
+
+
+def _message(id: str, at: str, *, skill: str | None, model="claude-opus-5-5", output=10, command=None) -> dict:
+    content = [{"type": "tool_use", "name": "Bash", "input": {"command": command}}] if command else []
+    return {
+        "type": "assistant",
+        "timestamp": at,
+        "attributionSkill": skill,
+        "message": {
+            "id": id,
+            "model": model,
+            "content": content,
+            "usage": {
+                "input_tokens": 2,
+                "cache_read_input_tokens": 100,
+                "cache_creation_input_tokens": 20,
+                "output_tokens": output,
+            },
+        },
+    }
+
+
+def _transcript(config: Path, name: str, *entries: dict, session: str = SESSION, partial: str = "") -> Path:
+    path = config / "projects" / "-home-repo" / session / "subagents" / f"agent-{name}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [{"type": "user", "message": {"role": "user", "content": "Base directory for this skill: /x"}}, *entries]
+    path.write_text("".join(json.dumps(e) + "\n" for e in lines) + partial)
+    return path
+
+
+@pytest.fixture
+def claude(tmp_path, monkeypatch) -> Path:
+    """A Claude Code config dir, and this command running in its session `SESSION`."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv(usage.SESSION_ENV, SESSION)
+    return tmp_path
+
+
+def test_a_fork_is_the_newest_transcript_of_its_skill_in_the_session_each_message_once(claude):
+    older = _transcript(claude, "old", _message("m0", "2026-12-14T10:00:00Z", skill="ship:fix"))
+    os.utime(older, (1, 1))
+    _transcript(claude, "review", _message("r1", "2026-12-14T12:00:00Z", skill="ship:review"))
+    _transcript(claude, "plain", _message("p1", "2026-12-14T12:00:00Z", skill=None))
+    _transcript(claude, "elsewhere", _message("e1", "2026-12-14T12:00:00Z", skill="ship:fix"), session="another")
+    _transcript(
+        claude,
+        "new",
+        _message("m1", "2026-12-14T11:00:00Z", skill="ship:fix"),
+        # One message on two lines: a block each, both with the message's usage.
+        _message("m2", "2026-12-14T11:00:30Z", skill="ship:fix"),
+        _message("m2", "2026-12-14T11:00:30Z", skill="ship:fix", command="feature problem resolve 4 --commit abc"),
+        _message("m3", "2026-12-14T11:01:00Z", skill="ship:fix", model="<synthetic>"),
+        partial='{"type": "assistant", "mess',
+    )
+    fork = usage.fork("fix")
+    assert fork.path.name == "agent-new.jsonl"
+    assert [m.closes for m in fork.messages] == [(), (4,)]
+    assert fork.run().stored() == {
+        "source": "claude:agent-new.jsonl",
+        "seconds": 30.0,
+        "tokens": [
+            {"model": "claude-opus-5-5", "input": 4, "cache_read": 200, "cache_write": 40, "output": 20, "reasoning": 0}
+        ],
+    }
+
+
+def test_a_fork_outside_a_claude_session_or_in_one_without_it_is_unmeasured(claude, monkeypatch):
+    _transcript(claude, "review", _message("r1", "2026-12-14T12:00:00Z", skill="ship:review"))
+    assert usage.fork("fix") == usage.Unmeasured(f"Claude session {SESSION} has no transcript of a ship:fix fork")
+    monkeypatch.delenv(usage.SESSION_ENV)
+    assert usage.fork("review") == usage.Unmeasured("not run in a Claude Code session")
+
+
+def _spent(output: int, *closes: int) -> Message:
+    return Message("2026-12-14T11:00:00Z", Tokens("opus", output=output), closes)
+
+
+def test_a_fix_fork_charges_each_problem_what_it_spent_up_to_closing_it_and_splits_the_rest_evenly():
+    fork = usage.Fork(
+        Path("agent-f.jsonl"),
+        (
+            _spent(10),
+            _spent(20, 3),
+            _spent(30, 9),  # closes a problem the fork wasn't charged with: no segment ends here
+            _spent(40, 4, 5),
+            _spent(60),
+        ),
+    )
+    shares = fork.by_problem([5, 3, 4])
+    assert {n: [t.output for t in spent] for n, spent in shares.items()} == {3: [50.0], 4: [55.0], 5: [55.0]}
+    assert sum(t.output for spent in shares.values() for t in spent) == 160
+
+
+def test_a_fix_fork_that_closed_no_problem_it_names_splits_everything_evenly():
+    fork = usage.Fork(Path("agent-f.jsonl"), (_spent(10), _spent(20)))
+    assert {n: [t.output for t in s] for n, s in fork.by_problem([1, 2]).items()} == {1: [15.0], 2: [15.0]}

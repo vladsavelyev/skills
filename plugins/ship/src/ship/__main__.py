@@ -42,6 +42,7 @@ from . import (
     stats,
     tidy,
     tracker,
+    usage,
 )
 from .errors import Refusal
 from .legacy import importer
@@ -80,6 +81,7 @@ from .state import (
     link,
     new_state,
     record_drop,
+    record_fix_round,
     record_redesign,
     review_rounds,
     reviewed_prs,
@@ -567,6 +569,7 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     size = _round_size(ref, base, args.sha, state["review_history"])
     earlier = found_in(state["review_history"])
     details = {
+        "usage": _round_usage(reviewers, args.reviewer_threads),
         "reviewers": words["reviewers"],
         "found": found,
         "regressed": regressed,
@@ -603,6 +606,23 @@ def _record_review(args: argparse.Namespace, branch: str, change: feature.Draft)
     print(f"Recorded review run {run_num} for {ref}")
     print(f"GATE {decision}")
     print(f"  → {decision.next_step}")
+
+
+def _round_usage(reviewers: list[assess.Credit], threads: dict[str, str]) -> dict:
+    """What the round spent: each reviewer's run, by its model, read from the T3 thread its `--reviewer` names, and
+    the review fork's own (`triage`), which verified, filed and recorded what they found."""
+    by_reviewer = {}
+    for credit in reviewers:
+        model = credit.reviewer.model
+        thread = threads.get(model)
+        spent = usage.Unmeasured("no T3 thread given") if thread is None else usage.t3_thread(thread)
+        by_reviewer[model] = spent.stored()
+    return {"reviewers": by_reviewer, "triage": _fork_spent("review")}
+
+
+def _fork_spent(skill: str) -> dict:
+    spent = usage.fork(skill)
+    return spent.stored() if isinstance(spent, usage.Unmeasured) else spent.run().stored()
 
 
 def _recorded_already(last: dict | None, words: dict, base: measure.Base) -> bool:
@@ -926,6 +946,40 @@ def cmd_problem_drop(args: argparse.Namespace) -> None:
         print(f"Dropped D{drop_id} [{args.reason}] {title} — {why}")
     else:
         print(f"D{drop_id} [{args.reason}] is recorded on {change.ref} already: {title}")
+
+
+def cmd_fix_record(args: argparse.Namespace) -> None:
+    """Record what the ship:fix fork this runs in spent, split over the problems it closed (`usage.Fork.by_problem`),
+    for the tracker to charge each problem's fix to the reviewers that found it."""
+    branch = args.branch or current_branch()
+    fixed = sorted(set(args.problems))
+    with feature.changing(branch) as change:
+        ref, filed = change.ref, {p.number: p for p in change.snapshot().problems}
+        if stray := [n for n in fixed if n not in filed]:
+            sys.exit(f"Refusing to record a fix round on {ref}: {_numbered(stray)} is not one of its problems.")
+        if still := [n for n in fixed if filed[n].open]:
+            sys.exit(
+                f"Refusing to record a fix round on {ref}: {_numbered(still)} is still open. Name the problems this "
+                "fork closed, once it has closed them."
+            )
+        spent = usage.fork("fix")
+        entry: dict = {"at": _now(), "after_run": change.state["review_runs"]}
+        if isinstance(spent, usage.Unmeasured):
+            entry |= {"usage": spent.stored(), "problems": [{"number": n} for n in fixed]}
+        else:
+            shares = spent.by_problem(fixed)
+            entry |= {
+                "usage": spent.run().stored(),
+                "problems": [{"number": n, "tokens": [t.stored() for t in shares[n]]} for n in fixed],
+            }
+        replaced = record_fix_round(change.state, entry)
+        closed = ", ".join(f"P{n}" for n in fixed) or "no problem"
+        _save(change, note=None if replaced else f"🔧 Fix round after run {entry['after_run']}: closed {closed}.")
+    print(f"{'Updated' if replaced else 'Recorded'} the fix round after run {entry['after_run']} on {ref}: {closed}")
+    if isinstance(spent, usage.Unmeasured):
+        print(f"Spent: unmeasured, {spent.why}")
+    else:
+        print(f"Spent: read from {spent.path.name}, {len(spent.messages)} messages")
 
 
 def cmd_problem_show(args: argparse.Namespace) -> None:
@@ -1894,6 +1948,10 @@ def _is_number(text: str) -> bool:
 _DROP_REASONS_HELP = "; ".join(f"{r} ({r.meaning})" for r in assess.DropReason)
 
 
+# The T3 thread a reviewer ran in, on its `--reviewer`: what it spent is read from there (`usage.t3_thread`).
+_THREAD = "thread"
+
+
 class _AppendCredit(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
         model, *rest = values
@@ -1907,7 +1965,9 @@ class _AppendCredit(argparse.Action):
         counts = dict.fromkeys(assess.DropReason, 0)
         matched: set[int] = set()
         for key, _, value in (v.partition("=") for v in rest if "=" in v):
-            if key == assess.MATCHED and _is_number(value):
+            if key == _THREAD and value:
+                namespace.reviewer_threads = namespace.reviewer_threads | {name: value}
+            elif key == assess.MATCHED and _is_number(value):
                 matched.add(int(value))
             elif key in assess.DropReason and _is_number(value):
                 counts[assess.DropReason(key)] += int(value)
@@ -1915,7 +1975,7 @@ class _AppendCredit(argparse.Action):
                 raise argparse.ArgumentError(
                     self,
                     f"a drop is {assess.MATCHED}=<problem>, or <reason>=<count> with the reason one of "
-                    f"{', '.join(assess.DropReason)}: not {key}={value}",
+                    f"{', '.join(assess.DropReason)}, and the reviewer's T3 thread {_THREAD}=<id>: not {key}={value}",
                 )
         credit = assess.Credit(
             assess.Reviewer(name, code_review=False),
@@ -2085,7 +2145,17 @@ def build_parser() -> argparse.ArgumentParser:
         f"with the reason one of {_DROP_REASONS_HELP}",
     )
     r.add_argument("--branch")
-    r.set_defaults(func=cmd_review_record)
+    r.set_defaults(func=cmd_review_record, reviewer_threads={})
+
+    c = sub.add_parser("fix", help="Fix-round subcommands")
+    fsub = c.add_subparsers(dest="fix_command", required=True)
+    fr = fsub.add_parser(
+        "record",
+        help="Record what this fix fork spent, on each problem it closed: run in the ship:fix fork, before its report",
+    )
+    fr.add_argument("problems", nargs="*", type=int, metavar="PROBLEM", help="Every problem this fork closed")
+    fr.add_argument("--branch")
+    fr.set_defaults(func=cmd_fix_record)
 
     c = sub.add_parser("problem", help="Problem subcommands")
     psub = c.add_subparsers(dest="problem_command", required=True)

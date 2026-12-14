@@ -1,0 +1,239 @@
+"""What a review or fix run spent, in tokens by model, read from where the run left them: priced elsewhere (the ship
+tracker prices them at display time), so a stored round never goes stale when a price changes.
+
+- A reviewer runs in a T3 thread (`delegate_task`): T3 keeps each turn's token totals (`turnTokenUsage`) in its state
+  database, and the thread spent the sum of its turns.
+- ship's review and fix forks run in Claude Code, which writes each subagent's transcript under its session
+  (`<config dir>/projects/<project>/<session>/subagents/agent-<id>.jsonl`), each assistant message with its usage. A
+  fork's shell has its session's id, not its own, so a command a fork runs reads the newest transcript of its skill in
+  the session: the fork running it, as ship runs one fork at a time. The command it is running isn't in it yet; what
+  the fork spent before is.
+
+A run with neither is `Unmeasured`, saying why, never zero tokens.
+"""
+
+import json
+import os
+import re
+import sqlite3
+from collections import defaultdict
+from collections.abc import Iterable
+from contextlib import closing
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+from pathlib import Path
+
+from . import t3
+from .errors import Refusal
+from .hold import SESSION_ENV
+from .processes import Processes
+
+# Token counts per kind: `input` the uncached input, `cache_read` and `cache_write` the cached reads and writes, `output`
+# what the model wrote, `reasoning` the part of `output` it thought.
+KINDS = ("input", "cache_read", "cache_write", "output", "reasoning")
+
+
+@dataclass(frozen=True)
+class Tokens:
+    """A run's tokens on one model. Counts are floats: a fork's tokens split over the problems it fixed are shares."""
+
+    model: str
+    input: float = 0
+    cache_read: float = 0
+    cache_write: float = 0
+    output: float = 0
+    reasoning: float = 0
+
+    def __add__(self, other: "Tokens") -> "Tokens":
+        assert self.model == other.model
+        return replace(self, **{k: getattr(self, k) + getattr(other, k) for k in KINDS})
+
+    def share(self, parts: int) -> "Tokens":
+        return replace(self, **{k: getattr(self, k) / parts for k in KINDS})
+
+    def stored(self) -> dict:
+        return {"model": self.model} | {k: getattr(self, k) for k in KINDS}
+
+
+def by_model(tokens: Iterable[Tokens]) -> tuple[Tokens, ...]:
+    """`tokens` summed per model, in the order each model first spent."""
+    summed: dict[str, Tokens] = {}
+    for t in tokens:
+        summed[t.model] = summed[t.model] + t if t.model in summed else t
+    return tuple(summed.values())
+
+
+@dataclass(frozen=True)
+class Run:
+    """What one run spent, where it was read from (`t3:<thread>`, `claude:<transcript>`) and how long it ran."""
+
+    source: str
+    seconds: float
+    tokens: tuple[Tokens, ...]
+
+    def stored(self) -> dict:
+        return {"source": self.source, "seconds": round(self.seconds, 1), "tokens": [t.stored() for t in self.tokens]}
+
+
+@dataclass(frozen=True)
+class Unmeasured:
+    """A run whose spend nothing on this machine records, and why."""
+
+    why: str
+
+    def stored(self) -> dict:
+        return {"unmeasured": self.why}
+
+
+def _seconds(start: str, end: str) -> float:
+    return (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds()
+
+
+def t3_thread(thread_id: str) -> Run:
+    """What T3 thread `thread_id` spent, every turn of it, which must all have finished: a reviewer's thread is read
+    once its review is done. Refused when no T3 database on this machine has the thread."""
+    rows: list[tuple[str, str]] = []
+    for db in t3.databases(Processes.read()):
+        with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
+            rows += conn.execute(
+                "SELECT status, payload_json FROM orchestration_v2_projection_provider_turns WHERE thread_id = ? "
+                "ORDER BY ordinal",
+                (thread_id,),
+            ).fetchall()
+    if not rows:
+        raise Refusal(f"No T3 thread {thread_id} on this machine has a turn: pass the reviewer's child thread id.")
+    tokens, seconds = [], 0.0
+    for status, payload in rows:
+        turn = json.loads(payload)
+        spent = turn.get("turnTokenUsage")
+        if status != "completed" or spent is None or spent["usageStatus"] != "complete":
+            raise Refusal(
+                f"T3 thread {thread_id} has a turn that is {status} (usage {spent and spent['usageStatus']}): record "
+                "the round once every reviewer has finished."
+            )
+        # T3's input counts the cached reads and writes too.
+        cached, written = spent["cachedInputTokens"], spent["cacheCreationTokens"]
+        tokens.append(
+            Tokens(
+                turn["model"],
+                input=spent["inputTokens"] - cached - written,
+                cache_read=cached,
+                cache_write=written,
+                output=spent["outputTokens"],
+                reasoning=spent["reasoningTokens"],
+            )
+        )
+        seconds += _seconds(turn["startedAt"], turn["completedAt"])
+    return Run(f"t3:{thread_id}", seconds, by_model(tokens))
+
+
+# A fix fork's call closing a problem: `feature problem resolve <#>` or `feature problem wontfix <#>`.
+_CLOSES = re.compile(r"\bfeature problem (?:resolve|wontfix) P?(\d+)\b")
+
+
+@dataclass(frozen=True)
+class Message:
+    """An assistant message of a fork: what it spent, and the problems its shell commands closed."""
+
+    at: str
+    tokens: Tokens
+    closes: tuple[int, ...] = field(default=())
+
+
+@dataclass(frozen=True)
+class Fork:
+    """A ship skill's fork, read from its transcript."""
+
+    path: Path
+    messages: tuple[Message, ...]
+
+    def run(self) -> Run:
+        return Run(
+            f"claude:{self.path.name}",
+            _seconds(self.messages[0].at, self.messages[-1].at),
+            by_model(m.tokens for m in self.messages),
+        )
+
+    def by_problem(self, fixed: Iterable[int]) -> dict[int, tuple[Tokens, ...]]:
+        """What the fork spent on each problem of `fixed`: the messages since the last one that closed a problem of
+        them, up to and with the one that closes it, split evenly when that one closes several, and what it spent after
+        the last such message (its push and report) split evenly over them all."""
+        fixed = sorted(set(fixed))
+        spent: dict[int, list[Tokens]] = defaultdict(list)
+        pending: list[Tokens] = []
+        for message in self.messages:
+            pending.append(message.tokens)
+            if closes := sorted(set(message.closes) & set(fixed)):
+                for n in closes:
+                    spent[n] += [t.share(len(closes)) for t in pending]
+                pending = []
+        for n in fixed:
+            spent[n] += [t.share(len(fixed)) for t in pending]
+        return {n: by_model(spent[n]) for n in fixed}
+
+
+def _projects() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+
+
+def _lines(path: Path) -> Iterable[dict]:
+    """The entries of the transcript at `path`, but for a last line still being written."""
+    with path.open() as lines:
+        for line in lines:
+            if line.endswith("\n"):
+                yield json.loads(line)
+
+
+def _skill(path: Path) -> str | None:
+    """The skill the subagent of the transcript at `path` runs (`ship:fix`), as Claude Code marks each of its
+    messages, None for one that runs none."""
+    return next((e.get("attributionSkill") for e in _lines(path) if e.get("type") == "assistant"), None)
+
+
+def _messages(path: Path) -> tuple[Message, ...]:
+    """The assistant messages of the transcript at `path`, each once: Claude Code writes a message's content blocks on
+    lines of their own, each with the message's usage."""
+    seen: dict[str, Message] = {}
+    for entry in _lines(path):
+        message = entry.get("message") or {}
+        if entry.get("type") != "assistant" or "usage" not in message or message.get("model") == "<synthetic>":
+            continue
+        commands = [
+            block["input"].get("command", "")
+            for block in message.get("content") or ()
+            if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "Bash"
+        ]
+        closes = tuple(int(n) for command in commands for n in _CLOSES.findall(command))
+        if (known := seen.get(message["id"])) is not None:
+            seen[message["id"]] = replace(known, closes=known.closes + closes)
+            continue
+        spent = message["usage"]
+        seen[message["id"]] = Message(
+            entry["timestamp"],
+            Tokens(
+                message["model"],
+                input=spent["input_tokens"],
+                cache_read=spent.get("cache_read_input_tokens") or 0,
+                cache_write=spent.get("cache_creation_input_tokens") or 0,
+                output=spent["output_tokens"],
+                reasoning=(spent.get("output_tokens_details") or {}).get("thinking_tokens") or 0,
+            ),
+            closes,
+        )
+    return tuple(seen.values())
+
+
+def fork(skill: str) -> Fork | Unmeasured:
+    """The fork of ship's skill `skill` this command runs in: the newest transcript of that skill in this Claude
+    session, Unmeasured outside a Claude session or when the session ran no such fork."""
+    if (session := os.environ.get(SESSION_ENV)) is None:
+        return Unmeasured("not run in a Claude Code session")
+    transcripts = [
+        path for path in _projects().glob(f"*/{session}/subagents/agent-*.jsonl") if _skill(path) == f"ship:{skill}"
+    ]
+    if not transcripts:
+        return Unmeasured(f"Claude session {session} has no transcript of a ship:{skill} fork")
+    newest = max(transcripts, key=lambda p: p.stat().st_mtime)
+    if not (messages := _messages(newest)):
+        return Unmeasured(f"the ship:{skill} fork's transcript {newest.name} has no message yet")
+    return Fork(newest, messages)

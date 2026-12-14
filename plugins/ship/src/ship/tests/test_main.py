@@ -36,6 +36,7 @@ from ship.reviewer import Reviewer
 from ship.shell import CommandFailed, run
 from ship.state import SCHEMA, link, new_state
 from ship.tests import fake_tracker as fakes
+from ship import usage
 
 from .factories import problem, record_round
 
@@ -1236,6 +1237,95 @@ def test_review_record_stores_each_reviewer_with_the_problems_its_findings_went_
         {"model": "Gemini 4 Neon", "code_review": False, "found": [8], "dropped": none},
         {"model": "Claude Opus 5.5", "code_review": False, "found": [9], "dropped": none},
     ]
+
+
+def test_review_record_stores_what_each_reviewer_spent_in_its_t3_thread_and_the_review_fork_its_own(
+    monkeypatch, fake_tracker
+):
+    _stub_review_record(monkeypatch, fake_tracker)
+    read: list[str] = []
+
+    def thread(thread_id: str) -> usage.Run:
+        read.append(thread_id)
+        return usage.Run(f"t3:{thread_id}", 240.0, (usage.Tokens("gpt-6.2-sol", input=5, output=7),))
+
+    monkeypatch.setattr(usage, "t3_thread", thread)
+    cli.main(_recording(("8",), (*_SOL, "8", "thread=t-sol"), (*_OPUS, "8")))
+    spent = _state(fake_tracker)["review_history"][-1]["usage"]
+    assert read == ["t-sol"]
+    assert spent == {
+        "reviewers": {
+            "Sol 6.1": {
+                "source": "t3:t-sol",
+                "seconds": 240.0,
+                "tokens": [
+                    {"model": "gpt-6.2-sol", "input": 5, "cache_read": 0, "cache_write": 0, "output": 7, "reasoning": 0}
+                ],
+            },
+            "Claude Opus 5.5": {"unmeasured": "no T3 thread given"},
+        },
+        "triage": {"unmeasured": "not run in a Claude Code session"},
+    }
+    assert [r["model"] for r in _reviewers(fake_tracker)] == ["Sol 6.1", "Claude Opus 5.5"]
+
+
+def _fork(*messages: usage.Message) -> usage.Fork:
+    return usage.Fork(cli.Path("agent-f1x.jsonl"), messages)
+
+
+def _fix_round(fake: fakes.FakeTracker) -> list[dict]:
+    return _state(fake)["fix_rounds"]
+
+
+def test_fix_record_stores_what_the_fix_fork_spent_on_each_problem_it_closed(monkeypatch, fake_tracker, capsys):
+    _seed(fake_tracker, found=[fakes.problem(8, "med", closed="fixed"), fakes.problem(9, "low", closed="wontfix")])
+    monkeypatch.setattr(cli, "_now", lambda: "2026-12-14T12:00:00Z")
+    spend = (
+        usage.Message("2026-12-14T11:00:00Z", usage.Tokens("opus", output=30), (8,)),
+        usage.Message("2026-12-14T11:01:00Z", usage.Tokens("opus", output=10), (9,)),
+        usage.Message("2026-12-14T11:02:00Z", usage.Tokens("opus", output=4)),
+    )
+    monkeypatch.setattr(usage, "fork", lambda skill: _fork(*spend))
+    cli.main(["fix", "record", "9", "8", "--branch", "add-oauth"])
+    (entry,) = _fix_round(fake_tracker)
+    assert (entry["at"], entry["after_run"], entry["usage"]["source"]) == (
+        "2026-12-14T12:00:00Z",
+        _state(fake_tracker)["review_runs"],
+        "claude:agent-f1x.jsonl",
+    )
+    assert [(p["number"], p["tokens"][0]["output"]) for p in entry["problems"]] == [(8, 32.0), (9, 12.0)]
+    assert "Recorded the fix round" in capsys.readouterr().out
+    assert fake_tracker.features[7]["events"][-1]["note"].startswith("🔧 Fix round after run")
+
+
+def test_fix_record_run_again_in_the_same_fork_replaces_its_round(monkeypatch, fake_tracker, capsys):
+    _seed(fake_tracker, found=[fakes.problem(8, "med", closed="fixed")])
+    spend = [usage.Message("2026-12-14T11:00:00Z", usage.Tokens("opus", output=30), (8,))]
+    monkeypatch.setattr(usage, "fork", lambda skill: _fork(*spend))
+    cli.main(["fix", "record", "8", "--branch", "add-oauth"])
+    spend.append(usage.Message("2026-12-14T11:05:00Z", usage.Tokens("opus", output=6)))
+    cli.main(["fix", "record", "8", "--branch", "add-oauth"])
+    (entry,) = _fix_round(fake_tracker)
+    assert entry["problems"][0]["tokens"][0]["output"] == 36
+    assert "Updated the fix round" in capsys.readouterr().out
+
+
+def test_fix_record_outside_a_fix_fork_records_the_problems_it_closed_unmeasured(fake_tracker, capsys):
+    _seed(fake_tracker, found=[fakes.problem(8, "med", closed="fixed")])
+    cli.main(["fix", "record", "8", "--branch", "add-oauth"])
+    (entry,) = _fix_round(fake_tracker)
+    assert entry["usage"] == {"unmeasured": "not run in a Claude Code session"}
+    assert entry["problems"] == [{"number": 8}]
+    assert "Spent: unmeasured, not run in a Claude Code session" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("number", "says"), [(8, "P8 is still open"), (5, "P5 is not one of its problems")])
+def test_fix_record_refuses_a_problem_the_fork_did_not_close(fake_tracker, capsys, number, says):
+    _seed(fake_tracker, found=[fakes.problem(8, "med")])
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["fix", "record", str(number), "--branch", "add-oauth"])
+    assert says in str(refused.value)
+    assert "fix_rounds" not in _state(fake_tracker)
 
 
 def test_review_record_stores_each_reviewers_dropped_findings_the_problems_they_repeated_and_why_the_rest(

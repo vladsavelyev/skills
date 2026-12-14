@@ -71,7 +71,8 @@ request settles: leave it open, and put the question, its options and your recom
 report. So is a `wontfix` a reviewer disputed (the problem's last comment), when the evidence still
 says it isn't relevant: give both sides.
 
-Before the report, wait for every test run you started, and push once with every fix committed.
+Before the report, wait for every test run you started, push once with every fix committed, then `feature fix
+record <#>…` with every problem you closed.
 Uncommitted changes that were there before you started aren't yours: leave them, and say so.
 
 ## Rules
@@ -83,8 +84,7 @@ Uncommitted changes that were there before you started aren't yours: leave them,
 
 ## Report
 
-End with only this block, one line per problem, each as short as it can be and still say what the
-caller passes on to the user:
+End with only this block, one line per problem, each as short as it can be:
 
 ```
 Redesign: <cause> — <sha>…: <the case cut, or the design settled on and why>   (only when asked)
