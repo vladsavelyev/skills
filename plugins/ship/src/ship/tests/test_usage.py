@@ -127,17 +127,20 @@ def test_a_t3_thread_that_finished_with_a_turn_t3_did_not_wholly_record_is_unmea
     assert usage.t3_thread("rev") == usage.Unmeasured(why)
 
 
-def test_a_t3_turn_that_names_no_model_spent_on_the_model_its_run_selected(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("driver", "selected", "model"),
+    [
+        # OpenCode's selection is the provider's key in OpenCode's config, then the model's id at that provider.
+        ("opencode", "google/google/gemini-4-neon", "google/gemini-4-neon"),
+        ("codex", "gpt-6.2-sol", "gpt-6.2-sol"),
+    ],
+)
+def test_a_t3_turn_that_names_no_model_spent_on_the_model_its_run_selected_as_its_provider_names_it(
+    tmp_path, monkeypatch, driver, selected, model
+):
     # T3 writes no model on an OpenCode turn, only on the run's model selection.
-    _t3(
-        tmp_path,
-        monkeypatch,
-        ("rev", "completed", _turn(10, 0, 0, 1)),
-        model=None,
-        selected="google/google/gemini-4-neon",
-        driver="opencode",
-    )
-    assert [t.model for t in usage.t3_thread("rev").tokens] == ["google/google/gemini-4-neon"]
+    _t3(tmp_path, monkeypatch, ("rev", "completed", _turn(10, 0, 0, 1)), model=None, selected=selected, driver=driver)
+    assert [t.model for t in usage.t3_thread("rev").tokens] == [model]
 
 
 def test_a_t3_turn_whose_model_neither_it_nor_its_run_names_is_unmeasured(tmp_path, monkeypatch):

@@ -104,12 +104,10 @@ def t3_thread(thread_id: str) -> Run | Unmeasured:
     drivers: dict[str, tuple[str, dict]] = {}
     for db in t3.databases(Processes.read()):
         with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
-            # The model a turn ran on: the one T3 wrote on it, else the one its run selected, which is all T3 keeps of
-            # an OpenCode turn's.
+            # The model its run selected, which is all T3 keeps of an OpenCode turn's.
             turns += conn.execute(
                 "SELECT turn.ordinal, turn.status, turn.provider_thread_id, turn.payload_json, "
-                "COALESCE(json_extract(turn.payload_json, '$.model'), json_extract(run.payload_json, "
-                "'$.modelSelection.model')) "
+                "json_extract(run.payload_json, '$.modelSelection.model') "
                 "FROM orchestration_v2_projection_provider_turns turn "
                 "LEFT JOIN orchestration_v2_projection_run_attempts attempt ON attempt.attempt_id = turn.run_attempt_id "
                 "LEFT JOIN orchestration_v2_projection_runs run ON run.run_id = attempt.run_id "
@@ -133,7 +131,7 @@ def t3_thread(thread_id: str) -> Run | Unmeasured:
         )
     tokens, seconds = [], 0.0
     sessions: dict[str, list[dict]] = defaultdict(list)
-    for ordinal, _, provider_thread, payload, model in turns:
+    for ordinal, _, provider_thread, payload, selected in turns:
         turn = json.loads(payload)
         seconds += _seconds(turn["startedAt"], turn["completedAt"])
         driver, native = drivers[provider_thread]
@@ -148,7 +146,7 @@ def t3_thread(thread_id: str) -> Run | Unmeasured:
             return Unmeasured(f"T3 recorded {spent['usageStatus']} usage for turn {ordinal}")
         if spent["hasSubagents"]:
             return Unmeasured(f"T3 counts only the main agent of turn {ordinal}, which spawned subagents")
-        if model is None:
+        if (model := turn.get("model") or _called(driver, selected)) is None:
             return Unmeasured(f"T3 recorded no model for turn {ordinal}")
         # T3's input counts the cached reads and writes too.
         cached, written = spent["cachedInputTokens"], spent["cacheCreationTokens"]
@@ -172,8 +170,18 @@ def t3_thread(thread_id: str) -> Run | Unmeasured:
     return Run(f"t3:{thread_id}", seconds, by_model(tokens))
 
 
-# The T3 driver of a Claude Code thread.
-CLAUDE = "claudeAgent"
+# The T3 drivers of a Claude Code and an OpenCode thread.
+CLAUDE, OPENCODE = "claudeAgent", "opencode"
+
+
+def _called(driver: str, selected: str | None) -> str | None:
+    """The id of the model a run of `driver` that selected `selected` called its provider with, which the tracker prices
+    it by: the selection, but for OpenCode's, which is the provider's key in OpenCode's config, then that id
+    (`google/google/gemini-4-neon`)."""
+    if selected is None or driver != OPENCODE:
+        return selected
+    _, model = selected.split("/", 1)
+    return model
 
 
 def _claude_session(session: str, start: str, end: str) -> list[Tokens] | Unmeasured:
