@@ -83,7 +83,8 @@ Uncommitted changes that were there before you started aren't yours: leave them,
 
 ## Report
 
-End with only this block, one line per problem, each as short as it can be:
+End with only this block, one line per problem, each as short as it can be and still say what the
+caller passes on to the user:
 
 ```
 Redesign: <cause> — <sha>…: <the case cut, or the design settled on and why>   (only when asked)
