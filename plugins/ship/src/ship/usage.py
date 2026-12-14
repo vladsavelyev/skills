@@ -99,13 +99,20 @@ def t3_thread(thread_id: str) -> Run | Unmeasured:
     T3 counts a turn's main agent only. A Claude turn's subagents are in its session's transcripts, so what a Claude
     session spent in the thread's turns is read from there (`_claude_session`); another's turn that spawned subagents
     is unmeasured. So is a run with a turn T3 didn't wholly record, which is final once the turn finished."""
-    turns: list[tuple[int, str, str, str]] = []
+    turns: list[tuple[int, str, str, str, str | None]] = []
     drivers: dict[str, tuple[str, dict]] = {}
     for db in t3.databases(Processes.read()):
         with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
+            # The model a turn ran on: the one T3 wrote on it, else the one its run selected, which is all T3 keeps of
+            # an OpenCode turn's.
             turns += conn.execute(
-                "SELECT ordinal, status, provider_thread_id, payload_json FROM orchestration_v2_projection_provider_turns "
-                "WHERE thread_id = ? ORDER BY ordinal",
+                "SELECT turn.ordinal, turn.status, turn.provider_thread_id, turn.payload_json, "
+                "COALESCE(json_extract(turn.payload_json, '$.model'), json_extract(run.payload_json, "
+                "'$.modelSelection.model')) "
+                "FROM orchestration_v2_projection_provider_turns turn "
+                "LEFT JOIN orchestration_v2_projection_run_attempts attempt ON attempt.attempt_id = turn.run_attempt_id "
+                "LEFT JOIN orchestration_v2_projection_runs run ON run.run_id = attempt.run_id "
+                "WHERE turn.thread_id = ? ORDER BY turn.ordinal",
                 (thread_id,),
             ).fetchall()
             drivers |= {
@@ -118,14 +125,14 @@ def t3_thread(thread_id: str) -> Run | Unmeasured:
             }
     if not turns:
         raise Refusal(f"No T3 thread {thread_id} on this machine has a turn: pass the reviewer's child thread id.")
-    if running := [ordinal for ordinal, status, _, _ in turns if status == "running"]:
+    if running := [ordinal for ordinal, status, *_ in turns if status == "running"]:
         raise Refusal(
             f"T3 thread {thread_id} is still running turn {running[0]}: record the round once every reviewer has "
             "finished."
         )
     tokens, seconds = [], 0.0
     sessions: dict[str, list[dict]] = defaultdict(list)
-    for ordinal, _, provider_thread, payload in turns:
+    for ordinal, _, provider_thread, payload, model in turns:
         turn = json.loads(payload)
         seconds += _seconds(turn["startedAt"], turn["completedAt"])
         driver, native = drivers[provider_thread]
@@ -140,13 +147,13 @@ def t3_thread(thread_id: str) -> Run | Unmeasured:
             return Unmeasured(f"T3 recorded {spent['usageStatus']} usage for turn {ordinal}")
         if spent["hasSubagents"]:
             return Unmeasured(f"T3 counts only the main agent of turn {ordinal}, which spawned subagents")
-        if turn.get("model") is None:
+        if model is None:
             return Unmeasured(f"T3 recorded no model for turn {ordinal}")
         # T3's input counts the cached reads and writes too.
         cached, written = spent["cachedInputTokens"], spent["cacheCreationTokens"]
         tokens.append(
             Tokens(
-                turn["model"],
+                model,
                 input=spent["inputTokens"] - cached - written,
                 cache_read=cached,
                 cache_write=written,

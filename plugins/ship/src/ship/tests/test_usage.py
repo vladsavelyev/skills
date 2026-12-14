@@ -18,20 +18,24 @@ def _t3(
     monkeypatch,
     *turns: tuple[str, str, dict | None],
     model: str | None = "gpt-6.2-sol",
+    selected: str | None = "gpt-6.2-sol",
     driver: str = "codex",
 ) -> None:
     """A T3 database holding `turns`, each its thread, status and `turnTokenUsage`, the one every read finds: each
-    thread on one provider thread of `driver`, a Claude one in Claude session `SESSION`."""
+    thread on one provider thread of `driver`, a Claude one in Claude session `SESSION`, each turn recording `model` and
+    run in a run of its own that selected model `selected`."""
     db = tmp_path / "statev2.sqlite"
     with closing(sqlite3.connect(db)) as conn:
         conn.execute(
             "CREATE TABLE orchestration_v2_projection_provider_turns "
-            "(thread_id, provider_thread_id, ordinal, status, payload_json)"
+            "(thread_id, provider_thread_id, run_attempt_id, ordinal, status, payload_json)"
         )
         conn.execute(
             "CREATE TABLE orchestration_v2_projection_provider_threads "
             "(provider_thread_id, thread_id, driver, payload_json)"
         )
+        conn.execute("CREATE TABLE orchestration_v2_projection_run_attempts (attempt_id, run_id)")
+        conn.execute("CREATE TABLE orchestration_v2_projection_runs (run_id, payload_json)")
         for thread in dict.fromkeys(thread for thread, _, _ in turns):
             payload = {"nativeThreadRef": {"driver": driver, "nativeId": SESSION, "strength": "strong"}}
             conn.execute(
@@ -40,14 +44,23 @@ def _t3(
             )
         for ordinal, (thread, status, spent) in enumerate(turns):
             payload = {
-                "model": model,
+                **({} if model is None else {"model": model}),
                 "startedAt": "2026-12-14T17:00:00.000Z",
                 "completedAt": "2026-12-14T17:04:00.000Z",
                 "turnTokenUsage": spent,
             }
             conn.execute(
-                "INSERT INTO orchestration_v2_projection_provider_turns VALUES (?, ?, ?, ?, ?)",
-                (thread, f"pt-{thread}", ordinal, status, json.dumps(payload)),
+                "INSERT INTO orchestration_v2_projection_provider_turns VALUES (?, ?, ?, ?, ?, ?)",
+                (thread, f"pt-{thread}", f"attempt-{ordinal}", ordinal, status, json.dumps(payload)),
+            )
+            conn.execute(
+                "INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?)",
+                (f"attempt-{ordinal}", f"run-{ordinal}"),
+            )
+            selection = {"instanceId": driver, "model": selected} if selected else {}
+            conn.execute(
+                "INSERT INTO orchestration_v2_projection_runs VALUES (?, ?)",
+                (f"run-{ordinal}", json.dumps({"modelSelection": selection})),
             )
         conn.commit()
     monkeypatch.setattr(t3, "databases", lambda processes: [db])
@@ -114,8 +127,21 @@ def test_a_t3_thread_that_finished_with_a_turn_t3_did_not_wholly_record_is_unmea
     assert usage.t3_thread("rev") == usage.Unmeasured(why)
 
 
-def test_a_t3_turn_with_no_model_is_unmeasured_rather_than_stored_without_one(tmp_path, monkeypatch):
-    _t3(tmp_path, monkeypatch, ("rev", "completed", _turn(10, 0, 0, 1)), model=None)
+def test_a_t3_turn_that_names_no_model_spent_on_the_model_its_run_selected(tmp_path, monkeypatch):
+    # T3 writes no model on an OpenCode turn, only on the run's model selection.
+    _t3(
+        tmp_path,
+        monkeypatch,
+        ("rev", "completed", _turn(10, 0, 0, 1)),
+        model=None,
+        selected="google/google/gemini-4-neon",
+        driver="opencode",
+    )
+    assert [t.model for t in usage.t3_thread("rev").tokens] == ["google/google/gemini-4-neon"]
+
+
+def test_a_t3_turn_whose_model_neither_it_nor_its_run_names_is_unmeasured(tmp_path, monkeypatch):
+    _t3(tmp_path, monkeypatch, ("rev", "completed", _turn(10, 0, 0, 1)), model=None, selected=None)
     assert usage.t3_thread("rev") == usage.Unmeasured("T3 recorded no model for turn 0")
 
 
