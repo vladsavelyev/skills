@@ -1281,7 +1281,7 @@ def _closed_at(problem: dict, at: str) -> dict:
     return problem | {"closed_at": at}
 
 
-_FIX_RECORD = ["fix", "record", "--repo", "vladsavelyev/skills", "--branch", "add-oauth"]
+_FIX_RECORD = ["fix", "record", "--repo", "vladsavelyev/skills", "--branch", "add-oauth", "--agent", "f1x"]
 
 
 def _held_for_fix(monkeypatch, fake: fakes.FakeTracker, tmp_path, found=()) -> None:
@@ -1323,7 +1323,7 @@ def test_fix_record_stores_what_the_last_fix_fork_spent_on_each_problem_it_close
         usage.Message("2026-12-14T11:01:00Z", usage.Tokens("opus", output=10)),
         usage.Message("2026-12-14T11:02:00Z", usage.Tokens("opus", output=4)),
     )
-    monkeypatch.setattr(usage, "fork", lambda skill: _fork(*spend))
+    monkeypatch.setattr(usage, "subagent", lambda agent: _fork(*spend))
     cli.main(_FIX_RECORD)
     (entry,) = _fix_round(fake_tracker)
     assert (entry["at"], entry["after_run"], entry["usage"]["source"]) == (
@@ -1368,7 +1368,7 @@ def test_fix_record_splits_a_fork_that_resolved_every_problem_in_one_command_at_
         usage.Message("2026-12-14T11:02:00Z", usage.Tokens("opus", output=5)),
         usage.Message("2026-12-14T11:02:59Z", usage.Tokens("opus", output=6)),
     )
-    monkeypatch.setattr(usage, "fork", lambda skill: _fork(*spend))
+    monkeypatch.setattr(usage, "subagent", lambda agent: _fork(*spend))
     cli.main(_FIX_RECORD)
     (entry,) = _fix_round(fake_tracker)
     assert [(p["number"], p["tokens"][0]["output"]) for p in entry["problems"]] == [(8, 33.0), (9, 12.0), (10, 11.0)]
@@ -1390,7 +1390,7 @@ def test_fix_record_finishes_a_problem_reopened_after_a_fix_and_closed_wontfix_a
         usage.Message("2026-12-14T11:00:00Z", usage.Tokens("opus", output=30)),
         usage.Message("2026-12-14T11:01:00Z", usage.Tokens("opus", output=4)),
     )
-    monkeypatch.setattr(usage, "fork", lambda skill: _fork(*spend))
+    monkeypatch.setattr(usage, "subagent", lambda agent: _fork(*spend))
     cli.main(_FIX_RECORD)
     (entry,) = _fix_round(fake_tracker)
     assert entry["problems"] == [{"number": 8, "tokens": [usage.Tokens("opus", output=34).stored()]}]
@@ -1400,7 +1400,7 @@ def test_fix_record_run_again_in_the_same_fork_replaces_its_round(monkeypatch, f
     fixed = _closed_at(fakes.problem(8, "med", closed="fixed"), "2026-12-14T11:00:05Z")
     _held_for_fix(monkeypatch, fake_tracker, tmp_path, found=[fixed])
     spend = [usage.Message("2026-12-14T11:00:00Z", usage.Tokens("opus", output=30))]
-    monkeypatch.setattr(usage, "fork", lambda skill: _fork(*spend))
+    monkeypatch.setattr(usage, "subagent", lambda agent: _fork(*spend))
     cli.main(_FIX_RECORD)
     spend.append(usage.Message("2026-12-14T11:05:00Z", usage.Tokens("opus", output=6)))
     cli.main(_FIX_RECORD)
@@ -1409,11 +1409,45 @@ def test_fix_record_run_again_in_the_same_fork_replaces_its_round(monkeypatch, f
     assert "Updated the fix round" in capsys.readouterr().out
 
 
+def test_fix_record_of_a_fork_that_ended_before_its_first_answer_records_it_unmeasured_leaving_the_last_round(
+    monkeypatch, fake_tracker, tmp_path
+):
+    # Round 1's fork is on record; round 2's died on its first request, writing only a synthetic message, untagged.
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    subagents = tmp_path / "claude" / "projects" / "-repo" / "s1" / "subagents"
+    subagents.mkdir(parents=True)
+    usage_of = {"input_tokens": 2, "output_tokens": 30}
+    for agent, model, skill in [("a1", "opus", "ship:fix"), ("b2", "<synthetic>", None)]:
+        message = {"id": f"m-{agent}", "model": model, "usage": usage_of}
+        line = {"type": "assistant", "timestamp": "2026-12-14T11:00:00Z", "attributionSkill": skill, "message": message}
+        (subagents / f"agent-{agent}.jsonl").write_text(json.dumps(line) + "\n")
+        (subagents / f"agent-{agent}.meta.json").write_text("{}")
+    _held_for_fix(monkeypatch, fake_tracker, tmp_path)
+    monkeypatch.setattr(cli, "_now", lambda: "2026-12-14T12:00:00Z")
+    cli.main([*_FIX_RECORD[:-1], "a1"])
+    first = _fix_round(fake_tracker)[0]
+    _changed_elsewhere(fake_tracker, review_runs=2)
+    cli.main([*_FIX_RECORD[:-1], "b2"])
+    assert _fix_round(fake_tracker) == [
+        first,
+        first
+        | {
+            "agent": "b2",
+            "after_run": 2,
+            "usage": {
+                "unmeasured": "the fork's transcript agent-b2.jsonl has no message: it ended before its first answer"
+            },
+            "problems": [],
+        },
+    ]
+    assert first["agent"] == "a1" and first["after_run"] == 0
+
+
 def test_fix_record_records_on_the_held_runs_feature_not_the_cwds_of_the_same_branch(
     monkeypatch, fake_tracker, tmp_path
 ):
     _held_for_fix(monkeypatch, fake_tracker, tmp_path)
-    monkeypatch.setattr(usage, "fork", lambda skill: usage.Unmeasured("not measured here"))
+    monkeypatch.setattr(usage, "subagent", lambda agent: usage.Unmeasured("not measured here"))
     cli.main(_FIX_RECORD)
     assert [e["usage"] for e in _fix_round(fake_tracker)] == [{"unmeasured": "not measured here"}]
     assert "fix_rounds" not in _state(fake_tracker, 8)
@@ -1422,7 +1456,7 @@ def test_fix_record_records_on_the_held_runs_feature_not_the_cwds_of_the_same_br
 def test_fix_record_refuses_a_run_this_session_doesnt_hold(monkeypatch, fake_tracker, tmp_path):
     _held_for_fix(monkeypatch, fake_tracker, tmp_path)
     with pytest.raises(SystemExit, match="this session doesn't hold it"):
-        cli.main(["fix", "record", "--repo", "vladsavelyev/skills", "--branch", "other"])
+        cli.main(["fix", "record", "--repo", "vladsavelyev/skills", "--branch", "other", "--agent", "f1x"])
     assert fake_tracker.writes() == []
 
 

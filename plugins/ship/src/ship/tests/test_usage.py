@@ -290,6 +290,32 @@ def test_a_fork_outside_a_claude_session_or_in_one_without_it_is_unmeasured(clau
     assert usage.fork("review") == usage.Unmeasured("not run in a Claude Code session")
 
 
+def test_a_fix_fork_is_the_subagent_its_agent_call_named_not_the_newest_of_its_skill(claude):
+    # An earlier round's fork, and its own child.
+    earlier = _transcript(claude, "earlier", _message("a1", "2026-12-14T10:00:00Z", skill="ship:fix"))
+    os.utime(earlier, (1, 1))
+    _transcript(claude, "child", _message("c1", "2026-12-14T10:00:10Z", skill="ship:fix", output=5), parent="earlier")
+    # This round's fork, whose first request failed: Claude Code wrote only a synthetic message, untagged.
+    failed = _message("x1", "2026-12-14T12:00:00Z", skill=None, model="<synthetic>") | {"isApiErrorMessage": True}
+    _transcript(claude, "failed", failed)
+    assert usage.subagent("failed") == usage.Unmeasured(
+        "the fork's transcript agent-failed.jsonl has no message: it ended before its first answer"
+    )
+    fork = usage.subagent("earlier")
+    assert (fork.path.name, [m.at for m in fork.messages]) == (
+        "agent-earlier.jsonl",
+        ["2026-12-14T10:00:00Z", "2026-12-14T10:00:10Z"],
+    )
+
+
+def test_a_fix_fork_no_subagent_of_the_session_is_or_outside_a_session_is_refused(claude, monkeypatch):
+    with pytest.raises(Refusal, match=f"Claude session {SESSION} has no subagent gone"):
+        usage.subagent("gone")
+    monkeypatch.delenv(usage.SESSION_ENV)
+    with pytest.raises(Refusal, match="isn't run in one"):
+        usage.subagent("gone")
+
+
 def _spent(output: int, at: str) -> Message:
     return Message(f"2026-12-14T11:{at}Z", Tokens("opus", output=output))
 

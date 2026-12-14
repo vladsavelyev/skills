@@ -950,7 +950,7 @@ def cmd_problem_drop(args: argparse.Namespace) -> None:
 
 
 def cmd_fix_record(args: argparse.Namespace) -> None:
-    """Record what the ship:fix fork that ended last in this session spent, report or not, split over the problems it
+    """Record what the ship:fix fork `--agent` of this session spent, report or not, split over the problems it
     closed, those closed since its first message, by when it finished each (`_finished_at`, `usage.Fork.by_problem`),
     for the tracker to charge each problem's fix to the reviewers that found it. ship runs it once the fork ends, so a
     fork that ended before its report is on record too. On the feature of the run its fix round held, from the checkout
@@ -958,9 +958,9 @@ def cmd_fix_record(args: argparse.Namespace) -> None:
     run = _the_run(args)
     if (held := _run_hold(run)) is None:
         sys.exit(f"Refusing to record a fix round of {run}: this session doesn't hold it, so it ran none of it.")
+    spent = usage.subagent(args.agent)
     with contextlib.chdir(held.checkout), feature.changing(run.branch) as change:
         ref = change.ref
-        spent = usage.fork("fix")
         if isinstance(spent, usage.Unmeasured):
             measured, shares = spent, {}
         else:
@@ -972,6 +972,7 @@ def cmd_fix_record(args: argparse.Namespace) -> None:
             ]
             measured, shares = spent.run(), spent.by_problem({p.number: _finished_at(p) for p in fixed})
         entry = {
+            "agent": args.agent,
             "at": _now(),
             "after_run": change.state["review_runs"],
             "usage": measured.stored(),
@@ -2179,9 +2180,14 @@ def build_parser() -> argparse.ArgumentParser:
     fsub = c.add_subparsers(dest="fix_command", required=True)
     fr = fsub.add_parser(
         "record",
-        help="Record what the ship:fix fork that ended last spent, on each problem it closed: run once it ends",
+        help="Record what a ship:fix fork spent, on each problem it closed: run once it ends",
     )
     _run_args(fr)
+    fr.add_argument(
+        "--agent",
+        required=True,
+        help="The fork's agent id: the agentId its Agent call returned, its completion's task-id",
+    )
     fr.set_defaults(func=cmd_fix_record)
 
     c = sub.add_parser("problem", help="Problem subcommands")
