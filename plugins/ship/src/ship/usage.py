@@ -2,13 +2,15 @@
 tracker prices them at display time), so a stored round never goes stale when a price changes.
 
 - A reviewer runs in a T3 thread (`delegate_task`): T3 keeps each turn's token totals (`turnTokenUsage`) in its state
-  database, and the thread spent the sum of its turns.
-- ship's review and fix forks run in Claude Code, which writes each subagent's transcript under its session
-  (`<config dir>/projects/<project>/<session>/subagents/agent-<id>.jsonl`), each assistant message with its usage. A
-  fork's shell has its session's id, not its own, so a command a fork runs reads the newest transcript of its skill in
-  the session: the fork running it, as ship runs one fork at a time. The command it is running isn't in it yet; what
-  the fork spent before is. The agents it spawned, and theirs, spent for it too: their transcripts are beside its, each
-  naming the agent that spawned it in a meta file (`agent-<id>.meta.json`, `parentAgentId`).
+  database, and the thread spent the sum of its turns. Those count the turn's main agent only, so a Claude thread's
+  spend is read from the transcripts of the Claude session T3 ran it in, its subagents' too.
+- Claude Code writes a session's transcript at `<config dir>/projects/<project>/<session>.jsonl` and each subagent's
+  under it (`<session>/subagents/agent-<id>.jsonl`), each assistant message with its usage. ship's review and fix
+  forks are such subagents. A fork's shell has its session's id, not its own, so a command a fork runs reads the
+  newest transcript of its skill in the session: the fork running it, as ship runs one fork at a time. The command it
+  is running isn't in it yet; what the fork spent before is. The agents it spawned, and theirs, spent for it too:
+  their transcripts are beside its, each naming the agent that spawned it in a meta file (`agent-<id>.meta.json`,
+  `parentAgentId`).
 
 A run with neither is `Unmeasured`, saying why, never zero tokens.
 """
@@ -16,8 +18,8 @@ A run with neither is `Unmeasured`, saying why, never zero tokens.
 import json
 import os
 import sqlite3
-from collections import defaultdict
 from bisect import bisect_right
+from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from contextlib import closing
 from dataclasses import dataclass, replace
