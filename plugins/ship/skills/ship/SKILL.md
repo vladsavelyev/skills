@@ -56,7 +56,7 @@ not `delegate_task` under T3: a child thread per round clutters the thread list.
    Don't poll the round or read its output file. A reviewer's result that reaches this thread
    first is the round's to triage: never file it, nor what the round dropped.
 
-After a fix round, report or not: `feature fix record --branch <the PR's head branch>`. A round
+After a fix round, report or not: `feature fix record <the run>`. A round
 ending without a report wakes you too: start it again, or end `STOPPED` if it fails the same way
 twice.
 

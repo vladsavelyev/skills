@@ -1281,12 +1281,35 @@ def _closed_at(problem: dict, at: str) -> dict:
     return problem | {"closed_at": at}
 
 
+_FIX_RECORD = ["fix", "record", "--repo", "vladsavelyev/skills", "--branch", "add-oauth"]
+
+
+def _held_for_fix(monkeypatch, fake: fakes.FakeTracker, tmp_path, found=()) -> None:
+    """Session s1 holding the run of 'add-oauth' of vladsavelyev/skills by `tmp_path/repo`, F7 tracking it with problems
+    `found`, and the cwd a checkout of another repo with a feature of that branch too, F8."""
+    checkout = tmp_path / "repo"
+    checkout.mkdir(exist_ok=True)
+    skills = tracker.Repo("R_vladsavelyev/skills", "vladsavelyev/skills")
+    monkeypatch.setattr(
+        feature, "repository", lambda: skills if os.getcwd() == str(checkout) else tracker.Repo("R_o/r", "o/r")
+    )
+    _seed(fake, found=found, repo="vladsavelyev/skills")
+    _seed(fake, fid=8)
+    monkeypatch.setenv(hold.SESSION_ENV, "s1")
+    hold.hold("s1", Run(SKILLS, "add-oauth"), checkout=str(checkout))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+
 def test_fix_record_stores_what_the_last_fix_fork_spent_on_each_problem_it_closed_by_when_it_closed_it(
-    monkeypatch, fake_tracker, capsys
+    monkeypatch, fake_tracker, tmp_path, capsys
 ):
     # ship records the fork once it ends, report or not: the problems it closed are those closed since it began.
-    _seed(
+    _held_for_fix(
+        monkeypatch,
         fake_tracker,
+        tmp_path,
         found=[
             _closed_at(fakes.problem(8, "med", closed="fixed"), "2026-12-14T11:00:05Z"),
             _closed_at(fakes.problem(9, "low", closed="wontfix"), "2026-12-14T11:01:05Z"),
@@ -1301,7 +1324,7 @@ def test_fix_record_stores_what_the_last_fix_fork_spent_on_each_problem_it_close
         usage.Message("2026-12-14T11:02:00Z", usage.Tokens("opus", output=4)),
     )
     monkeypatch.setattr(usage, "fork", lambda skill: _fork(*spend))
-    cli.main(["fix", "record", "--branch", "add-oauth"])
+    cli.main(_FIX_RECORD)
     (entry,) = _fix_round(fake_tracker)
     assert (entry["at"], entry["after_run"], entry["usage"]["source"]) == (
         "2026-12-14T12:00:00Z",
@@ -1325,10 +1348,11 @@ def test_fix_record_splits_a_fork_that_resolved_every_problem_in_one_command_at_
     for name, at in [("p8", "2026-12-14T11:00:05Z"), ("p9a", "2026-12-14T11:00:15Z"), ("p9b", "2026-12-14T11:01:00Z")]:
         monkeypatch.setenv("GIT_COMMITTER_DATE", at)
         shas[name] = _commit(repo, name)
-    monkeypatch.chdir(repo)
     closes = "2026-12-14T11:03:00Z"
-    _seed(
+    _held_for_fix(
+        monkeypatch,
         fake_tracker,
+        tmp_path,
         found=[
             _closed_at(fakes.problem(8, "med", closed="fixed", commits=(shas["p8"],)), closes),
             _closed_at(fakes.problem(9, "med", closed="fixed", commits=(shas["p9b"], shas["p9a"])), closes),
@@ -1345,7 +1369,7 @@ def test_fix_record_splits_a_fork_that_resolved_every_problem_in_one_command_at_
         usage.Message("2026-12-14T11:02:59Z", usage.Tokens("opus", output=6)),
     )
     monkeypatch.setattr(usage, "fork", lambda skill: _fork(*spend))
-    cli.main(["fix", "record", "--branch", "add-oauth"])
+    cli.main(_FIX_RECORD)
     (entry,) = _fix_round(fake_tracker)
     assert [(p["number"], p["tokens"][0]["output"]) for p in entry["problems"]] == [(8, 33.0), (9, 12.0), (10, 11.0)]
 
@@ -1358,40 +1382,48 @@ def test_fix_record_finishes_a_problem_reopened_after_a_fix_and_closed_wontfix_a
     _git(repo, "init", "--quiet")
     monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-12-13T09:00:00Z")
     old_fix = _commit(repo, "old fix")
-    monkeypatch.chdir(repo)
     reopened = fakes.problem(8, "med", reopened=True, commits=(old_fix,))
     wontfix = reopened["events"][-1] | {"kind": "closed", "closed_as": "wontfix", "at": "2026-12-14T11:00:05Z"}
     closed = reopened | {"state": "closed", "closed_as": "wontfix", "events": [*reopened["events"], wontfix]}
-    _seed(fake_tracker, found=[_closed_at(closed, "2026-12-14T11:00:05Z")])
+    _held_for_fix(monkeypatch, fake_tracker, tmp_path, found=[_closed_at(closed, "2026-12-14T11:00:05Z")])
     spend = (
         usage.Message("2026-12-14T11:00:00Z", usage.Tokens("opus", output=30)),
         usage.Message("2026-12-14T11:01:00Z", usage.Tokens("opus", output=4)),
     )
     monkeypatch.setattr(usage, "fork", lambda skill: _fork(*spend))
-    cli.main(["fix", "record", "--branch", "add-oauth"])
+    cli.main(_FIX_RECORD)
     (entry,) = _fix_round(fake_tracker)
     assert entry["problems"] == [{"number": 8, "tokens": [usage.Tokens("opus", output=34).stored()]}]
 
 
-def test_fix_record_run_again_in_the_same_fork_replaces_its_round(monkeypatch, fake_tracker, capsys):
-    _seed(fake_tracker, found=[_closed_at(fakes.problem(8, "med", closed="fixed"), "2026-12-14T11:00:05Z")])
+def test_fix_record_run_again_in_the_same_fork_replaces_its_round(monkeypatch, fake_tracker, tmp_path, capsys):
+    fixed = _closed_at(fakes.problem(8, "med", closed="fixed"), "2026-12-14T11:00:05Z")
+    _held_for_fix(monkeypatch, fake_tracker, tmp_path, found=[fixed])
     spend = [usage.Message("2026-12-14T11:00:00Z", usage.Tokens("opus", output=30))]
     monkeypatch.setattr(usage, "fork", lambda skill: _fork(*spend))
-    cli.main(["fix", "record", "--branch", "add-oauth"])
+    cli.main(_FIX_RECORD)
     spend.append(usage.Message("2026-12-14T11:05:00Z", usage.Tokens("opus", output=6)))
-    cli.main(["fix", "record", "--branch", "add-oauth"])
+    cli.main(_FIX_RECORD)
     (entry,) = _fix_round(fake_tracker)
     assert entry["problems"][0]["tokens"][0]["output"] == 36
     assert "Updated the fix round" in capsys.readouterr().out
 
 
-def test_fix_record_outside_a_fix_fork_records_the_round_unmeasured(fake_tracker, capsys):
-    _seed(fake_tracker, found=[fakes.problem(8, "med", closed="fixed")])
-    cli.main(["fix", "record", "--branch", "add-oauth"])
-    (entry,) = _fix_round(fake_tracker)
-    assert entry["usage"] == {"unmeasured": "not run in a Claude Code session"}
-    assert entry["problems"] == []
-    assert "unmeasured, not run in a Claude Code session" in capsys.readouterr().out
+def test_fix_record_records_on_the_held_runs_feature_not_the_cwds_of_the_same_branch(
+    monkeypatch, fake_tracker, tmp_path
+):
+    _held_for_fix(monkeypatch, fake_tracker, tmp_path)
+    monkeypatch.setattr(usage, "fork", lambda skill: usage.Unmeasured("not measured here"))
+    cli.main(_FIX_RECORD)
+    assert [e["usage"] for e in _fix_round(fake_tracker)] == [{"unmeasured": "not measured here"}]
+    assert "fix_rounds" not in _state(fake_tracker, 8)
+
+
+def test_fix_record_refuses_a_run_this_session_doesnt_hold(monkeypatch, fake_tracker, tmp_path):
+    _held_for_fix(monkeypatch, fake_tracker, tmp_path)
+    with pytest.raises(SystemExit, match="this session doesn't hold it"):
+        cli.main(["fix", "record", "--repo", "vladsavelyev/skills", "--branch", "other"])
+    assert fake_tracker.writes() == []
 
 
 def test_review_record_stores_each_reviewers_dropped_findings_the_problems_they_repeated_and_why_the_rest(
