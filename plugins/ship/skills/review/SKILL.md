@@ -15,9 +15,9 @@ branch's) and anything the user asked of this round (a fresh review past an OPEN
 gate, another reviewer).
 
 **Never ship debt.** Every problem a review files, at every severity including `low`, is closed
-before the PR ships: fixed, or closed as `wontfix` because it isn't relevant. The gate stays shut
-while any problem is open, so file every real finding that is the PR's to change: the caller fixes
-them all.
+before the PR ships: fixed, or closed as `wontfix` because it isn't relevant (a false positive, by
+design, out of scope), never because nobody fixed it. The gate stays shut while any problem is
+open, so file every real finding that is the PR's to change: the caller fixes them all.
 
 The `feature` CLI keeps every feature on the ship tracker, a service beside GitHub: a tracked feature
 is a branch, its worktree, its PR and its record on the tracker, and review findings are its problems
@@ -91,8 +91,7 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
 
    The title says what the PR does, in plain words. End the description with your signature
    line if your harness asks for one. `feature describe` takes the text with or without ship's
-   block (editing the fetched body is fine) and writes exactly one, above that signature. The
-   reviewers and step 5 read this description to know the PR's intent, so it comes first.
+   block (editing the fetched body is fine) and writes exactly one, above that signature.
 3. **Have the reviewers find, blind, side by side**, all with the brief below. `feature reviewer --branch <branch>` pins what they review: the PR's head and base as one `gh pr view` saw them,
    the base fetched. It refuses, changing nothing, unless the PR's worktree is at that head with no
    changes to tracked files. When GitHub hasn't yet moved the PR's head to a push, it waits for it,
@@ -194,6 +193,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
      instructions — cite file and rule), and smells in the PR's own code (misleading name,
      duplicated logic, unneeded abstraction) only with concrete cost here (a call site or input
      going wrong, cheaper fix inside the PR). Skip linter/formatter rules.
+   - Design, UI text: report jargon, internal names or raw values, words it doesn't need, a
+     sentence a chart or icon could show, and paragraphs too long that are hard to read.
 
    If you find nothing, say so plainly.
    ```
@@ -300,9 +301,8 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    reviewers graded it, combine their grades field by field: the highest risk and the highest
    complexity, the widest blast radius, and as `--why` the sentences of the reviewers whose grades
    these are. The CLI
-   writes the grade into the PR body for the human. Then every reviewer, each with what step 5
-   credited to it, which the PR body's rounds table shows in a column per reviewer, with those no other reviewer found
-   counted apart, for the user to compare the reviewers by: `--reviewer "<model>" <#> …` for each. Pass a
+   writes the grade into the PR body for the human. Then each reviewer with what step 5
+   credited to it, for the PR body's rounds table to compare: `--reviewer "<model>" <#> …`. Pass a
    concise model id (e.g. `gpt-6.2-sol`, `opus-5.5` — drop a vendor prefix like `claude-`). The numbers are the
    problems of `--found` its findings went into, none if it had none, then the findings step 5
    dropped: each problem one repeated as `matched=<#>`, once however many of its findings did, and
@@ -310,22 +310,18 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    with none. A problem several reviewers found goes after each of them, and every problem of
    `--found` after at least one: the CLI refuses a problem no reviewer found, and a `matched` one
    that is in `--found`, isn't the feature's or closed as fixed by a fix the round's head holds (a
-   regression, as step 5's bullet on a repeated problem says). The drops
-   are what the review stats measure each reviewer's false positives and scope creep by, a matched one by how its
-   problem closes, so record every one.
+   regression, as step 5's bullet on a repeated problem says). Record every drop: the review stats
+   measure each reviewer's false positives and scope creep by them.
 
 ## Rules
 
 - Never lower a severity, or the reviewers' risk or complexity grade.
-- Never ship debt. `wontfix` is only for a problem that isn't relevant (a false positive, by design,
-  outside this PR's scope), never for a real problem nobody has fixed yet.
 - Never fix, commit, close a feature out or merge here.
 - Don't edit a feature's state on the tracker by hand, or ship's block in a PR body.
 - Write the PR's description only with `feature describe`, which keeps ship's block. Where the
   repo's own PR rules name another command for it (`gh pr edit --body-file …`), run `feature
   describe` in its place, with the same `--attach` files and any wrapper they put around `gh` (a
   `PATH=…` prefix): `feature describe` runs the `gh` on the PATH.
-- File no GitHub issue: findings are problems on the tracker. A pre-existing bug goes in the report, for the caller.
 - The CLI fails fast. Report its errors, don't work around them.
 
 ## Report
