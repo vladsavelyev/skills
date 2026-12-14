@@ -232,7 +232,8 @@ The plugin's `hooks/hooks.json` runs three:
   turn until the gate is `OPEN` or `MERGED`, short of `feature escalate` or `feature release`.
 - PreToolUse on Bash and on T3 Code's `pull_request_merge`, `feature-merge-guard`: a merge of a
   tracked PR is refused while its gate is shut, and so is an auto-merge or a merge-queue merge of
-  one at any gate, and a T3 stack merge of any PR. A user who has been told and still wants it gets it with
+  one at any gate, and a T3 stack merge of any PR. A user who has been told and still wants it, or who asked to
+  merge a PR whose gate is `NEEDS_DECISION` with no problem open, gets it with
   `SHIP_PAST_GATE="<their reason>"` in front of the `gh pr merge` (for a T3 merge, the one its refusal
   prints, or a `feature land`), and the reason goes on the feature's timeline. `feature land` makes
   the same check itself, since it runs `gh pr merge` from Python, out of the hook's sight.

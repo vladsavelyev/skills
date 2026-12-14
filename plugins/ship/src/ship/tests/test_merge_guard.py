@@ -62,9 +62,11 @@ def _body(*features: int) -> str:
     return f"Why.\n\n<!-- ship -->\n> **Grade: A**\n{named}\n<!-- /ship -->\n"
 
 
-def _stub_pr(monkeypatch, *, verdict: Verdict, tracked: bool = True, queue: bool = False) -> fakes.FakeTracker:
-    """PR #5355 of org/app, linked by live feature F1 with problem P5400 open, which its body's ship block names,
-    unless not `tracked` (no block); its gate `verdict`. Returns the tracker."""
+def _stub_pr(
+    monkeypatch, *, verdict: Verdict, tracked: bool = True, queue: bool = False, open_problem: bool = True
+) -> fakes.FakeTracker:
+    """PR #5355 of org/app, linked by live feature F1 with problem P5400 open (none unless `open_problem`), which its
+    body's ship block names, unless not `tracked` (no block); its gate `verdict`. Returns the tracker."""
     pr = {
         "number": 5355,
         "repo": "org/app",
@@ -89,7 +91,8 @@ def _stub_pr(monkeypatch, *, verdict: Verdict, tracked: bool = True, queue: bool
     monkeypatch.setattr(merge_guard.tracker, "_send", tracker.call)
     if tracked:
         state = new_state(branch="fix-it", base="main", updated="t0") | {"pr": 5355, "status": "in-review"}
-        tracker.add(repo="org/app", state=state, problems=[fakes.problem(5400, "med", title="stale cache")])
+        found = [fakes.problem(5400, "med", title="stale cache")] if open_problem else []
+        tracker.add(repo="org/app", state=state, problems=found)
     monkeypatch.setattr(merge_guard.feature, "decide", lambda branch, state, found, merged, head: decision)
     return tracker
 
@@ -107,6 +110,26 @@ def test_the_navari_5355_admin_merge_is_refused_with_whats_open(monkeypatch):
     refusal = _check(_call())
     assert "refuses to merge PR #5355: its gate (feature F1)" in refusal and "P5400 [med] stale cache" in refusal
     assert _notes(tracker) == []
+
+
+def test_a_spent_budget_with_nothing_open_takes_a_request_to_merge_as_the_users_say_so(monkeypatch):
+    _stub_pr(monkeypatch, verdict=Verdict.NEEDS_DECISION, open_problem=False)
+    refusal = _check(_call())
+    assert "No problem is open. If the user asked to merge it, that request is their say-so" in refusal
+    assert "Tell the user what is open" not in refusal and "Only if the user, told this" not in refusal
+
+
+def test_an_open_problem_still_needs_the_user_told_of_it_past_a_spent_budget(monkeypatch):
+    _stub_pr(monkeypatch, verdict=Verdict.NEEDS_DECISION)
+    refusal = _check(_call())
+    assert "P5400 [med] stale cache" in refusal and "Only if the user, told this, still wants it merged" in refusal
+
+
+def test_an_unreviewed_head_with_nothing_open_is_reviewed_before_it_merges(monkeypatch):
+    _stub_pr(monkeypatch, verdict=Verdict.REVIEW_AGAIN, open_problem=False)
+    refusal = _check(_call())
+    assert "No problem is open. Review it with `Skill(ship:ship)` until the gate is OPEN." in refusal
+    assert "Only if the user, told this, still wants it merged" in refusal
 
 
 def test_the_users_reason_lets_it_through_on_the_record(monkeypatch):

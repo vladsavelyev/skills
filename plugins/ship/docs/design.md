@@ -1006,7 +1006,9 @@ anyone with write access, and its docs don't say a push takes a PR out of the qu
 
 The user decides to merge past the gate, not the agent: told what's open, a user who still wants it
 merged gets `SHIP_PAST_GATE="<their reason>" gh pr merge …`, and the hook puts that reason and the
-gate on the feature's timeline before letting it through. A refused `gh pr merge` is re-run with the
+gate on the feature's timeline before letting it through. A request to merge is that say-so when the
+gate is `NEEDS_DECISION` with no problem open: the budget or the churn shut it, nothing known is
+wrong, and asking a user who already said "merge" hands the merge back to them. A refused `gh pr merge` is re-run with the
 prefix, keeping its own flags. A tool call has no such prefix, so a refused T3 merge prints the `gh
 pr merge` that makes it: its method as a flag (T3's default is a merge commit; GitHub has no
 fast-forward, so that one is left to the user) and `--match-head-commit` at the head the gate was

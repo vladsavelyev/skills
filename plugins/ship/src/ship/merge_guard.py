@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Literal
 
 from . import account, feature, github, prbody, problems, shellscan, tracker
+from .gate import Verdict
 from .gitwiring import fetch_pr_head, has_object
 from .state import TERMINAL_STATUS
 
@@ -289,7 +290,11 @@ def t3_merge_call(tool_input: dict, cwd: str) -> MergeCall:
     )
 
 
-def _past_gate(call: MergeCall, pr: dict, head: str, *, recorded_on: str = "the feature's timeline") -> str:
+def _past_gate(
+    call: MergeCall, pr: dict, head: str, *, recorded_on: str = "the feature's timeline", asked: bool = False
+) -> str:
+    """How the user's say-so takes the merge past the gate. `asked`: the gate is NEEDS_DECISION with no problem open,
+    so a request to merge it is that say-so, and the agent merges without asking again."""
     if (program := _PROGRAMS.get(call.origin)) is not None:
         how = f're-run the command with `{OVERRIDE}="<their reason>"` in front of `{program}`'
     else:
@@ -301,14 +306,27 @@ def _past_gate(call: MergeCall, pr: dict, head: str, *, recorded_on: str = "the 
         )
         if call.method not in _GH_METHODS:
             how += f" with the method the user picks: GitHub has no {call.method} merge"
+    if asked:
+        return (
+            f"If the user asked to merge it, that request is their say-so: {how}, the reason naming their request "
+            f"and what the gate leaves unreviewed; it goes on {recorded_on}. Otherwise tell the user why the gate is "
+            "shut and ask."
+        )
     return f"Only if the user, told this, still wants it merged now, {how}; the reason goes on {recorded_on}."
 
 
 def _refusal(pr: dict, ref: str, decision, blocking: list[problems.Problem], lost: str, past_gate: str) -> str:
-    listed = "\n".join(f"  {p.ref} [{p.severity}] {p.title}" for p in blocking) or "  none"
+    shut = f"ship refuses to merge PR #{pr['number']}: its gate (feature {ref}) is {decision}.\n"
+    if not blocking:
+        again = (
+            ""
+            if decision.verdict is Verdict.NEEDS_DECISION
+            else "Review it with `Skill(ship:ship)` until the gate is OPEN. "
+        )
+        return f"{shut}No problem is open. {again}{lost}{past_gate}"
+    listed = "\n".join(f"  {p.ref} [{p.severity}] {p.title}" for p in blocking)
     return (
-        f"ship refuses to merge PR #{pr['number']}: its gate (feature {ref}) is {decision}.\n"
-        f"Open problems, every one blocking:\n{listed}\n"
+        f"{shut}Open problems, every one blocking:\n{listed}\n"
         f"Nothing ships as debt. Close them with `Skill(ship:ship)`, which fixes each one and reviews again "
         f"until the gate is OPEN. Tell the user what is open. {lost}{past_gate}"
     )
@@ -527,7 +545,8 @@ def _judged(call: MergeCall, pr: dict, held: Held) -> str | None:
         return None
     blocking = problems.blocking(found.problems)
     if call.override is None:
-        past_gate = _past_gate(call, pr, head)
+        asked = not blocking and decision.verdict is Verdict.NEEDS_DECISION
+        past_gate = _past_gate(call, pr, head, asked=asked)
         lost = _lost(found) if held.blockless else ""
         if not decision.settled:
             return _refusal(pr, found.ref, decision, blocking, lost, past_gate)

@@ -89,16 +89,15 @@ Without T3's tools, end `STOPPED` with the refusal's message.
 ## Merge
 
 When asked to merge a PR, do all of it: sync with its base and resolve conflicts, address or answer
-every review comment and resolve its thread, get required checks green, then merge. A check the base
-also fails still blocks merging (**Rules** differs for review gates): merge the open fix PR's branch,
-rerun a flake, or fix it here, and say which. Merge past a blocker only if the user says so.
+every review comment and resolve its thread, get required checks green, then merge it yourself. A check
+the base also fails still blocks merging (**Rules** differs for review gates): merge the open fix PR's
+branch, rerun a flake, or fix it here, and say which. Merge past a blocker only if the user says so,
+as asking to merge does at `NEEDS_DECISION` with nothing open.
 
-Merge with `feature land <PR#> --repo <OWNER/NAME> --head <head>` (not `pull_request_merge` or bare
-`gh pr merge`, which use the active gh account): it checks the gate and uses the repo's account
-(immediate head-pinned merges only; merge-queue bases are refused). If the repo allows several
-methods, pass `--method` matching its history (`git log --oneline origin/<base>`).
+Merge with `feature land <PR#> --repo <OWNER/NAME> --head <head>`, not `pull_request_merge` or bare
+`gh pr merge`: it checks the gate and uses the repo's gh account. If the repo allows several methods, pass `--method` matching its history (`git log --oneline origin/<base>`).
 
-- **Tracked** (`feature status --branch <head branch>`): run the loop below; merge at step 5.
+- **Tracked** (`feature status --branch <head branch>`): run the loop below.
 - **Untracked**: in the PR's worktree, `git merge origin/<base>` (never rebase), push, answer
   comments, `watch_pull_request` if checks are pending, and land when ready.
 
@@ -155,8 +154,8 @@ Under T3, `link_pull_request` the PR to this thread before the first round, unle
      options, recommendation>"`, and end `YOUR CALL`.
    - `REVIEW_AGAIN`: step 1.
    - `REDESIGN`: step 3, as a redesign.
-   - `NEEDS_DECISION`: once step 3 has closed every open problem, follow its next step and end
-     `NEEDS_DECISION`. After a redesign that didn't hold, say what it missed.
+   - `NEEDS_DECISION`: once step 3 has closed every open problem, merge if the user asked,
+     else end `NEEDS_DECISION` by its next step, saying what a redesign that didn't hold missed.
    - `OPEN`: step 5.
 5. **Babysit.** If the change shows in a screenshot or a command's output and the description
    lacks the evidence "Prove the PR works" in your instructions asks for of what the PR's head
