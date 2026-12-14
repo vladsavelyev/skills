@@ -159,9 +159,9 @@ Under T3, `link_pull_request` the PR to this thread before the first round, unle
      `NEEDS_DECISION` by its next step, saying what a failed redesign missed.
    - `OPEN`: step 5.
 5. **Babysit.** If the change shows in a screenshot or a command's output and the description
-   lacks the evidence "Prove the PR works" in your instructions asks for of what the PR's head
-   does, make it and add it with `feature describe`: place each screenshot or screencast as
-   `![](./<file>)` in the body and pass `--attach ./<file>` for it, which uploads it to GitHub.
+   lacks the evidence the `pr-description` skill asks for of what the PR's head does, make it
+   and add it with `feature describe`: place each screenshot or screencast as `![](./<file>)` in
+   the body and pass `--attach ./<file>` for it, which uploads it to GitHub.
    Where the repo's own PR rules name another command for writing the body (`gh pr edit
    --body-file …`), `feature describe` stands in for it, with any wrapper they put around `gh` (a
    `PATH=…` prefix): the other command writes over ship's block. The

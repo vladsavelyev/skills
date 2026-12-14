@@ -10,6 +10,7 @@ Harness-agnostic skills live under `skills/<name>/`. `bootstrap.sh` and `sync` l
 | Skill | What it is |
 | --- | --- |
 | [pr-comments](skills/pr-comments) | Attribution, tone and safety checks for comments an agent posts on GitHub for me. Adapted from [t3dotgg/tstack](https://github.com/t3dotgg/tstack)'s `leaving-pr-comments`. |
+| [pr-description](skills/pr-description) | How a PR's description reads and proves the change works: annotated before and after screenshots, command output, attachments. |
 | [resmon](skills/resmon) | Check machine headroom and per-owner CPU/memory/swap usage (`resmon headroom`/`now`/`procs` and HTTP API). Service and CLI live in [plugins/resmon](plugins/resmon). |
 | [fleet](skills/fleet) | Sync per-user agent setup across machines (`fleet`, `fleet --apply`, `fleet set KEY`). CLI lives in [plugins/fleet](plugins/fleet). |
 | [unslop](skills/unslop) | Cut AI tells (filler, AI vocabulary, em dashes, jargon, passive voice) from prose written for people. Adapted from [cursor/plugins](https://github.com/cursor/plugins)' pstack (MIT, © Lauren Tan). |
