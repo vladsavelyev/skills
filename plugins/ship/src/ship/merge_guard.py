@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Literal
 
 from . import account, feature, github, prbody, problems, shellscan, tracker
+from .gate import Verdict
 from .gitwiring import fetch_pr_head, has_object
 from .state import TERMINAL_STATUS
 
@@ -304,11 +305,25 @@ def _past_gate(call: MergeCall, pr: dict, head: str, *, recorded_on: str = "the 
     return f"Only if the user, told this, still wants it merged now, {how}; the reason goes on {recorded_on}."
 
 
-def _refusal(pr: dict, ref: str, decision, blocking: list[problems.Problem], lost: str, past_gate: str) -> str:
-    listed = "\n".join(f"  {p.ref} [{p.severity}] {p.title}" for p in blocking) or "  none"
+def _ready(pr: dict, decision) -> str:
+    """How a PR with no problem open gets ready to merge: a review of what no round has seen. Past a spent budget or a
+    churning loop that takes a round bought for it, since asking to merge asks for whatever readies the PR."""
+    if decision.verdict is not Verdict.NEEDS_DECISION:
+        return "Review it with `Skill(ship:ship)` until the gate is OPEN. "
+    buy = shlex.join(["feature", "budget", "--set", str(decision.rounds_used + 1), "--branch", pr["headRefName"]])
     return (
-        f"ship refuses to merge PR #{pr['number']}: its gate (feature {ref}) is {decision}.\n"
-        f"Open problems, every one blocking:\n{listed}\n"
+        f"If the user asked to merge it, ready it: `{buy}` buys the round that reviews what is unreviewed, then "
+        "`Skill(ship:ship)` until the gate is OPEN. "
+    )
+
+
+def _refusal(pr: dict, ref: str, decision, blocking: list[problems.Problem], lost: str, past_gate: str) -> str:
+    shut = f"ship refuses to merge PR #{pr['number']}: its gate (feature {ref}) is {decision}.\n"
+    if not blocking:
+        return f"{shut}No problem is open. {_ready(pr, decision)}{lost}{past_gate}"
+    listed = "\n".join(f"  {p.ref} [{p.severity}] {p.title}" for p in blocking)
+    return (
+        f"{shut}Open problems, every one blocking:\n{listed}\n"
         f"Nothing ships as debt. Close them with `Skill(ship:ship)`, which fixes each one and reviews again "
         f"until the gate is OPEN. Tell the user what is open. {lost}{past_gate}"
     )

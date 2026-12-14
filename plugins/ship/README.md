@@ -33,7 +33,7 @@ terminates — a real reviewer always finds *something*. After it, a fourth ends
 | --- | --- | --- |
 | `OPEN` | 0 | No open problems, and nothing since the last review needs one (low fixes, base merges, docs and tests don't). Ship it. |
 | `REVIEW_AGAIN` | 10 | Open problems or unreviewed code left, review budget remains. |
-| `NEEDS_DECISION` | 20 | Budget spent, the loop is churning, or a redesign didn't hold. Open problems still get closed; a human decides whether to review the fixes in another round, merge, split, or redesign again. |
+| `NEEDS_DECISION` | 20 | Budget spent, the loop is churning, or a redesign didn't hold. Open problems still get closed. If the user asked to merge, a bought round reviews the fixes; otherwise a human decides whether to review the fixes in another round, merge, split, or redesign again. |
 | `MERGED` | 30 | The PR is in. Nothing left to review; close the feature out. |
 | `REDESIGN` | 40 | A kind of bug came back after its fix. The run redesigns without asking, unless the redesign changes a public API, stored data or a shared environment: it first cuts that kind of case unless the PR's intent needs it, else builds one of competing designs, each critiqued blind, closing the problems it fixes with its commits; then `feature redesign` buys the round that reviews it. |
 

@@ -54,7 +54,9 @@ _SPLIT = (
 _NEXT_DECISION = (
     "STOP reviewing, but still close every open problem (`Skill(ship:fix)`: it fixes each, or closes it "
     "as `wontfix` if it isn't relevant). The budget limits review rounds, not fixes, and nothing "
-    "ships as debt. Then `feature escalate --repo <OWNER/NAME> --branch <b> --reason '<what you recommend>'`, "
+    "ships as debt. If the user asked to merge, a review of the fixes is what readies it: buy that round "
+    "(`feature budget --set <rounds used + 1>`) and review again. Otherwise "
+    "`feature escalate --repo <OWNER/NAME> --branch <b> --reason '<what you recommend>'`, "
     "and a human decides "
     "whether to review the fixes in another round (`feature budget --set <n>`), merge with them "
     f"unreviewed, redesign the PR, or {_SPLIT}."
