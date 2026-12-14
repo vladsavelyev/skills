@@ -161,10 +161,11 @@ session's id, not its own, so a command a fork runs reads the newest transcript 
 Claude Code marks each message (`attributionSkill`), that no other of its skill spawned; ship runs one fork at a time.
 A fork's run takes in every agent it spawned, and theirs, each named the child of its spawner in its meta file
 (`parentAgentId`). `fix_rounds` holds each fix fork's run (`feature fix record`), after the round `after_run`, and
-what it spent on each problem it closed (`tokens`, else `unmeasured` with why), split at the times the tracker closed
-them, not at the commands that tried to: the messages since the last close of them up to its close, split evenly over
-problems closed with no message between (one command closing several), and what came after the last close (the push)
-split evenly over all. A problem the tracker closed before the fork's first message is unmeasured. A fork's run is
+what it spent on each problem it closed (`tokens`, else `unmeasured` with why), split at the times it finished each:
+its last fix commit (the fork commits each fix as it goes, then resolves them all at once), else, for one closed without
+a commit, the tracker's close. The messages since the last finish up to a problem's are its, split evenly over problems
+finished with no message between, and what came after the last finish (resolving, the push) split evenly over all. A
+problem finished before the fork's first message is unmeasured. A fork's run is
 what it spent up to the command that reads it: the fix fork's report after `feature fix record`, and whatever the
 review fork does after `review record`, aren't counted. A state gets `fix_rounds` with its first fix round. The tracker charges each reviewer its run, a share of the triage by the
 findings it reported, and a share of each problem's fix by the reviewers that found it.

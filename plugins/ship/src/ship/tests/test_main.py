@@ -1281,7 +1281,7 @@ def _closed_at(problem: dict, at: str) -> dict:
     return problem | {"closed_at": at}
 
 
-def test_fix_record_stores_what_the_fix_fork_spent_on_each_problem_by_when_the_tracker_closed_it(
+def test_fix_record_stores_what_the_fix_fork_spent_on_each_problem_closed_without_a_commit_by_when_it_closed(
     monkeypatch, fake_tracker, capsys
 ):
     _seed(
@@ -1307,12 +1307,49 @@ def test_fix_record_stores_what_the_fix_fork_spent_on_each_problem_by_when_the_t
         "claude:agent-f1x.jsonl",
     )
     assert [(p["number"], p["tokens"][0]["output"]) for p in entry["problems"][:2]] == [(8, 32.0), (9, 12.0)]
-    unmeasured = "P10 closed at 2026-12-13T09:00:00Z, before this fork's first message at 2026-12-14T11:00:00Z"
+    unmeasured = "P10 was finished at 2026-12-13T09:00:00Z, before this fork's first message at 2026-12-14T11:00:00Z"
     assert entry["problems"][2] == {"number": 10, "unmeasured": unmeasured}
     out = capsys.readouterr().out
     assert "Recorded the fix round" in out
     assert f"P10: unmeasured, {unmeasured}" in out
     assert fake_tracker.features[7]["events"][-1]["note"].startswith("🔧 Fix round after run")
+
+
+def test_fix_record_splits_a_fork_that_resolved_every_problem_in_one_command_at_its_fix_commits(
+    monkeypatch, fake_tracker, tmp_path
+):
+    # The fix skill commits each fix as it goes, then resolves them all in one command after the work: the tracker's
+    # close times all fall after the last message, and only the commits' times tell the problems' work apart.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "--quiet")
+    shas = {}
+    for name, at in [("p8", "2026-12-14T11:00:05Z"), ("p9a", "2026-12-14T11:00:15Z"), ("p9b", "2026-12-14T11:01:00Z")]:
+        monkeypatch.setenv("GIT_COMMITTER_DATE", at)
+        shas[name] = _commit(repo, name)
+    monkeypatch.chdir(repo)
+    closes = "2026-12-14T11:03:00Z"
+    _seed(
+        fake_tracker,
+        found=[
+            _closed_at(fakes.problem(8, "med", closed="fixed", commits=(shas["p8"],)), closes),
+            _closed_at(fakes.problem(9, "med", closed="fixed", commits=(shas["p9b"], shas["p9a"])), closes),
+            _closed_at(fakes.problem(10, "low", closed="wontfix"), closes),
+        ],
+    )
+    # The message that runs a commit is written before it, even within the second git records it to.
+    spend = (
+        usage.Message("2026-12-14T11:00:00Z", usage.Tokens("opus", output=30)),
+        usage.Message("2026-12-14T11:00:05.6Z", usage.Tokens("opus", output=3)),
+        usage.Message("2026-12-14T11:00:30Z", usage.Tokens("opus", output=10)),
+        usage.Message("2026-12-14T11:01:00.2Z", usage.Tokens("opus", output=2)),
+        usage.Message("2026-12-14T11:02:00Z", usage.Tokens("opus", output=5)),
+        usage.Message("2026-12-14T11:02:59Z", usage.Tokens("opus", output=6)),
+    )
+    monkeypatch.setattr(usage, "fork", lambda skill: _fork(*spend))
+    cli.main(["fix", "record", "8", "9", "10", "--branch", "add-oauth"])
+    (entry,) = _fix_round(fake_tracker)
+    assert [(p["number"], p["tokens"][0]["output"]) for p in entry["problems"]] == [(8, 33.0), (9, 12.0), (10, 11.0)]
 
 
 def test_fix_record_run_again_in_the_same_fork_replaces_its_round(monkeypatch, fake_tracker, capsys):

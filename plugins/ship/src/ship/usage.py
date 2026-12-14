@@ -204,23 +204,23 @@ class Fork:
             by_model(m.tokens for m in self.messages),
         )
 
-    def by_problem(self, closed: Mapping[int, str | None]) -> dict[int, tuple[Tokens, ...] | Unmeasured]:
-        """What the fork spent on each problem of `closed`, by when the tracker says it closed (a problem's
-        `closed_at`), not by the commands that tried to: the messages since the last close of them, up to the close of
-        it, split evenly over the problems closed with no message between (one command closing several), and what it
-        spent after the last close (its push) split evenly over them all. The tracker's clock and this machine's agree
-        to well under the seconds a command takes between two messages. A problem the tracker closed before the fork's
-        first message, or has no close time for, is unmeasured: the fork's spend says nothing of it."""
+    def by_problem(self, finished: Mapping[int, str | None]) -> dict[int, tuple[Tokens, ...] | Unmeasured]:
+        """What the fork spent on each problem of `finished`, by when it finished each: the messages since the last
+        finish before it, up to its finish, split evenly over the problems finished with no message between, and what
+        it spent after the last finish (resolving them, the push) split evenly over them all. A finish is told by this
+        machine's clock or the tracker's, which agree to well under the seconds a command takes between two messages. A
+        problem finished before the fork's first message, or at no known time, is unmeasured: the fork's spend says
+        nothing of it."""
         times = [datetime.fromisoformat(m.at) for m in self.messages]
         shares: dict[int, tuple[Tokens, ...] | Unmeasured] = {}
-        # The problems closed after each message, by its index, before the next.
+        # The problems finished after each message, by its index, before the next.
         after: dict[int, list[int]] = defaultdict(list)
-        for n, at in sorted(closed.items()):
+        for n, at in sorted(finished.items()):
             if at is None:
-                shares[n] = Unmeasured(f"the tracker has no time P{n} closed at")
+                shares[n] = Unmeasured(f"there is no time P{n} was finished at")
             elif (last := bisect_right(times, datetime.fromisoformat(at)) - 1) < 0:
                 shares[n] = Unmeasured(
-                    f"P{n} closed at {at}, before this fork's first message at {self.messages[0].at}"
+                    f"P{n} was finished at {at}, before this fork's first message at {self.messages[0].at}"
                 )
             else:
                 after[last].append(n)
@@ -235,7 +235,7 @@ class Fork:
         measured = [n for together in after.values() for n in together]
         for n in measured:
             spent[n] += [t.share(len(measured)) for t in pending]
-        return {n: shares[n] if n in shares else by_model(spent[n]) for n in sorted(closed)}
+        return {n: shares[n] if n in shares else by_model(spent[n]) for n in sorted(finished)}
 
 
 def _projects() -> Path:

@@ -15,7 +15,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import Enum, auto
 
 from functools import cache
@@ -50,6 +50,7 @@ from .gitwiring import (
     CommitRange,
     commit_of,
     commits_since,
+    committed_at,
     create_branch_and_worktree,
     current_branch,
     fetch_pr_head,
@@ -949,8 +950,9 @@ def cmd_problem_drop(args: argparse.Namespace) -> None:
 
 
 def cmd_fix_record(args: argparse.Namespace) -> None:
-    """Record what the ship:fix fork this runs in spent, split over the problems it closed by when the tracker closed
-    each (`usage.Fork.by_problem`), for the tracker to charge each problem's fix to the reviewers that found it."""
+    """Record what the ship:fix fork this runs in spent, split over the problems it closed by when it finished each
+    (`_finished_at`, `usage.Fork.by_problem`), for the tracker to charge each problem's fix to the reviewers that found
+    it."""
     branch = args.branch or current_branch()
     fixed = sorted(set(args.problems))
     with feature.changing(branch) as change:
@@ -966,7 +968,7 @@ def cmd_fix_record(args: argparse.Namespace) -> None:
         if isinstance(spent, usage.Unmeasured):
             run, shares = spent, dict.fromkeys(fixed, spent)
         else:
-            run, shares = spent.run(), spent.by_problem({n: filed[n].closed_at for n in fixed})
+            run, shares = spent.run(), spent.by_problem({n: _finished_at(filed[n]) for n in fixed})
         entry = {
             "at": _now(),
             "after_run": change.state["review_runs"],
@@ -984,6 +986,17 @@ def cmd_fix_record(args: argparse.Namespace) -> None:
     for n, share in shares.items():
         if isinstance(share, usage.Unmeasured):
             print(f"P{n}: unmeasured, {share.why}")
+
+
+def _finished_at(found: Problem) -> str | None:
+    """When the fix fork finished problem `found`: its last fix commit, as the fix skill commits each fix as it goes
+    and resolves them all after the work; for one closed without a commit (`wontfix`), when the tracker closed it. Git
+    keeps a commit's time to the second, after the message that ran the commit, so a commit finished its problem by the
+    end of that second."""
+    if not found.fix_commits:
+        return found.closed_at
+    last = max(datetime.fromisoformat(committed_at(sha)) for sha in found.fix_commits)
+    return (last + timedelta(seconds=1)).isoformat()
 
 
 def _share(share: tuple[usage.Tokens, ...] | usage.Unmeasured) -> dict:
