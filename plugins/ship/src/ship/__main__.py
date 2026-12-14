@@ -2166,12 +2166,13 @@ def build_parser() -> argparse.ArgumentParser:
         action=_AppendCredit,
         nargs="+",
         required=True,
-        metavar=("MODEL", "PROBLEM|matched=PROBLEM|REASON=COUNT"),
+        metavar=("MODEL", f"{_THREAD}=ID|PROBLEM|matched=PROBLEM|REASON=COUNT"),
         help="A reviewer of the round (repeatable): concise model id (e.g. gpt-6.2-sol, opus-5.5), which "
-        "names its column in the PR body's rounds table, then the problems of --found its findings went into, and its "
-        "findings the round dropped instead of filing: each problem of the feature one repeated, open or closed as "
-        f"not relevant, as {assess.MATCHED}=<problem>, and how many of the others it dropped, as <reason>=<count> "
-        f"with the reason one of {_DROP_REASONS_HELP}",
+        f"names its column in the PR body's rounds table, then the T3 thread it ran in, as {_THREAD}=<id>, which what "
+        "it spent is read from (without it, its spend is stored as not measured), the problems of --found its findings "
+        "went into, and its findings the round dropped instead of filing: each problem of the feature one repeated, "
+        f"open or closed as not relevant, as {assess.MATCHED}=<problem>, and how many of the others it dropped, as "
+        f"<reason>=<count> with the reason one of {_DROP_REASONS_HELP}",
     )
     r.add_argument("--branch")
     r.set_defaults(func=cmd_review_record, reviewer_threads={})

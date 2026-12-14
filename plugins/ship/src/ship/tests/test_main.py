@@ -1480,6 +1480,13 @@ def test_fix_record_refuses_a_run_this_session_doesnt_hold(monkeypatch, fake_tra
     assert fake_tracker.writes() == []
 
 
+def test_review_record_help_names_every_token_a_reviewer_takes(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["review", "record", "--help"])
+    usage_line = capsys.readouterr().out.split("\n\n")[0]
+    assert "--reviewer MODEL [thread=ID|PROBLEM|matched=PROBLEM|REASON=COUNT ...]" in usage_line
+
+
 def test_review_record_stores_each_reviewers_dropped_findings_the_problems_they_repeated_and_why_the_rest(
     monkeypatch, fake_tracker
 ):
