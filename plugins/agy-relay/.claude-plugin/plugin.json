@@ -1,0 +1,8 @@
+{
+  "name": "agy-relay",
+  "description": "Relays Antigravity's (agy) Gemini requests to a Vertex AI express endpoint, so its tools work there. TRIGGER when: setting up Antigravity or T3 Code's Antigravity provider on an AI gateway, or its tool calls fail with a missing thought_signature.",
+  "author": {
+    "name": "Vlad Savelyev"
+  },
+  "repository": "https://github.com/vladsavelyev/skills/tree/main/plugins/agy-relay"
+}
