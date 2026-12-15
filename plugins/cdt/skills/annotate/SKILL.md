@@ -68,4 +68,4 @@ marks over the screenshot taken of it.
    | ![](./02-before.png) | ![](./02-after.png) |
    ```
 
-   Attach the files as the `pr-description` skill says.
+   Attach the files as the repo's own PR rules say, else the `pr-description` skill.

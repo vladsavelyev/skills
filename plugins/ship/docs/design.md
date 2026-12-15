@@ -244,7 +244,7 @@ author's description, not a section competing with it (a `## Risk` and `## Revie
 as overcomplicated). GitHub breaks a PR body's lines at single newlines, so each line stays a
 line, and the rounds table has a blank quote line above it, without which GitHub reads its header as
 the last line of the paragraph above. A body without the block gets it above the author's signature (a trailing one-line
-paragraph starting with `🤖`, the attribution line an agent harness asks for), or at the end. The grade is the latest round's, its brief reviewers' grades combined field by field, with its blast radius
+paragraph starting with `🤖`, the attribution line a repo's PR rules or an agent harness ask for), or at the end. The grade is the latest round's, its brief reviewers' grades combined field by field, with its blast radius
 (who or what a bug reaches) beside the risk. The rounds table has a
 row per round: the problems it found (recorded with the round from `--found`, with `<br>*By both: …*` for 2 reviewers or `<br>*By 2+: …*` for 3+ on a new line in italics), then a column per
 reviewer model, the `/code-review` ones (rounds from before every reviewer ran ship's brief, motivation.md #30) marked as such and last, with the problems its findings went into

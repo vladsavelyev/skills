@@ -81,17 +81,19 @@ every command with `cd <worktree> &&`, and never read from the main checkout or 
    - The motivation, in one to three informal sentences, from the original motivation in the PR
      body and the commit messages (`git log --format='%s%n%b' origin/<base>..HEAD`), not from the
      diff: the reviewers' spec check reads the PR's intent from these sentences.
-   - The evidence that it works, carried over from the existing description, as the
-     `pr-description` skill says. Keep its attachments' links as they are: they already point
-     at GitHub. Drop what shows what the branch no longer does, and a test's output, which stays in
-     the commits; make no new evidence: ship's babysit step does, at the gate's `OPEN`.
+   - The evidence that it works, carried over from the existing description, as the repo's own
+     PR rules say, else the `pr-description` skill. Keep its attachments' links as they are: they
+     already point at GitHub. Drop what shows what the branch no longer does, and a test's output,
+     which stays in the commits; make no new evidence: ship's babysit step does, at the gate's
+     `OPEN`.
    - The issue links the existing description carries (`Closes #N`, `see #N`), as they are: the
      repo's CI may check them, and `feature describe` refuses a description that drops a closing
      one.
 
-   The title says what the PR does, in plain words. End the description with your signature
-   line if your harness asks for one. `feature describe` takes the text with or without ship's
-   block (editing the fetched body is fine) and writes exactly one, above that signature.
+   The title says what the PR does, in plain words. End the description with the signature line
+   the repo's PR rules or your harness ask for, and keep the one it already has. `feature
+   describe` takes the text with or without ship's block (editing the fetched body is fine) and
+   writes exactly one, above that signature.
 3. **Have the reviewers find, blind, side by side**, all with the brief below. `feature reviewer --branch <branch>` pins what they review: the PR's head and base as one `gh pr view` saw them,
    the base fetched. It refuses, changing nothing, unless the PR's worktree is at that head with no
    changes to tracked files. When GitHub hasn't yet moved the PR's head to a push, it waits for it,
