@@ -3,10 +3,10 @@
 The `vlad-skills` marketplace and shared plain skills: Claude Code plugins live under
 `plugins/<name>/` and cross-harness plain skills under `skills/<name>/`. See README.md.
 
-- `agents/AGENTS.md` is read by Claude Code, Codex and OpenCode. Name skills in prose as
+- `agents/AGENTS.md` is read by Claude Code, Codex, OpenCode and Antigravity. Name skills as
   ``the `<name>` skill`` (``the `<plugin>:<skill>` skill`` for a plugin's), never as Claude Code's
   `Skill(...)` call, and mark plugin skills with ``(Claude Code only: <why>)``. Plain skills in
-  `~/.claude/skills` reach all three harnesses (`fleet` links them into Codex; OpenCode reads them
+  `~/.claude/skills` reach all four (`fleet` feeds Codex and Antigravity; OpenCode reads them
   directly), and a fleet test checks no plugin skill is named without that mark.
 - A change to agent instructions (a `SKILL.md`, `agents/AGENTS.md`, a brief) leaves them shorter: give
   the PR's word delta against main (`wc -w`). To stop a behaviour, cut or narrow the line that causes
@@ -14,11 +14,10 @@ The `vlad-skills` marketplace and shared plain skills: Claude Code plugins live 
 - This repo has no CI, so nothing runs a suite on a PR: as the rules on tests in `agents/AGENTS.md`
   say, run the tests that cover your change while you work, and the whole suite of each plugin you changed
   once, as the last step before you call the work done.
-- `plugins/ship` and `plugins/fleet` are Python (uv) projects, stdlib only. Run tests and lint from
+- `plugins/fleet` is a Python (uv) project, stdlib only. Run tests and lint from
   inside the plugin's directory (from the repo root pytest collects every plugin's tests): the
   tests that cover your change with `uv run pytest -q src/<plugin>/tests/<file>.py`, the whole suite with
   `uv run pytest -q`, lint with `uv run ruff check . && uv run ruff format --check .`.
-  ship's design and history are in `plugins/ship/docs/`.
 - `plugins/cdt/skills/annotate` is browser JavaScript; its tests run it in headless Chrome over the
   DevTools protocol, with no dependencies: `node --test` in its `tests/`, on Node 22+, with Chrome
   as `google-chrome` on the PATH or its path in `CHROME`.

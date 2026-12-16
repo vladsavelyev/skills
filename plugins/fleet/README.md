@@ -8,7 +8,8 @@ on the laptop has to be carried over, or remote sessions quietly work without it
 ```sh
 fleet            # report drift, change nothing; exit 1 if anything is out of sync
 fleet --apply    # fix it, then report what's left for a human
-fleet set KEY    # give one ~/.claude/settings.json key a new value everywhere (see below)
+fleet key        # rotate the AI gateway key and all its mirrors everywhere
+fleet set KEY    # give one ~/.claude/settings.json key (and its mirrors) a new value everywhere
 ```
 
 The machine it runs on is the source of truth. The hosts it syncs, and what stays per machine, come
@@ -51,15 +52,20 @@ What it covers:
   shared part of `~/.claude/CLAUDE.md` must import it (`@~/<agents_md>`), the file must exist on
   every machine (see above), and each machine's clone of its repo must be unmodified (local changes
   are a problem to move into the repo) and is fast-forwarded to the default branch, so every machine
-  reads the same rules. Codex and OpenCode have no `@` imports, so wherever either is installed
-  `--apply` generates its global `AGENTS.md` — `${CODEX_HOME:-~/.codex}/AGENTS.md` for Codex and
-  `${XDG_CONFIG_HOME:-~/.config}/opencode/AGENTS.md` for OpenCode (each counts as installed where its
-  folder exists or its executable is on the login shell's PATH, and `--apply` creates the folder only
-  when it has something to put there): that machine's copy of the file followed by its own part of
-  `~/.claude/CLAUDE.md` (below the marker), imports inlined (none while one is missing). OpenCode
-  otherwise falls back to `~/.claude/CLAUDE.md` without expanding imports; having its own `AGENTS.md`
-  suppresses that fallback. OpenCode reads `~/.claude/skills` directly, so it needs no separate skill
-  links. It's a copy, so after the rules change Codex and OpenCode have them from the next `--apply`,
+  reads the same rules. Codex, OpenCode and Antigravity have no `@` imports, so wherever one is
+  installed `--apply` generates its global `AGENTS.md`: `${CODEX_HOME:-~/.codex}/AGENTS.md` for Codex,
+  `${XDG_CONFIG_HOME:-~/.config}/opencode/AGENTS.md` for OpenCode and `~/.gemini/AGENTS.md` for
+  Antigravity. Each counts as installed where its folder exists or its executable (`codex`,
+  `opencode`, `agy`) is on the login shell's PATH. T3 Code's Antigravity provider runs its own agy, off
+  PATH, with a profile in `~/.t3/userdata/providers/antigravity` whose `AGENTS.md` it links to
+  `~/.gemini/AGENTS.md` at each session, so that folder counts too. `--apply` creates the agent's
+  folder only when it has something to put there. The file holds that machine's copy of the rules,
+  then its own part of `~/.claude/CLAUDE.md` (below the marker), imports inlined (none while one is
+  missing). OpenCode otherwise falls back to `~/.claude/CLAUDE.md` without expanding imports; having
+  its own `AGENTS.md` suppresses that fallback. Antigravity otherwise gets none of the rules: it reads
+  only the workspace's rules files and its global ones. OpenCode reads `~/.claude/skills` directly, so
+  it needs no separate skill links. It's a copy, so after the rules change Codex, OpenCode and
+  Antigravity have them from the next `--apply`,
   which reports the file out of date until then. Pointing `agents_md` into a plugin marketplace clone
   means the marketplace update at session start keeps Claude Code's import current between `fleet`
   runs.
@@ -78,9 +84,15 @@ What it covers:
   and fleet touches nothing outside the folder, nor writes it inside `~/.claude` or
   `~/.claude/skills` (every link followed). A link there that a `~/.claude/skills` entry's
   `SKILL.md` resolves through is left as it is and reported. Plugin skills aren't linked; plain
-  skills go in `~/.claude/skills` so Claude Code, Codex and OpenCode all get them. The shared rules
-  name skills as ``the `navari-stack` skill`` and mark Claude-Code-only plugin skills with
-  ``(Claude Code only: <why>)``; a test checks no plugin skill is named without that mark.
+  skills go in `~/.claude/skills` so Claude Code, Codex, OpenCode and Antigravity all get them. The
+  shared rules name skills as ``the `navari-stack` skill`` and mark Claude-Code-only plugin skills
+  with ``(Claude Code only: <why>)``; a test checks no plugin skill is named without that mark.
+- **Antigravity skills**: Antigravity reads none of Claude Code's skills, but it takes extra folders
+  to scan from `~/.gemini/config/skills.json`, one skill folder deep, folder links followed. So
+  wherever Antigravity is installed (as for its rules, above), fleet generates that file naming the
+  machine's own `~/.claude/skills`. The path is absolute, since agy expands no `~` there. T3 Code's
+  agy reads it through the link its profile keeps to it. fleet owns the file: a skill for
+  Antigravity alone goes in `~/.gemini/config/skills/<name>/`.
 - **`~/.claude/settings*.json`**: every key is copied except `machine_settings`. Values go over stdin
   and only key names are printed, since `env` often carries secrets.
 - **Reported only**: missing `helpers` (a missing one fails silently, e.g. a statusline segment just
@@ -90,14 +102,15 @@ What it covers:
 Every overwritten file keeps a `.bak-<timestamp>` copy next to it. Plugin updates apply from the next
 Claude Code session.
 
-## Rotating a secret: `fleet set`
+## Rotating a secret: `fleet key` and `fleet set`
 
 ```sh
-fleet set env.AWS_BEARER_TOKEN_BEDROCK < "$file"   # from a file, e.g. one an agent was given
-fleet set env.NEW_RELIC_USER_API_KEY               # from a prompt that doesn't echo
+fleet key                                          # rotate the AI gateway key (and all its mirrors)
+fleet key < "$file"                                # from a file, e.g. one an agent was given
+fleet set env.NEW_RELIC_USER_API_KEY               # any other ~/.claude/settings.json key
 ```
 
-`fleet set <key>` takes any key `fleet` syncs (`name` or `object.name`) whose value is a string or
+`fleet key` is shorthand for `fleet set env.AWS_BEARER_TOKEN_BEDROCK`. `fleet set <key>` takes any key `fleet` syncs (`name` or `object.name`) whose value is a string or
 not set yet, and refuses `machine_settings`. It reads the value from stdin when stdin isn't a terminal
 and from a no-echo prompt otherwise, and never prints it. Then:
 

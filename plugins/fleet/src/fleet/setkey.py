@@ -1,4 +1,4 @@
-"""`fleet set <key>`: give one `~/.claude/settings.json` key a new value on every machine, e.g. a rotated secret.
+"""`fleet set <key>` / `fleet key`: give one `~/.claude/settings.json` key and its mirrors a new value on every machine.
 
 The value comes from stdin, or a prompt that doesn't echo it, and is never printed: the report shows
 key names and a sha256 prefix only. It's validated first when the key has a validator (VALIDATORS),
@@ -32,13 +32,13 @@ from .sync import (
 )
 
 
-def run(key: str) -> int:
+def run(key: str, *, retry: str | None = None) -> int:
     """The CLI: refuse a bad key before asking for its value."""
     config = load_config()
     check_key(key, config)
     value = read_value(key)
     machines = [Machine(None), *(Machine(h) for h in config.hosts)]
-    return set_key(machines, key, value, [m for m in config.mirrors if m.setting == key])
+    return set_key(machines, key, value, [m for m in config.mirrors if m.setting == key], retry=retry)
 
 
 def check_key(key: str, config: Config) -> None:
@@ -185,7 +185,7 @@ class Rollout:
                         self.check(machine, str(mirror), machine.read(mirror.secret))
 
 
-def set_key(machines: list[Machine], key: str, value: str, copies: list[Mirror]) -> int:
+def set_key(machines: list[Machine], key: str, value: str, copies: list[Mirror], *, retry: str | None = None) -> int:
     """`machines[0]` is this machine, the source; the rest are the hosts. `copies` are the key's mirrors."""
     here = machines[0]
     rollout = Rollout(value)
@@ -225,7 +225,8 @@ def set_key(machines: list[Machine], key: str, value: str, copies: list[Mirror])
 
     print()
     if rollout.failed:
-        print(f"Failed on {', '.join(sorted(rollout.failed))}: run `fleet set {key}` again once fixed")
+        again = retry or f"fleet set {key}"
+        print(f"Failed on {', '.join(sorted(rollout.failed))}: run `{again}` again once fixed")
         return 1
     print(f"{key} is set on every machine.")
     return 0

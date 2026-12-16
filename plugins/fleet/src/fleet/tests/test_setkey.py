@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from fleet import __main__ as cli
 from fleet import mirrors, setkey, sync, validators
 from fleet.machine import Machine
 from fleet.tests.conftest import Host
@@ -507,4 +508,24 @@ def test_gateway_validator_without_the_gateway_settings_refuses():
 
 
 def test_the_gateway_key_has_the_gateway_validator():
-    assert validators.VALIDATORS["env.AWS_BEARER_TOKEN_BEDROCK"] is validators.bedrock_gateway
+    assert validators.VALIDATORS[validators.GATEWAY_KEY] is validators.bedrock_gateway
+
+
+def test_cli_key_rotates_the_gateway_key(monkeypatch):
+    seen = []
+    monkeypatch.setattr(setkey, "run", lambda key, *, retry=None: seen.append((key, retry)) or 0)
+    assert cli.main(["key"]) == 0
+    assert seen == [(validators.GATEWAY_KEY, "fleet key")]
+
+
+def test_cli_key_rejects_apply(capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--apply", "key"])
+    assert exc.value.code == 2
+    assert "`fleet key` always applies" in capsys.readouterr().err
+
+
+def test_set_key_uses_custom_retry_command_on_failure(fleet, capsys):
+    (fleet[1].home / sync.SETTINGS_JSON).write_text("{ not json")
+    assert setkey.set_key(fleet, "env.KEY", SECRET, [], retry="fleet key") == 1
+    assert "run `fleet key` again once fixed" in capsys.readouterr().out
