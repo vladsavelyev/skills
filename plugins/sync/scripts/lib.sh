@@ -22,7 +22,7 @@ how_to_change() {
     "elsewhere, clone it), in $1, on a branch with a PR. Once it's merged, each machine's Claude Code has it" \
     "from its second session start: the sync plugin pulls the marketplace in the background at each start."
   if [ "$1" = agents/AGENTS.md ]; then
-    echo "That file holds the rules every machine shares; Codex and OpenCode get them from the next" \
+    echo "That file holds the rules every machine shares; Codex, OpenCode and Antigravity get them from the next" \
       "\`fleet --apply\` on the laptop, which regenerates their AGENTS.md everywhere. What only this machine" \
       "needs goes below the fleet marker in ~/.claude/CLAUDE.md instead: edit it there directly."
   fi

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from fleet import sync as fleet
+from fleet.antigravity import Antigravity
 from fleet.codex import Codex, Target, Unusable, skill_target
 from fleet.imports import expand
 from fleet.machine import Dir, File, Link, Locked, Machine, Missing, Unreachable
@@ -17,6 +18,7 @@ from fleet.tests.conftest import SKIP_AS_ROOT, Host
 CODEX_AGENTS_MD = ".codex/AGENTS.md"
 CODEX_FLEET_SKILLS = ".codex/skills/claude-code"
 OPENCODE_AGENTS_MD = ".config/opencode/AGENTS.md"
+ANTIGRAVITY_AGENTS_MD = ".gemini/config/AGENTS.md"
 SHARED = "# Rules\n\nshared text\n\n" + fleet.MARKER + "\n"
 
 
@@ -171,6 +173,7 @@ def _sync(
     rules = fleet.sync_agents_md(machines, config, apply, report)
     fleet.sync_codex(machines, config, rules, synced_skills, apply, report)
     fleet.sync_opencode(machines, config, rules, apply, report)
+    fleet.sync_antigravity(machines, config, rules, apply, report)
     return report
 
 
@@ -356,11 +359,13 @@ def test_agents_md_outside_git_is_a_problem(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch, rules=False)
     (home / ".codex").mkdir()
     (home / ".config" / "opencode").mkdir(parents=True)
+    (home / ".gemini" / "config").mkdir(parents=True)
     (home / AGENTS).parent.mkdir(parents=True)
     (home / AGENTS).write_text("rules\n")
     assert _sync(apply=True).unresolved == 1
     assert not (home / CODEX_AGENTS_MD).exists()
     assert not (home / OPENCODE_AGENTS_MD).exists()
+    assert not (home / ANTIGRAVITY_AGENTS_MD).exists()
 
 
 def _skill(root, name: str, frontmatter: str | None = None):
@@ -1223,3 +1228,65 @@ def test_opencode_on_path_whose_config_isnt_a_folder_is_a_problem_left_alone(tmp
             in capsys.readouterr().out
         )
     assert (home / ".config" / "opencode").read_text() == "x\n"
+
+
+def _fake_agy(tmp_path, monkeypatch) -> None:
+    bin_dir = tmp_path / "agy-bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "agy").write_text("#!/bin/sh\n")
+    (bin_dir / "agy").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+
+def test_antigravity_without_install_needs_nothing(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    (home / ".gemini").mkdir()  # Gemini CLI's folder: Antigravity's is the `config` folder in it.
+    assert _sync(apply=True).unresolved == 0
+    assert not (home / ".gemini" / "config").exists()
+
+
+def test_antigravity_run_by_t3_off_path_gets_rules_with_inlined_machine_imports(tmp_path, monkeypatch):
+    """T3 Code's Antigravity provider runs its own copy, never on PATH; its first run makes ~/.gemini/config."""
+    home = _home(tmp_path, monkeypatch)
+    (home / ".gemini" / "config").mkdir(parents=True)
+    (home / "notes").mkdir()
+    (home / "notes" / "this-machine.md").write_text("### On this machine\n\nlocal\n")
+    (home / fleet.CLAUDE_MD).write_text(f"@~/{AGENTS}\n{fleet.MARKER}\nmine\n@~/notes/this-machine.md\n")
+    assert _sync(apply=False).unresolved == 1
+    assert not (home / ANTIGRAVITY_AGENTS_MD).exists()
+    assert _sync(apply=True).unresolved == 0
+    assert (home / ANTIGRAVITY_AGENTS_MD).read_text().endswith("\n\nrules\n\nmine\n### On this machine\n\nlocal\n")
+    assert _sync(apply=False).unresolved == 0
+
+
+def test_antigravity_on_path_but_never_run_gets_its_config_and_rules(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch)
+    _fake_agy(tmp_path, monkeypatch)
+    assert _sync(apply=False).unresolved == 1
+    assert "DRIFT   this machine: ~/.gemini/config/AGENTS.md is missing" in capsys.readouterr().out
+    assert not (home / ".gemini").exists()
+    assert _sync(apply=True).unresolved == 0
+    assert (home / ANTIGRAVITY_AGENTS_MD).read_text() == fleet.generated_agents_md(AGENTS, "rules\n", "mine\n")
+    assert _sync(apply=False).unresolved == 0
+
+
+def test_antigravity_rules_out_of_date_are_regenerated(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, monkeypatch)
+    (home / ".gemini" / "config").mkdir(parents=True)
+    (home / ANTIGRAVITY_AGENTS_MD).write_text("old rules\n")
+    assert _sync(apply=False).unresolved == 1
+    assert "DRIFT   this machine: ~/.gemini/config/AGENTS.md out of date" in capsys.readouterr().out
+    assert _sync(apply=True).unresolved == 0
+    assert (home / ANTIGRAVITY_AGENTS_MD).read_text() == fleet.generated_agents_md(AGENTS, "rules\n", "mine\n")
+
+
+def test_antigravity_config_is_under_home_whatever_the_xdg_variables(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    assert Antigravity.on(Machine(None)).home == ".gemini/config"
+
+
+def test_antigravity_config_on_a_host_is_under_its_home(tmp_path):
+    host = tmp_path / "host"
+    host.mkdir()
+    assert Antigravity.on(Host("u@h", host)).agents_md == ".gemini/config/AGENTS.md"

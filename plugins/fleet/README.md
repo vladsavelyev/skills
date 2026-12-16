@@ -52,15 +52,19 @@ What it covers:
   shared part of `~/.claude/CLAUDE.md` must import it (`@~/<agents_md>`), the file must exist on
   every machine (see above), and each machine's clone of its repo must be unmodified (local changes
   are a problem to move into the repo) and is fast-forwarded to the default branch, so every machine
-  reads the same rules. Codex and OpenCode have no `@` imports, so wherever either is installed
-  `--apply` generates its global `AGENTS.md` — `${CODEX_HOME:-~/.codex}/AGENTS.md` for Codex and
-  `${XDG_CONFIG_HOME:-~/.config}/opencode/AGENTS.md` for OpenCode (each counts as installed where its
-  folder exists or its executable is on the login shell's PATH, and `--apply` creates the folder only
-  when it has something to put there): that machine's copy of the file followed by its own part of
+  reads the same rules. Codex, OpenCode and Antigravity have no `@` imports, so wherever one is
+  installed `--apply` generates its global `AGENTS.md`: `${CODEX_HOME:-~/.codex}/AGENTS.md` for Codex,
+  `${XDG_CONFIG_HOME:-~/.config}/opencode/AGENTS.md` for OpenCode and `~/.gemini/config/AGENTS.md` for
+  Antigravity. Each counts as installed where its folder exists or its executable (`codex`,
+  `opencode`, `agy`) is on the login shell's PATH. T3 Code's Antigravity provider runs its own copy,
+  off PATH, which makes `~/.gemini/config` on its first run. `--apply` creates the folder only when it
+  has something to put there. The file holds that machine's copy of the rules, then its own part of
   `~/.claude/CLAUDE.md` (below the marker), imports inlined (none while one is missing). OpenCode
   otherwise falls back to `~/.claude/CLAUDE.md` without expanding imports; having its own `AGENTS.md`
-  suppresses that fallback. OpenCode reads `~/.claude/skills` directly, so it needs no separate skill
-  links. It's a copy, so after the rules change Codex and OpenCode have them from the next `--apply`,
+  suppresses that fallback. Antigravity otherwise gets none of the rules: it reads only rules files in
+  the workspace and in `~/.gemini/config`. OpenCode reads `~/.claude/skills` directly, so it needs no
+  separate skill links. It's a copy, so after the rules change Codex, OpenCode and Antigravity have
+  them from the next `--apply`,
   which reports the file out of date until then. Pointing `agents_md` into a plugin marketplace clone
   means the marketplace update at session start keeps Claude Code's import current between `fleet`
   runs.
