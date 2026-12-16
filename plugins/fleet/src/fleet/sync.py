@@ -14,7 +14,7 @@ it. A check reports drift; `--apply` fixes what can be fixed without a human:
 - `agents_md` (optional): the shared agent instructions file. The shared part of `~/.claude/CLAUDE.md`
   must import it, it must exist on every machine in an unmodified clone of its repo, fast-forwarded to
   the default branch, and wherever Codex, OpenCode or Antigravity is installed its global AGENTS.md
-  (CODEX_HOME, else ~/.codex; XDG_CONFIG_HOME/opencode, else ~/.config/opencode; ~/.gemini/config) is
+  (CODEX_HOME, else ~/.codex; XDG_CONFIG_HOME/opencode, else ~/.config/opencode; ~/.gemini) is
   generated from it plus the machine's own part of `~/.claude/CLAUDE.md`, its imports inlined.
 - Codex skills: wherever Codex is installed, every `~/.claude/skills` entry on that machine is linked into
   its home's `skills/claude-code`, a folder of fleet's own. OpenCode reads `~/.claude/skills` directly.
@@ -847,8 +847,9 @@ def sync_opencode(machines: list[Machine], config: Config, rules: dict[str, str]
 def sync_antigravity(
     machines: list[Machine], config: Config, rules: dict[str, str], apply: bool, report: Report
 ) -> None:
-    """Antigravity reads none of Claude Code's or Codex's instructions, only rules files in the workspace and in
-    `~/.gemini/config`, so the rules go in its global AGENTS.md there."""
+    """Antigravity reads none of Claude Code's or Codex's instructions, only rules files in the workspace and its
+    global ones, so the rules go in `~/.gemini/AGENTS.md`: agy on PATH reads it, and T3 Code links its own agy's to
+    it."""
     sync_rules_reader("Antigravity", Antigravity.on, machines, config, rules, apply, report)
 
 

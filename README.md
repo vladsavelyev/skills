@@ -37,7 +37,7 @@ listed in [.claude-plugin/marketplace.json](.claude-plugin/marketplace.json).
 project. `~/.claude/CLAUDE.md` imports it from the marketplace clone
 (`@~/.claude/plugins/marketplaces/vlad-skills/agents/AGENTS.md`), and `fleet` generates the global
 `AGENTS.md` for Codex (`CODEX_HOME`, else `~/.codex`), OpenCode (`XDG_CONFIG_HOME/opencode`, else
-`~/.config/opencode`) and Antigravity (`~/.gemini/config`) from the same file plus the machine's own part of `~/.claude/CLAUDE.md`. The
+`~/.config/opencode`) and Antigravity (`~/.gemini`) from the same file plus the machine's own part of `~/.claude/CLAUDE.md`. The
 repo's own instructions are the root [AGENTS.md](AGENTS.md).
 
 Change the rules here, with a PR. The marketplace clone and the generated `AGENTS.md` files are
