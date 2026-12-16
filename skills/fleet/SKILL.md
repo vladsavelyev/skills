@@ -26,7 +26,7 @@ What `--apply` does:
 | Plugins | installs, enables and `claude plugin update`s this machine's enabled user-scope plugins on the hosts. Disabled and project-scope ones are skipped |
 | `~/.claude/CLAUDE.md` | copies everything above the line `<!-- fleet: everything below is this machine's own and is not synced -->`. Below it, on every machine including this one, it writes a generated `### This machine` section (hostname, OS, the fleet, how it's reached) between its own begin/end markers; the text after that is left alone. Checks each `@~/…` import exists there |
 | `agents_md` (optional) | checks the shared rules file is imported, present and current on every machine; generates `AGENTS.md` (imports inlined) for Codex, OpenCode and Antigravity where installed |
-| Codex skills | where Codex is installed, links every `~/.claude/skills` entry on that machine into `~/.codex/skills/claude-code/` and removes links no longer there (OpenCode reads `~/.claude/skills` directly) |
+| Skills for other agents | links every `~/.claude/skills` entry into Codex's `skills/claude-code/`, removing stale links; points Antigravity's `config/skills.json` at `~/.claude/skills`; OpenCode reads it directly |
 | `~/.claude/settings*.json` | copies every key except `machine_settings` (e.g. `env.DISPLAY`, `hooks.Stop`). Prints key names only: values carry secrets |
 
 Report only: missing `helpers` (commands the hooks and statusline call), and T3 Code. T3 Code

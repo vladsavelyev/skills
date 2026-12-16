@@ -174,6 +174,10 @@ class Machine:
         relative = path.removeprefix(f"{user_home}/") if path.startswith(f"{user_home}/") else path
         return relative, on == "1"
 
+    def user_home(self) -> str:
+        """The absolute path of the home folder, for a file that can't name it `~`."""
+        return self.out(["sh", "-c", 'printf "%s\\n" "$HOME"'])
+
     def out(self, argv: list[str]) -> str:
         return self.run(argv).stdout.strip()
 

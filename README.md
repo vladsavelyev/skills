@@ -5,7 +5,7 @@ My agent skills and Claude Code plugins (`vlad-skills`).
 ## Plain skills
 
 Harness-agnostic skills live under `skills/<name>/`. `bootstrap.sh` and `sync` link them into
-`~/.claude/skills/`, which Claude Code and OpenCode read directly and `fleet` links into Codex.
+`~/.claude/skills/`, which Claude Code and OpenCode read directly and `fleet` points Codex and Antigravity at.
 
 | Skill | What it is |
 | --- | --- |

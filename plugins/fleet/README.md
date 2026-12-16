@@ -84,9 +84,15 @@ What it covers:
   and fleet touches nothing outside the folder, nor writes it inside `~/.claude` or
   `~/.claude/skills` (every link followed). A link there that a `~/.claude/skills` entry's
   `SKILL.md` resolves through is left as it is and reported. Plugin skills aren't linked; plain
-  skills go in `~/.claude/skills` so Claude Code, Codex and OpenCode all get them. The shared rules
-  name skills as ``the `navari-stack` skill`` and mark Claude-Code-only plugin skills with
-  ``(Claude Code only: <why>)``; a test checks no plugin skill is named without that mark.
+  skills go in `~/.claude/skills` so Claude Code, Codex, OpenCode and Antigravity all get them. The
+  shared rules name skills as ``the `navari-stack` skill`` and mark Claude-Code-only plugin skills
+  with ``(Claude Code only: <why>)``; a test checks no plugin skill is named without that mark.
+- **Antigravity skills**: Antigravity reads none of Claude Code's skills, but it takes extra folders
+  to scan from `~/.gemini/config/skills.json`, one skill folder deep, folder links followed. So
+  wherever Antigravity is installed (as for its rules, above), fleet generates that file naming the
+  machine's own `~/.claude/skills`. The path is absolute, since agy expands no `~` there. T3 Code's
+  agy reads it through the link its profile keeps to it. fleet owns the file: a skill for
+  Antigravity alone goes in `~/.gemini/config/skills/<name>/`.
 - **`~/.claude/settings*.json`**: every key is copied except `machine_settings`. Values go over stdin
   and only key names are printed, since `env` often carries secrets.
 - **Reported only**: missing `helpers` (a missing one fails silently, e.g. a statusline segment just

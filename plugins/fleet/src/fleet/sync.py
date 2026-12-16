@@ -18,6 +18,8 @@ it. A check reports drift; `--apply` fixes what can be fixed without a human:
   generated from it plus the machine's own part of `~/.claude/CLAUDE.md`, its imports inlined.
 - Codex skills: wherever Codex is installed, every `~/.claude/skills` entry on that machine is linked into
   its home's `skills/claude-code`, a folder of fleet's own. OpenCode reads `~/.claude/skills` directly.
+- Antigravity skills: wherever Antigravity is installed, `~/.gemini/config/skills.json` names that machine's
+  `~/.claude/skills` as a folder to scan.
 
 Reported only: helper commands the statusline and hooks call (`helpers`), and T3 Code, which pins a
 remote's server to the app's own version every time it connects.
@@ -651,7 +653,13 @@ def sync_generated_agents_md(
     if unloaded:
         report.note(f"{machine.name}: {label}'s instructions aren't generated while its own part's imports are missing")
         return
-    new = generated_agents_md(agents_md, rules, own)
+    sync_generated_file(label, machine, home, target, generated_agents_md(agents_md, rules, own), apply, report)
+
+
+def sync_generated_file(
+    label: str, machine: Machine, home: str, target: str, new: str, apply: bool, report: Report
+) -> None:
+    """Keep a file fleet generates for `label` in its folder `home` at `new`, keeping a backup of what it replaces."""
     entry = machine.entry(target)
     current = machine.read(target) if isinstance(entry, File) else None
     if current == new:
@@ -816,41 +824,68 @@ def sync_codex(
             sync_codex_skills(codex, here, apply, report)
 
 
-def sync_rules_reader(
-    label: str,
-    locate: Callable[[Machine], OpenCode | Antigravity],
-    machines: list[Machine],
-    config: Config,
-    rules: dict[str, str],
-    apply: bool,
-    report: Report,
-) -> None:
-    """For an agent that needs only the rules from fleet: wherever it's installed, generate the AGENTS.md it reads
-    from the shared rules and the machine's own part of `~/.claude/CLAUDE.md`, its imports inlined."""
-    report.section(label)
-    for machine in machines:
-        agent = locate(machine)
-        if not agent_installed(machine, label, "config", agent.home, agent.on_path, "nothing to generate", report):
-            continue
-        if config.agents_md is not None and machine.name in rules:
-            sync_generated_agents_md(
-                label, machine, agent.home, agent.agents_md, config.agents_md, rules[machine.name], apply, report
-            )
-
-
 def sync_opencode(machines: list[Machine], config: Config, rules: dict[str, str], apply: bool, report: Report) -> None:
     """OpenCode reads `~/.claude/skills` directly, so fleet links no skills for it. Its own AGENTS.md gets it the
     expanded rules instead of falling back to `~/.claude/CLAUDE.md` without `@` imports."""
-    sync_rules_reader("OpenCode", OpenCode.on, machines, config, rules, apply, report)
+    report.section("OpenCode")
+    for machine in machines:
+        opencode = OpenCode.on(machine)
+        if not agent_installed(
+            machine, "OpenCode", "config", opencode.home, opencode.on_path, "nothing to generate", report
+        ):
+            continue
+        if config.agents_md is not None and machine.name in rules:
+            sync_generated_agents_md(
+                "OpenCode",
+                machine,
+                opencode.home,
+                opencode.agents_md,
+                config.agents_md,
+                rules[machine.name],
+                apply,
+                report,
+            )
+
+
+def antigravity_skills_json(user_home: str) -> str:
+    """Antigravity's global skills.json: scan `~/.claude/skills`, one folder per skill, links followed. agy
+    expands no `~` in a path, so it's the machine's own absolute one."""
+    return json.dumps({"entries": [{"path": posixpath.join(user_home, SKILLS_DIR)}]}, indent=2) + "\n"
 
 
 def sync_antigravity(
     machines: list[Machine], config: Config, rules: dict[str, str], apply: bool, report: Report
 ) -> None:
-    """Antigravity reads none of Claude Code's or Codex's instructions, only rules files in the workspace and its
-    global ones, so the rules go in `~/.gemini/AGENTS.md`: agy on PATH reads it, and T3 Code links its own agy's to
-    it."""
-    sync_rules_reader("Antigravity", Antigravity.on, machines, config, rules, apply, report)
+    """Antigravity reads none of Claude Code's or Codex's instructions or skills, only its workspace's and its
+    global ones. So the rules go in `~/.gemini/AGENTS.md`, and `~/.gemini/config/skills.json` points it at
+    `~/.claude/skills`: agy on PATH reads both, and T3 Code links its own agy's to them."""
+    report.section("Antigravity")
+    for machine in machines:
+        antigravity = Antigravity.on(machine)
+        if not agent_installed(
+            machine, "Antigravity", "folder", antigravity.home, antigravity.on_path, "nothing to generate", report
+        ):
+            continue
+        if config.agents_md is not None and machine.name in rules:
+            sync_generated_agents_md(
+                "Antigravity",
+                machine,
+                antigravity.home,
+                antigravity.agents_md,
+                config.agents_md,
+                rules[machine.name],
+                apply,
+                report,
+            )
+        sync_generated_file(
+            "Antigravity",
+            machine,
+            antigravity.config,
+            antigravity.skills_json,
+            antigravity_skills_json(machine.user_home()),
+            apply,
+            report,
+        )
 
 
 # --- settings ---
