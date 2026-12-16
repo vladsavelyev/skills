@@ -19,6 +19,7 @@ CODEX_AGENTS_MD = ".codex/AGENTS.md"
 CODEX_FLEET_SKILLS = ".codex/skills/claude-code"
 OPENCODE_AGENTS_MD = ".config/opencode/AGENTS.md"
 ANTIGRAVITY_AGENTS_MD = ".gemini/AGENTS.md"
+ANTIGRAVITY_SKILLS_JSON = ".gemini/config/skills.json"
 SHARED = "# Rules\n\nshared text\n\n" + fleet.MARKER + "\n"
 
 
@@ -1238,49 +1239,79 @@ def _fake_agy(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
 
 
+def _antigravity_skills_json(home) -> str:
+    return fleet.antigravity_skills_json(str(home))
+
+
 def test_antigravity_without_install_needs_nothing(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch)
     assert _sync(apply=True).unresolved == 0
     assert not (home / ".gemini").exists()
 
 
-def test_antigravity_generates_rules_with_inlined_machine_imports(tmp_path, monkeypatch):
+def test_antigravity_skills_json_scans_claude_skills_by_absolute_path():
+    assert fleet.antigravity_skills_json("/home/u") == (
+        '{\n  "entries": [\n    {\n      "path": "/home/u/.claude/skills"\n    }\n  ]\n}\n'
+    )
+
+
+def test_antigravity_generates_rules_with_inlined_machine_imports_and_skills(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch)
     (home / ".gemini").mkdir()
     (home / "notes").mkdir()
     (home / "notes" / "this-machine.md").write_text("### On this machine\n\nlocal\n")
     (home / fleet.CLAUDE_MD).write_text(f"@~/{AGENTS}\n{fleet.MARKER}\nmine\n@~/notes/this-machine.md\n")
-    assert _sync(apply=False).unresolved == 1
+    assert _sync(apply=False).unresolved == 2
     assert not (home / ANTIGRAVITY_AGENTS_MD).exists()
+    assert not (home / ANTIGRAVITY_SKILLS_JSON).exists()
     assert _sync(apply=True).unresolved == 0
     assert (home / ANTIGRAVITY_AGENTS_MD).read_text().endswith("\n\nrules\n\nmine\n### On this machine\n\nlocal\n")
+    assert (home / ANTIGRAVITY_SKILLS_JSON).read_text() == _antigravity_skills_json(home)
     assert _sync(apply=False).unresolved == 0
 
 
 @pytest.mark.parametrize("install", ["agy on PATH", "T3 Code's provider"])
 def test_antigravity_installed_without_its_folder_gets_it_and_the_rules(tmp_path, monkeypatch, capsys, install):
-    """T3 Code's agy is off PATH and never makes ~/.gemini: it links its profile's AGENTS.md to the file there."""
+    """T3 Code's agy is off PATH and never makes ~/.gemini: it links its profile's files to those there."""
     home = _home(tmp_path, monkeypatch)
     if install == "agy on PATH":
         _fake_agy(tmp_path, monkeypatch)
     else:
         (home / T3_PROFILES).mkdir(parents=True)
-    assert _sync(apply=False).unresolved == 1
-    assert "DRIFT   this machine: ~/.gemini/AGENTS.md is missing" in capsys.readouterr().out
+    assert _sync(apply=False).unresolved == 2
+    out = capsys.readouterr().out
+    assert "DRIFT   this machine: ~/.gemini/AGENTS.md is missing" in out
+    assert "DRIFT   this machine: ~/.gemini/config/skills.json is missing" in out
     assert not (home / ".gemini").exists()
     assert _sync(apply=True).unresolved == 0
     assert (home / ANTIGRAVITY_AGENTS_MD).read_text() == fleet.generated_agents_md(AGENTS, "rules\n", "mine\n")
+    assert (home / ANTIGRAVITY_SKILLS_JSON).read_text() == _antigravity_skills_json(home)
     assert _sync(apply=False).unresolved == 0
 
 
-def test_antigravity_rules_out_of_date_are_regenerated(tmp_path, monkeypatch, capsys):
+def test_antigravity_files_out_of_date_are_regenerated_with_a_backup(tmp_path, monkeypatch, capsys):
     home = _home(tmp_path, monkeypatch)
-    (home / ".gemini").mkdir()
+    (home / ".gemini" / "config").mkdir(parents=True)
     (home / ANTIGRAVITY_AGENTS_MD).write_text("old rules\n")
-    assert _sync(apply=False).unresolved == 1
-    assert "DRIFT   this machine: ~/.gemini/AGENTS.md out of date" in capsys.readouterr().out
+    (home / ANTIGRAVITY_SKILLS_JSON).write_text('{"entries": [{"path": "~/skills"}]}\n')
+    assert _sync(apply=False).unresolved == 2
+    out = capsys.readouterr().out
+    assert "DRIFT   this machine: ~/.gemini/AGENTS.md out of date" in out
+    assert "DRIFT   this machine: ~/.gemini/config/skills.json out of date" in out
     assert _sync(apply=True).unresolved == 0
     assert (home / ANTIGRAVITY_AGENTS_MD).read_text() == fleet.generated_agents_md(AGENTS, "rules\n", "mine\n")
+    assert (home / ANTIGRAVITY_SKILLS_JSON).read_text() == _antigravity_skills_json(home)
+    [backup] = (home / ".gemini" / "config").glob("skills.json.bak-*")
+    assert backup.read_text() == '{"entries": [{"path": "~/skills"}]}\n'
+
+
+def test_antigravity_skills_json_on_a_host_names_its_own_home(tmp_path):
+    host = tmp_path / "host"
+    (host / ".gemini").mkdir(parents=True)
+    report = fleet.Report()
+    fleet.sync_antigravity([Host("u@h", host)], fleet.Config(hosts=["u@h"]), {}, True, report)
+    assert report.unresolved == 0
+    assert (host / ANTIGRAVITY_SKILLS_JSON).read_text() == _antigravity_skills_json(host)
 
 
 def test_antigravity_folder_is_under_home_whatever_the_xdg_variables(tmp_path, monkeypatch):
@@ -1292,4 +1323,5 @@ def test_antigravity_folder_is_under_home_whatever_the_xdg_variables(tmp_path, m
 def test_antigravity_on_a_host_is_under_its_home(tmp_path):
     host = tmp_path / "host"
     host.mkdir()
-    assert Antigravity.on(Host("u@h", host)).agents_md == ".gemini/AGENTS.md"
+    antigravity = Antigravity.on(Host("u@h", host))
+    assert (antigravity.agents_md, antigravity.skills_json) == (".gemini/AGENTS.md", ".gemini/config/skills.json")
