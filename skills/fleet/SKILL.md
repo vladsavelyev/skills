@@ -25,7 +25,7 @@ What `--apply` does:
 | Skill repos | fast-forwards each clone `~/.claude/skills` links into to its default branch, on every machine; clones and links what a host lacks. Leaves a clone on another branch, ahead or dirty alone, and reports it |
 | Plugins | installs, enables and `claude plugin update`s this machine's enabled user-scope plugins on the hosts. Disabled and project-scope ones are skipped |
 | `~/.claude/CLAUDE.md` | copies everything above the line `<!-- fleet: everything below is this machine's own and is not synced -->`. Below it, on every machine including this one, it writes a generated `### This machine` section (hostname, OS, the fleet, how it's reached) between its own begin/end markers; the text after that is left alone. Checks each `@~/…` import exists there |
-| `agents_md` (optional) | checks the shared rules file is imported, present and current on every machine; generates `AGENTS.md` (imports inlined) for Codex (`${CODEX_HOME:-~/.codex}`) and OpenCode (`${XDG_CONFIG_HOME:-~/.config}/opencode`) where installed |
+| `agents_md` (optional) | checks the shared rules file is imported, present and current on every machine; generates `AGENTS.md` (imports inlined) for Codex, OpenCode and Antigravity where installed |
 | Codex skills | where Codex is installed, links every `~/.claude/skills` entry on that machine into `~/.codex/skills/claude-code/` and removes links no longer there (OpenCode reads `~/.claude/skills` directly) |
 | `~/.claude/settings*.json` | copies every key except `machine_settings` (e.g. `env.DISPLAY`, `hooks.Stop`). Prints key names only: values carry secrets |
 
