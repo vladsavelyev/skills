@@ -14,11 +14,10 @@ The `vlad-skills` marketplace and shared plain skills: Claude Code plugins live 
 - This repo has no CI, so nothing runs a suite on a PR: as the rules on tests in `agents/AGENTS.md`
   say, run the tests that cover your change while you work, and the whole suite of each plugin you changed
   once, as the last step before you call the work done.
-- `plugins/ship` and `plugins/fleet` are Python (uv) projects, stdlib only. Run tests and lint from
+- `plugins/fleet` is a Python (uv) project, stdlib only. Run tests and lint from
   inside the plugin's directory (from the repo root pytest collects every plugin's tests): the
   tests that cover your change with `uv run pytest -q src/<plugin>/tests/<file>.py`, the whole suite with
   `uv run pytest -q`, lint with `uv run ruff check . && uv run ruff format --check .`.
-  ship's design and history are in `plugins/ship/docs/`.
 - `plugins/cdt/skills/annotate` is browser JavaScript; its tests run it in headless Chrome over the
   DevTools protocol, with no dependencies: `node --test` in its `tests/`, on Node 22+, with Chrome
   as `google-chrome` on the PATH or its path in `CHROME`.
