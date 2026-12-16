@@ -13,6 +13,7 @@ Harness-agnostic skills live under `skills/<name>/`. `bootstrap.sh` and `sync` l
 | [pr-description](skills/pr-description) | How a PR's description reads and proves the change works: annotated before and after screenshots, command output, attachments. |
 | [resmon](skills/resmon) | Check machine headroom and per-owner CPU/memory/swap usage (`resmon headroom`/`now`/`procs` and HTTP API). Service and CLI live in [plugins/resmon](plugins/resmon). |
 | [fleet](skills/fleet) | Sync per-user agent setup across machines (`fleet`, `fleet --apply`, `fleet key`, `fleet set KEY`). CLI lives in [plugins/fleet](plugins/fleet). |
+| [real-name](skills/real-name) | An AstraZeneca colleague's real name from their GitHub login or PRID (team roster, GitHub profile, Microsoft Graph), and their login from their name for a review request. |
 | [unslop](skills/unslop) | Cut AI tells (filler, AI vocabulary, em dashes, jargon, passive voice) from prose written for people. Adapted from [cursor/plugins](https://github.com/cursor/plugins)' pstack (MIT, © Lauren Tan). |
 
 ## Plugins
