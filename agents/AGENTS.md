@@ -10,7 +10,7 @@ Always build code cleanly, modularly, and with proper architecture and separatio
 
 **Keep a tool to the one simple rule I asked for.** When review rounds keep finding edge cases of one kind, cut the scope rather than patch each, and close them as out of scope.
 
-**Name people by their real name, never by a GitHub login or PRID** (`kabc123_azu`, `kabc123`), in tables and lists too: the `real-name` skill finds it.
+**Name people by their real name, never by a GitHub login or PRID** (`kabc123_azu`, `kabc123`), in tables and lists too: the `real-names:real-name` skill (Claude Code only: a plugin's) finds it.
 
 **Decide the details yourself.** On work I've scoped, settle structure, interfaces and test layout from the code and say what you chose.
 
@@ -87,7 +87,7 @@ I have two gh accounts: the active one is work; the other logged-in one (`gh aut
 
 NEVER run `git reset --hard`. It destroys staged changes irreversibly. If you need to undo a bad `revert --no-commit` or similar, use `git checkout -- <file>` on specific files, or ask the user.
 
-To ask a colleague of mine at AstraZeneca to review a PR, get their login with the `real-name` skill. Request only the reviewers I named for that PR: a list I gave for one doesn't carry to another, or into a child thread's brief. One approval is enough to merge, so once someone has approved a PR, request no more reviewers on it.
+To ask a colleague of mine at AstraZeneca to review a PR, get their login from the skill that finds their real name. Request only the reviewers I named for that PR: a list I gave for one doesn't carry to another, or into a child thread's brief. One approval is enough to merge, so once someone has approved a PR, request no more reviewers on it.
 
 The PRs waiting on my review come from the `review-notifier` plugin in navari-devs-marketplace: a macOS popup for each review request I get, and `review-notifier pending` to list them (`/prs`). When I ask which PRs wait on me, or about those popups, read its README first: `~/.claude/plugins/marketplaces/navari-devs-marketplace/plugins/review-notifier/README.md`.
 
