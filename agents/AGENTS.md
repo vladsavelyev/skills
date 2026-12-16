@@ -81,7 +81,7 @@ On a feature branch, push once a batch of commits is ready — don't wait to be 
 
 **In T3, a thread keeps its worktree's PR linked.** The moment the PR exists, or the thread takes on a worktree whose branch has one, `link_pull_request` it; when you launch a thread on a PR's worktree, link it to that thread too (`threadId`). A thread without its PR shows none of the PR's state, never settles on the merge, and offers T3's Create PR button, where one click opens a duplicate PR. Every thread linked to a PR shares its worktree: before a merge or a large edit there, look for another one working (`t3_thread_list`) and message it rather than race.
 
-I have two gh accounts: the active one is work; the other logged-in one (`gh auth status`) is personal. A repo owned by the work account or one of its orgs (`gh api user/orgs`) uses the active account; every other repo uses the personal one, per command: `GH_TOKEN=$(gh auth token --user <personal login>) git push`. Never `gh auth switch`: the active account is machine-wide and other sessions rely on it. `feature` picks the account by itself.
+I have two gh accounts: the active one is work; the other logged-in one (`gh auth status`) is personal. A repo owned by the work account or one of its orgs (`gh api user/orgs`) uses the active account; every other repo uses the personal one, per command: `GH_TOKEN=$(gh auth token --user <personal login>) git push`. Never `gh auth switch`: the active account is machine-wide and other sessions rely on it. `pr-ship` picks the account by itself.
 
 NEVER run `git reset --hard`. It destroys staged changes irreversibly. If you need to undo a bad `revert --no-commit` or similar, use `git checkout -- <file>` on specific files, or ask the user.
 
@@ -93,7 +93,7 @@ The PRs waiting on my review come from the `review-notifier` plugin in navari-de
 
 Track work in the project's own repo's GitHub Issues with `gh`. Only file issues for bugs or work worth fixing on realistic paths — skip rare edge cases.
 
-Ship keeps features and review problems on the ship tracker, not in GitHub issues; an out-of-scope or post-merge follow-up becomes an ordinary issue. Leave pre-tracker issues carrying ship's old labels (`feature`, `problem`, `sev:*`, `ship`, `handed-off`, `wontfix`, `never-landed`, `deferred`, `follow-up`, `rejected`) alone and out of triage, milestones and ranking; never reuse `feature` or `problem` as types.
+pr-ship keeps features and review problems on the ship tracker, not in GitHub issues; an out-of-scope or post-merge follow-up becomes an ordinary issue. Leave pre-tracker issues carrying ship's old labels (`feature`, `problem`, `sev:*`, `ship`, `handed-off`, `wontfix`, `never-landed`, `deferred`, `follow-up`, `rejected`) alone and out of triage, milestones and ranking; never reuse `feature` or `problem` as types.
 
 ### Fleet of machines
 

@@ -8,11 +8,6 @@
   },
   "plugins": [
     {
-      "name": "ship",
-      "description": "Start features (branch, worktree, draft PR); ship them with parallel reviews at high effort, problems fixed until the merge gate opens, then babysit them through CI, reviewers and their base, with a guard on the merge; close them out after the merge.",
-      "source": "./plugins/ship"
-    },
-    {
       "name": "sync",
       "description": "Keeps this marketplace and its installed plugins updated from GitHub at every session start, and refuses edits to their installed copies, pointing to the repo.",
       "source": "./plugins/sync"
@@ -44,7 +39,7 @@
     },
     {
       "name": "mattpocock-skills",
-      "description": "Matt Pocock's skills (grilling, spec/ticket flows, TDD, domain modelling and more), from upstream, without pr and code-review: our PR-description rules set the body's shape, and ship's review covers code review.",
+      "description": "Matt Pocock's skills (grilling, spec/ticket flows, TDD, domain modelling and more), from upstream, without pr and code-review: our PR-description rules set the body's shape, and pr-ship's review covers code review.",
       "author": {
         "name": "Matt Pocock",
         "url": "https://www.aihero.dev"

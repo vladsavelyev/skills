@@ -1,8 +1,0 @@
-{
-  "name": "ship",
-  "description": "Start features (branch, worktree, draft PR); ship them with parallel reviews at high effort, problems fixed until the merge gate opens, and a guard on the merge; close them out after the merge.",
-  "author": {
-    "name": "Vlad Savelyev"
-  },
-  "repository": "https://github.com/vladsavelyev/skills/tree/main/plugins/ship"
-}
