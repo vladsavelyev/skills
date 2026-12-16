@@ -63,6 +63,8 @@ def bedrock_gateway(token: str, settings: dict) -> None:
         raise RuntimeError(f"can't reach the gateway to validate the key: POST {url}: {exc.reason}") from None
 
 
+GATEWAY_KEY = "env.AWS_BEARER_TOKEN_BEDROCK"
+
 VALIDATORS: dict[str, Validator] = {
-    "env.AWS_BEARER_TOKEN_BEDROCK": bedrock_gateway,
+    GATEWAY_KEY: bedrock_gateway,
 }

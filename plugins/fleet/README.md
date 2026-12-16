@@ -8,7 +8,8 @@ on the laptop has to be carried over, or remote sessions quietly work without it
 ```sh
 fleet            # report drift, change nothing; exit 1 if anything is out of sync
 fleet --apply    # fix it, then report what's left for a human
-fleet set KEY    # give one ~/.claude/settings.json key a new value everywhere (see below)
+fleet key        # rotate the AI gateway key and all its mirrors everywhere
+fleet set KEY    # give one ~/.claude/settings.json key (and its mirrors) a new value everywhere
 ```
 
 The machine it runs on is the source of truth. The hosts it syncs, and what stays per machine, come
@@ -90,14 +91,15 @@ What it covers:
 Every overwritten file keeps a `.bak-<timestamp>` copy next to it. Plugin updates apply from the next
 Claude Code session.
 
-## Rotating a secret: `fleet set`
+## Rotating a secret: `fleet key` and `fleet set`
 
 ```sh
-fleet set env.AWS_BEARER_TOKEN_BEDROCK < "$file"   # from a file, e.g. one an agent was given
-fleet set env.NEW_RELIC_USER_API_KEY               # from a prompt that doesn't echo
+fleet key                                          # rotate the AI gateway key (and all its mirrors)
+fleet key < "$file"                                # from a file, e.g. one an agent was given
+fleet set env.NEW_RELIC_USER_API_KEY               # any other ~/.claude/settings.json key
 ```
 
-`fleet set <key>` takes any key `fleet` syncs (`name` or `object.name`) whose value is a string or
+`fleet key` is shorthand for `fleet set env.AWS_BEARER_TOKEN_BEDROCK`. `fleet set <key>` takes any key `fleet` syncs (`name` or `object.name`) whose value is a string or
 not set yet, and refuses `machine_settings`. It reads the value from stdin when stdin isn't a terminal
 and from a no-echo prompt otherwise, and never prints it. Then:
 
